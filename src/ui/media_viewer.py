@@ -9623,6 +9623,37 @@ class SingleMediaViewer(QWidget):
         self.undo_stack.push(cmd)
         self._render_current_recipe()
         self.recipe_changed.emit(self.current_recipe)
+
+    def apply_pasted_recipe(
+        self,
+        source: PhotoAdjustmentRecipe,
+        *,
+        exposure: bool = True,
+        color: bool = True,
+        detail: bool = True,
+        geometry: bool = False,
+    ) -> bool:
+        """Applies selected adjustment groups from a copied recipe as a single undoable step."""
+        if self.master_np_rgb is None or source is None:
+            return False
+        from src.imaging.opencv_engine import merge_recipe_groups
+
+        before = self.current_recipe.copy()
+        merged = merge_recipe_groups(
+            before,
+            source,
+            exposure=exposure,
+            color=color,
+            detail=detail,
+            geometry=geometry,
+        )
+        cmd = RecipeUndoCommand(self, before, merged.copy(), "Paste Adjustments")
+        self.current_recipe = merged
+        self.undo_stack.push(cmd)
+        self._render_current_recipe()
+        self.recipe_changed.emit(self.current_recipe)
+        self.update_revert_state()
+        return True
     def apply_auto_straighten(self) -> float:
         """Detects dominant horizon/vertical tilt using Canny & Hough line transforms."""
         if self.master_np_rgb is None:
@@ -10156,22 +10187,39 @@ class SingleMediaViewer(QWidget):
         self.pixel_edit_saved_as_copy.emit(mid, str(candidate))
         return str(candidate)
 
+    def _discard_unsaved_edits(self) -> None:
+        """Clears uncommitted recipe, markup, and undo state and restores pre-session pixels."""
+        self.undo_stack.clear()
+        self.current_recipe = PhotoAdjustmentRecipe()
+        self._markup_elements = []
+        self._active_movable_element = None
+        self._session_markup_command_count = 0
+        start_master = getattr(self, "_markup_session_start_master", None)
+        if start_master is not None and self.master_np_rgb is not None:
+            self.master_np_rgb = start_master.copy()
+            self._update_display_proxy()
+        self._cleanup_markup_temp_items()
+        self._purge_all_transient_scene_items()
+        self._render_current_recipe()
+        self.update_revert_state()
+
     def prompt_save_changes_if_needed(self, action_name: str = "navigate") -> bool:
         """
         Smart Unsaved-Edits Guard:
-        If there are uncommitted recipe adjustments, checks user preference in Options or prompts:
-        - [Save (Overwrite) (Enter)]
+        If there are uncommitted recipe/markup adjustments, checks user preference in Options or prompts:
+        - [Save (Enter)]
         - [Save as Copy]
-        - [Discard Changes]
-        - [Cancel (Esc)]
-        Includes 'Do not ask again' checkbox linked to Options > Edit preferences.
+        - [Don't Save] (discards edits and proceeds)
+        - [Keep Editing (Esc)] (cancels closing/navigation and preserves edits)
+        Includes 'Remember my choice' checkbox linked to Options > Edit preferences.
         Returns True if okay to proceed with navigation/closing, False if cancelled.
         """
         if not self.has_unsaved_adjustments():
             return True
 
         from PySide6.QtCore import QSettings
-        from PySide6.QtWidgets import QCheckBox
+        from src.ui.dialogs import UnsavedChangesDialog
+
         settings = QSettings("PhotoGallery64", "PhotoGallery64")
         action_pref = str(settings.value("unsaved_edits_action", "prompt")).lower()
 
@@ -10182,139 +10230,34 @@ class SingleMediaViewer(QWidget):
             res = self.save_as_copy()
             return res is not None
         elif action_pref == "discard":
-            self.undo_stack.clear()
-            self.current_recipe = PhotoAdjustmentRecipe()
-            start_master = getattr(self, "_markup_session_start_master", None)
-            if start_master is not None and self.master_np_rgb is not None:
-                self.master_np_rgb = start_master.copy()
-                self._update_display_proxy()
-            self._cleanup_markup_temp_items()
-            self._purge_all_transient_scene_items()
-            self._render_current_recipe()
-            self.update_revert_state()
+            self._discard_unsaved_edits()
             return True
 
         filename = self.current_file_path.name if self.current_file_path else "this photo"
-        msg_box = QMessageBox(self)
-        msg_box.setWindowTitle("Unsaved Changes")
-        msg_box.setText(f"Do you want to save the changes made to '{filename}'?")
-        msg_box.setInformativeText(
-            "You can overwrite the original photo (safely backed up to .OriginalFiles/) "
-            "or save the edited version as a new separate copy.\n\n"
-            "You can change this behavior at any time in Options > Edit."
-        )
-        msg_box.setIcon(QMessageBox.Question)
-
-        btn_save = msg_box.addButton("Save (Overwrite)", QMessageBox.AcceptRole)
-        btn_copy = msg_box.addButton("Save as Copy", QMessageBox.ActionRole)
-        btn_discard = msg_box.addButton("Discard Changes", QMessageBox.DestructiveRole)
-        btn_cancel = msg_box.addButton("Cancel", QMessageBox.RejectRole)
-
         is_dark = bool(getattr(self, "_is_dark", False))
-        chk_dont_ask = QCheckBox("Do not ask again (use this choice in the future)", msg_box)
-        chk_dont_ask.setStyleSheet(
-            f"color: {'#E2E8F0' if is_dark else '#1E395B'}; font-size: 9pt; padding-top: 6px;"
+        dlg = UnsavedChangesDialog(
+            filename=filename,
+            action_name=action_name,
+            is_dark=is_dark,
+            parent=self,
         )
-        msg_box.setCheckBox(chk_dont_ask)
+        dlg.exec()
 
-        msg_box.setDefaultButton(btn_save)
-        msg_box.setEscapeButton(btn_cancel)
+        choice = dlg.choice
+        remember = dlg.remember_choice
 
-        if is_dark:
-            msg_box.setStyleSheet("""
-                QMessageBox {
-                    background-color: #1E242C;
-                    color: #E2E8F0;
-                    font-family: 'Segoe UI';
-                    min-width: 530px;
-                }
-                QLabel {
-                    color: #E2E8F0;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                }
-                QPushButton {
-                    padding: 6px 12px;
-                    border: 1px solid #3B4252;
-                    border-radius: 3px;
-                    background: #262B34;
-                    color: #E2E8F0;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    min-width: 105px;
-                }
-                QPushButton:hover {
-                    background: #2E3440;
-                    border-color: #60A5FA;
-                }
-                QPushButton:default {
-                    font-weight: bold;
-                    background: #2563EB;
-                    border-color: #3B82F6;
-                    color: #FFFFFF;
-                }
-            """)
-        else:
-            msg_box.setStyleSheet("""
-                QMessageBox {
-                    background-color: #FBFDFF;
-                    color: #1E395B;
-                    font-family: 'Segoe UI';
-                    min-width: 530px;
-                }
-                QLabel {
-                    color: #1E395B;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                }
-                QPushButton {
-                    padding: 6px 12px;
-                    border: 1px solid #7DA2CE;
-                    border-radius: 3px;
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FBFDFF, stop:1 #E0ECF8);
-                    color: #1E395B;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    min-width: 105px;
-                }
-                QPushButton:hover {
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #EAF4FD, stop:1 #C6E0F8);
-                    border-color: #3C7FB1;
-                }
-                QPushButton:default {
-                    font-weight: bold;
-                    border-color: #005A9E;
-                }
-            """)
-
-        msg_box.exec()
-        clicked = msg_box.clickedButton()
-
-        remember = chk_dont_ask.isChecked()
-
-        if clicked == btn_save:
+        if choice == "save":
             if remember:
                 settings.setValue("unsaved_edits_action", "overwrite")
             res = self.save_current_image_with_backup()
             return res is not None
-        elif clicked == btn_copy:
+        elif choice == "copy":
             if remember:
                 settings.setValue("unsaved_edits_action", "copy")
             res = self.save_as_copy()
             return res is not None
-        elif clicked == btn_discard:
-            if remember:
-                settings.setValue("unsaved_edits_action", "discard")
-            self.undo_stack.clear()
-            self.current_recipe = PhotoAdjustmentRecipe()
-            start_master = getattr(self, "_markup_session_start_master", None)
-            if start_master is not None and self.master_np_rgb is not None:
-                self.master_np_rgb = start_master.copy()
-                self._update_display_proxy()
-            self._cleanup_markup_temp_items()
-            self._purge_all_transient_scene_items()
-            self._render_current_recipe()
-            self.update_revert_state()
+        elif choice == "discard":
+            self._discard_unsaved_edits()
             return True
         else:
             return False

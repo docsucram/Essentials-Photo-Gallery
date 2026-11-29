@@ -6344,6 +6344,8 @@ class RibbonToolbar(QWidget):
     people_special_filter_selected = Signal(str)            # "all_people" | "detected_untagged" | "untagged"
     text_search_toggle_requested = Signal()
     find_duplicates_requested = Signal()
+    find_exif_filter_changed = Signal(str, object)   # (kind: "iso"|"aperture"|"focal"|"clear", value)
+    find_color_filter_toggled = Signal(str)          # dominant color swatch ID
 
     # Quick Access Toolbar & Navigation Signals
     back_requested = Signal()
@@ -8699,6 +8701,16 @@ class RibbonToolbar(QWidget):
             if hasattr(self.btn_edit_save_copy, "btn_bottom"):
                 self.btn_edit_save_copy.btn_bottom.setEnabled(enabled)
 
+    def set_copy_edits_enabled(self, enabled: bool) -> None:
+        """Enables or greys out the 'Copy edits' small ribbon button."""
+        if hasattr(self, "btn_edit_copy_edits"):
+            self.btn_edit_copy_edits.setEnabled(bool(enabled))
+
+    def set_paste_edits_enabled(self, enabled: bool) -> None:
+        """Enables or greys out the 'Paste edits' small ribbon button."""
+        if hasattr(self, "btn_edit_paste_edits"):
+            self.btn_edit_paste_edits.setEnabled(bool(enabled))
+
     def set_video_viewer_mode(self, is_video: bool) -> None:
         """Disables/greys out photo-only editing controls while viewing a video."""
         vid = bool(is_video)
@@ -9521,6 +9533,32 @@ class RibbonToolbar(QWidget):
         self.btn_edit_depth_light.setToolTip("Portrait bokeh, 3D depth relighting, and atmospheric haze")
         self.btn_edit_depth_light.clicked.connect(lambda: self.action_triggered.emit("depth_light_pane"))
         self.grp_edit_adjust.content_layout.addWidget(self.btn_edit_depth_light)
+
+        # Compact stacked small-icon Copy / Paste edits buttons
+        cp_col = QVBoxLayout()
+        cp_col.setContentsMargins(2, 2, 0, 2)
+        cp_col.setSpacing(3)
+
+        self.btn_edit_copy_edits = self._make_btn("Copy edits", "copy", self.grp_edit_adjust, large=False)
+        self.btn_edit_copy_edits.setFixedHeight(22)
+        self.btn_edit_copy_edits.setEnabled(False)
+        self.btn_edit_copy_edits.setToolTip(
+            "Copy Fine Tune & geometry adjustments (Exposure, Colour, Detail, Straighten & Perspective) (Ctrl+Shift+C)"
+        )
+        self.btn_edit_copy_edits.clicked.connect(lambda: self.action_triggered.emit("copy_edits"))
+        cp_col.addWidget(self.btn_edit_copy_edits)
+
+        self.btn_edit_paste_edits = self._make_btn("Paste edits", "paste", self.grp_edit_adjust, large=False)
+        self.btn_edit_paste_edits.setFixedHeight(22)
+        self.btn_edit_paste_edits.setEnabled(False)
+        self.btn_edit_paste_edits.setToolTip(
+            "Paste copied Fine Tune & geometry adjustments onto this photo or selected photos (Ctrl+Shift+V)"
+        )
+        self.btn_edit_paste_edits.clicked.connect(lambda: self.action_triggered.emit("paste_edits"))
+        cp_col.addWidget(self.btn_edit_paste_edits)
+        cp_col.addStretch(1)
+
+        self.grp_edit_adjust.content_layout.addLayout(cp_col)
         hbox.addWidget(self.grp_edit_adjust)
 
         # 6. Effects Group (Thumbnail preview gallery matching WLPG)
@@ -9816,6 +9854,29 @@ class RibbonToolbar(QWidget):
         f_col.addWidget(self.btn_find_media_type)
 
         f_hbox.addLayout(f_col)
+
+        # Second compact column inside File details (top two rows, leaving room for a 3rd filter later)
+        f_col2 = QVBoxLayout()
+        f_col2.setContentsMargins(2, 0, 0, 0)
+        f_col2.setSpacing(2)
+
+        self.btn_find_exif = self._make_tool_btn("Camera & EXIF", "camera", grp_file, large=False)
+        self.btn_find_exif.setToolTip("Filter by Camera, ISO, Aperture, or Focal length")
+        self.btn_find_exif.setFixedHeight(22)
+        self.btn_find_exif.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self._build_exif_filter_menu(self.btn_find_exif)
+        f_col2.addWidget(self.btn_find_exif)
+
+        self.btn_find_colour = self._make_tool_btn("Colour", "color_adjust", grp_file, large=False)
+        self.btn_find_colour.setToolTip("Filter by dominant photo colour")
+        self.btn_find_colour.setFixedHeight(22)
+        self.btn_find_colour.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self._build_colour_filter_menu(self.btn_find_colour)
+        f_col2.addWidget(self.btn_find_colour)
+
+        f_col2.addStretch(1)
+        f_hbox.addLayout(f_col2)
+
         grp_file.content_layout.addLayout(f_hbox)
         hbox.addWidget(grp_file)
 
@@ -9823,6 +9884,8 @@ class RibbonToolbar(QWidget):
             self.btn_find_orientation,
             self.btn_find_edited,
             self.btn_find_media_type,
+            self.btn_find_exif,
+            self.btn_find_colour,
         ]
 
         # ---------------------------------------------------------------------
@@ -9930,6 +9993,136 @@ class RibbonToolbar(QWidget):
         else:
             ratings = (val,)
         self.rating_filter_selected.emit(ratings)
+
+    def set_find_camera_models_provider(self, provider_cb: Any) -> None:
+        """Registers a callable returning list[str] of camera models for the Find -> Camera & EXIF menu."""
+        self._find_camera_models_provider = provider_cb
+
+    def _build_exif_filter_menu(self, btn: QToolButton) -> None:
+        menu = QMenu(btn)
+        menu.setFont(QFont("Segoe UI", 9))
+        self._exif_iso_actions: dict[str, QAction] = {}
+        self._exif_aperture_actions: dict[str, QAction] = {}
+        self._exif_focal_actions: dict[str, QAction] = {}
+        self._exif_camera_menu = menu.addMenu("Camera")
+        self._active_find_camera: str = ""
+
+        def _populate_cameras() -> None:
+            self._exif_camera_menu.clear()
+            provider = getattr(self, "_find_camera_models_provider", None)
+            cams: list[str] = []
+            if callable(provider):
+                try:
+                    cams = list(provider() or [])
+                except Exception:
+                    cams = []
+            if not cams:
+                empty_act = QAction("No cameras recorded yet", self._exif_camera_menu)
+                empty_act.setEnabled(False)
+                self._exif_camera_menu.addAction(empty_act)
+                return
+            for cam_name in cams[:40]:
+                act = QAction(cam_name, self._exif_camera_menu)
+                act.setCheckable(True)
+                act.setChecked(cam_name == getattr(self, "_active_find_camera", ""))
+                act.triggered.connect(
+                    lambda _c=False, cm=cam_name: self.find_exif_filter_changed.emit("camera", cm)
+                )
+                self._exif_camera_menu.addAction(act)
+
+        self._exif_camera_menu.aboutToShow.connect(_populate_cameras)
+
+        iso_sub = menu.addMenu("ISO")
+        for key, label in (
+            ("low", "Low (≤400)"),
+            ("medium", "Medium (400–1600)"),
+            ("high", "High (>1600)"),
+        ):
+            act = QAction(label, iso_sub)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _c=False, k=key: self.find_exif_filter_changed.emit("iso", k))
+            iso_sub.addAction(act)
+            self._exif_iso_actions[key] = act
+
+        ap_sub = menu.addMenu("Aperture")
+        for key, label in (
+            ("wide", "Wide (≤f/2.8)"),
+            ("mid", "Mid (f/2.8–f/8)"),
+            ("narrow", "Narrow (>f/8)"),
+        ):
+            act = QAction(label, ap_sub)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _c=False, k=key: self.find_exif_filter_changed.emit("aperture", k))
+            ap_sub.addAction(act)
+            self._exif_aperture_actions[key] = act
+
+        focal_sub = menu.addMenu("Focal length")
+        for key, label in (
+            ("ultrawide", "Ultra-wide (<24mm)"),
+            ("wide", "Wide (24–35mm)"),
+            ("standard", "Standard (35–70mm)"),
+            ("telephoto", "Telephoto (>70mm)"),
+        ):
+            act = QAction(label, focal_sub)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _c=False, k=key: self.find_exif_filter_changed.emit("focal", k))
+            focal_sub.addAction(act)
+            self._exif_focal_actions[key] = act
+
+        menu.addSeparator()
+        act_clear = QAction("Clear Camera & EXIF filters", menu)
+        act_clear.triggered.connect(lambda: self.find_exif_filter_changed.emit("clear", None))
+        menu.addAction(act_clear)
+        btn.setMenu(menu)
+
+    def _build_colour_filter_menu(self, btn: QToolButton) -> None:
+        from src.core.duplicate_finder import DOMINANT_COLOR_SWATCHES
+
+        menu = QMenu(btn)
+        menu.setFont(QFont("Segoe UI", 9))
+        self._find_color_actions: dict[str, QAction] = {}
+        for cid, clabel, chex, _cbit in DOMINANT_COLOR_SWATCHES:
+            pm = QPixmap(14, 14)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            p.setPen(QPen(QColor(15, 23, 42, 90), 1.0))
+            p.setBrush(QColor(chex))
+            p.drawEllipse(1, 1, 12, 12)
+            p.end()
+            act = QAction(QIcon(pm), clabel, menu)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _c=False, c=cid: self.find_color_filter_toggled.emit(c))
+            menu.addAction(act)
+            self._find_color_actions[cid] = act
+        menu.addSeparator()
+        act_clear = QAction("Clear colour filters", menu)
+        act_clear.triggered.connect(lambda: self.find_color_filter_toggled.emit("__clear__"))
+        menu.addAction(act_clear)
+        btn.setMenu(menu)
+
+    def sync_find_exif_and_color_state(
+        self,
+        iso_bucket: str | None = None,
+        focal_bucket: str | None = None,
+        aperture_bucket: str | None = None,
+        color_ids: tuple[str, ...] | list[str] = (),
+        camera_model: str | None = None,
+    ) -> None:
+        """Synchronizes checked states of Find tab Camera/EXIF and Colour dropdown actions."""
+        self._active_find_camera = str(camera_model or "").strip()
+        iso_v = str(iso_bucket or "").strip().lower()
+        for k, act in getattr(self, "_exif_iso_actions", {}).items():
+            act.setChecked(k == iso_v)
+        ap_v = str(aperture_bucket or "").strip().lower()
+        for k, act in getattr(self, "_exif_aperture_actions", {}).items():
+            act.setChecked(k == ap_v)
+        foc_v = str(focal_bucket or "").strip().lower()
+        for k, act in getattr(self, "_exif_focal_actions", {}).items():
+            act.setChecked(k == foc_v)
+        active_colors = {str(c).strip().lower() for c in (color_ids or ())}
+        for cid, act in getattr(self, "_find_color_actions", {}).items():
+            act.setChecked(cid in active_colors)
 
     def _build_orientation_menu(self, btn: QToolButton) -> None:
         menu = QMenu(btn)
@@ -10555,6 +10748,10 @@ class RibbonToolbar(QWidget):
             ("Published", "published"),
             ("Geotag", "geotag"),
             ("Camera", "camera"),
+            ("ISO", "iso"),
+            ("Aperture", "aperture"),
+            ("Focal length", "focal_length"),
+            ("Colour", "colour"),
             ("None", "none"),
         ]
 

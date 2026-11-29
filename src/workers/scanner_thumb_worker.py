@@ -839,6 +839,7 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
         "caption": "",
         "camera_make": None,
         "camera_model": None,
+        "lens_model": None,
         "author": None,
         "exposure_time": None,
         "f_number": None,
@@ -916,6 +917,8 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
                                 meta["iso"] = int(iso_val[0] if isinstance(iso_val, tuple) else iso_val)
                             except Exception:
                                 pass
+                        if "LensModel" in sub and sub["LensModel"]:
+                            meta["lens_model"] = str(sub["LensModel"]).strip("\x00 ")
 
                     # Check GPS IFD
                     try:
@@ -1475,6 +1478,7 @@ class FolderSyncWorker(QRunnable):
                         "caption": "",
                         "camera_make": None,
                         "camera_model": None,
+                        "lens_model": None,
                         "author": None,
                         "exposure_time": None,
                         "f_number": None,
@@ -1514,6 +1518,7 @@ class FolderSyncWorker(QRunnable):
                         "caption": meta["caption"],
                         "camera_make": meta["camera_make"],
                         "camera_model": meta["camera_model"],
+                        "lens_model": meta.get("lens_model"),
                         "author": meta["author"],
                         "exposure_time": meta["exposure_time"],
                         "f_number": meta["f_number"],
@@ -1758,11 +1763,15 @@ class ThumbnailDecodeWorker(QRunnable):
             # 5. Populate persistent visual signatures from the in-memory thumbnail (zero extra I/O)
             if not self.is_video and not self.cancel_flag.is_set:
                 try:
-                    from src.core.duplicate_finder import compute_signatures_from_qimage
+                    from src.core.duplicate_finder import (
+                        compute_color_mask_from_qimage,
+                        compute_signatures_from_qimage,
+                    )
 
                     sig = compute_signatures_from_qimage(qimg)
                     if sig is not None:
                         phash64, dhash64, sharpness, lab_haar = sig
+                        color_mask = compute_color_mask_from_qimage(qimg)
                         if self.write_coalescer is not None and hasattr(self.write_coalescer, "enqueue_signature"):
                             self.write_coalescer.enqueue_signature(
                                 self.media_id,
@@ -1771,10 +1780,11 @@ class ThumbnailDecodeWorker(QRunnable):
                                 dhash64,
                                 sharpness,
                                 lab_haar,
+                                color_mask,
                             )
                         else:
                             thumb_repo.upsert_signatures_batch(
-                                [(self.media_id, self.mtime, phash64, dhash64, sharpness, lab_haar)]
+                                [(self.media_id, self.mtime, phash64, dhash64, sharpness, lab_haar, color_mask)]
                             )
                 except Exception:
                     pass

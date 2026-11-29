@@ -245,6 +245,10 @@ class SearchScopeBar(QFrame):
     untagged_clear_requested = Signal()
     exclude_tag_remove_requested = Signal(int)
     camera_clear_requested = Signal()
+    exif_iso_clear_requested = Signal()
+    exif_focal_clear_requested = Signal()
+    exif_aperture_clear_requested = Signal()
+    color_clear_requested = Signal(str)
     similarity_threshold_changed = Signal(int)  # 70..98 %
     similar_scan_stop_requested = Signal()
 
@@ -1007,6 +1011,49 @@ class SearchScopeBar(QFrame):
             chip = FilterChip(o_label, self.chips_widget, dark_mode=self._dark_mode)
             chip.remove_clicked.connect(self.orientation_clear_requested.emit)
             self.chips_layout.addWidget(chip)
+
+        # 8b. Active EXIF ISO / Aperture / Focal Length Chips
+        iso_labels = {"low": "Low (≤400)", "medium": "Medium (400–1600)", "high": "High (>1600)"}
+        iso_val = str(filter_state.get("iso_bucket") or "").strip().lower()
+        if iso_val in iso_labels:
+            self.chips_layout.addWidget(self._make_prefix_label("ISO:"))
+            chip = FilterChip(iso_labels[iso_val], self.chips_widget, dark_mode=self._dark_mode)
+            chip.remove_clicked.connect(self.exif_iso_clear_requested.emit)
+            self.chips_layout.addWidget(chip)
+
+        ap_labels = {"wide": "Wide (≤f/2.8)", "mid": "Mid (f/2.8–f/8)", "narrow": "Narrow (>f/8)"}
+        ap_val = str(filter_state.get("aperture_bucket") or "").strip().lower()
+        if ap_val in ap_labels:
+            self.chips_layout.addWidget(self._make_prefix_label("Aperture:"))
+            chip = FilterChip(ap_labels[ap_val], self.chips_widget, dark_mode=self._dark_mode)
+            chip.remove_clicked.connect(self.exif_aperture_clear_requested.emit)
+            self.chips_layout.addWidget(chip)
+
+        focal_labels = {
+            "ultrawide": "Ultra-wide (<24mm)",
+            "wide": "Wide (24–35mm)",
+            "standard": "Standard (35–70mm)",
+            "telephoto": "Telephoto (>70mm)",
+        }
+        focal_val = str(filter_state.get("focal_bucket") or "").strip().lower()
+        if focal_val in focal_labels:
+            self.chips_layout.addWidget(self._make_prefix_label("Focal:"))
+            chip = FilterChip(focal_labels[focal_val], self.chips_widget, dark_mode=self._dark_mode)
+            chip.remove_clicked.connect(self.exif_focal_clear_requested.emit)
+            self.chips_layout.addWidget(chip)
+
+        # 8c. Active Dominant Colour Swatch Chips
+        color_ids = list(filter_state.get("color_ids") or ())
+        if color_ids:
+            from src.core.duplicate_finder import DOMINANT_COLOR_BY_ID
+
+            self.chips_layout.addWidget(self._make_prefix_label("Colour:"))
+            for cid in color_ids:
+                entry = DOMINANT_COLOR_BY_ID.get(str(cid).lower())
+                c_label = entry[1] if entry else str(cid).capitalize()
+                chip = FilterChip(c_label, self.chips_widget, dark_mode=self._dark_mode)
+                chip.remove_clicked.connect(lambda c=str(cid): self.color_clear_requested.emit(c))
+                self.chips_layout.addWidget(chip)
 
     def _resolve_person_name(self, person_id: int, catalog_repo: CatalogRepository) -> str:
         conn = catalog_repo.engine.catalog_conn()

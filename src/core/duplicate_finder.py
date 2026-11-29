@@ -198,6 +198,98 @@ def compute_lab_palette_similarity(sig_a: bytes, sig_b: bytes) -> float:
     return max(0.0, min(1.0, 1.0 - (sym_dist / 30.0)))
 
 
+DOMINANT_COLOR_SWATCHES: tuple[tuple[str, str, str, int], ...] = (
+    ("red", "Red", "#DC2626", 1 << 0),
+    ("orange", "Orange", "#EA580C", 1 << 1),
+    ("yellow", "Yellow", "#EAB308", 1 << 2),
+    ("green", "Green", "#16A34A", 1 << 3),
+    ("teal", "Teal / Cyan", "#0891B2", 1 << 4),
+    ("blue", "Blue", "#2563EB", 1 << 5),
+    ("purple", "Purple", "#7C3AED", 1 << 6),
+    ("pink", "Pink", "#DB2777", 1 << 7),
+    ("brown", "Brown / Warm", "#92400E", 1 << 8),
+    ("neutral", "B&W / Neutral", "#64748B", 1 << 9),
+)
+
+DOMINANT_COLOR_BY_ID: dict[str, tuple[str, str, str, int]] = {
+    row[0]: row for row in DOMINANT_COLOR_SWATCHES
+}
+
+
+def compute_dominant_color_mask(img_bgr: np.ndarray) -> int:
+    """
+    Computes a fast 10-bit dominant color swatch bitmask from a BGR thumbnail.
+    Any swatch covering >= 12% of pixels sets its bit so multi-tone scenes
+    (e.g. blue sky + green trees) match both swatches.
+    """
+    if img_bgr is None or img_bgr.size == 0:
+        return 0
+    small = cv2.resize(img_bgr, (32, 32), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    h = hsv[:, :, 0].astype(np.int32)  # 0..179
+    s = hsv[:, :, 1].astype(np.int32)  # 0..255
+    v = hsv[:, :, 2].astype(np.int32)  # 0..255
+    total = float(h.size) or 1.0
+
+    # Low-saturation / very dark / near-white pixels -> neutral
+    neutral_mask = (s < 38) | (v < 36) | ((s < 55) & (v > 230))
+    chromatic = ~neutral_mask
+
+    counts = np.zeros(10, dtype=np.float32)
+    counts[9] = float(np.count_nonzero(neutral_mask))
+
+    if np.any(chromatic):
+        hc = h[chromatic]
+        sc = s[chromatic]
+        vc = v[chromatic]
+        # Brown / Warm earth tones: orange/yellow-red hues with low-to-mid brightness
+        brown = ((hc >= 7) & (hc <= 24)) & (vc < 145) & (sc >= 38)
+        counts[8] = float(np.count_nonzero(brown))
+        rem = ~brown
+        hr = hc[rem]
+        counts[0] = float(np.count_nonzero((hr < 7) | (hr >= 170)))   # red
+        counts[1] = float(np.count_nonzero((hr >= 7) & (hr < 21)))    # orange
+        counts[2] = float(np.count_nonzero((hr >= 21) & (hr < 35)))   # yellow
+        counts[3] = float(np.count_nonzero((hr >= 35) & (hr < 82)))   # green
+        counts[4] = float(np.count_nonzero((hr >= 82) & (hr < 102)))  # teal/cyan
+        counts[5] = float(np.count_nonzero((hr >= 102) & (hr < 130))) # blue
+        counts[6] = float(np.count_nonzero((hr >= 130) & (hr < 154))) # purple
+        counts[7] = float(np.count_nonzero((hr >= 154) & (hr < 170))) # pink
+
+    fracs = counts / total
+    mask = 0
+    for idx in range(9):
+        if fracs[idx] >= 0.12:
+            mask |= (1 << idx)
+    # Mark B&W / Neutral if predominantly neutral (>= 72%) or no chromatic swatch reached 12%
+    if fracs[9] >= 0.72 or mask == 0:
+        if fracs[9] >= 0.55 or float(np.max(fracs[:9])) < 0.06:
+            mask |= (1 << 9)
+        else:
+            mask |= (1 << int(np.argmax(fracs[:9])))
+    return int(mask)
+
+
+def compute_color_mask_from_qimage(qimg: Any) -> int:
+    """Computes the 10-bit dominant color mask directly from an in-memory QImage."""
+    try:
+        from PySide6.QtGui import QImage
+
+        if qimg is None or qimg.isNull():
+            return 0
+        rgb_img = qimg.convertToFormat(QImage.Format_RGB888)
+        w, h = rgb_img.width(), rgb_img.height()
+        if w <= 0 or h <= 0:
+            return 0
+        bpl = rgb_img.bytesPerLine()
+        buf = np.frombuffer(rgb_img.constBits(), dtype=np.uint8).reshape((h, bpl))
+        rgb = buf[:, : w * 3].reshape((h, w, 3))
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        return compute_dominant_color_mask(bgr)
+    except Exception:
+        return 0
+
+
 def compute_lab_haar_signature(img_bgr: np.ndarray) -> bytes:
     """
     Computes a compact 24-byte spatial CIE LAB signature (4x2 grid x 3 channels)

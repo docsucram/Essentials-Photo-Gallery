@@ -480,6 +480,116 @@ class PhotoAdjustmentRecipe:
         )
 
 
+_RECIPE_EXPOSURE_FIELDS = (
+    "brightness",
+    "smart_enhance",
+    "contrast",
+    "shadows",
+    "highlights",
+    "whites",
+    "blacks",
+    "dehaze",
+    "vignette",
+    "vignette_feather",
+    "black_point",
+    "white_point",
+    "curve_rgb",
+    "curve_r",
+    "curve_g",
+    "curve_b",
+)
+
+_RECIPE_COLOR_FIELDS = (
+    "temperature",
+    "tint",
+    "saturation",
+    "orton_glow",
+    "golden_hour",
+    "hsl_hue",
+    "hsl_sat",
+    "hsl_lum",
+    "effect",
+    "effect_intensity",
+)
+
+_RECIPE_DETAIL_FIELDS = (
+    "clarity",
+    "structure",
+    "sharpen",
+    "sharpen_radius",
+    "sharpen_masking",
+    "denoise",
+    "denoise_detail",
+    "denoise_chroma",
+    "grain_amount",
+    "grain_size",
+)
+
+_RECIPE_GEOMETRY_FIELDS = (
+    "straighten_deg",
+    "straighten_ai_fill",
+    "perspective_v",
+    "perspective_h",
+    "flip_h",
+    "flip_v",
+)
+
+
+def describe_recipe_changed_groups(recipe: PhotoAdjustmentRecipe) -> dict[str, bool]:
+    """Returns which adjustment groups in `recipe` differ from a default PhotoAdjustmentRecipe."""
+    default = PhotoAdjustmentRecipe()
+    src = recipe.copy()
+
+    def _group_dirty(fields: tuple[str, ...]) -> bool:
+        for f in fields:
+            v1 = getattr(src, f, None)
+            v2 = getattr(default, f, None)
+            if isinstance(v1, (int, float)) and isinstance(v2, (int, float)):
+                if abs(float(v1) - float(v2)) >= 0.05:
+                    return True
+            elif v1 != v2:
+                return True
+        return False
+
+    return {
+        "exposure": _group_dirty(_RECIPE_EXPOSURE_FIELDS),
+        "color": _group_dirty(_RECIPE_COLOR_FIELDS),
+        "detail": _group_dirty(_RECIPE_DETAIL_FIELDS),
+        "geometry": _group_dirty(_RECIPE_GEOMETRY_FIELDS),
+    }
+
+
+def merge_recipe_groups(
+    target: PhotoAdjustmentRecipe,
+    source: PhotoAdjustmentRecipe,
+    *,
+    exposure: bool = True,
+    color: bool = True,
+    detail: bool = True,
+    geometry: bool = False,
+) -> PhotoAdjustmentRecipe:
+    """Returns a copy of `target` with the selected adjustment groups copied from `source`."""
+    out = target.copy()
+    src = source.copy()
+    groups = [
+        (exposure, _RECIPE_EXPOSURE_FIELDS),
+        (color, _RECIPE_COLOR_FIELDS),
+        (detail, _RECIPE_DETAIL_FIELDS),
+        (geometry, _RECIPE_GEOMETRY_FIELDS),
+    ]
+    for enabled, fields in groups:
+        if not enabled:
+            continue
+        for f in fields:
+            val = getattr(src, f)
+            if isinstance(val, list):
+                val = [tuple(p) if isinstance(p, (list, tuple)) else dict(p) if isinstance(p, dict) else p for p in val]
+            elif isinstance(val, dict):
+                val = dict(val)
+            setattr(out, f, val)
+    return out
+
+
 def _crop_largest_inscribed_rect(
     img: np.ndarray, angle_deg: float, orig_w: int, orig_h: int
 ) -> np.ndarray:

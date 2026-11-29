@@ -4,6 +4,48 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.20.0
+
+**Essentials Photo Gallery 0.20.0** introduces a **3-step First-Run Setup Wizard**, **Camera & EXIF + Dominant Colour filtering and grouping**, **dual-handle photographer-stop range sliders in Smart Albums**, **Copy / Paste Edit Adjustments (`Ctrl+Shift+C` / `Ctrl+Shift+V`)**, a redesigned **Save Changes** dialog, and crisp WLPG-style group chevrons.
+
+### Highlights
+
+- **First-Run Onboarding Wizard (3-Step Setup) & Options Re-Run:**
+  - New installs launch a clean 3-step welcome wizard to choose **Theme** (**Light Aero**, **Light Modern**, or **Dark Studio** with live preview), initial **Watched Folders**, **Catalog-only vs. Write-to-Files (EXIF/XMP)** metadata safety, and opt-in **Face Recognition (`~281 MB`)** background download.
+  - Revisit anytime via **Options → General → Re-run Setup Wizard...**, which pre-fills your currently active theme, watched folders, and preferences.
+- **Camera & EXIF Filtering, Dominant Colour Swatches & New `Group by` Modes:**
+  - Added compact **`Camera & EXIF`** and **`Colour`** dropdown buttons to **Find → File details**: filter by **Camera**, **ISO** (`Low ≤400`, `Medium 400–1600`, `High >1600`), **Aperture** (`Wide ≤f/2.8`, `Mid f/2.8–f/8`, `Narrow >f/8`), **Focal length** (`Ultra-wide <24mm`, `Wide 24–35mm`, `Standard 35–70mm`, `Telephoto >70mm`), or any of **10 Dominant Colours** (with removable chips in the **Search by** bar and zero-disk-read background backfill).
+  - Added **`ISO`**, **`Aperture`**, **`Focal length`**, and **`Colour`** to **View → Group by** and the Grid right-click **Group by** menu.
+- **Smart Albums EXIF Rules & Dual-Handle Range Sliders:**
+  - Added **Lens**, **ISO**, **Focal Length (mm)**, and **Aperture (f/)** rules to **Smart Albums**.
+  - Selecting **`is between`** for ISO, Aperture, or Focal Length displays a tactile **dual-handle photographer-stop range slider** (`ISO 50–25600`, `f/1.2–f/22`, `10–600mm`) with live min/max readout.
+- **Copy & Paste Edit Adjustments (`Ctrl+Shift+C` / `Ctrl+Shift+V`):**
+  - Added compact small-icon **Copy edits** and **Paste edits** buttons to **Edit → Adjustments** (enabled only when Fine Tune or geometry adjustments exist).
+  - Paste directly in Single Image View with single-step `Ctrl+Z` undo, or choose exact adjustment groups (**Exposure & Tone**, **Colour & Look**, **Detail & Clarity**, **Straighten, Perspective & Flip**) to apply across a single photo or multi-selection in Grid View with automatic `.OriginalFiles/` backups.
+- **Redesigned Save Changes Dialog & WLPG Group Chevrons:**
+  - Replaced the raw `QMessageBox` unsaved-edits prompt with a themed **Save Changes** dialog that clearly isolates **Don't Save** on the left from **Keep Editing (`Esc`)**, **Save as Copy**, and primary **Save (`Enter`)** on the right, with a clear `"Use Save / Save as Copy as default"` checkbox.
+  - Replaced mismatched Unicode group arrows with crisp, symmetric 90° WLPG-style geometric chevrons in the Thumbnail Grid.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **First-Run Onboarding & Unsaved Changes Dialog (`src/ui/dialogs.py`, `src/ui/media_viewer.py`, `src/ui/main_window.py`):**
+  - Added `FirstRunSetupWizard` (3-step `QStackedWidget` supporting `wlpg_aero`, `modern`, and `dark` live theme preview, `get_all_folders_with_policies()` root-folder loading on re-run, Pictures-folder default on `Add Folder...`, metadata write-back toggle, and optional background `buffalo_l` download) plus `btn_rerun_setup` in `AppSettingsDialog`.
+  - Replaced `QMessageBox` in `SingleMediaViewer.prompt_save_changes_if_needed()` with `UnsavedChangesDialog` and `_discard_unsaved_edits()`, ensuring `remember_choice` only persists `overwrite` or `copy`.
+- **Indexed EXIF Metadata, Dominant Colour Bitmask & Grouping (`src/db/connection.py`, `src/db/repository.py`, `src/core/duplicate_finder.py`, `src/workers/scanner_thumb_worker.py`, `src/workers/signature_backfill_worker.py`, `src/workers/thumb_scheduler.py`):**
+  - Added `lens_model` and `idx_media_exif_filter(iso, focal_length, f_number)` to `media`, and `color_mask` + `idx_media_signatures_color` to `media_signatures` in `thumbnails.db`.
+  - Added `DOMINANT_COLOR_SWATCHES`, `compute_dominant_color_mask()`, and `compute_color_mask_from_qimage()` with automatic thumbnail-time capture and zero-disk-read backfill in `SignatureBackfillWorker`.
+  - Extended `FilterQuerySpec`, `CatalogRepository.query_media_records()`, `LeftNavigationDock`, `SearchScopeBar`, `RibbonToolbar`, and `ThumbnailGridView` with EXIF/Colour filters, removable chips, and `Group by` (`iso`, `aperture`, `focal_length`, `colour`).
+- **Smart Albums Dual-Handle Range Sliders (`src/ui/smart_album_dialog.py`, `src/db/repository.py`):**
+  - Added `SteppedRangeSlider` (`_DualHandleTrack`) with photographer-stop scales for `iso`, `aperture`, and `focal_length` `between` rules, plus `lens_model` / `iso` / `focal_length` / `aperture` compilation in `_compile_single_smart_rule()`.
+- **Copy / Paste Edit Adjustments & Grid Polish (`src/imaging/opencv_engine.py`, `src/ui/dialogs.py`, `src/ui/ribbon_toolbar.py`, `src/ui/media_viewer.py`, `src/ui/main_window.py`, `src/ui/grid_view.py`):**
+  - Added `describe_recipe_changed_groups()`, `merge_recipe_groups()`, `PasteAdjustmentsDialog`, `SingleMediaViewer.apply_pasted_recipe()`, `Ctrl+Shift+C` / `Ctrl+Shift+V` shortcuts, and batch grid paste with `.OriginalFiles/` backup.
+  - Replaced Unicode `›` / `⌄` group header arrows in `MediaCardDelegate` with antialiased symmetric 90° `QPainter.drawPolyline()` chevrons.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.19.0
 
 **Essentials Photo Gallery 0.19.0** introduces a redesigned contextual **Markup Studio**, a dedicated contextual **Crop & Perspective** Ribbon tab, configurable **Auto Adjust**, **`Shift+Drag` Line Healing** in Spot Fix, **relocatable databases & cache** with integrity verification, **resumable SHA-256 add-on downloads**, and **automatic startup update checks with inline release notes**.

@@ -49,6 +49,11 @@ ArrangeMode = Literal[
     "published",
     "geotag",
     "camera",
+    "iso",
+    "aperture",
+    "focal_length",
+    "colour",
+    "color",
     "name",
     "none",
 ]
@@ -239,6 +244,11 @@ class FilterQuerySpec:
     locations: tuple[tuple[str, str, str], ...] = ()
     camera_model: str | None = None
     camera_models: tuple[str, ...] = ()
+    iso_bucket: str | None = None       # "low" (<=400), "medium" (401..1600), "high" (>1600)
+    focal_bucket: str | None = None     # "ultrawide" (<24), "wide" (24..35), "standard" (35..70), "telephoto" (>70)
+    aperture_bucket: str | None = None  # "wide" (<=2.8), "mid" (2.8..8.0), "narrow" (>8.0)
+    lens_model: str | None = None
+    color_ids: tuple[str, ...] = ()     # Dominant color swatch IDs from DOMINANT_COLOR_SWATCHES
     group_by: str = "month"  # "month", "year", "date", "rating", "folder", "media_type", "flag", "size", "none"
     sort_by: str = "date"  # "date", "name", "rating", "size", "media_type"
     sort_reverse: bool = False
@@ -1018,14 +1028,14 @@ class CatalogRepository:
                         folder_id, filename, ext, size, mtime, date_taken,
                         rating, flag, width, height, orientation,
                         lat, lon, location_name, location_country, location_state, location_city,
-                        caption, camera_make, camera_model, author, exposure_time,
+                        caption, camera_make, camera_model, lens_model, author, exposure_time,
                         f_number, focal_length, iso, published,
                         is_video, duration_ms, video_codec, video_fps, metadata_dirty
                     ) VALUES (
                         :folder_id, :filename, :ext, :size, :mtime, :date_taken,
                         :rating, :flag, :width, :height, :orientation,
                         :lat, :lon, :location_name, :location_country, :location_state, :location_city,
-                        :caption, :camera_make, :camera_model, :author, :exposure_time,
+                        :caption, :camera_make, :camera_model, :lens_model, :author, :exposure_time,
                         :f_number, :focal_length, :iso, :published,
                         :is_video, :duration_ms, :video_codec, :video_fps, :metadata_dirty
                     )
@@ -1061,6 +1071,7 @@ class CatalogRepository:
                         caption = COALESCE(NULLIF(excluded.caption, ''), media.caption),
                         camera_make = COALESCE(excluded.camera_make, media.camera_make),
                         camera_model = COALESCE(excluded.camera_model, media.camera_model),
+                        lens_model = COALESCE(NULLIF(excluded.lens_model, ''), media.lens_model),
                         author = COALESCE(excluded.author, media.author),
                         exposure_time = COALESCE(excluded.exposure_time, media.exposure_time),
                         f_number = COALESCE(excluded.f_number, media.f_number),
@@ -1092,6 +1103,7 @@ class CatalogRepository:
                         "caption": r.get("caption", ""),
                         "camera_make": r.get("camera_make"),
                         "camera_model": r.get("camera_model"),
+                        "lens_model": r.get("lens_model") or "",
                         "author": r.get("author"),
                         "exposure_time": r.get("exposure_time"),
                         "f_number": r.get("f_number"),
@@ -1407,6 +1419,67 @@ class CatalogRepository:
             if cam_or_parts:
                 where_clauses.append(f"({' OR '.join(cam_or_parts)})")
 
+        # 6e. EXIF ISO / Focal Length / Aperture / Lens filters
+        iso_b = str(getattr(spec, "iso_bucket", None) or "").strip().lower()
+        if iso_b == "low":
+            where_clauses.append("(m.iso IS NOT NULL AND m.iso > 0 AND m.iso <= 400)")
+        elif iso_b == "medium":
+            where_clauses.append("(m.iso IS NOT NULL AND m.iso > 400 AND m.iso <= 1600)")
+        elif iso_b == "high":
+            where_clauses.append("(m.iso IS NOT NULL AND m.iso > 1600)")
+
+        focal_b = str(getattr(spec, "focal_bucket", None) or "").strip().lower()
+        if focal_b == "ultrawide":
+            where_clauses.append("(m.focal_length IS NOT NULL AND m.focal_length > 0 AND m.focal_length < 24.0)")
+        elif focal_b == "wide":
+            where_clauses.append("(m.focal_length IS NOT NULL AND m.focal_length >= 24.0 AND m.focal_length <= 35.0)")
+        elif focal_b == "standard":
+            where_clauses.append("(m.focal_length IS NOT NULL AND m.focal_length > 35.0 AND m.focal_length <= 70.0)")
+        elif focal_b == "telephoto":
+            where_clauses.append("(m.focal_length IS NOT NULL AND m.focal_length > 70.0)")
+
+        ap_b = str(getattr(spec, "aperture_bucket", None) or "").strip().lower()
+        if ap_b == "wide":
+            where_clauses.append("(m.f_number IS NOT NULL AND m.f_number > 0 AND m.f_number <= 2.8)")
+        elif ap_b == "mid":
+            where_clauses.append("(m.f_number IS NOT NULL AND m.f_number > 2.8 AND m.f_number <= 8.0)")
+        elif ap_b == "narrow":
+            where_clauses.append("(m.f_number IS NOT NULL AND m.f_number > 8.0)")
+
+        lens_flt = str(getattr(spec, "lens_model", None) or "").strip()
+        if lens_flt:
+            where_clauses.append("LOWER(TRIM(COALESCE(m.lens_model, ''))) = LOWER(?)")
+            params.append(lens_flt)
+
+        # 6f. Dominant Color Swatch filter (10-bit bitmask in thumbnails.db media_signatures)
+        color_ids = tuple(str(c).strip().lower() for c in (getattr(spec, "color_ids", ()) or ()) if str(c).strip())
+        if color_ids:
+            from src.core.duplicate_finder import DOMINANT_COLOR_BY_ID
+
+            bitmask = 0
+            for cid in color_ids:
+                entry = DOMINANT_COLOR_BY_ID.get(cid)
+                if entry is not None:
+                    bitmask |= int(entry[3])
+            if bitmask > 0:
+                matched_color_ids = ThumbnailRepository(self.engine).get_media_ids_by_color_mask(bitmask)
+                if not matched_color_ids:
+                    where_clauses.append("1 = 0")
+                else:
+                    id_list = sorted(matched_color_ids)
+                    if len(id_list) <= 900:
+                        ph = ",".join("?" for _ in id_list)
+                        where_clauses.append(f"m.id IN ({ph})")
+                        params.extend(id_list)
+                    else:
+                        sub_ors = []
+                        for i in range(0, len(id_list), 900):
+                            chunk = id_list[i : i + 900]
+                            ph = ",".join("?" for _ in chunk)
+                            sub_ors.append(f"m.id IN ({ph})")
+                            params.extend(chunk)
+                        where_clauses.append(f"({' OR '.join(sub_ors)})")
+
         # 7. World Map Bounding Box filter (via media_rtree virtual table or media.lat/lon fallback)
         if spec.bbox is not None:
             min_lat, max_lat, min_lon, max_lon = spec.bbox
@@ -1529,6 +1602,20 @@ class CatalogRepository:
         elif group_mode in ("camera",):
             grp_expr = "CASE WHEN (m.camera_make IS NULL OR m.camera_make = '') AND (m.camera_model IS NULL OR m.camera_model = '') THEN 1 ELSE 0 END, COALESCE(NULLIF(TRIM(COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, '')), ''), NULLIF(m.camera_model, ''), NULLIF(m.camera_make, ''), 'Unknown Camera') COLLATE NOCASE"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+        elif group_mode in ("iso",):
+            grp_expr = "CASE WHEN m.iso IS NULL OR m.iso <= 0 THEN 4 WHEN m.iso <= 400 THEN 1 WHEN m.iso <= 1600 THEN 2 ELSE 3 END"
+            grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            extra_col = "CASE WHEN m.iso IS NULL OR m.iso <= 0 THEN 'Unknown ISO' WHEN m.iso <= 400 THEN 'Low ISO (≤400)' WHEN m.iso <= 1600 THEN 'Medium ISO (400–1600)' ELSE 'High ISO (>1600)' END AS group_name"
+        elif group_mode in ("aperture", "f_number"):
+            grp_expr = "CASE WHEN m.f_number IS NULL OR m.f_number <= 0 THEN 4 WHEN m.f_number <= 2.8 THEN 1 WHEN m.f_number <= 8.0 THEN 2 ELSE 3 END"
+            grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            extra_col = "CASE WHEN m.f_number IS NULL OR m.f_number <= 0 THEN 'Unknown Aperture' WHEN m.f_number <= 2.8 THEN 'Wide (≤f/2.8)' WHEN m.f_number <= 8.0 THEN 'Mid (f/2.8–f/8)' ELSE 'Narrow (>f/8)' END AS group_name"
+        elif group_mode in ("focal_length", "focal"):
+            grp_expr = "CASE WHEN m.focal_length IS NULL OR m.focal_length <= 0 THEN 5 WHEN m.focal_length < 24.0 THEN 1 WHEN m.focal_length <= 35.0 THEN 2 WHEN m.focal_length <= 70.0 THEN 3 ELSE 4 END"
+            grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            extra_col = "CASE WHEN m.focal_length IS NULL OR m.focal_length <= 0 THEN 'Unknown Focal Length' WHEN m.focal_length < 24.0 THEN 'Ultra-wide (<24mm)' WHEN m.focal_length <= 35.0 THEN 'Wide (24–35mm)' WHEN m.focal_length <= 70.0 THEN 'Standard (35–70mm)' ELSE 'Telephoto (>70mm)' END AS group_name"
+        elif group_mode in ("colour", "color"):
+            grp_expr = None
         elif group_mode in ("person", "people"):
             extra_joins = "LEFT JOIN (SELECT DISTINCT media_id, person_id FROM media_people WHERE state = 1) mp ON mp.media_id = m.id LEFT JOIN people p ON p.id = mp.person_id"
             extra_col = "COALESCE(p.name, 'Not tagged') AS group_name"
@@ -1878,6 +1965,10 @@ class CatalogRepository:
                     gkey = "No Geotag"
             elif group_mode in ("camera",):
                 gkey = camera_name or "Unknown Camera"
+            elif group_mode in ("iso", "aperture", "f_number", "focal_length", "focal"):
+                gkey = g_extra or "Unknown"
+            elif group_mode in ("colour", "color"):
+                gkey = "Unclassified"
             else:
                 if eff_dt is None:
                     gkey = "Unknown Date"
@@ -1905,6 +1996,39 @@ class CatalogRepository:
                     is_video=is_vid,
                     caption=caption,
                     group_key=gkey,
+                )
+            )
+        if group_mode in ("colour", "color") and records:
+            from src.core.duplicate_finder import DOMINANT_COLOR_SWATCHES
+
+            tconn = self.engine.thumbnails_conn()
+            tcur = tconn.cursor()
+            tcur.row_factory = None
+            mask_map: dict[int, int] = {}
+            all_ids = [r.id for r in records]
+            for chunk in _iter_id_chunks(all_ids, 900):
+                ph = ",".join("?" for _ in chunk)
+                for mid_r, cm_r in tcur.execute(
+                    f"SELECT media_id, COALESCE(color_mask, 0) FROM media_signatures WHERE media_id IN ({ph});",
+                    chunk,
+                ).fetchall():
+                    mask_map[int(mid_r)] = int(cm_r or 0)
+            swatch_list = list(DOMINANT_COLOR_SWATCHES)
+            order_map: dict[str, int] = {lbl: idx for idx, (_cid, lbl, _hx, _bt) in enumerate(swatch_list)}
+            order_map["Unclassified"] = len(swatch_list)
+            for rec in records:
+                cm = mask_map.get(rec.id, 0)
+                lbl = "Unclassified"
+                if cm:
+                    for _cid, clabel, _chex, cbit in swatch_list:
+                        if cm & cbit:
+                            lbl = clabel
+                            break
+                rec.group_key = lbl
+            rev_grp = bool(getattr(spec, "group_reverse", False))
+            records.sort(
+                key=lambda r: (
+                    (order_map.get(r.group_key, 99) if not rev_grp else -order_map.get(r.group_key, 99)),
                 )
             )
         return self._annotate_media_records(cur, records)
@@ -7656,44 +7780,66 @@ class ThumbnailRepository:
 
     def upsert_signatures_batch(
         self,
-        rows: Sequence[tuple[int, int, int, int, float, bytes]],
+        rows: Sequence[tuple[Any, ...]],
     ) -> None:
         """
-        Persists perceptual signatures [(media_id, mtime, phash64_u64, dhash64_u64, sharpness, lab_haar)]
+        Persists perceptual signatures [(media_id, mtime, phash64_u64, dhash64_u64, sharpness, lab_haar[, color_mask])]
         into thumbnails.db.
         """
         if not rows:
             return
-        converted = [
-            (
-                int(mid),
-                int(mt),
-                int.from_bytes((int(ph) & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big"), "big", signed=True),
-                int.from_bytes((int(dh) & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big"), "big", signed=True),
-                float(sh),
-                bytes(lh) if lh else b"",
+        converted = []
+        for row in rows:
+            mid, mt, ph, dh, sh, lh = row[:6]
+            cmask = int(row[6]) if len(row) > 6 and row[6] is not None else 0
+            converted.append(
+                (
+                    int(mid),
+                    int(mt),
+                    int.from_bytes((int(ph) & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big"), "big", signed=True),
+                    int.from_bytes((int(dh) & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big"), "big", signed=True),
+                    float(sh),
+                    bytes(lh) if lh else b"",
+                    cmask,
+                )
             )
-            for mid, mt, ph, dh, sh, lh in rows
-        ]
         try:
             with self._write_lock:
                 conn = self.engine.thumbnails_conn()
                 conn.executemany(
                     """
-                    INSERT INTO media_signatures(media_id, mtime, phash64, dhash64, sharpness, lab_haar)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO media_signatures(media_id, mtime, phash64, dhash64, sharpness, lab_haar, color_mask)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(media_id) DO UPDATE SET
                         mtime = excluded.mtime,
                         phash64 = excluded.phash64,
                         dhash64 = excluded.dhash64,
                         sharpness = excluded.sharpness,
-                        lab_haar = excluded.lab_haar;
+                        lab_haar = excluded.lab_haar,
+                        color_mask = CASE WHEN excluded.color_mask != 0 THEN excluded.color_mask ELSE media_signatures.color_mask END;
                     """,
                     converted,
                 )
                 conn.commit()
         except Exception:
             pass
+
+    def get_media_ids_by_color_mask(self, bitmask: int) -> set[int]:
+        """Returns media_ids whose cached dominant color_mask matches any bit in bitmask."""
+        mask_int = int(bitmask or 0)
+        if mask_int <= 0:
+            return set()
+        try:
+            conn = self.engine.thumbnails_conn()
+            cur = conn.cursor()
+            cur.row_factory = None
+            rows = cur.execute(
+                "SELECT media_id FROM media_signatures WHERE (COALESCE(color_mask, 0) & ?) != 0;",
+                (mask_int,),
+            ).fetchall()
+            return {int(r[0]) for r in rows}
+        except Exception:
+            return set()
 
     def get_first_cached_media_id(self, media_ids: Sequence[int]) -> int | None:
         """Returns the first media_id from media_ids that already has a cached thumbnail."""
@@ -8252,6 +8398,38 @@ def _compile_single_smart_rule(
             f"((CAST(COALESCE({alias}.width, 0) AS REAL) * CAST(COALESCE({alias}.height, 0) AS REAL)) / 1000000.0)"
         )
         return _compile_numeric_expr_rule(mp_expr, op, val, scale=1.0)
+
+    # 16b. EXIF ISO / Focal Length / Aperture / Lens
+    if raw_field == "iso":
+        res = _compile_numeric_expr_rule(f"CAST({alias}.iso AS REAL)", op, val, scale=1.0)
+        if res is None:
+            return None
+        return f"({alias}.iso IS NOT NULL AND {alias}.iso > 0 AND {res[0]})", res[1]
+
+    if raw_field == "focal_length":
+        res = _compile_numeric_expr_rule(f"CAST({alias}.focal_length AS REAL)", op, val, scale=1.0)
+        if res is None:
+            return None
+        return f"({alias}.focal_length IS NOT NULL AND {alias}.focal_length > 0 AND {res[0]})", res[1]
+
+    if raw_field in ("aperture", "f_number"):
+        res = _compile_numeric_expr_rule(f"CAST({alias}.f_number AS REAL)", op, val, scale=1.0)
+        if res is None:
+            return None
+        return f"({alias}.f_number IS NOT NULL AND {alias}.f_number > 0 AND {res[0]})", res[1]
+
+    if raw_field in ("lens", "lens_model"):
+        if op == "is_empty":
+            return f"COALESCE(TRIM({alias}.lens_model), '') = ''", []
+        if op == "is_not_empty":
+            return f"COALESCE(TRIM({alias}.lens_model), '') != ''", []
+        if not val_str:
+            return None
+        if op in ("equals", "eq", "is"):
+            return f"LOWER(TRIM(COALESCE({alias}.lens_model, ''))) = LOWER(?)", [val_str]
+        if op in ("not_contains", "excludes"):
+            return f"LOWER(COALESCE({alias}.lens_model, '')) NOT LIKE LOWER(?)", [f"%{val_str}%"]
+        return f"LOWER(COALESCE({alias}.lens_model, '')) LIKE LOWER(?)", [f"%{val_str}%"]
 
     # 17. Folder (recursive subtree by ID, or folder name/path match)
     if raw_field == "folder":

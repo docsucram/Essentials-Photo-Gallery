@@ -869,8 +869,13 @@ class DualDatabaseEngine:
                     cur.execute("ALTER TABLE media ADD COLUMN camera_make TEXT DEFAULT '';")
                 if "camera_model" not in media_cols:
                     cur.execute("ALTER TABLE media ADD COLUMN camera_model TEXT DEFAULT '';")
+                if "lens_model" not in media_cols:
+                    cur.execute("ALTER TABLE media ADD COLUMN lens_model TEXT DEFAULT '';")
                 cur.execute(
                     "CREATE INDEX IF NOT EXISTS idx_media_camera ON media(camera_model, camera_make);"
+                )
+                cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_media_exif_filter ON media(iso, focal_length, f_number);"
                 )
 
             cur.execute(
@@ -1069,9 +1074,16 @@ class DualDatabaseEngine:
                     phash64 INTEGER NOT NULL,
                     dhash64 INTEGER NOT NULL,
                     sharpness REAL NOT NULL DEFAULT 0.0,
-                    lab_haar BLOB
+                    lab_haar BLOB,
+                    color_mask INTEGER NOT NULL DEFAULT 0
                 );
                 """
+            )
+            sig_cols = {r[1] for r in conn.execute("PRAGMA table_info(media_signatures);").fetchall()}
+            if sig_cols and "color_mask" not in sig_cols:
+                conn.execute("ALTER TABLE media_signatures ADD COLUMN color_mask INTEGER NOT NULL DEFAULT 0;")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_media_signatures_color ON media_signatures(color_mask);"
             )
             conn.commit()
         except Exception:

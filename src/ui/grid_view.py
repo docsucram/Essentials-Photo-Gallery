@@ -1132,16 +1132,20 @@ class MediaCardDelegate(QStyledItemDelegate):
 
         row_rect = option.rect
 
-        # Chevron (› or ⌄)
-        chevron = "›" if collapsed else "⌄"
-        chevron_font = QFont("Segoe UI", 12, QFont.Bold)
-        painter.setFont(chevron_font)
-        painter.setPen(QColor("#93C5FD") if self.dark_mode else QColor("#1E395B"))
-        painter.drawText(
-            QRect(row_rect.left() + 2, row_rect.top() + 2, 16, 28),
-            Qt.AlignLeft | Qt.AlignVCenter,
-            chevron,
-        )
+        # Crisp symmetric WLPG-style 90-degree chevron (identical geometry for collapsed/expanded)
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        chev_col = QColor("#93C5FD") if self.dark_mode else QColor("#334155")
+        pen = QPen(chev_col, 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        painter.setPen(pen)
+        cx = row_rect.left() + 8.5
+        cy = row_rect.top() + 16.0
+        if collapsed:
+            pts = [QPointF(cx - 2.0, cy - 4.0), QPointF(cx + 2.0, cy), QPointF(cx - 2.0, cy + 4.0)]
+        else:
+            pts = [QPointF(cx - 4.0, cy - 2.0), QPointF(cx, cy + 2.0), QPointF(cx + 4.0, cy - 2.0)]
+        painter.drawPolyline(pts)
+        painter.restore()
 
         # WLPG Section Title (Segoe UI Light-style 14pt blue)
         title_font = QFont("Segoe UI", 14, QFont.Normal)
@@ -4152,6 +4156,10 @@ class ThumbnailGridView(QListView):
             ("Published", "published"),
             ("Geotag", "geotag"),
             ("Camera", "camera"),
+            ("ISO", "iso"),
+            ("Aperture", "aperture"),
+            ("Focal length", "focal_length"),
+            ("Colour", "colour"),
             ("None", "none"),
         ]
 

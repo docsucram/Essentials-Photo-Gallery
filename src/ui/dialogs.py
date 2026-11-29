@@ -722,6 +722,26 @@ class AppSettingsDialog(QDialog):
         v_upd.addLayout(h_upd)
         v_gen.addWidget(grp_updates)
 
+        # Card 5: First-Run Setup Wizard re-run
+        self.rerun_setup_requested: bool = False
+        h_setup = QHBoxLayout()
+        h_setup.setContentsMargins(2, 4, 2, 0)
+        lbl_setup_hint = QLabel("Want to revisit theme, folders, file safety, or face recognition setup?", tab_general)
+        lbl_setup_hint.setStyleSheet(
+            f"font-size: 8.5pt; color: {'#94A3B8' if self._is_dark else '#55687D'};"
+        )
+        h_setup.addWidget(lbl_setup_hint, 1)
+        self.btn_rerun_setup = QPushButton("Re-run Setup Wizard...", tab_general)
+        self.btn_rerun_setup.setToolTip(
+            "Opens the 3-step welcome wizard to review your theme, watched folders, metadata write-back, and face recognition choices."
+        )
+        def _req_rerun_setup() -> None:
+            self.rerun_setup_requested = True
+            self.accept()
+        self.btn_rerun_setup.clicked.connect(_req_rerun_setup)
+        h_setup.addWidget(self.btn_rerun_setup)
+        v_gen.addLayout(h_setup)
+
         v_gen.addStretch(1)
 
         self.tab_widget.addTab(tab_general, "General")
@@ -3928,6 +3948,715 @@ class UpdateAvailableDialog(QDialog):
         dl_w.done.connect(_on_dl_done)
         self._dl_thread = dl_w
         dl_w.start()
+
+
+class UnsavedChangesDialog(QDialog):
+    """Clean, themed unsaved-edits prompt with clear separation between Don't Save and Keep Editing."""
+
+    def __init__(
+        self,
+        filename: str,
+        action_name: str = "navigate",
+        is_dark: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("UnsavedChangesDialog")
+        self.setWindowTitle("Save Changes")
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+        self.setMinimumWidth(490)
+        self.setMaximumWidth(540)
+
+        self.choice: str = "cancel"
+        self._is_dark = bool(is_dark)
+
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens("dark" if self._is_dark else "light", is_dark=self._is_dark)
+
+        display_name = str(filename or "this photo")
+        if len(display_name) > 42:
+            display_name = f"{display_name[:22]}…{display_name[-17:]}"
+
+        vbox = QVBoxLayout(self)
+        vbox.setContentsMargins(22, 20, 22, 16)
+        vbox.setSpacing(12)
+
+        # Header row: icon badge + title & clear subtitle
+        hdr = QHBoxLayout()
+        hdr.setSpacing(14)
+
+        icon_badge = QLabel(self)
+        icon_badge.setFixedSize(36, 36)
+        icon_badge.setAlignment(Qt.AlignCenter)
+        icon_badge.setStyleSheet("background: transparent; border: none;")
+        try:
+            from src.ui.icon_provider import make_wlpg_icon
+
+            icon_badge.setPixmap(make_wlpg_icon("save", 30).pixmap(30, 30))
+        except Exception:
+            icon_badge.setText("💾")
+        hdr.addWidget(icon_badge, 0, Qt.AlignTop)
+
+        text_col = QVBoxLayout()
+        text_col.setSpacing(4)
+
+        self.lbl_title = QLabel(f"Save changes to '{display_name}'?", self)
+        self.lbl_title.setWordWrap(True)
+        self.lbl_title.setStyleSheet(
+            f"font-family: 'Segoe UI', sans-serif; font-size: 11pt; font-weight: 600; "
+            f"color: {tok.text_primary}; background: transparent;"
+        )
+        text_col.addWidget(self.lbl_title)
+
+        if action_name == "close":
+            sub_msg = (
+                "Your edits haven't been saved yet. Choose Don't Save to discard them, "
+                "or Keep Editing to stay on this photo."
+            )
+        else:
+            sub_msg = (
+                "Your edits haven't been saved yet before switching photos. "
+                "Choose Don't Save to discard them, or Keep Editing to stay."
+            )
+        self.lbl_subtitle = QLabel(sub_msg, self)
+        self.lbl_subtitle.setWordWrap(True)
+        self.lbl_subtitle.setStyleSheet(
+            f"font-family: 'Segoe UI', sans-serif; font-size: 9pt; "
+            f"color: {tok.text_secondary}; background: transparent;"
+        )
+        text_col.addWidget(self.lbl_subtitle)
+        hdr.addLayout(text_col, 1)
+        vbox.addLayout(hdr)
+
+        # Subtle backup reassurance note
+        hint_frame = QFrame(self)
+        hint_frame.setObjectName("UnsavedBackupHint")
+        hint_lay = QHBoxLayout(hint_frame)
+        hint_lay.setContentsMargins(12, 8, 12, 8)
+        lbl_hint = QLabel(
+            "Saving overwrites the file and keeps an automatic backup in .OriginalFiles/ "
+            "so you can Revert to original anytime.",
+            hint_frame,
+        )
+        lbl_hint.setWordWrap(True)
+        lbl_hint.setStyleSheet(
+            f"font-family: 'Segoe UI', sans-serif; font-size: 8.5pt; "
+            f"color: {'#94A3B8' if self._is_dark else '#475569'}; background: transparent; border: none;"
+        )
+        hint_lay.addWidget(lbl_hint)
+        vbox.addWidget(hint_frame)
+
+        # Remember preference checkbox (applies only to Save / Save as Copy)
+        self.chk_remember = QCheckBox(
+            "Use Save / Save as Copy as default next time (change in Options → Edit)", self
+        )
+        self.chk_remember.setStyleSheet(
+            f"font-family: 'Segoe UI', sans-serif; font-size: 8.5pt; "
+            f"color: {tok.text_secondary}; background: transparent; padding-top: 2px;"
+        )
+        vbox.addWidget(self.chk_remember)
+
+        # Subtle divider above actions
+        divider = QFrame(self)
+        divider.setFrameShape(QFrame.HLine)
+        divider.setFixedHeight(1)
+        divider.setStyleSheet(
+            f"background-color: {'#2D333B' if self._is_dark else '#E2E8F0'}; border: none;"
+        )
+        vbox.addWidget(divider)
+
+        # Action bar: destructive Don't Save isolated on left; Keep Editing / Save as Copy / Save on right
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        self.btn_discard = QPushButton("Don't Save", self)
+        self.btn_discard.setObjectName("btnDontSave")
+        self.btn_discard.setCursor(Qt.PointingHandCursor)
+        self.btn_discard.setToolTip("Discard your unsaved edits and continue")
+        self.btn_discard.clicked.connect(lambda: self._finish("discard"))
+        btn_row.addWidget(self.btn_discard)
+
+        btn_row.addStretch(1)
+
+        self.btn_cancel = QPushButton("Keep Editing", self)
+        self.btn_cancel.setObjectName("btnKeepEditing")
+        self.btn_cancel.setCursor(Qt.PointingHandCursor)
+        self.btn_cancel.setToolTip("Stay on this photo with your edits untouched (Esc)")
+        self.btn_cancel.clicked.connect(self.reject)
+        btn_row.addWidget(self.btn_cancel)
+
+        self.btn_copy = QPushButton("Save as Copy", self)
+        self.btn_copy.setObjectName("btnSaveCopy")
+        self.btn_copy.setCursor(Qt.PointingHandCursor)
+        self.btn_copy.setToolTip("Save the edited photo as a new separate file")
+        self.btn_copy.clicked.connect(lambda: self._finish("copy"))
+        btn_row.addWidget(self.btn_copy)
+
+        self.btn_save = QPushButton("Save", self)
+        self.btn_save.setObjectName("btnSavePrimary")
+        self.btn_save.setCursor(Qt.PointingHandCursor)
+        self.btn_save.setToolTip("Overwrite original photo (safely backed up in .OriginalFiles/)")
+        self.btn_save.setDefault(True)
+        self.btn_save.setAutoDefault(True)
+        self.btn_save.clicked.connect(lambda: self._finish("save"))
+        btn_row.addWidget(self.btn_save)
+
+        vbox.addLayout(btn_row)
+
+        if self._is_dark:
+            self.setStyleSheet(
+                """
+                QDialog#UnsavedChangesDialog {
+                    background-color: #1E242C;
+                    color: #E2E8F0;
+                }
+                QFrame#UnsavedBackupHint {
+                    background-color: #161B22;
+                    border: 1px solid #2D333B;
+                    border-radius: 6px;
+                }
+                QPushButton {
+                    font-family: 'Segoe UI', sans-serif;
+                    font-size: 9pt;
+                    border-radius: 5px;
+                    padding: 6px 14px;
+                }
+                QPushButton#btnDontSave {
+                    background: transparent;
+                    border: 1px solid #5C282B;
+                    color: #FCA5A5;
+                    font-weight: 500;
+                }
+                QPushButton#btnDontSave:hover {
+                    background-color: #3B181A;
+                    border-color: #EF4444;
+                    color: #FEE2E2;
+                }
+                QPushButton#btnKeepEditing, QPushButton#btnSaveCopy {
+                    background-color: #262C36;
+                    border: 1px solid #3B4252;
+                    color: #E2E8F0;
+                }
+                QPushButton#btnKeepEditing:hover, QPushButton#btnSaveCopy:hover {
+                    background-color: #303744;
+                    border-color: #60A5FA;
+                }
+                QPushButton#btnSavePrimary {
+                    background-color: #2563EB;
+                    border: 1px solid #3B82F6;
+                    color: #FFFFFF;
+                    font-weight: 600;
+                    min-width: 78px;
+                }
+                QPushButton#btnSavePrimary:hover {
+                    background-color: #1D4ED8;
+                }
+                """
+            )
+        else:
+            self.setStyleSheet(
+                """
+                QDialog#UnsavedChangesDialog {
+                    background-color: #FFFFFF;
+                    color: #0F172A;
+                }
+                QFrame#UnsavedBackupHint {
+                    background-color: #F8FAFC;
+                    border: 1px solid #E2E8F0;
+                    border-radius: 6px;
+                }
+                QPushButton {
+                    font-family: 'Segoe UI', sans-serif;
+                    font-size: 9pt;
+                    border-radius: 5px;
+                    padding: 6px 14px;
+                }
+                QPushButton#btnDontSave {
+                    background: transparent;
+                    border: 1px solid #FECACA;
+                    color: #B91C1C;
+                    font-weight: 500;
+                }
+                QPushButton#btnDontSave:hover {
+                    background-color: #FEF2F2;
+                    border-color: #EF4444;
+                    color: #991B1B;
+                }
+                QPushButton#btnKeepEditing, QPushButton#btnSaveCopy {
+                    background-color: #FFFFFF;
+                    border: 1px solid #CBD5E1;
+                    color: #1E293B;
+                }
+                QPushButton#btnKeepEditing:hover, QPushButton#btnSaveCopy:hover {
+                    background-color: #F8FAFC;
+                    border-color: #94A3B8;
+                }
+                QPushButton#btnSavePrimary {
+                    background-color: #2563EB;
+                    border: 1px solid #1D4ED8;
+                    color: #FFFFFF;
+                    font-weight: 600;
+                    min-width: 78px;
+                }
+                QPushButton#btnSavePrimary:hover {
+                    background-color: #1D4ED8;
+                }
+                """
+            )
+
+    @property
+    def remember_choice(self) -> bool:
+        return bool(self.chk_remember.isChecked())
+
+    def _finish(self, choice: str) -> None:
+        self.choice = choice
+        self.accept()
+
+
+class FirstRunSetupWizard(QDialog):
+    """3-step onboarding wizard for Theme, Library & File Safety, and Optional AI Face Recognition."""
+
+    def __init__(
+        self,
+        current_theme: str = "wlpg_aero",
+        initial_folders: list[str] | None = None,
+        write_to_files: bool = False,
+        find_people_enabled: bool = True,
+        face_models_installed: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("FirstRunSetupWizard")
+        self.setWindowTitle("Welcome to Essentials Photo Gallery")
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+        self.setMinimumSize(580, 420)
+        self.resize(610, 445)
+
+        raw_theme = str(current_theme or "wlpg_aero").strip().lower()
+        if raw_theme == "dark":
+            self._theme: str = "dark"
+        elif raw_theme == "modern":
+            self._theme = "modern"
+        else:
+            self._theme = "wlpg_aero"
+        self._face_models_installed: bool = bool(face_models_installed)
+        self._step_index: int = 0
+
+        from PySide6.QtWidgets import QFileDialog, QListWidget, QRadioButton, QStackedWidget
+
+        self._QFileDialog = QFileDialog
+
+        vbox = QVBoxLayout(self)
+        vbox.setContentsMargins(24, 20, 24, 18)
+        vbox.setSpacing(14)
+
+        # Header + Step Indicator
+        hdr = QHBoxLayout()
+        hdr.setSpacing(12)
+        lbl_logo = QLabel(self)
+        lbl_logo.setFixedSize(36, 36)
+        try:
+            from src.ui.icon_provider import make_wlpg_icon
+
+            lbl_logo.setPixmap(make_wlpg_icon("app_logo", 34).pixmap(34, 34))
+        except Exception:
+            lbl_logo.setText("✨")
+        hdr.addWidget(lbl_logo, 0, Qt.AlignTop)
+
+        hdr_col = QVBoxLayout()
+        hdr_col.setSpacing(2)
+        self.lbl_wizard_title = QLabel("Welcome to Essentials Photo Gallery", self)
+        self.lbl_wizard_title.setObjectName("WizardTitle")
+        hdr_col.addWidget(self.lbl_wizard_title)
+        self.lbl_wizard_sub = QLabel(
+            "Let's set up a few quick defaults. You can change any of these later in Options.", self
+        )
+        self.lbl_wizard_sub.setObjectName("WizardSub")
+        self.lbl_wizard_sub.setWordWrap(True)
+        hdr_col.addWidget(self.lbl_wizard_sub)
+        hdr.addLayout(hdr_col, 1)
+        vbox.addLayout(hdr)
+
+        # Step pills row
+        step_row = QHBoxLayout()
+        step_row.setSpacing(8)
+        self._step_pills: list[QLabel] = []
+        for label_txt in ("1. Appearance", "2. Library & Files", "3. Face Recognition"):
+            pill = QLabel(label_txt, self)
+            pill.setAlignment(Qt.AlignCenter)
+            pill.setFixedHeight(26)
+            step_row.addWidget(pill, 1)
+            self._step_pills.append(pill)
+        vbox.addLayout(step_row)
+
+        # Pages stack
+        self.stack = QStackedWidget(self)
+        vbox.addWidget(self.stack, 1)
+
+        # --- Page 1: Theme ---
+        page1 = QWidget(self.stack)
+        p1 = QVBoxLayout(page1)
+        p1.setContentsMargins(4, 8, 4, 8)
+        p1.setSpacing(12)
+
+        lbl_p1 = QLabel("Choose your preferred look:", page1)
+        lbl_p1.setObjectName("WizardSectionLabel")
+        p1.addWidget(lbl_p1)
+
+        theme_cards = QHBoxLayout()
+        theme_cards.setSpacing(10)
+
+        self.btn_theme_light = QPushButton("Light Aero\nClassic bright Windows look", page1)
+        self.btn_theme_light.setObjectName("ThemeCardBtn")
+        self.btn_theme_light.setCheckable(True)
+        self.btn_theme_light.setMinimumHeight(105)
+        self.btn_theme_light.setCursor(Qt.PointingHandCursor)
+        self.btn_theme_light.clicked.connect(lambda: self._select_theme("wlpg_aero"))
+        theme_cards.addWidget(self.btn_theme_light, 1)
+
+        self.btn_theme_modern = QPushButton("Light Modern\nClean Windows 11 look", page1)
+        self.btn_theme_modern.setObjectName("ThemeCardBtn")
+        self.btn_theme_modern.setCheckable(True)
+        self.btn_theme_modern.setMinimumHeight(105)
+        self.btn_theme_modern.setCursor(Qt.PointingHandCursor)
+        self.btn_theme_modern.clicked.connect(lambda: self._select_theme("modern"))
+        theme_cards.addWidget(self.btn_theme_modern, 1)
+
+        self.btn_theme_dark = QPushButton("Dark Studio\nLow-glare dark editing look", page1)
+        self.btn_theme_dark.setObjectName("ThemeCardBtn")
+        self.btn_theme_dark.setCheckable(True)
+        self.btn_theme_dark.setMinimumHeight(105)
+        self.btn_theme_dark.setCursor(Qt.PointingHandCursor)
+        self.btn_theme_dark.clicked.connect(lambda: self._select_theme("dark"))
+        theme_cards.addWidget(self.btn_theme_dark, 1)
+
+        p1.addLayout(theme_cards)
+        p1.addStretch(1)
+        self.stack.addWidget(page1)
+
+        # --- Page 2: Folders & Metadata Write-Back ---
+        page2 = QWidget(self.stack)
+        p2 = QVBoxLayout(page2)
+        p2.setContentsMargins(4, 8, 4, 8)
+        p2.setSpacing(10)
+
+        lbl_p2_folders = QLabel("Folders to include in your gallery:", page2)
+        lbl_p2_folders.setObjectName("WizardSectionLabel")
+        p2.addWidget(lbl_p2_folders)
+
+        folder_row = QHBoxLayout()
+        folder_row.setSpacing(8)
+        self.list_folders = QListWidget(page2)
+        self.list_folders.setMinimumHeight(88)
+        self.list_folders.setMaximumHeight(110)
+        for fp in (initial_folders or []):
+            if fp:
+                self.list_folders.addItem(str(fp))
+        folder_row.addWidget(self.list_folders, 1)
+
+        f_btns = QVBoxLayout()
+        f_btns.setSpacing(6)
+        self.btn_add_folder = QPushButton("Add Folder...", page2)
+        self.btn_add_folder.clicked.connect(self._on_add_folder)
+        f_btns.addWidget(self.btn_add_folder)
+        self.btn_remove_folder = QPushButton("Remove", page2)
+        self.btn_remove_folder.clicked.connect(self._on_remove_folder)
+        f_btns.addWidget(self.btn_remove_folder)
+        f_btns.addStretch(1)
+        folder_row.addLayout(f_btns)
+        p2.addLayout(folder_row)
+
+        lbl_p2_meta = QLabel("How should tags, ratings, and face names be saved?", page2)
+        lbl_p2_meta.setObjectName("WizardSectionLabel")
+        p2.addWidget(lbl_p2_meta)
+
+        self.rad_catalog_only = QRadioButton(
+            "Catalog only (Recommended: keeps original photo files untouched)", page2
+        )
+        self.rad_write_files = QRadioButton(
+            "Write into photo files (EXIF/XMP) so other apps can read your tags", page2
+        )
+        if write_to_files:
+            self.rad_write_files.setChecked(True)
+        else:
+            self.rad_catalog_only.setChecked(True)
+        p2.addWidget(self.rad_catalog_only)
+        p2.addWidget(self.rad_write_files)
+        p2.addStretch(1)
+        self.stack.addWidget(page2)
+
+        # --- Page 3: Optional AI Face Recognition ---
+        page3 = QWidget(self.stack)
+        p3 = QVBoxLayout(page3)
+        p3.setContentsMargins(4, 8, 4, 8)
+        p3.setSpacing(10)
+
+        lbl_p3 = QLabel("Offline AI Face Recognition:", page3)
+        lbl_p3.setObjectName("WizardSectionLabel")
+        p3.addWidget(lbl_p3)
+
+        self.chk_find_people = QCheckBox(
+            "Find and group people in my photos (runs 100% locally on this PC)", page3
+        )
+        self.chk_find_people.setChecked(bool(find_people_enabled))
+        p3.addWidget(self.chk_find_people)
+
+        self.chk_download_face_models = QCheckBox(
+            "Download face recognition models now (~281 MB) in the background", page3
+        )
+        self.chk_download_face_models.setStyleSheet("padding-left: 20px;")
+        self.chk_download_face_models.setChecked(bool(find_people_enabled) and not self._face_models_installed)
+        self.chk_download_face_models.setVisible(not self._face_models_installed)
+        self.chk_download_face_models.setEnabled(self.chk_find_people.isChecked())
+        self.chk_find_people.toggled.connect(self.chk_download_face_models.setEnabled)
+        p3.addWidget(self.chk_download_face_models)
+
+        if self._face_models_installed:
+            lbl_ready = QLabel("✓ Face recognition models are already installed on this PC.", page3)
+            lbl_ready.setStyleSheet("color: #16A34A; font-size: 9pt; padding-left: 20px;")
+            p3.addWidget(lbl_ready)
+
+        lbl_addons_note = QLabel(
+            "Other optional local AI add-ons (OCR text search, Semantic Subjects, and LaMa Object Eraser) "
+            "stay on-demand and can be managed anytime in Options → Add-ons.",
+            page3,
+        )
+        lbl_addons_note.setObjectName("WizardSub")
+        lbl_addons_note.setWordWrap(True)
+        p3.addWidget(lbl_addons_note)
+        p3.addStretch(1)
+        self.stack.addWidget(page3)
+
+        # Footer divider + navigation buttons
+        div = QFrame(self)
+        div.setFrameShape(QFrame.HLine)
+        div.setFixedHeight(1)
+        div.setObjectName("WizardDivider")
+        vbox.addWidget(div)
+
+        nav = QHBoxLayout()
+        nav.setSpacing(8)
+        self.btn_skip = QPushButton("Skip", self)
+        self.btn_skip.clicked.connect(self.reject)
+        nav.addWidget(self.btn_skip)
+        nav.addStretch(1)
+
+        self.btn_back = QPushButton("Back", self)
+        self.btn_back.clicked.connect(self._go_back)
+        nav.addWidget(self.btn_back)
+
+        self.btn_next = QPushButton("Next", self)
+        self.btn_next.setObjectName("WizardPrimaryBtn")
+        self.btn_next.setDefault(True)
+        self.btn_next.clicked.connect(self._go_next)
+        nav.addWidget(self.btn_next)
+        vbox.addLayout(nav)
+
+        self._select_theme(self._theme)
+        self._update_step_ui()
+
+    def _select_theme(self, theme_name: str) -> None:
+        norm = str(theme_name or "wlpg_aero").strip().lower()
+        if norm == "dark":
+            self._theme = "dark"
+        elif norm == "modern":
+            self._theme = "modern"
+        else:
+            self._theme = "wlpg_aero"
+        self.btn_theme_light.setChecked(self._theme == "wlpg_aero")
+        self.btn_theme_modern.setChecked(self._theme == "modern")
+        self.btn_theme_dark.setChecked(self._theme == "dark")
+        self._apply_wizard_theme()
+
+    def _apply_wizard_theme(self) -> None:
+        is_dark = self._theme == "dark"
+        bg = "#1B2028" if is_dark else "#FFFFFF"
+        fg = "#E2E8F0" if is_dark else "#0F172A"
+        sub = "#94A3B8" if is_dark else "#475569"
+        card_bg = "#232A35" if is_dark else "#F8FAFC"
+        border = "#334155" if is_dark else "#CBD5E1"
+        div_col = "#2D333B" if is_dark else "#E2E8F0"
+        self.setStyleSheet(
+            f"""
+            QDialog#FirstRunSetupWizard {{ background-color: {bg}; color: {fg}; }}
+            QLabel#WizardTitle {{ font-family: 'Segoe UI'; font-size: 13pt; font-weight: 700; color: {fg}; }}
+            QLabel#WizardSub {{ font-family: 'Segoe UI'; font-size: 9pt; color: {sub}; }}
+            QLabel#WizardSectionLabel {{ font-family: 'Segoe UI'; font-size: 9.5pt; font-weight: 600; color: {fg}; }}
+            QFrame#WizardDivider {{ background-color: {div_col}; border: none; }}
+            QCheckBox, QRadioButton {{ font-family: 'Segoe UI'; font-size: 9pt; color: {fg}; }}
+            QListWidget {{ background-color: {card_bg}; color: {fg}; border: 1px solid {border}; border-radius: 5px; padding: 4px; }}
+            QPushButton {{ font-family: 'Segoe UI'; font-size: 9pt; border-radius: 5px; padding: 6px 14px; background-color: {card_bg}; border: 1px solid {border}; color: {fg}; }}
+            QPushButton:hover {{ border-color: #3B82F6; }}
+            QPushButton#ThemeCardBtn {{ text-align: center; font-weight: 600; border-radius: 8px; padding: 14px; }}
+            QPushButton#ThemeCardBtn:checked {{ border: 2px solid #2563EB; background-color: {'#1E3A5F' if is_dark else '#EFF6FF'}; }}
+            QPushButton#WizardPrimaryBtn {{ background-color: #2563EB; border: 1px solid #1D4ED8; color: #FFFFFF; font-weight: 600; min-width: 84px; }}
+            QPushButton#WizardPrimaryBtn:hover {{ background-color: #1D4ED8; }}
+            """
+        )
+        self._update_step_pills()
+
+    def _update_step_pills(self) -> None:
+        is_dark = self._theme == "dark"
+        for idx, pill in enumerate(self._step_pills):
+            if idx == self._step_index:
+                pill.setStyleSheet(
+                    "background-color: #2563EB; color: #FFFFFF; border-radius: 4px; "
+                    "font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: 600;"
+                )
+            elif idx < self._step_index:
+                pill.setStyleSheet(
+                    f"background-color: {'#1E3A5F' if is_dark else '#DBEAFE'}; "
+                    f"color: {'#93C5FD' if is_dark else '#1D4ED8'}; border-radius: 4px; "
+                    "font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: 600;"
+                )
+            else:
+                pill.setStyleSheet(
+                    f"background-color: {'#232A35' if is_dark else '#F1F5F9'}; "
+                    f"color: {'#94A3B8' if is_dark else '#64748B'}; border-radius: 4px; "
+                    "font-family: 'Segoe UI'; font-size: 8.5pt;"
+                )
+
+    def _update_step_ui(self) -> None:
+        self.stack.setCurrentIndex(self._step_index)
+        self.btn_back.setVisible(self._step_index > 0)
+        self.btn_next.setText("Finish" if self._step_index == 2 else "Next")
+        self._update_step_pills()
+
+    def _go_back(self) -> None:
+        if self._step_index > 0:
+            self._step_index -= 1
+            self._update_step_ui()
+
+    def _go_next(self) -> None:
+        if self._step_index < 2:
+            self._step_index += 1
+            self._update_step_ui()
+        else:
+            self.accept()
+
+    def _on_add_folder(self) -> None:
+        pics_dir = Path.home() / "Pictures"
+        start_dir = str(pics_dir) if pics_dir.is_dir() else str(Path.home())
+        folder = self._QFileDialog.getExistingDirectory(self, "Select Photo Folder", start_dir)
+        if not folder:
+            return
+        norm = str(Path(folder))
+        existing = {self.list_folders.item(i).text().lower() for i in range(self.list_folders.count())}
+        if norm.lower() not in existing:
+            self.list_folders.addItem(norm)
+
+    def _on_remove_folder(self) -> None:
+        row = self.list_folders.currentRow()
+        if row >= 0:
+            self.list_folders.takeItem(row)
+
+    def selected_theme(self) -> str:
+        return self._theme
+
+    def selected_folders(self) -> list[str]:
+        return [self.list_folders.item(i).text() for i in range(self.list_folders.count())]
+
+    def write_to_files_enabled(self) -> bool:
+        return bool(self.rad_write_files.isChecked())
+
+    def find_people_enabled(self) -> bool:
+        return bool(self.chk_find_people.isChecked())
+
+    def download_face_models_requested(self) -> bool:
+        return (
+            bool(self.chk_find_people.isChecked())
+            and (not self._face_models_installed)
+            and bool(self.chk_download_face_models.isChecked())
+        )
+
+
+class PasteAdjustmentsDialog(QDialog):
+    """Selective checkmark dialog for pasting copied PhotoAdjustmentRecipe groups."""
+
+    def __init__(
+        self,
+        changed_groups: dict[str, bool],
+        target_count: int = 1,
+        is_dark: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("PasteAdjustmentsDialog")
+        self.setWindowTitle("Paste Edit Adjustments")
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+        self.setMinimumWidth(360)
+
+        vbox = QVBoxLayout(self)
+        vbox.setContentsMargins(20, 18, 20, 16)
+        vbox.setSpacing(10)
+
+        target_txt = (
+            f"Choose which copied adjustments to apply to {target_count} selected photos:"
+            if target_count > 1
+            else "Choose which copied adjustments to paste onto this photo:"
+        )
+        lbl_hdr = QLabel(target_txt, self)
+        lbl_hdr.setWordWrap(True)
+        lbl_hdr.setStyleSheet(
+            f"font-family: 'Segoe UI'; font-size: 9.5pt; font-weight: 600; "
+            f"color: {'#E2E8F0' if is_dark else '#0F172A'};"
+        )
+        vbox.addWidget(lbl_hdr)
+
+        self.chk_exposure = QCheckBox("Exposure & Tone (Brightness, Contrast, Shadows, Highlights, Curves)", self)
+        self.chk_color = QCheckBox("Colour & Look (White Balance, Saturation, HSL, Effects)", self)
+        self.chk_detail = QCheckBox("Detail & Clarity (Clarity, Structure, Sharpen, Denoise)", self)
+        self.chk_geometry = QCheckBox("Straighten, Perspective & Flip", self)
+
+        for key, chk in (
+            ("exposure", self.chk_exposure),
+            ("color", self.chk_color),
+            ("detail", self.chk_detail),
+            ("geometry", self.chk_geometry),
+        ):
+            has_chg = bool(changed_groups.get(key, False))
+            chk.setChecked(has_chg)
+            chk.setEnabled(has_chg)
+            vbox.addWidget(chk)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_cancel = QPushButton("Cancel", self)
+        btn_cancel.clicked.connect(self.reject)
+        btn_row.addWidget(btn_cancel)
+
+        btn_ok = QPushButton("Paste Adjustments", self)
+        btn_ok.setObjectName("PastePrimaryBtn")
+        btn_ok.setDefault(True)
+        btn_ok.clicked.connect(self.accept)
+        btn_row.addWidget(btn_ok)
+        vbox.addLayout(btn_row)
+
+        if is_dark:
+            self.setStyleSheet(
+                "QDialog#PasteAdjustmentsDialog { background-color: #1E242C; color: #E2E8F0; }"
+                "QCheckBox { font-family: 'Segoe UI'; font-size: 9pt; color: #E2E8F0; }"
+                "QCheckBox:disabled { color: #64748B; }"
+                "QPushButton { font-family: 'Segoe UI'; font-size: 9pt; border-radius: 5px; padding: 6px 14px; background: #262C36; border: 1px solid #3B4252; color: #E2E8F0; }"
+                "QPushButton#PastePrimaryBtn { background: #2563EB; border-color: #3B82F6; color: #FFFFFF; font-weight: 600; }"
+            )
+        else:
+            self.setStyleSheet(
+                "QDialog#PasteAdjustmentsDialog { background-color: #FFFFFF; color: #0F172A; }"
+                "QCheckBox { font-family: 'Segoe UI'; font-size: 9pt; color: #0F172A; }"
+                "QCheckBox:disabled { color: #94A3B8; }"
+                "QPushButton { font-family: 'Segoe UI'; font-size: 9pt; border-radius: 5px; padding: 6px 14px; background: #FFFFFF; border: 1px solid #CBD5E1; color: #1E293B; }"
+                "QPushButton#PastePrimaryBtn { background: #2563EB; border-color: #1D4ED8; color: #FFFFFF; font-weight: 600; }"
+            )
+
+    def selected_groups(self) -> dict[str, bool]:
+        return {
+            "exposure": self.chk_exposure.isChecked(),
+            "color": self.chk_color.isChecked(),
+            "detail": self.chk_detail.isChecked(),
+            "geometry": self.chk_geometry.isChecked(),
+        }
 
 
 class AboutDialog(QDialog):

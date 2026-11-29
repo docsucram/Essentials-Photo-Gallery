@@ -536,6 +536,11 @@ class LeftNavigationDock(QDockWidget):
         self._edited_filter: int | None = None
         self._media_type: Literal["all", "image", "video", "raw", "motion"] = "all"
         self._orientation_filter: Literal["all", "landscape", "portrait"] = "all"
+        self._iso_bucket: str | None = None
+        self._focal_bucket: str | None = None
+        self._aperture_bucket: str | None = None
+        self._lens_model: str | None = None
+        self._color_ids: list[str] = []
         self._favourite_paths: list[str] = []
         self._location_country: str | None = None
         self._location_state: str | None = None
@@ -3597,6 +3602,17 @@ class LeftNavigationDock(QDockWidget):
         if emit_signal:
             self.filter_changed.emit()
 
+    def set_camera_filter(self, camera_name: str | None) -> None:
+        """Toggles or sets a single camera model filter from the Find ribbon."""
+        val = str(camera_name or "").strip() or None
+        if val is None or (self._camera_model == val and self._camera_models == [val]):
+            self.clear_camera_filter(emit_signal=True)
+            return
+        self._camera_model = val
+        self._camera_models = [val]
+        self._update_summary_label()
+        self.filter_changed.emit()
+
     def clear_camera_filter(self, *, emit_signal: bool = True) -> None:
         """Clears any active Cameras section filter."""
         if not self._camera_models and self._camera_model is None:
@@ -3758,6 +3774,56 @@ class LeftNavigationDock(QDockWidget):
         self._update_summary_label()
         self.filter_changed.emit()
 
+    def set_iso_bucket(self, bucket: str | None) -> None:
+        val = str(bucket or "").strip().lower() or None
+        self._iso_bucket = None if self._iso_bucket == val else val
+        self._update_summary_label()
+        self.filter_changed.emit()
+
+    def set_focal_bucket(self, bucket: str | None) -> None:
+        val = str(bucket or "").strip().lower() or None
+        self._focal_bucket = None if self._focal_bucket == val else val
+        self._update_summary_label()
+        self.filter_changed.emit()
+
+    def set_aperture_bucket(self, bucket: str | None) -> None:
+        val = str(bucket or "").strip().lower() or None
+        self._aperture_bucket = None if self._aperture_bucket == val else val
+        self._update_summary_label()
+        self.filter_changed.emit()
+
+    def clear_exif_filters(self) -> None:
+        self._iso_bucket = None
+        self._focal_bucket = None
+        self._aperture_bucket = None
+        self._lens_model = None
+        self._update_summary_label()
+        self.filter_changed.emit()
+
+    def toggle_color_filter(self, color_id: str) -> None:
+        cid = str(color_id or "").strip().lower()
+        if not cid:
+            return
+        if cid in self._color_ids:
+            self._color_ids.remove(cid)
+        else:
+            self._color_ids.append(cid)
+        self._update_summary_label()
+        self.filter_changed.emit()
+
+    def remove_color_filter(self, color_id: str) -> None:
+        cid = str(color_id or "").strip().lower()
+        if cid in self._color_ids:
+            self._color_ids.remove(cid)
+            self._update_summary_label()
+            self.filter_changed.emit()
+
+    def clear_color_filters(self) -> None:
+        if self._color_ids:
+            self._color_ids.clear()
+            self._update_summary_label()
+            self.filter_changed.emit()
+
     def _reset_non_album_facets(self) -> None:
         self._dates_section_active = False
         self._folder_id = None
@@ -3790,6 +3856,11 @@ class LeftNavigationDock(QDockWidget):
         self._edited_filter = None
         self._media_type = "all"
         self._orientation_filter = "all"
+        self._iso_bucket = None
+        self._focal_bucket = None
+        self._aperture_bucket = None
+        self._lens_model = None
+        self._color_ids = []
 
     def clear_search_filter_facets(self, *, emit_signal: bool = True) -> None:
         """Clears search/facet filters while preserving the active folder, album, or smart album scope."""
@@ -3972,6 +4043,11 @@ class LeftNavigationDock(QDockWidget):
             "edited_filter": getattr(self, "_edited_filter", (1 if self._edited_only else None)),
             "media_type": self._media_type,
             "orientation_filter": getattr(self, "_orientation_filter", "all"),
+            "iso_bucket": getattr(self, "_iso_bucket", None),
+            "focal_bucket": getattr(self, "_focal_bucket", None),
+            "aperture_bucket": getattr(self, "_aperture_bucket", None),
+            "lens_model": getattr(self, "_lens_model", None),
+            "color_ids": tuple(getattr(self, "_color_ids", ()) or ()),
             "location_country": self._location_country,
             "location_state": self._location_state,
             "location_city": self._location_city,
@@ -4017,6 +4093,11 @@ class LeftNavigationDock(QDockWidget):
         self._edited_only = (self._edited_filter == 1)
         self._media_type = state.get("media_type", "all")
         self._orientation_filter = state.get("orientation_filter", "all")
+        self._iso_bucket = state.get("iso_bucket")
+        self._focal_bucket = state.get("focal_bucket")
+        self._aperture_bucket = state.get("aperture_bucket")
+        self._lens_model = state.get("lens_model")
+        self._color_ids = list(state.get("color_ids") or ())
         self._location_country = state.get("location_country")
         self._location_state = state.get("location_state")
         self._location_city = state.get("location_city")
@@ -4108,6 +4189,11 @@ class LeftNavigationDock(QDockWidget):
             locations=tuple(self._locations),
             camera_model=self._camera_model,
             camera_models=tuple(self._camera_models),
+            iso_bucket=getattr(self, "_iso_bucket", None),
+            focal_bucket=getattr(self, "_focal_bucket", None),
+            aperture_bucket=getattr(self, "_aperture_bucket", None),
+            lens_model=getattr(self, "_lens_model", None),
+            color_ids=tuple(getattr(self, "_color_ids", ()) or ()),
             arrange_by=arrange_by,
             reverse_sort=reverse_sort,
             group_by=group_by,

@@ -1958,6 +1958,25 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.scope_bar.camera_clear_requested.connect(
             lambda: self.left_nav_dock.clear_camera_filter()
         )
+        self.scope_bar.exif_iso_clear_requested.connect(
+            lambda: self.left_nav_dock.set_iso_bucket(None)
+        )
+        self.scope_bar.exif_focal_clear_requested.connect(
+            lambda: self.left_nav_dock.set_focal_bucket(None)
+        )
+        self.scope_bar.exif_aperture_clear_requested.connect(
+            lambda: self.left_nav_dock.set_aperture_bucket(None)
+        )
+        self.scope_bar.color_clear_requested.connect(
+            lambda cid: self.left_nav_dock.remove_color_filter(cid)
+        )
+        if hasattr(self.ribbon, "find_exif_filter_changed"):
+            self.ribbon.find_exif_filter_changed.connect(self._on_find_exif_filter_changed)
+        if hasattr(self.ribbon, "find_color_filter_toggled"):
+            self.ribbon.find_color_filter_toggled.connect(self._on_find_color_filter_toggled)
+        if hasattr(self.ribbon, "set_find_camera_models_provider"):
+            self.ribbon.set_find_camera_models_provider(self.catalog_repo.get_camera_models)
+        self.left_nav_dock.filter_changed.connect(self._sync_ribbon_exif_color_state)
 
         # Quick Access Toolbar & Navigation History Signals
         self.ribbon.back_requested.connect(self.navigate_history_back)
@@ -2239,6 +2258,12 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         self.sc_paste = QShortcut(QKeySequence("Ctrl+V"), self)
         self.sc_paste.activated.connect(self.paste_from_clipboard)
+
+        self.sc_copy_edits = QShortcut(QKeySequence("Ctrl+Shift+C"), self)
+        self.sc_copy_edits.activated.connect(self.copy_edit_adjustments)
+
+        self.sc_paste_edits = QShortcut(QKeySequence("Ctrl+Shift+V"), self)
+        self.sc_paste_edits.activated.connect(lambda: self.paste_edit_adjustments(interactive=False))
 
         self.sc_rot_left = QShortcut(QKeySequence("Ctrl+,"), self)
         self.sc_rot_left.activated.connect(lambda: self.rotate_selection(clockwise=False))
@@ -3775,6 +3800,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             or getattr(self, "_active_similar_label", None)
             or bool(getattr(self, "_active_subject_label", ""))
             or bool(state.get("camera_models") or state.get("camera_model"))
+            or bool(state.get("iso_bucket") or state.get("focal_bucket") or state.get("aperture_bucket"))
+            or bool(state.get("lens_model") or state.get("color_ids"))
         ):
             self.scope_bar.show()
         else:
@@ -4294,6 +4321,153 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.right_tag_dock.show()
         self.right_tag_dock.setVisible(True)
         self.right_tag_dock.set_view_mode("grid")
+
+    def copy_edit_adjustments(self) -> bool:
+        """Copies the current photo's non-destructive PhotoAdjustmentRecipe to the session clipboard."""
+        from src.imaging.opencv_engine import describe_recipe_changed_groups
+
+        if self.central_stack.currentWidget() != self.media_viewer:
+            self.show_status_message("Open an edited photo to copy its adjustments.", 3000)
+            return False
+        rec = getattr(self.media_viewer, "current_recipe", None)
+        if rec is None:
+            return False
+        groups = describe_recipe_changed_groups(rec)
+        if not any(groups.values()):
+            self.show_status_message("No adjustments to copy on this photo yet.", 3000)
+            return False
+        self._copied_edit_recipe = rec.copy()
+        if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_paste_edits_enabled"):
+            self.ribbon.set_paste_edits_enabled(True)
+        active_names = [k.capitalize() for k, v in groups.items() if v]
+        self.show_status_message(
+            f"Copied edits ({', '.join(active_names)}) — press Ctrl+Shift+V to paste.", 3500
+        )
+        return True
+
+    def paste_edit_adjustments(self, interactive: bool = True) -> bool:
+        """Pastes copied PhotoAdjustmentRecipe groups onto the current photo or selected Grid photos."""
+        from src.imaging.opencv_engine import (
+            PhotoAdjustmentRecipe,
+            describe_recipe_changed_groups,
+            merge_recipe_groups,
+            render_adjusted_image,
+        )
+        from src.ui.dialogs import PasteAdjustmentsDialog
+
+        copied = getattr(self, "_copied_edit_recipe", None)
+        if copied is None:
+            self.show_status_message("Copy edits from an edited photo first (Ctrl+Shift+C).", 3000)
+            return False
+
+        changed_groups = describe_recipe_changed_groups(copied)
+        in_viewer = self.central_stack.currentWidget() == self.media_viewer
+        sel_ids = [] if in_viewer else (self.grid_view.selected_media_ids() or list(self._selected_ids))
+        target_count = 1 if in_viewer else len(sel_ids)
+        if target_count <= 0:
+            self.show_status_message("Select one or more photos to paste adjustments onto.", 3000)
+            return False
+
+        chosen = dict(changed_groups)
+        if interactive:
+            dlg = PasteAdjustmentsDialog(
+                changed_groups=changed_groups,
+                target_count=target_count,
+                is_dark=(self.current_theme == "dark"),
+                parent=self,
+            )
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return False
+            chosen = dlg.selected_groups()
+            if not any(chosen.values()):
+                return False
+
+        if in_viewer:
+            ok = self.media_viewer.apply_pasted_recipe(
+                copied,
+                exposure=chosen.get("exposure", True),
+                color=chosen.get("color", True),
+                detail=chosen.get("detail", True),
+                geometry=chosen.get("geometry", False),
+            )
+            if ok:
+                self.show_status_message("Pasted edit adjustments (Ctrl+Z to undo).", 3000)
+            return ok
+
+        # Batch paste onto selected photos in Grid View (with .OriginalFiles/ backup)
+        from src.imaging.image_loader import build_save_pil_image, decode_pil_to_srgb_and_alpha
+
+        pasted_recipe = merge_recipe_groups(
+            PhotoAdjustmentRecipe(),
+            copied,
+            exposure=chosen.get("exposure", True),
+            color=chosen.get("color", True),
+            detail=chosen.get("detail", True),
+            geometry=chosen.get("geometry", False),
+        )
+        updated = 0
+        for mid in sel_ids:
+            detail = self.catalog_repo.get_media_detail(mid)
+            if not detail or detail.get("is_video"):
+                continue
+            fpath = Path(detail["folder_path"]) / detail["filename"]
+            if not fpath.exists():
+                continue
+            try:
+                backup_dir = fpath.parent / ".OriginalFiles"
+                backup_dir.mkdir(exist_ok=True)
+                bpath = backup_dir / fpath.name
+                if not bpath.exists():
+                    shutil.copy2(fpath, bpath)
+                with Image.open(fpath) as im:
+                    rgb_np, alpha_np = decode_pil_to_srgb_and_alpha(im)
+                rendered = render_adjusted_image(rgb_np, pasted_recipe, media_id=mid)
+                out_pil = build_save_pil_image(rendered, alpha_np, fpath.suffix.lower())
+                if fpath.suffix.lower() in (".jpg", ".jpeg"):
+                    out_pil.save(fpath, quality=int(getattr(self, "jpeg_quality", 90)))
+                else:
+                    out_pil.save(fpath)
+                self.thumb_repo.delete_thumbnail(mid)
+                updated += 1
+            except Exception:
+                continue
+        if updated > 0:
+            self.rebuild_and_run_query()
+            self.show_status_message(f"Pasted edit adjustments onto {updated} photo(s).", 4000)
+            return True
+        return False
+
+    def _on_find_exif_filter_changed(self, kind: str, value: object) -> None:
+        if kind == "camera":
+            self.left_nav_dock.set_camera_filter(str(value) if value else None)
+        elif kind == "iso":
+            self.left_nav_dock.set_iso_bucket(str(value) if value else None)
+        elif kind == "aperture":
+            self.left_nav_dock.set_aperture_bucket(str(value) if value else None)
+        elif kind == "focal":
+            self.left_nav_dock.set_focal_bucket(str(value) if value else None)
+        elif kind == "clear":
+            self.left_nav_dock.clear_camera_filter(emit_signal=False)
+            self.left_nav_dock.clear_exif_filters()
+
+    def _on_find_color_filter_toggled(self, color_id: str) -> None:
+        if color_id == "__clear__":
+            self.left_nav_dock.clear_color_filters()
+        else:
+            self.left_nav_dock.toggle_color_filter(color_id)
+
+    def _sync_ribbon_exif_color_state(self) -> None:
+        if hasattr(self, "ribbon") and hasattr(self.ribbon, "sync_find_exif_and_color_state"):
+            st = self.left_nav_dock.current_filter_state()
+            cams = list(st.get("camera_models") or ())
+            cam = cams[0] if cams else st.get("camera_model")
+            self.ribbon.sync_find_exif_and_color_state(
+                iso_bucket=st.get("iso_bucket"),
+                focal_bucket=st.get("focal_bucket"),
+                aperture_bucket=st.get("aperture_bucket"),
+                color_ids=st.get("color_ids") or (),
+                camera_model=cam,
+            )
 
     def open_people_directory_view(self) -> None:
         """Opens Immich / Google Photos inspired People Directory grid."""
@@ -10239,6 +10413,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.navigate_single_viewer(-1)
         elif action_id == "next_media":
             self.navigate_single_viewer(1)
+        elif action_id == "copy_edits":
+            self.copy_edit_adjustments()
+        elif action_id == "paste_edits":
+            self.paste_edit_adjustments(interactive=True)
         elif action_id == "auto_adjust":
             if self.central_stack.currentWidget() == self.media_viewer:
                 self.media_viewer.apply_auto_adjust()
@@ -11692,6 +11870,111 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._start_ocr_worker()
         if getattr(dlg, "fresh_start_requested", False):
             self.perform_fresh_start_reset()
+        elif getattr(dlg, "rerun_setup_requested", False):
+            QTimer.singleShot(80, lambda: self.open_first_run_setup_wizard(force=True))
+
+    def _get_included_root_folder_paths(self) -> list[str]:
+        """Returns top-level included watched folder paths from the catalog."""
+        try:
+            rows = self.catalog_repo.get_all_folders_with_policies()
+            return [
+                str(r.get("path") or "")
+                for r in rows
+                if r.get("path") and r.get("parent_id") is None and not bool(r.get("is_excluded", False))
+            ]
+        except Exception:
+            return []
+
+    def _maybe_show_first_run_setup_wizard(self) -> None:
+        """Shows the 3-step setup wizard automatically on genuine first launch."""
+        if self._is_shutting_down or "PYTEST_CURRENT_TEST" in os.environ:
+            return
+        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        if bool(settings.value("first_run_setup_completed", False, type=bool)):
+            return
+        # Don't nag upgrading users who already have folders in their catalog
+        if self._get_included_root_folder_paths():
+            settings.setValue("first_run_setup_completed", True)
+            return
+        self.open_first_run_setup_wizard(force=False)
+
+    def open_first_run_setup_wizard(self, force: bool = True) -> bool:
+        """Opens the 3-step First-Run Setup Wizard and applies the chosen defaults."""
+        from src.ui.dialogs import FirstRunSetupWizard
+
+        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        existing_folders = self._get_included_root_folder_paths()
+
+        dlg = FirstRunSetupWizard(
+            current_theme=self.current_theme,
+            initial_folders=existing_folders,
+            write_to_files=not bool(getattr(self, "write_back_paused", True)),
+            find_people_enabled=bool(getattr(self, "find_people_enabled", True)),
+            face_models_installed=self._are_face_models_installed(),
+            parent=self,
+        )
+        accepted = dlg.exec() == QDialog.DialogCode.Accepted
+        settings.setValue("first_run_setup_completed", True)
+        if not accepted:
+            return False
+
+        # 1. Theme
+        new_theme = dlg.selected_theme()
+        if new_theme != self.current_theme:
+            self.apply_theme(new_theme)
+        settings.setValue("theme", self.current_theme)
+
+        # 2. Metadata write-to-files
+        self.toggle_pause_write_back(not dlg.write_to_files_enabled())
+
+        # 3. Face recognition preference (+ optional background model download)
+        self.find_people_enabled = dlg.find_people_enabled()
+        settings.setValue("find_people_enabled", self.find_people_enabled)
+        if not self.find_people_enabled:
+            self.stop_face_detection()
+        elif dlg.download_face_models_requested():
+            self._download_face_models_in_background()
+        elif self._are_face_models_installed():
+            self.start_face_detection()
+
+        # 4. Initial watched folders
+        existing_lower = {p.lower() for p in existing_folders}
+        for folder_path in dlg.selected_folders():
+            if folder_path and folder_path.lower() not in existing_lower and Path(folder_path).is_dir():
+                self.scan_folder(Path(folder_path), include_subfolders=True, blocking=False)
+
+        self.show_status_message("Setup preferences saved.", 4000)
+        return True
+
+    def _download_face_models_in_background(self) -> None:
+        """Downloads InsightFace buffalo_l models asynchronously and starts face scanning when ready."""
+        from PySide6.QtCore import QThread
+        from src.core.face_engine import FaceEngine
+
+        if getattr(self, "_wizard_face_dl_thread", None) is not None and self._wizard_face_dl_thread.isRunning():
+            return
+
+        class _WizardFaceDlWorker(QThread):
+            finished_ok = Signal(bool)
+
+            def run(self) -> None:
+                ok = FaceEngine.download_models("buffalo_l", force_reinstall=False)
+                self.finished_ok.emit(bool(ok))
+
+        self.show_status_message("Downloading face recognition models (~281 MB) in background...", 6000)
+        worker = _WizardFaceDlWorker(self)
+
+        def _on_done(ok: bool) -> None:
+            self._wizard_face_dl_thread = None
+            if ok:
+                self.show_status_message("Face recognition models ready — starting background face scan.", 5000)
+                self._maybe_start_startup_face_scan()
+            else:
+                self.show_status_message("Could not download face models. You can retry in Options → Face Recognition.", 6000)
+
+        worker.finished_ok.connect(_on_done)
+        self._wizard_face_dl_thread = worker
+        worker.start()
 
     def perform_fresh_start_reset(self) -> None:
         """Stops background workers, wipes catalog.db & thumbnails.db, and resets the app to a Fresh Start state."""
@@ -12579,6 +12862,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.ribbon.set_revert_enabled(False)
                 self.ribbon.set_save_enabled(False)
                 self.ribbon.set_save_copy_enabled(False)
+                if hasattr(self.ribbon, "set_copy_edits_enabled"):
+                    self.ribbon.set_copy_edits_enabled(False)
                 return
             can_revert = False
             if self.media_viewer.current_file_path is not None:
@@ -12596,6 +12881,11 @@ class PhotoGalleryMainWindow(QMainWindow):
                 can_revert = has_unsaved
             self.ribbon.set_revert_enabled(can_revert)
             self.ribbon.set_save_enabled(has_unsaved)
+            if hasattr(self.ribbon, "set_copy_edits_enabled"):
+                from src.imaging.opencv_engine import describe_recipe_changed_groups
+
+                has_copyable = bool(rec is not None and any(describe_recipe_changed_groups(rec).values()))
+                self.ribbon.set_copy_edits_enabled(has_copyable)
             self.ribbon.set_save_copy_enabled(self.media_viewer.current_file_path is not None)
         else:
             self.ribbon.set_save_enabled(False)
@@ -14361,6 +14651,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                 and self.catalog_model.rowCount() > 0
             ):
                 QTimer.singleShot(5000, self._maybe_start_startup_face_scan)
+            if "PYTEST_CURRENT_TEST" not in os.environ:
+                QTimer.singleShot(450, self._maybe_show_first_run_setup_wizard)
 
     def nativeEvent(self, eventType, message):
         res = handle_win32_native_event(self, eventType, message)

@@ -181,6 +181,7 @@ class ThumbnailWriteCoalescer(QObject):
         dhash64: int,
         sharpness: float,
         lab_haar: bytes,
+        color_mask: int = 0,
     ) -> None:
         """Queues precomputed visual signatures alongside thumbnails for batched SQLite commit."""
         should_flush_now = False
@@ -192,6 +193,7 @@ class ThumbnailWriteCoalescer(QObject):
                 int(dhash64),
                 float(sharpness),
                 bytes(lab_haar) if lab_haar else b"",
+                int(color_mask),
             )
             if len(self._pending_sigs) >= self.batch_size:
                 should_flush_now = True

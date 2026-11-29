@@ -3,7 +3,8 @@ from __future__ import annotations
 import calendar
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QCompleter,
@@ -175,6 +176,55 @@ SMART_FIELD_SPECS: list[tuple[str, str, list[tuple[str, str]], str, Any]] = [
         ],
         "autocomplete",
         "e.g. Fujifilm, Canon, Sony, Apple...",
+    ),
+    (
+        "lens_model",
+        "Lens",
+        [
+            ("contains", "contains"),
+            ("equals", "equals"),
+            ("not_contains", "does not contain"),
+            ("is_empty", "is unknown"),
+            ("is_not_empty", "is known"),
+        ],
+        "text",
+        "e.g. XF 23mm f/2 or 50mm...",
+    ),
+    (
+        "iso",
+        "ISO",
+        [
+            ("between", "is between"),
+            ("lte", "is at most (<=)"),
+            ("gte", "is at least (>=)"),
+            ("eq", "is exactly (=)"),
+        ],
+        "text",
+        "e.g. 400 or 400-1600",
+    ),
+    (
+        "focal_length",
+        "Focal Length (mm)",
+        [
+            ("between", "is between"),
+            ("lte", "is at most (<=)"),
+            ("gte", "is at least (>=)"),
+            ("eq", "is exactly (=)"),
+        ],
+        "text",
+        "e.g. 35 or 24-70",
+    ),
+    (
+        "aperture",
+        "Aperture (f/)",
+        [
+            ("between", "is between"),
+            ("lte", "is wider than or equal (<=)"),
+            ("gte", "is narrower than or equal (>=)"),
+            ("eq", "is exactly (=)"),
+        ],
+        "text",
+        "e.g. 2.8 or 2.8-8",
     ),
     (
         "rating",
@@ -355,6 +405,194 @@ _FIELD_ALIASES: dict[str, str] = {
     "make": "camera_make",
     "detected_faces": "face_count",
 }
+
+
+_EXIF_RANGE_PRESETS: dict[str, dict[str, Any]] = {
+    "iso": {
+        "stops": [50, 100, 200, 400, 800, 1600, 3200, 6400, 12800, 25600],
+        "prefix": "ISO ",
+        "suffix": "",
+        "default_pair": (1, 5),  # 100 - 1600
+    },
+    "aperture": {
+        "stops": [1.2, 1.4, 1.8, 2.0, 2.8, 4.0, 5.6, 8.0, 11.0, 16.0, 22.0],
+        "prefix": "f/",
+        "suffix": "",
+        "default_pair": (2, 6),  # f/1.8 - f/5.6
+    },
+    "focal_length": {
+        "stops": [10, 14, 18, 24, 28, 35, 50, 70, 85, 105, 135, 200, 300, 400, 600],
+        "prefix": "",
+        "suffix": "mm",
+        "default_pair": (3, 8),  # 24mm - 85mm
+    },
+}
+
+
+class _DualHandleTrack(QWidget):
+    """Painted dual-thumb stepped track for EXIF range selection."""
+
+    indices_changed = Signal(int, int)
+
+    def __init__(self, count: int, low_idx: int, high_idx: int, is_dark: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._count = max(2, int(count))
+        self._low = max(0, min(self._count - 1, int(low_idx)))
+        self._high = max(self._low, min(self._count - 1, int(high_idx)))
+        self._is_dark = bool(is_dark)
+        self._dragging: str | None = None
+        self.setMinimumSize(130, 26)
+        self.setFixedHeight(26)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def _track_span(self) -> tuple[float, float]:
+        pad = 9.0
+        return pad, max(pad + 1.0, float(self.width()) - pad)
+
+    def _idx_to_x(self, idx: int) -> float:
+        x0, x1 = self._track_span()
+        return x0 + (float(idx) / float(self._count - 1)) * (x1 - x0)
+
+    def _x_to_idx(self, x: float) -> int:
+        x0, x1 = self._track_span()
+        frac = max(0.0, min(1.0, (x - x0) / max(1.0, x1 - x0)))
+        return int(round(frac * (self._count - 1)))
+
+    def set_indices(self, low_idx: int, high_idx: int) -> None:
+        lo = max(0, min(self._count - 1, int(low_idx)))
+        hi = max(lo, min(self._count - 1, int(high_idx)))
+        if lo != self._low or hi != self._high:
+            self._low, self._high = lo, hi
+            self.update()
+            self.indices_changed.emit(self._low, self._high)
+
+    def paintEvent(self, _event: Any) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        x0, x1 = self._track_span()
+        cy = self.height() * 0.5
+        xl = self._idx_to_x(self._low)
+        xh = self._idx_to_x(self._high)
+
+        # Base track
+        track_bg = QColor("#334155") if self._is_dark else QColor("#CBD5E1")
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(track_bg)
+        p.drawRoundedRect(QRectF(x0, cy - 2.0, x1 - x0, 4.0), 2.0, 2.0)
+
+        # Active range highlight
+        p.setBrush(QColor("#2563EB"))
+        p.drawRoundedRect(QRectF(xl, cy - 2.5, max(2.0, xh - xl), 5.0), 2.5, 2.5)
+
+        # Thumbs
+        thumb_fill = QColor("#F8FAFC") if self._is_dark else QColor("#FFFFFF")
+        thumb_border = QColor("#3B82F6") if self._is_dark else QColor("#1D4ED8")
+        p.setPen(QPen(thumb_border, 1.8))
+        p.setBrush(thumb_fill)
+        for tx in (xl, xh):
+            p.drawEllipse(QRectF(tx - 6.0, cy - 6.0, 12.0, 12.0))
+        p.end()
+
+    def mousePressEvent(self, event: Any) -> None:
+        x = float(event.position().x())
+        xl = self._idx_to_x(self._low)
+        xh = self._idx_to_x(self._high)
+        if abs(x - xl) <= abs(x - xh):
+            self._dragging = "low"
+        else:
+            self._dragging = "high"
+        self._apply_drag_x(x)
+        event.accept()
+
+    def mouseMoveEvent(self, event: Any) -> None:
+        if self._dragging:
+            self._apply_drag_x(float(event.position().x()))
+            event.accept()
+
+    def mouseReleaseEvent(self, event: Any) -> None:
+        self._dragging = None
+        event.accept()
+
+    def _apply_drag_x(self, x: float) -> None:
+        idx = self._x_to_idx(x)
+        if self._dragging == "low":
+            self.set_indices(min(idx, self._high), self._high)
+        elif self._dragging == "high":
+            self.set_indices(self._low, max(idx, self._low))
+
+
+class SteppedRangeSlider(QWidget):
+    """Dual-handle photographer-stop range slider for ISO, Aperture, and Focal Length Smart Album rules."""
+
+    range_changed = Signal(str)
+
+    def __init__(self, field_key: str, is_dark: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        preset = _EXIF_RANGE_PRESETS.get(field_key, _EXIF_RANGE_PRESETS["iso"])
+        self._stops: list[float] = list(preset["stops"])
+        self._prefix: str = str(preset["prefix"])
+        self._suffix: str = str(preset["suffix"])
+        lo_def, hi_def = preset["default_pair"]
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(2, 0, 2, 0)
+        lay.setSpacing(8)
+
+        self.track = _DualHandleTrack(len(self._stops), lo_def, hi_def, is_dark=is_dark, parent=self)
+        self.track.indices_changed.connect(self._on_indices_changed)
+        lay.addWidget(self.track, 1)
+
+        self.lbl_readout = QLabel(self)
+        self.lbl_readout.setMinimumWidth(98)
+        self.lbl_readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        tok = get_theme_tokens(is_dark=is_dark)
+        self.lbl_readout.setStyleSheet(
+            f"color: {tok.text_primary}; font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: 600; background: transparent;"
+        )
+        lay.addWidget(self.lbl_readout)
+        self._refresh_readout()
+
+    def _fmt_stop(self, val: float) -> str:
+        return f"{int(val)}" if float(val).is_integer() else f"{val:g}"
+
+    def _refresh_readout(self) -> None:
+        lo_v = self._stops[self.track._low]
+        hi_v = self._stops[self.track._high]
+        self.lbl_readout.setText(
+            f"{self._prefix}{self._fmt_stop(lo_v)}{self._suffix} – {self._prefix}{self._fmt_stop(hi_v)}{self._suffix}"
+        )
+
+    def _on_indices_changed(self, _lo: int, _hi: int) -> None:
+        self._refresh_readout()
+        self.range_changed.emit(self.range_text())
+
+    def range_text(self) -> str:
+        lo_v = self._stops[self.track._low]
+        hi_v = self._stops[self.track._high]
+        return f"{self._fmt_stop(lo_v)}-{self._fmt_stop(hi_v)}"
+
+    def set_range_from_value(self, raw_val: Any) -> None:
+        if raw_val is None:
+            return
+        s = str(raw_val).strip()
+        parts = s.split("..") if ".." in s else (s.split("-") if "-" in s else [])
+        if len(parts) < 2:
+            return
+        try:
+            lo_f = float(parts[0].strip())
+            hi_f = float(parts[1].strip())
+        except ValueError:
+            return
+        lo_idx = min(range(len(self._stops)), key=lambda i: abs(self._stops[i] - lo_f))
+        hi_idx = min(range(len(self._stops)), key=lambda i: abs(self._stops[i] - hi_f))
+        if lo_idx > hi_idx:
+            lo_idx, hi_idx = hi_idx, lo_idx
+        self.track.blockSignals(True)
+        self.track._low = lo_idx
+        self.track._high = hi_idx
+        self.track.blockSignals(False)
+        self.track.update()
+        self._refresh_readout()
 
 
 class SmartRuleRowWidget(QWidget):
@@ -547,6 +785,15 @@ class SmartRuleRowWidget(QWidget):
             self._value_widget = combo
             return
 
+        if fkey in _EXIF_RANGE_PRESETS and op == "between":
+            slider = SteppedRangeSlider(fkey, is_dark=self._is_dark, parent=self._value_container)
+            if preserve_value is not None:
+                slider.set_range_from_value(preserve_value)
+            slider.range_changed.connect(lambda _txt: self.changed.emit())
+            self._value_layout.addWidget(slider)
+            self._value_widget = slider
+            return
+
         edit = QLineEdit(self._value_container)
         edit.setPlaceholderText(str(extra))
         if preserve_value is not None:
@@ -560,6 +807,8 @@ class SmartRuleRowWidget(QWidget):
 
     def _read_raw_value(self) -> Any:
         w = self._value_widget
+        if isinstance(w, SteppedRangeSlider):
+            return w.range_text()
         if isinstance(w, QComboBox):
             if w.isEditable():
                 return w.currentText().strip()
