@@ -105,6 +105,8 @@ _FLUENT_MAP: dict[str, tuple[str, str]] = {
     "flag": ("ri.flag-fill", "#D83B01"),
     "flag_on": ("ri.flag-fill", "#D83B01"),
     "flag_off": ("ri.flag-line", "#888888"),
+    "favourite": ("ri.heart-fill", "#E11D48"),
+    "favourites": ("ri.heart-fill", "#E11D48"),
     "badges": ("mdi6.tag-heart-outline", "#0078D4"),
     "photo_grouping": ("mdi6.image-multiple-outline", "#0078D4"),
     "burst_stack": ("mdi6.image-multiple-outline", "#0078D4"),

@@ -13,8 +13,8 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 - **First-Run Onboarding Wizard (3-Step Setup) & Options Re-Run:**
   - New installs launch a clean 3-step welcome wizard to choose **Theme** (**Light Aero**, **Light Modern**, or **Dark Studio** with live preview), initial **Watched Folders**, **Catalog-only vs. Write-to-Files (EXIF/XMP)** metadata safety, and opt-in **Face Recognition (`~281 MB`)** background download.
   - Revisit anytime via **Options → General → Re-run Setup Wizard...**, which pre-fills your currently active theme, watched folders, and preferences.
-- **Camera & EXIF Filtering, Dominant Colour Swatches & New `Group by` Modes:**
-  - Added compact **`Camera & EXIF`** and **`Colour`** dropdown buttons to **Find → File details**: filter by **Camera**, **ISO** (`Low ≤400`, `Medium 400–1600`, `High >1600`), **Aperture** (`Wide ≤f/2.8`, `Mid f/2.8–f/8`, `Narrow >f/8`), **Focal length** (`Ultra-wide <24mm`, `Wide 24–35mm`, `Standard 35–70mm`, `Telephoto >70mm`), or any of **10 Dominant Colours** (with removable chips in the **Search by** bar and zero-disk-read background backfill).
+- **Camera & EXIF Filtering, Dominant Colour Swatches, Favourites Toggle & New `Group by` Modes:**
+  - Added compact **`Camera & EXIF`**, **`Colour`** (exclusive single-colour selection), and **`Favourites`** toggle buttons to **Find → File details**: filter by **Camera**, **ISO** (`Low ≤400`, `Medium 400–1600`, `High >1600`), **Aperture** (`Wide ≤f/2.8`, `Mid f/2.8–f/8`, `Narrow >f/8`), **Focal length** (`Ultra-wide <24mm`, `Wide 24–35mm`, `Standard 35–70mm`, `Telephoto >70mm`), any of **10 Dominant Colours**, or **Favourites (♥)** (with removable chips in the **Search by** bar and zero-disk-read background backfill).
   - Added **`ISO`**, **`Aperture`**, **`Focal length`**, and **`Colour`** to **View → Group by** and the Grid right-click **Group by** menu.
 - **Smart Albums EXIF Rules & Dual-Handle Range Sliders:**
   - Added **Lens**, **ISO**, **Focal Length (mm)**, and **Aperture (f/)** rules to **Smart Albums**.

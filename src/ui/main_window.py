@@ -1974,6 +1974,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.ribbon.find_exif_filter_changed.connect(self._on_find_exif_filter_changed)
         if hasattr(self.ribbon, "find_color_filter_toggled"):
             self.ribbon.find_color_filter_toggled.connect(self._on_find_color_filter_toggled)
+        if hasattr(self.ribbon, "find_favourites_toggled"):
+            self.ribbon.find_favourites_toggled.connect(self._on_find_favourites_toggled)
         if hasattr(self.ribbon, "set_find_camera_models_provider"):
             self.ribbon.set_find_camera_models_provider(self.catalog_repo.get_camera_models)
         self.left_nav_dock.filter_changed.connect(self._sync_ribbon_exif_color_state)
@@ -3784,6 +3786,8 @@ class PhotoGalleryMainWindow(QMainWindow):
     def _update_scope_bar_visibility(self) -> None:
         state = dict(self.left_nav_dock.current_filter_state())
         state["favourites_only"] = bool(getattr(self, "_favourites_only", False))
+        if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_find_favourites_checked"):
+            self.ribbon.set_find_favourites_checked(state["favourites_only"])
         state["stacks_only"] = bool(getattr(self, "_stacks_only", False))
         self.scope_bar.set_scope_label(self._active_scope_label(state))
 
@@ -4455,6 +4459,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.left_nav_dock.clear_color_filters()
         else:
             self.left_nav_dock.toggle_color_filter(color_id)
+
+    def _on_find_favourites_toggled(self, enabled: bool) -> None:
+        self._favourites_only = bool(enabled)
+        self._update_scope_bar_visibility()
+        self.rebuild_and_run_query()
 
     def _sync_ribbon_exif_color_state(self) -> None:
         if hasattr(self, "ribbon") and hasattr(self.ribbon, "sync_find_exif_and_color_state"):

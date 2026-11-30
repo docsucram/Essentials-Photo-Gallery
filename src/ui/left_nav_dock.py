@@ -3804,10 +3804,10 @@ class LeftNavigationDock(QDockWidget):
         cid = str(color_id or "").strip().lower()
         if not cid:
             return
-        if cid in self._color_ids:
-            self._color_ids.remove(cid)
+        if self._color_ids == [cid]:
+            self._color_ids = []
         else:
-            self._color_ids.append(cid)
+            self._color_ids = [cid]
         self._update_summary_label()
         self.filter_changed.emit()
 

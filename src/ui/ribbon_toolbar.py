@@ -1504,6 +1504,12 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
                        s * 0.5 + s * 0.36 * math.sin(math.radians(-90 + 60 * i))) for i in range(6)]
         p.drawPolygon(QPolygonF(pts))
 
+    elif kind in ("favourite", "favourites"):
+        from src.ui.markup_overlay import build_heart_path_in_rect
+        p.setPen(QPen(QColor("#BE123C"), max(1.1, s * 0.07), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(QColor("#E11D48"))
+        p.drawPath(build_heart_path_in_rect(QRectF(s * 0.12, s * 0.15, s * 0.76, s * 0.72)))
+
     elif kind == "heart_shape":
         from src.ui.markup_overlay import build_heart_path_in_rect
         p.setPen(QPen(QColor("#0078D7"), max(1.4, s * 0.08), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
@@ -6346,6 +6352,7 @@ class RibbonToolbar(QWidget):
     find_duplicates_requested = Signal()
     find_exif_filter_changed = Signal(str, object)   # (kind: "iso"|"aperture"|"focal"|"clear", value)
     find_color_filter_toggled = Signal(str)          # dominant color swatch ID
+    find_favourites_toggled = Signal(bool)           # Find -> Favourites toggle
 
     # Quick Access Toolbar & Navigation Signals
     back_requested = Signal()
@@ -9874,7 +9881,13 @@ class RibbonToolbar(QWidget):
         self._build_colour_filter_menu(self.btn_find_colour)
         f_col2.addWidget(self.btn_find_colour)
 
-        f_col2.addStretch(1)
+        self.btn_find_favourites = self._make_btn("Favourites", "favourite", grp_file, large=False, checkable=True)
+        self.btn_find_favourites.setToolTip("Show only favourite photos (♥)")
+        self.btn_find_favourites.setFixedHeight(22)
+        self.btn_find_favourites.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.btn_find_favourites.toggled.connect(self.find_favourites_toggled.emit)
+        f_col2.addWidget(self.btn_find_favourites)
+
         f_hbox.addLayout(f_col2)
 
         grp_file.content_layout.addLayout(f_hbox)
@@ -9886,6 +9899,7 @@ class RibbonToolbar(QWidget):
             self.btn_find_media_type,
             self.btn_find_exif,
             self.btn_find_colour,
+            self.btn_find_favourites,
         ]
 
         # ---------------------------------------------------------------------
@@ -10096,10 +10110,16 @@ class RibbonToolbar(QWidget):
             menu.addAction(act)
             self._find_color_actions[cid] = act
         menu.addSeparator()
-        act_clear = QAction("Clear colour filters", menu)
+        act_clear = QAction("Clear colour filter", menu)
         act_clear.triggered.connect(lambda: self.find_color_filter_toggled.emit("__clear__"))
         menu.addAction(act_clear)
         btn.setMenu(menu)
+
+    def set_find_favourites_checked(self, checked: bool) -> None:
+        if hasattr(self, "btn_find_favourites"):
+            self.btn_find_favourites.blockSignals(True)
+            self.btn_find_favourites.setChecked(bool(checked))
+            self.btn_find_favourites.blockSignals(False)
 
     def sync_find_exif_and_color_state(
         self,
