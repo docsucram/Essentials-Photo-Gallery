@@ -12,8 +12,8 @@ The **Edit & Create Engine** pairs deterministic floating-point / LUT-accelerate
 +-------------------------------------------------------------------------+
 |                            UI & Viewer Layer                            |
 |  (src/ui/media_viewer.py, src/ui/right_tag_dock.py, src/ui/crop_tool.py,|
-|   src/ui/markup_overlay.py, src/ui/create_studio_dialogs.py,            |
-|   src/ui/ribbon_toolbar.py)                                             |
+|   src/ui/markup_overlay.py, src/ui/create_studio/,                      |
+|   src/ui/ribbon_toolbar.py, src/ui/dialogs.py)                          |
 |  - SingleMediaViewer with hardware-accelerated zoom/pan & proxy preview |
 |  - Right dock Fine Tune + Depth & Light controls (16ms timer coalesce)  |
 |  - Save to Original (.OriginalFiles backup) vs Save as Copy split flows |
@@ -101,19 +101,23 @@ class PhotoAdjustmentRecipe:
     region_edits: dict[str, dict]    # Per-region overrides ("subject"|"background"|"sky" + mask_strokes)
     crop_rect: tuple[int, ...] | None = None  # (left, top, right, bottom)
 
-    # Creative Presets & Selective Control Points
-    effect: str = "none"
-    effect_intensity: float = 100.0
+    # Creative Presets, Look Profiles / .cube 3D LUTs & Selective Control Points
+    effect: str = "none"             # Built-in effects, Look profiles ("look:*"), or imported .cube LUTs ("lut:<path>")
+    effect_intensity: float = 100.0  # 0.0 .. 200.0 (Look / LUT profile amount)
     selective_points: list[dict] = field(default_factory=list)
 
-    # 3D Depth & Light
+    # 3D Depth & Light 2.0
     depth_blur: float = 0.0          # Optical bokeh defocus strength
     focal_plane: float = 0.0         # Target focal depth slice
     bokeh_glow: float = 0.0          # Specular bokeh highlight bloom
-    relight_near: float = 0.0        # Foreground subject fill lighting
-    relight_far: float = 0.0         # Background illumination balance
+    boundary_shift: float = 0.0      # Matte boundary expansion/contraction
+    boundary_feather: float = 0.0    # Matte edge feathering
+    relight_near: float = 0.0        # Legacy foreground fill lighting
+    relight_far: float = 0.0         # Legacy background illumination balance
     warmth_near: float = 0.0         # Foreground warmth
     warmth_far: float = 0.0          # Background warmth
+    relight_ambient_dim: float = 0.0 # Linear ambient background dimming
+    virtual_lights: list[dict] = field(default_factory=list)  # Up to 3 3D Point/Spot/Rim lights (x, y, z, color, intensity, radius, mode)
     depth_haze: float = 0.0          # Beer-Lambert atmospheric depth fog
     depth_haze_warmth: float = 0.0   # Mist warmth tint
 ```
@@ -181,11 +185,11 @@ All presets blend continuously from $0\%$ to $100\%$ intensity.
 
 ## 5. Interactive Spot Fix (Retouch & Red Eye) and WYSIWYG Markup
 
-### 5.1 Unified Spot Fix & Neural LaMa Inpainting (`src/ui/media_viewer.py`, `src/imaging/lama_inpaint.py`)
+### 5.1 Unified Spot Fix & Neural LaMa Inpainting (`src/ui/media_viewer.py`, `src/imaging/creative_effects.py`)
 - **Mutual-Exclusion Modes:** Compact floating toolbar toggles **Blemish** healing, **Object eraser** (powered by `LaMaInpaintEngine` with automatic frequency-separation + Telea fallback when the add-on is not installed), and **Red eye** reduction sharing a continuous $6\text{px}..80\text{px}$ slider, `[` / `]` keyboard sizing, unified **`B`** Hold-to-Compare (also shared by **Fine Tune** and **Depth & Light**, preserving `_original_pixmap` before the first bake), and **`Shift+Drag` Straight Line Mode** (live brush-width + dashed center-guide preview healing film scratches or power lines in a single stroke).
 - **Unified LaMa ONNX Inpainting (`LaMaInpaintEngine`):** Runs `lama_fp32.onnx` (Fast Fourier Convolutions with image-wide receptive field) inside padded $512 \times 512$ local bounding-box crops with $21\text{px}$ feathered Gaussian alpha blending into surrounding pixels. Reused across **Spot Fix Object Eraser**, **Crop & Straighten Generative Corner Fill** (`chk_gen_fill`), **Panorama Stitcher Boundary Fill**, **3D Cinematic Motion Disocclusion Fill**, and **Depth & Light Background Removal Fill**. Managed via *File → Options → Add-ons*, where `get_lama_model_status()` inspects disk state without eagerly loading ONNX Runtime into memory.
 - **Exact 1:1 View-Scale Geometry:** Brush radius maps dynamically through graphics transform scale $M_{11}$ ($r_{\text{scene}} = r_{\text{screen}} / \text{scale}$, $r_{\text{master}} = \max(2, \text{round}(r_{\text{scene}}))$) paired with a dual-ring high-contrast cursor.
-- **Frequency-Separation Texture Transfer (Blemish):** Splits local illumination via Gaussian blur ($L_{\text{low}}$ inpainted via Telea), extracts high-frequency pores/grain ($I_{\text{high}} = I - I_{\text{low}}$), copies unblemished texture from an 8-direction surrounding donor ring via `cv2.warpAffine`, variance-normalizes ($\sigma_{\text{donor}} / \sigma_{\text{transferred}}$), and recombines cleanly without smudging.
+- **Frequency-Separation Texture Transfer (Blemish):** Splits local illumination via Gaussian blur ($L_{\text{low}}$ inpainted via Telea), extracts high-frequency pores/grain ($I_{\text{high}} = I - I_{\text{low}}$), evaluates surrounding candidate patches and blends the **top-2 best-match directional donor** patches via `cv2.warpAffine`, variance-normalizes ($\sigma_{\text{donor}} / \sigma_{\text{transferred}}$), and recombines cleanly without smudging.
 - **Dual-Mode Red Eye:** Connected-component pupil detection (`r_ratio >= 1.25`, morphological closing to protect white corneal glints, neutral dark replacement) triggered either by brush click/stroke or legacy box drag.
 
 ### 5.2 Contextual Markup Studio Ribbon & WYSIWYG Engine (`src/ui/markup_overlay.py`, `src/ui/ribbon_toolbar.py`, `src/ui/media_viewer.py`)
@@ -203,31 +207,36 @@ All presets blend continuously from $0\%$ to $100\%$ intensity.
 
 ---
 
-## 6. 3D Depth & Light Subsystem (`src/imaging/creative_effects.py`)
+## 6. 3D Depth & Light 2.0 Subsystem (`src/imaging/creative_effects.py`)
 
-### 6.1 Dual Inference Engine + Proxy Caching
+### 6.1 Dual Inference Engine, 3D Surface Normals & Proxy Caching
 - **ONNX Runtime:** Uses `DepthAndMatteEngine` (`depth_anything_v2_vits.onnx` / `midas_v21_small_256.onnx` for continuous depth $D \in [0, 1]$ and `modnet.onnx` / `rmbg-1.4.onnx` for alpha matting $M \in [0, 1]$) with zero-dependency Haar + GrabCut + Joint Guided Filter fallback. Computed once per `media_id` at $640\text{px}$ (`_base_cache`) and bilinearly scaled (`<0.5ms`).
+- **3D Surface Normal Reconstruction:** Derives smooth surface normals $\mathbf{N} = \text{normalize}(-\partial D/\partial x, -\partial D/\partial y, \tau)$ directly from the monocular depth field so directional lighting wraps naturally around faces, clothing, and foreground geometry.
 
-### 6.2 Vectorized Depth Algorithms
-- **Direct RGB Relighting (`14.1 ms` at 1280px):** Independent near ($W_{\text{near}} = \max(M, 1 - D)$) and far ($W_{\text{far}} = D(1 - M)$) luminance/warmth weighting directly in RGB without LAB bounces.
-- **Optical Bokeh Blur (`35.0 ms` at 1280px):** Defocus map $\delta = |D - z_f| \cdot (1 - M \cdot [z_f < 0.25])$ evaluated at $640\text{px}$ in linear light (`_LUT_LIN_TO_SRGB`) with specular highlight bloom.
+### 6.2 Virtual 3D Lighting, Bokeh & Atmospheric Depth
+- **3D Virtual Studio Lights (`virtual_lights`, up to 3 lights):** Supports interactive on-canvas draggable **Point**, **Spot**, and **Rim** lights with Lambertian + Blinn-Phong specular shading against reconstructed 3D normals, distance attenuation, colour temperature/RGB tinting, linear ambient dimming (`relight_ambient_dim`), and **6 studio sphere presets** (plus legacy near/far Z-slice fill compatibility).
+- **Optical Bokeh Blur (`35.0 ms` at 1280px):** Defocus map $\delta = |D - z_f| \cdot (1 - M \cdot [z_f < 0.25])$ evaluated at $640\text{px}$ in linear light (`_LUT_LIN_TO_SRGB`) with adjustable `boundary_shift`/`boundary_feather` and specular highlight bloom.
 - **Beer-Lambert Depth Haze (`26.0 ms` at 1280px):** Transmittance $T = 1 - \exp(-\beta D^2)$ masked cleanly behind foreground subjects.
 
 ---
 
-## 7. Multi-Photo Creation Studio (`src/imaging/create_tools.py`, `src/ui/create_studio_dialogs.py`)
+## 7. Multi-Photo Creation Studio (`src/imaging/create_tools.py`, `src/ui/create_studio/`)
 
-1. **ICE-Style Panorama Stitcher (`PanoramaDialog`):** Background `PanoramaWorker` loads EXIF-safe frames and runs OpenCV `Stitcher` (or `estimate_homography_with_fallback`: SIFT/ORB → OpenCV 5.0 ALIKED/DISK + LightGlue learned matcher when ONNX weights are present → CLAHE-boosted SIFT, all solved with `USAC_MAGSAC` homography) with OpenCL disabled (`cv2.ocl.setUseOpenCL(False)`) and a `2400px` input long-edge cap for stability, plus exposure compensation, multi-band Laplacian feathering, Navier-Stokes/Telea corner gap fill, and **Largest Interior Rectangle Auto-Crop** (`find_largest_interior_rectangle`) via 2D histogram monotonic stacks.
-2. **Interactive Collage & "Then & Now" (`CollageDialog`):** Smart hero face slot protection (`>94%` opacity lock, $40\%$ upward headroom crop) guaranteeing $100\%$ gapless grid/masonry coverage (1–35 photos), tactile **Polaroid Table Scatter** with drop shadows and date/caption stamping, chronological **Then & Now** comparison cards, 2-row curated backdrop swatches (neutrals + editorial pastels) paired with the shared Paint-style rainbow colour wheel picker, and per-slot zoom/pan/shape framing.
-3. **Photo Fuse (`PhotoFuseDialog`):** Background `_PhotoFuseWorker` loads frames, aligns burst shots via `estimate_homography_with_fallback` (SIFT/ORB + `USAC_MAGSAC` homography with OpenCV 5.0 ALIKED/DISK + LightGlue and CLAHE fallbacks, $\ge 6$ inliers, determinant sanity gate, and warning banner for unalignable shots), and detects faces with a CPU-only InsightFace detection session (`allowed_modules=["detection"]`, `det_score >= 0.55`, 5-point landmark gate, strict Haar fallback). Features a visual Base Shot thumbnail picker with per-base caching (`_base_cache`), per-face local alignment (`_align_face_patch_local` via 5-point landmark `estimateAffinePartial2D` or Euclidean ECC fallback), mask-aware CIE LAB color matching, multi-band Laplacian pyramid blending (up to 5 levels), a **Show face boxes** toggle, and a **View Original Base** comparison banner.
-4. **Colour Pop (`ColourPopDialog`):** Subject mask seeded from face detections or center saliency + Photoshop-style multi-color eyedropper (`Click` set, `Shift+Click` add, `Right/Alt+Click` remove) refined with He et al. Joint Guided Filter edge snapping.
-5. **3D Cinematic Motion (`CinematicMotionDialog`):** Telea disocclusion background inpainting behind foreground masks + `cv2.remap` bicubic camera parallax profiles (*Dolly Zoom*, *Drift*, *Orbit*, *Pan*) exported to 1080p 30 FPS MP4.
+Hosted as integrated full-window workspaces (`CreateWorkspaceBase` inside `MainWindow`'s central stack with dedicated contextual Create Studio chrome, superseding the legacy modal dialogs):
+
+1. **ICE-Style Panorama Stitcher (`PanoramaWorkspace` — `panorama_workspace.py`):** Background `PanoramaWorker` loads EXIF-safe frames and runs OpenCV `Stitcher` (or `estimate_homography_with_fallback`: SIFT/ORB → OpenCV 5.0 ALIKED/DISK + LightGlue learned matcher when ONNX weights are present → CLAHE-boosted SIFT, all solved with `USAC_MAGSAC` homography) with OpenCL disabled (`cv2.ocl.setUseOpenCL(False)`) and a `2400px` input long-edge cap for stability, plus exposure compensation, multi-band Laplacian feathering, Navier-Stokes/Telea or `LaMa` corner gap fill, and **Largest Interior Rectangle Auto-Crop** (`find_largest_interior_rectangle`) via 2D histogram monotonic stacks.
+2. **Interactive Collage & "Then & Now" (`CollageWorkspace` — `collage_workspace.py`):** Smart hero face slot protection (`>94%` opacity lock, $40\%$ upward headroom crop) guaranteeing $100\%$ gapless grid/masonry coverage (1–35 photos), tactile **Polaroid Table Scatter** with drop shadows and date/caption stamping, chronological **Then & Now** comparison cards, 2-row curated backdrop swatches (neutrals + editorial pastels) paired with the shared Paint-style rainbow colour wheel picker, and per-slot zoom/pan/shape framing.
+3. **Photo Fuse (`PhotoFuseWorkspace` — `photo_fuse_workspace.py`):** Background `_PhotoFuseWorker` loads frames, aligns burst shots via `estimate_homography_with_fallback` (SIFT/ORB + `USAC_MAGSAC` homography with OpenCV 5.0 ALIKED/DISK + LightGlue and CLAHE fallbacks, $\ge 6$ inliers, determinant sanity gate, and warning banner for unalignable shots), and detects faces with a CPU-only InsightFace detection session (`allowed_modules=["detection"]`, `det_score >= 0.55`, 5-point landmark gate, strict Haar fallback). Features a visual Base Shot thumbnail picker with per-base caching (`_base_cache`), per-face local alignment (`_align_face_patch_local` via 5-point landmark `estimateAffinePartial2D` or Euclidean ECC fallback), mask-aware CIE LAB color matching, multi-band Laplacian pyramid blending (up to 5 levels), a **Show face boxes** toggle, and a **View Original Base** comparison banner.
+4. **Colour Pop (`ColourPopWorkspace` — `colour_pop_workspace.py`):** Subject mask seeded from face detections or center saliency + Photoshop-style multi-color eyedropper (`Click` set, `Shift+Click` add, `Right/Alt+Click` remove) refined with He et al. Joint Guided Filter edge snapping.
+5. **3D Cinematic Motion (`CinematicWorkspace` — `cinematic_workspace.py`):** Telea/`LaMa` disocclusion background inpainting behind foreground masks + `cv2.remap` bicubic camera parallax profiles (*Dolly Zoom*, *Drift*, *Orbit*, *Pan*) exported to 1080p 30 FPS MP4.
 
 ---
 
 ## 8. Viewer Workflow, Save Controls & Grid Polish
 
-- **Save to Original vs. Save as Copy Split Button:** Edit ribbon houses `SaveCopySplitContainer` (*Save in original location*, *Choose Location...*, *Options...*). `Options -> Edit` configures destination (original folder, custom path, or `"Ask each time"`), naming tokens (`{stem}_edited`, `{stem} (edited)`, `{stem}_copy`, `{stem}-edit`), collision suffixing (`_2`, `_3`), and `save_copy_switch_view` auto-switching.
+- **Save to Original, Save as Copy & `UnsavedChangesDialog`:** Edit ribbon houses `SaveCopySplitContainer` (*Save in original location*, *Choose Location...*, *Options...*). `Options -> Edit` configures destination (original folder, custom path, or `"Ask each time"`), naming tokens (`{stem}_edited`, `{stem} (edited)`, `{stem}_copy`, `{stem}-edit`), collision suffixing (`_2`, `_3`), and `save_copy_switch_view` auto-switching. Navigating away or closing the app with uncommitted edits presents the themed **`UnsavedChangesDialog`** (`src/ui/dialogs.py`), cleanly separating **Don't Save** (left) from **Keep Editing (`Esc`)**, **Save as Copy**, and **Save (`Enter`)** (right) with a `"Use Save / Save as Copy as default"` checkbox.
+- **Copy / Paste Edit Adjustments (`Ctrl+Shift+C` / `Ctrl+Shift+V`):** `describe_recipe_changed_groups()` and `merge_recipe_groups()` copy non-destructive Fine Tune & geometry adjustments (Exposure & Tone, Colour & Look, Detail & Clarity, Straighten/Perspective/Flip) from an edited photo and paste them via single-step Undo in `SingleMediaViewer.apply_pasted_recipe()` or via `PasteAdjustmentsDialog` across multi-photo Grid View selections with `.OriginalFiles/` backups.
+- **Export & Resize (`src/ui/dialogs.py`):** Batch or single-photo export supporting target long-edge / dimension presets, JPEG/PNG/WebP quality & format conversion, metadata preservation toggles, and collision-safe output naming.
 - **WLPG Crop / Uncrop:** Entering Crop mode on previously cropped photos displays the full uncropped image with the existing crop rectangle adjustable outward or resettable via `"Full Image (Uncrop)"`.
 - **Metadata & Face Coordinate Healing:** Spatial edits (crop, straighten, 90° rotate) re-project `[0, 1]` face boxes, purge cached thumbnails, preserve orientation consistency, and mark `metadata_dirty = 1` for XMP/EXIF sync.
 - **Authentic Windows `Open with ▸` & Edit Nomenclature:** Inspects Windows Registry (`QFileIconProvider`) for registered apps, opens native `rundll32 shell32.dll,OpenAs_RunDLL`, standardizes **Colour** spelling, and maintains a self-healing thumbnail paint queue (`visible_media_ids(buffer_rows=4)` + decode error flag cleanup).

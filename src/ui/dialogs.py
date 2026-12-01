@@ -788,7 +788,8 @@ class AppSettingsDialog(QDialog):
         lbl_to = QLabel("Import to:", imp_frame)
         lbl_to.setFixedWidth(85)
         self.cmb_import_dest = QComboBox(imp_frame)
-        self.cmb_import_dest.addItem("Pictures", str(Path.home() / "Pictures"))
+        from src.utils.paths import get_user_pictures_dir
+        self.cmb_import_dest.addItem("Pictures", str(get_user_pictures_dir()))
         self.cmb_import_dest.addItem("Documents", str(Path.home() / "Documents"))
         self.cmb_import_dest.setToolTip(
             "Chooses the base folder where photos imported from cameras or removable drives are saved."
@@ -4536,8 +4537,9 @@ class FirstRunSetupWizard(QDialog):
             self.accept()
 
     def _on_add_folder(self) -> None:
-        pics_dir = Path.home() / "Pictures"
-        start_dir = str(pics_dir) if pics_dir.is_dir() else str(Path.home())
+        from src.utils.paths import get_user_pictures_dir
+
+        start_dir = str(get_user_pictures_dir())
         folder = self._QFileDialog.getExistingDirectory(self, "Select Photo Folder", start_dir)
         if not folder:
             return

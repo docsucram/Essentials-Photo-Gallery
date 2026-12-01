@@ -795,7 +795,8 @@ class FolderManagerDialog(QDialog):
     def _on_add_folder_clicked(self) -> None:
         from PySide6.QtCore import QStandardPaths
         pic = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
-        start_dir = pic if (pic and Path(pic).is_dir()) else str(Path.home() / "Pictures" if (Path.home() / "Pictures").is_dir() else Path.home())
+        from src.utils.paths import get_user_pictures_dir
+        start_dir = str(get_user_pictures_dir())
         folder = QFileDialog.getExistingDirectory(self, "Add Folder to Catalog", start_dir)
         if not folder:
             return

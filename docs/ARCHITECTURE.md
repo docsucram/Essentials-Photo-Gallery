@@ -1,7 +1,7 @@
 # Essentials Photo Gallery — System Specification & Architecture (`docs/ARCHITECTURE.md`)
 
 **Target System:** High-Performance 64-Bit Desktop Photo Management & Non-Destructive Editing Workstation (Python 3.13, PySide6 / Qt 6.12.0, OpenCV 5.0, NumPy 2.5.4, Pillow 13.0.0)  
-**Inspiration & Heritage:** Authentic Windows Live Photo Gallery (WLPG) Wave 4 (2012) UX elevated with modern computer vision, biometric face clustering, interactive world map geotagging, 17-dimension Boolean Smart Albums, multi-photo creation studio, and 32-bit perceptual image processing  
+**Inspiration & Heritage:** Authentic Windows Live Photo Gallery (WLPG) Wave 4 (2012) UX elevated with modern computer vision, biometric face clustering, interactive world map geotagging, 21+ dimension Boolean Smart Albums, multi-photo creation studio, and 32-bit perceptual image processing  
 **Companion Documentation:**
 - **[Image Editing & Multi-Photo Studio Engine (`editing_engine.md`)](editing_engine.md)**
 - **[Scale Benchmarks 100k & 500k (`BENCHMARKS.md`)](BENCHMARKS.md)**
@@ -43,70 +43,79 @@ Gallery/
 │   └── themes/                                  # wlpg_aero.qss, dark.qss, modern.qss
 ├── src/
 │   ├── __init__.py
+│   ├── version.py                               # Application version metadata, GitHub Releases update checker & installer downloader
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── af_area_parser.py                    # On-demand, LRU-cached EXIF SubjectArea & MakerNote AF box parser
-│   │   ├── duplicate_finder.py                  # Exact hashing, perceptual pHash/dHash, NumPy-vectorized progressive + semantic Find Similar, Preferred Folder keep rules
+│   │   ├── duplicate_finder.py                  # Exact hashing, pHash/dHash, 10-colour bitmask, progressive + semantic Find Similar, Preferred Folder keep rules
 │   │   ├── face_engine.py                       # InsightFace SCRFD + ArcFace ONNX wrapper (session-cached, detection+recognition) & OpenCV fallback
 │   │   ├── face_matcher.py                      # NumPy N×512 BLAS cosine similarity & incremental cluster centroids
 │   │   ├── gazetteer_data.py                    # Built-in offline gazetteer (3,500+ world cities & UK settlements)
 │   │   ├── geotag_resolver.py                   # Offline reverse geocoding, KD-tree nearest search & Nominatim SQLite cache
 │   │   ├── gps_matcher.py                       # Companion phone/GPX timestamp-to-GPS correlation & Δt clock-drift calibration
 │   │   ├── ocr_engine.py                        # Multi-backend offline OCR (Tesseract, RapidOCR, Windows OCR)
+│   │   ├── picasa_importer.py                   # Auto-detecting .picasa.ini album, star, face & caption importer
 │   │   └── semantic_engine.py                   # Optional MobileCLIP-S1 INT8 ONNX + CLIP BPE tokenizer, Subject presets & RRF fusion
 │   ├── db/
 │   │   ├── __init__.py
-│   │   ├── connection.py                        # DualDatabaseEngine: WAL connections, schema migrations, online backups
-│   │   └── repository.py                        # CatalogRepository & ThumbnailRepository: faceted queries, Smart Albums, map cells, stacks
+│   │   ├── connection.py                        # DualDatabaseEngine: WAL connections, schema migrations, relocatable DBs & PRAGMA quick_check
+│   │   └── repository.py                        # CatalogRepository & ThumbnailRepository: faceted EXIF/Colour queries, Smart Albums, map cells, stacks
 │   ├── imaging/
 │   │   ├── __init__.py
-│   │   ├── image_loader.py                      # Next-gen codecs (HEIC/HEIF/AVIF/JXL) & LittleCMS2 Display P3 -> sRGB conversion
+│   │   ├── image_loader.py                      # Next-gen codecs (HEIC/HEIF/AVIF/JXL), magic-byte sniffing & Display P3 -> sRGB conversion
 │   │   ├── live_photo.py                        # Samsung/Pixel Motion Photo EOI/XMP tail detector & Apple Live Photo .MOV pairing
-│   │   ├── opencv_engine.py                     # 32-bit float/LUT tone engine, U-Point, auto-straighten, frequency separation
+│   │   ├── opencv_engine.py                     # 32-bit float/LUT tone engine, .cube 3D LUTs, perspective homography, recipe merge & stage cache
 │   │   ├── raw_fast_thumb.py                    # Pure-Python Tier-0 bounded TIFF/IFD embedded JPEG extractor (bypasses rawpy)
 │   │   ├── video_frame_capture.py               # Still-frame extraction from video playback with offset EXIF capture date & GPS
 │   │   ├── create_tools.py                      # Panorama stitcher (ICE crop), Collages, Then & Now, Photo Fuse
-│   │   └── creative_effects.py                  # Depth & Light (bokeh, relight, haze), Color Pop, 3D Cinematic Motion MP4
+│   │   └── creative_effects.py                  # Depth & Light 2.0 (3D normals, virtual lights, bokeh, haze), Color Pop, 3D Cinematic Motion MP4
 │   ├── ui/
 │   │   ├── __init__.py
 │   │   ├── albums_view.py                       # AlbumsView: Stack preview cards for static & smart albums
 │   │   ├── batch_people_view.py                 # Virtualised face confirmation grid & Spacebar full-photo preview popover
 │   │   ├── batch_rename_dialog.py               # Token-driven Batch Rename dialog with Windows validation, XMP sync & atomic rollback
+│   │   ├── bottom_filmstrip_dock.py             # Animated bottom Filmstrip dock with attached pull-tab for Single Media Viewer
 │   │   ├── compare_view.py                      # CompareMediaView: Multi-photo Light Table (2-Up, 3-Up, Quad, Wipe slider, Sync zoom, Minimap)
-│   │   ├── create_studio_dialogs.py             # Interactive Panorama, Collage, Photo Fuse, Colour Pop & 3D Motion studios
-│   │   ├── crop_tool.py                         # Interactive Rule-of-Thirds CropOverlayItem with aspect-ratio & Uncrop support
-│   │   ├── dialogs.py                           # Relative Δt Time Shift, File Properties, Merge People & maintenance dialogs
+│   │   ├── create_studio/                       # Integrated full-window Create Studio workspaces (base, panorama, collage, photo_fuse, colour_pop, cinematic, shared_widgets)
+│   │   ├── create_studio_dialogs.py             # Legacy Create Studio dialog wrappers & shared helpers
+│   │   ├── crop_tool.py                         # Interactive Rule-of-Thirds CropOverlayItem with fixed-ratio bounds & Uncrop support
+│   │   ├── dialogs.py                           # FirstRunSetupWizard, UnsavedChangesDialog, PasteAdjustmentsDialog, Export/Resize, UpdateAvailableDialog, About, Options & Time Shift
 │   │   ├── duplicate_finder_dialog.py           # Side-by-side comparison workspace, auto-select & preferred-folder rules, Recycle Bin delete
 │   │   ├── folder_manager_dialog.py             # Picasa-style Folder Manager (Scan Always/Once/Exclude, Faces/OCR, Private PIN)
 │   │   ├── gps_match_dialog.py                  # Companion Phone & GPX Track GPS Matching dialog
 │   │   ├── grid_model.py                        # CatalogListModel (O(log G) binary-searched collapsible section headers)
-│   │   ├── grid_view.py                         # ThumbnailGridView (QListView IconMode), MediaCardDelegate (Flags, Favourites, optional monochrome tag badges, stacks)
+│   │   ├── grid_view.py                         # ThumbnailGridView (QListView IconMode), MediaCardDelegate (WLPG chevrons, Flags, Favourites, optional monochrome badges, stacks)
 │   │   ├── icon_provider.py                     # Multi-theme vector/raster icon provider (Aero, Fluent, Minimalist)
 │   │   ├── import_dialog.py                     # MTP/PTP WPD device + drive/DCIM scanning, folder presets, progress monitor
-│   │   ├── left_nav_dock.py                     # LeftNavigationDock: Albums, Folders, Dates, Places, Tags (AND/OR/NOT), People, Ratings
+│   │   ├── left_nav_dock.py                     # LeftNavigationDock: Albums, Folders, Dates, Places, Tags (AND/OR/NOT), People, Ratings, Cameras & Subjects
 │   │   ├── main_window.py                       # PhotoGalleryMainWindow: Central coordinator, thread pools, status bar & shortcuts
 │   │   ├── map_view.py                          # WorldMapView: QWebEngineView + bundled Leaflet + gallerythumb:// + Web Worker Supercluster
 │   │   ├── markup_overlay.py                    # MarkupOverlayView: Select/move/rotate, Pen, WYSIWYG Text, Shapes, Lines, Obscure, Stickers, Magnify & Stamp
 │   │   ├── media_viewer.py                      # SingleMediaViewer: Async proxy/master studio, ROI markup baking, video playback, Live/Motion, AF overlay, Minimap
-│   │   ├── options_dialog.py                    # AppSettingsDialog: General, People/AI, Backups, Save/Edit options
-│   │   ├── people_directory_view.py             # PeopleDirectoryView: Immich-style 130px circular cards & unnamed clusters
+│   │   ├── options_dialog.py                    # FaceRecognitionOptionsTab & Add-ons lifecycle controls
+│   │   ├── people_directory_view.py             # PeopleDirectoryView: Immich-style 130px circular cards, unnamed clusters & missing-model notice banner
 │   │   ├── person_header_bar.py                 # Timeline strip with 1-click [Confirm all] verification
+│   │   ├── picasa_import_dialog.py              # Interactive .picasa.ini import preview & confirmation dialog
 │   │   ├── print_dialog.py                      # Photo print layout & contact sheet dialog
 │   │   ├── quick_preview_dialog.py              # Spacebar QuickLook preview popover for rapid Grid View culling
-│   │   ├── ribbon_toolbar.py                    # RibbonToolbar: Integrated Title Bar, QAT, Home/Edit/Find/Create/View & contextual Map/Compare/Markup/Duplicates tabs
-│   │   ├── right_tag_dock.py                    # TagAndCaptionDock: Info (Ctrl+I), Fine Tune (Ctrl+F), Depth & Light
-│   │   ├── search_scope_bar.py                  # Breadcrumb path/album/map chip bar, Find Similar threshold slider + inline progress/Stop, search box
+│   │   ├── ribbon_toolbar.py                    # RibbonToolbar: Integrated Title Bar, QAT, Home/Edit/Find/Create/View & contextual Crop/Markup/Map/Compare/Duplicates tabs
+│   │   ├── right_tag_dock.py                    # TagAndCaptionDock: Info (Ctrl+I), Fine Tune (Ctrl+F), Depth & Light 2.0
+│   │   ├── search_scope_bar.py                  # Breadcrumb path/album/map/EXIF/Colour chip bar, Find Similar threshold slider + inline progress/Stop, search box
 │   │   ├── shortcuts_dialog.py                  # KeyboardShortcutsDialog: searchable F1 shortcut sheet & type-to-filter Alt+1..9 Quick-Tag configurator
 │   │   ├── slideshow_view.py                    # FullscreenSlideshowDialog: Ken Burns Pan/Zoom, Cross-fade & HUD
-│   │   ├── smart_album_dialog.py                # SmartAlbumDialog: Interactive Boolean rule builder with live match preview
+│   │   ├── smart_album_dialog.py                # SmartAlbumDialog: Interactive Boolean rule builder with EXIF SteppedRangeSlider & live match preview
 │   │   ├── tag_hierarchy_dialog.py              # Interactive 2-column tag tree editor, Alt+1..9 shortcut badges, Delete tag & Duplicate Root Tags merger
 │   │   ├── tag_someone_dialog.py                # Autocomplete face-tagging dialog with fade-out & click-outside dismissal
+│   │   ├── theme_tokens.py                      # Centralized Light Aero, Modern Fluent & Dark Studio color/surface design tokens
+│   │   ├── welcome_overlay.py                   # Theme-aware 3-card WelcomeEmptyOverlay for empty libraries
 │   │   ├── win32_frame.py                       # Windows 11 DWM frameless window & custom title bar integration
 │   │   └── zoom_minimap.py                      # ZoomMinimapOverlay: corner viewport navigator (>100% zoom)
 │   ├── utils/
 │   │   ├── __init__.py
+│   │   ├── downloader.py                        # Shared resumable HTTP Range + SHA-256 X-Linked-Etag add-on downloader
+│   │   ├── freeze_watchdog.py                   # Main-thread GUI stall watchdog & diagnostic stack logger
 │   │   ├── geotag_resolver.py                   # Compatibility bridge to src.core.geotag_resolver
-│   │   ├── paths.py                             # AppData, cloud-only OneDrive & offline-volume detection, frozen bundle resolver
+│   │   ├── paths.py                             # AppData, relocatable DB path helpers, cloud-only OneDrive & offline-volume detection, frozen bundle resolver
 │   │   ├── scan_logger.py                       # Persistent scan & native crash breadcrumb (`ScanCrashTrace`) logger
 │   │   └── wpd_mtp.py                           # Native Windows Portable Devices (WPD) COM MTP/PTP camera & smartphone I/O
 │   └── workers/
@@ -114,11 +123,12 @@ Gallery/
 │       ├── face_worker.py                       # 3-stage ONNX face detector, 96x96 WebP crop extractor & backfill
 │       ├── folder_watcher.py                    # QFileSystemWatcher & startup delta reconciliation
 │       ├── ocr_worker.py                        # Background OCR FTS5 indexing worker respecting per-folder policies
-│       ├── scanner_thumb_worker.py              # FolderSyncWorker & ThumbnailDecodeWorker (QImageReader, Tier-0 RAW, Next-Gen, OpenCV, signatures)
+│       ├── scanner_thumb_worker.py              # FolderSyncWorker & ThumbnailDecodeWorker (QImageReader, Tier-0 RAW, Next-Gen, OpenCV, signatures & color_mask)
 │       ├── semantic_worker.py                   # Background MobileCLIP-S1 worker embedding cached thumbnails.db BLOBs into semantic_vectors.db
+│       ├── signature_backfill_worker.py         # Low-priority zero-disk-read backfill of media_signatures (pHash/dHash/LAB Haar/color_mask) from thumbnails.db
 │       ├── thumb_scheduler.py                   # Two-tier viewport-center priority scheduler & ThumbnailWriteCoalescer
 │       └── xmp_sync_worker.py                   # MetadataSyncDaemon: Non-destructive XML-patching XMP/EXIF write-back & mtime preservation
-└── tests/                                       # Automated pytest regression suites (70+ suites) & scale benchmark harness
+└── tests/                                       # Automated pytest regression suites (153 suites) & scale benchmark harness
 ```
 
 ---
@@ -138,11 +148,11 @@ SQLite WAL mode (`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA
 | (Metadata, Vectors, Rules)|       |  (WebP BLOBs & Signatures)  |       |  (MobileCLIP-S1 Float16 AI)   |
 +---------------------------+       +-----------------------------+       +-------------------------------+
 | - folders                 |       | - thumbnails                |       | - semantic_vectors            |
-| - media (incl. camera/geo)|       |   (256x256 PG64THMB WebP)   |       |   (512-d float16 embeddings)  |
+| - media (incl. EXIF/geo)  |       |   (384px HiDPI / 768px pano)|       |   (512-d float16 embeddings)  |
 | - albums & album_items    |       | - face_thumbnails           |       | - subject_vectors             |
 | - smart_albums            |       |   (96x96 portrait crops)    |       |   (calibrated concept cache)  |
 | - tags & tag_closure      |       | - media_signatures          |       +-------------------------------+
-| - media_tags              |       |   (pHash/dHash/sharp/Haar)  |
+| - media_tags              |       |   (pHash/dHash/Haar/color)  |
 | - people & media_people   |       +-----------------------------+
 | - face_rejected_sugg.     |
 | - saved_places            |
@@ -151,11 +161,11 @@ SQLite WAL mode (`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA
 ```
 
 ### 2.1 `catalog.db` Schema & Specialized Indexes
-- **`folders`**: `(id, path UNIQUE, name, parent_id, mtime, is_favourite, scan_faces, scan_ocr, is_private)`
-- **`media`**: `(id, folder_id, filename, ext, size, mtime, date_taken, rating, flag, width, height, orientation, lat, lon, location_name, location_country, location_state, location_city, caption, camera_make, camera_model, author, exposure_time, f_number, focal_length, iso, published, is_video, duration_ms, video_codec, video_fps, original_backup_path, edited_at, metadata_dirty, face_scan_version, ocr_text, ocr_scan_version, is_missing)`
+- **`folders`**: `(id, path UNIQUE, name, parent_id, mtime, is_favourite, scan_faces, scan_ocr, is_private, monitor_mode, volume_offline)`
+- **`media`**: `(id, folder_id, filename, ext, size, mtime, date_taken, rating, flag, is_favourite, is_rejected, width, height, orientation, lat, lon, location_name, location_country, location_state, location_city, caption, camera_make, camera_model, lens_model, author, exposure_time, f_number, focal_length, iso, published, is_video, duration_ms, video_codec, video_fps, original_backup_path, edited_at, metadata_dirty, face_scan_version, ocr_text, ocr_scan_version, is_missing, stack_parent_id, live_companion_for_id)`
 - **`media_ocr_fts`**: SQLite FTS5 external-content virtual table (`content='media'`, `tokenize='unicode61 remove_diacritics 2'`) indexing `ocr_text`, `caption`, and `filename` via `INSERT`/`UPDATE`/`DELETE` synchronization triggers so Find Tab queries match visible text inside screenshots, signs, documents, and whiteboards in `< 5 ms`.
 - **`albums` & `album_items`**: Static albums `(id, name UNIQUE, description, cover_media_id, created_at)` joined via `album_items(album_id, media_id, sort_order)` with cascading delete (`ON DELETE CASCADE`) so removing an item from an album never deletes the photo file or catalog entry.
-- **`smart_albums`**: `(id, name UNIQUE, rules_json, created_at)` storing JSON rule specs compiled into parameterized SQL (`compile_smart_album_where`) across **17+ dimensions** (`people`, `tag`, `place`, `time_of_day`, `on_this_day`, `date_taken`, `year`, `month`, `camera`, `rating`, `flag`, `media_type`, `file_ext`, `orientation`, `file_size_mb`, `megapixels`, `folder`, `caption`/`filename`). Seeded out of the box with *"On This Day"*, *"4+ Star & Flagged Favorites"*, and *"All Videos"*.
+- **`smart_albums`**: `(id, name UNIQUE, rules_json, created_at)` storing JSON rule specs compiled into parameterized SQL (`compile_smart_album_where`) across **21+ dimensions** (`people`, `face_count`, `tag`, `place`, `time_of_day`, `on_this_day`, `date_taken`, `year`, `month`, `camera`, `camera_make`, `lens_model`, `iso`, `focal_length`, `aperture`, `rating`, `flag`, `favourite`, `rejected`, `media_type`, `file_ext`, `orientation`, `file_size_mb`, `megapixels`, `folder`, `caption`/`filename`, `semantic_subject`). Seeded out of the box with *"On This Day"*, *"4+ Star & Flagged Favorites"*, and *"All Videos"*.
 - **`tags` & `tag_closure`**: Transitive closure hierarchy maintained by triggers (`trg_tags_after_insert`, `trg_tags_after_update_parent`) enabling sub-5ms Boolean tree filtering (`AND`, `OR`, `NOT`).
 - **`media_tags`**: Composite primary key `(media_id, tag_id)` without rowid.
 - **`people` & `media_people`**: Biometric identity clusters storing 512-d ArcFace centroid embeddings (`2048` bytes), normalized face rectangles, and `state` (`-2` = ignored, `-1` = rejected, `0` = suggestion, `1` = confirmed).
@@ -167,20 +177,28 @@ SQLite WAL mode (`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA
 ```sql
 CREATE INDEX idx_media_folder_id ON media(folder_id);
 CREATE INDEX idx_media_effective_date ON media(COALESCE(date_taken, mtime, 0) DESC, id ASC);
-CREATE INDEX idx_media_rating_date ON media(rating DESC, date_taken DESC, id ASC);
-CREATE INDEX idx_media_places ON media(location_country, location_state, location_city) WHERE location_country IS NOT NULL;
+CREATE INDEX idx_media_rating_active ON media(rating, folder_id) WHERE is_missing = 0;
+CREATE INDEX idx_media_date_active ON media(date_taken, mtime, folder_id) WHERE is_missing = 0;
+CREATE INDEX idx_media_places_active ON media(location_country, location_state, location_city, folder_id) WHERE is_missing = 0 AND location_country IS NOT NULL;
 CREATE INDEX idx_media_camera ON media(camera_model, camera_make);
+CREATE INDEX idx_media_exif_filter ON media(iso, focal_length, f_number);
+CREATE INDEX idx_media_favourite ON media(is_favourite);
+CREATE INDEX idx_media_rejected ON media(is_rejected);
+CREATE INDEX idx_media_stack_parent ON media(stack_parent_id);
+CREATE INDEX idx_media_live_companion ON media(live_companion_for_id);
 CREATE INDEX idx_media_flag_partial ON media(flag, date_taken DESC) WHERE flag = 1;
 CREATE INDEX idx_media_dirty_partial ON media(id) WHERE metadata_dirty = 1;
 CREATE INDEX idx_media_face_scan ON media(face_scan_version) WHERE is_video = 0;
 CREATE INDEX idx_media_is_missing ON media(is_missing) WHERE is_missing = 1;
 CREATE INDEX idx_media_people_suggested ON media_people(suggested_person_id, similarity_score DESC) WHERE state = 0;
+CREATE INDEX idx_media_people_pending_named ON media_people(suggested_person_id, similarity_score DESC) WHERE state = 0 AND suggested_person_id IS NOT NULL;
 CREATE INDEX idx_album_items_media ON album_items(media_id);
 ```
 
 ### 2.2 `thumbnails.db` Schema
-- **`thumbnails (media_id PRIMARY KEY, webp_blob, mtime, width, height)`**: $256 \times 256$ WebP blobs prefixed with the 8-byte `PG64THMB` magic header.
+- **`thumbnails (media_id PRIMARY KEY, webp_blob, mtime, width, height)`**: `384px` HiDPI WebP blobs (`240px` short-edge floor, up to `768px` long edge for panoramas, quality `85`) prefixed with the 8-byte `PG64THMB` magic header.
 - **`face_thumbnails (face_id PRIMARY KEY, crop_webp)`**: $96 \times 96$ WebP portrait crops rendered directly in Batch People Tag and Quick Find People.
+- **`media_signatures (media_id PRIMARY KEY, mtime, phash64, dhash64, sharpness, lab_haar, color_mask)`**: Perceptual hashes, Laplacian sharpness, 24-byte 4×2 CIE LAB Haar vectors, and 10-bit dominant colour swatch bitmask (`idx_media_signatures_color`) backfilled with zero disk I/O from cached thumbnails.
 
 ---
 
@@ -205,7 +223,7 @@ CREATE INDEX idx_album_items_media ON album_items(media_id);
 ```
 
 ### 3.1 Ribbon Toolbar & Integrated Title Bar (`src/ui/ribbon_toolbar.py`)
-- **Primary Tabs:** `Home`, `Edit`, `Find`, `Create`, `View` (with **People**, **Gallery**, **World Map**, **Compare** with distinct `A | B` icon, and **Slide show** buttons in `View -> Views`).
+- **Primary Tabs:** `Home`, `Edit` (including small-icon **Copy edits** / **Paste edits** `Ctrl+Shift+C`/`Ctrl+Shift+V`), `Find` (including compact **`Camera & EXIF`**, exclusive **`Colour`** 10-swatch dropdown, and **`Favourites`** toggle in `File details`), `Create`, `View` (with **People**, **Gallery**, **World Map**, **Compare** with distinct `A | B` icon, **Slide show**, and **Group by** including `ISO`, `Aperture`, `Focal length`, and `Colour`).
 - **Contextual Map Ribbon Mode:** Switching into World Map View replaces the standard editing tabs with a dedicated **`Map`** tab containing **Location Search** (embedded gazetteer/Nominatim search box + `Go`), **Map Style** (`Clean (Light)`, `Street (OSM)`, `Satellite`), **Map Filters** (`Year`, `Person`, `Rating` dropdowns synchronized live with the `SearchScopeBar`), **Navigation / Fit** (`Fit to photos`, `View area in grid`), **Panes** toggles, and **`Close map` (`Esc`)** at the far right.
 - **Contextual Compare Ribbon Mode:** Triggering multi-photo comparison (`Compare` / `C`) activates the dedicated **`Compare`** tab providing **Layout** controls (`Side-by-Side`, `Top / Bottom`, `3-Up`, `2x2 Quad`, `Wipe Slider`, `Swap Panes`), **Inspect & Sync** (`Lock Pan & Zoom`, `Zoom to Face (F)`, `1:1 (100%)`, `Fit to Pane`, `Focus Peaking`, `Clipping Warnings`, `AF Focus Points`, and `Dark Backdrop` toggle), **Select & Cull** (`Auto-Advance`, `Open Selected in Editor`), and **`Close Compare` (`Esc`)** immediately adjacent.
 - **Contextual Markup Studio Ribbon Mode:** Activating **Edit → Markup** opens the dedicated **`Markup`** contextual tab alongside `Edit | Create | View`, organizing 9 WLPG-style tools (**Select** `V` / hold `Alt`, **Pen**, **Text**, **Shapes ▾**, **Line ▾**, **Obscure ▾**, **Stickers ▾**, **Magnify**, **Stamp ▾**), per-tool option cards (`QStackedWidget`), a 3×6 swatch palette with overlapping foreground/background chip + Paint-style rainbow colour wheel, `Undo`/`Clear`, and `Save`/`Save as copy`/`Close Markup`.
@@ -223,7 +241,7 @@ CREATE INDEX idx_album_items_media ON album_items(media_id);
 - **Optional Sections (Default Off in `File → Options → General`):** Collapsible **Cameras** tree (deduplicated camera models with unrecorded `"No Camera Recorded"` filter via `FilterQuerySpec.camera_model`) and AI **Subjects** section (12 built-in visual concepts scored against cached `MobileCLIP-S1` embeddings).
 
 ### 3.3 Center Area (`QStackedWidget`)
-1. **Thumbnail Grid View (`grid_view.py`, `grid_model.py`):** Virtualized `QListView` in `IconMode`, $O(\log G)$ binary-searched collapsible section headers (all 19 `Group by` / `Arrange by` modes), four layout modes (**Grid** `"wlpg_grid"`, uniform 4px-rounded **Tiles** `"tiles"`, row-justified landscape **Mosaic** `"mosaic"`, and portrait-priority shortest-first column **Masonry** `"masonry"` waterfall) with top-right **Flag** squircles, bottom-right `[♥/★ N]` squircle pills, optional default-off monochrome vector tag badges (**Geotagged**, **Descriptive tagged**, **People tagged**, annotated lazily via `CatalogRepository.annotate_tag_badges()` only when enabled), unified photo right-click menu (`Flag ▸`, `Add to Album ▸`, `Create ▸`, `Edit ▸`, `Scan ▸`, `Find Similar Photos...`), stack-aware Delete/Move/Rename for RAW+JPEG pairs & bursts, wider inset vertical scrollbar (`10px`), self-healing paint queue, and browser-style `Alt+Left`/`Alt+Right` navigation history.
+1. **Thumbnail Grid View (`grid_view.py`, `grid_model.py`):** Virtualized `QListView` in `IconMode`, $O(\log G)$ binary-searched collapsible section headers (all 23 `Group by` / `Arrange by` modes), four layout modes (**Grid** `"wlpg_grid"`, uniform 4px-rounded **Tiles** `"tiles"`, row-justified landscape **Mosaic** `"mosaic"`, and portrait-priority shortest-first column **Masonry** `"masonry"` waterfall) with top-right **Flag** squircles, bottom-right `[♥/★ N]` squircle pills, optional default-off monochrome vector tag badges (**Geotagged**, **Descriptive tagged**, **People tagged**, annotated lazily via `CatalogRepository.annotate_tag_badges()` only when enabled), unified photo right-click menu (`Flag ▸`, `Add to Album ▸`, `Create ▸`, `Edit ▸`, `Scan ▸`, `Find Similar Photos...`), stack-aware Delete/Move/Rename for RAW+JPEG pairs & bursts, wider inset vertical scrollbar (`10px`), self-healing paint queue, and browser-style `Alt+Left`/`Alt+Right` navigation history.
 2. **Albums View (`albums_view.py`):** Visual stack preview cards displaying multi-photo fan/stack thumbnails for both static and smart albums with fast creation buttons (`New Album +`, `New Smart Album +`).
 3. **Multi-Photo Compare / Light Table View (`compare_view.py`):** Multi-pane split workspace (2-Up, 3-Up, 4-Up Quad, interactive Before/After Wipe Slider), candidate filmstrip with status badges (`P`, `⚑`, `★N`), synchronized normalized pan/zoom, 1-click zoom to face cycling, focus peaking, highlight/shadow clipping warnings, camera RAW decoding via `rawpy`, non-destructive ratings/flags/rotation, and auto-advance culling.
 4. **Single Media Viewer (`media_viewer.py`):** Hardware-accelerated full-res viewer + integrated video player (with click-to-jump `_ClickJumpSeekSlider` seek bar, video-aware Info/Fine Tune gating, and Spacebar Quick Preview / Compare video playability), 1920px interactive proxy / full-res master adjustment pipeline, ROI-patched Markup Studio, hover/click-to-rename face tagging overlay, Crop/Uncrop, Spot Fix, optional bottom Filmstrip dock (`bottom_filmstrip_dock.py`), and Immersive Mode (`F4`, full-bleed dark viewing with clean exit restoration).
@@ -233,7 +251,8 @@ CREATE INDEX idx_album_items_media ON album_items(media_id);
 8. **Fullscreen Slideshow (`slideshow_view.py`):** Ken Burns Pan/Zoom, cross-fades, and floating HUD controls.
 
 ### 3.4 Specialized Dialogs (`dialogs.py`, `smart_album_dialog.py`, `shortcuts_dialog.py`, `options_dialog.py`, `duplicate_finder_dialog.py`, `print_dialog.py`, `tag_hierarchy_dialog.py`, `map_view.py`)
-- **`SmartAlbumDialog`:** Name + Match Mode (`ALL`/`ANY`), scrollable dynamic condition rows across all 17+ dimensions with database-backed autocomplete and real-time `"Live Preview: X matching items"`.
+- **`SmartAlbumDialog`:** Name + Match Mode (`ALL`/`ANY`), scrollable dynamic condition rows across all 21+ dimensions (including `Lens`, `ISO`, `Focal Length`, `Aperture`, and `Subject / Semantic Search (AI)`) with database-backed autocomplete, tactile dual-handle photographer-stop `SteppedRangeSlider` widgets for `is between` EXIF rules, and real-time `"Live Preview: X matching items"`.
+- **`FirstRunSetupWizard`, `UnsavedChangesDialog` & `PasteAdjustmentsDialog` (`src/ui/dialogs.py`):** 3-step onboarding wizard (live Light Aero / Light Modern / Dark Studio theme switcher, watched folders, catalog-only vs. EXIF/XMP write-to-files safety, opt-in background Face Recognition download; re-runnable via *Options → General → Re-run Setup Wizard...*), themed Save Changes dialog clearly separating `Don't Save` from `Keep Editing` (`Esc`) / `Save as Copy` / `Save` (`Enter`), and selective checkmark dialog for pasting copied adjustment groups across single or multi-photo selections.
 - **`KeyboardShortcutsDialog` (`src/ui/shortcuts_dialog.py`):** Searchable modal opened via `F1` or the Ribbon corner **`?`** help button (adjacent to the Options cog) grouping navigation, culling, viewer, Compare Mode, and face confirmation hotkeys alongside interactive type-to-filter **`Alt+1` .. `Alt+9` Quick-Tag** comboboxes working in Grid View, Single Media Viewer, and Spacebar Quick Preview.
 - **`AppSettingsDialog`:** Theme & icon set pairing, Safe Mode write-back toggle, optional **Cameras** / **Subjects** left-nav toggles, dark/light-themed `ImportSettingsCard`, face sensitivity sliders & InsightFace model lifecycle controls (`Download` / `Verify & Repair` / `Remove`), `.OriginalFiles` retention, online catalog backups, **Fresh Start** catalog/thumbnail reset (`DualDatabaseEngine.reset_all_databases()` with empty-library `EmptyStateWidget` folder prompt), Save/Copy naming presets, and the **Add-ons** manager (`File → Options → Add-ons`) for optional AI/CV models (`Depth & Light`, `LaMa Generative Inpainting`, `RapidOCR`, `LightGlue`, `MobileCLIP-S1` semantic search with HTTP `Range` resumable downloads).
 - **`FolderManagerDialog` & Private Mode:** Per-folder scan & privacy matrix (`Scan Faces`, `Scan OCR Text`, `Private Folder`) inheritable down subfolder trees, optimized with grouped `media_count` queries, `update_folders_policy_batch`, cached icons, in-place tree updates, and deferred main-window refresh on close. Paired with `View → Show Private Folders` (`Ctrl+Shift+P`), PBKDF2-HMAC-SHA256 PIN lock (`120,000` iterations), and automatic idle lock timer (`QTimer` on `QEvent.UserInput`). When locked, private folders are excluded from the folder tree, Grid/Mosaic views, search results, Smart Albums, People faces, and World Map pins.

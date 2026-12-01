@@ -192,3 +192,88 @@ def is_volume_offline(path: Path | str) -> bool:
         except OSError:
             return True
     return False
+
+
+def _dir_has_entries(p: Path) -> bool:
+    try:
+        with os.scandir(p) as it:
+            for entry in it:
+                if not entry.name.startswith(".") and entry.name.lower() != "desktop.ini":
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _query_windows_known_pictures_dir() -> Path | None:
+    """Query Windows SHGetKnownFolderPath(FOLDERID_Pictures) if running on Windows."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wintypes.DWORD),
+                ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        # FOLDERID_Pictures = {33E28130-4E1E-4676-835A-98395C3BC3BB}
+        guid = _GUID(
+            0x33E28130,
+            0x4E1E,
+            0x4676,
+            (ctypes.c_ubyte * 8)(0x83, 0x5A, 0x98, 0x39, 0x5C, 0x3B, 0xC3, 0xBB),
+        )
+        path_ptr = ctypes.c_wchar_p()
+        hr = ctypes.windll.shell32.SHGetKnownFolderPath(
+            ctypes.byref(guid), 0, None, ctypes.byref(path_ptr)
+        )
+        if hr == 0 and path_ptr.value:
+            known_p = Path(path_ptr.value)
+            ctypes.windll.ole32.CoTaskMemFree(path_ptr)
+            if known_p.is_dir():
+                return known_p
+    except Exception:
+        pass
+    return None
+
+
+def get_user_pictures_dir() -> Path:
+    """
+    Returns the user's real Pictures directory, respecting Windows Known Folder
+    redirection (e.g. OneDrive Known Folder Move -> C:/Users/<user>/OneDrive/Pictures).
+    If the default Pictures folder is an empty stub while OneDrive/Pictures has files,
+    automatically prefers the populated OneDrive/Pictures folder.
+    """
+    candidates: list[Path] = []
+
+    known_p = _query_windows_known_pictures_dir()
+    if known_p is not None:
+        candidates.append(known_p)
+
+    for env_key in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        od = os.environ.get(env_key)
+        if od:
+            od_pics = Path(od) / "Pictures"
+            if od_pics.is_dir() and od_pics not in candidates:
+                candidates.append(od_pics)
+
+    home_od_pics = Path.home() / "OneDrive" / "Pictures"
+    if home_od_pics.is_dir() and home_od_pics not in candidates:
+        candidates.append(home_od_pics)
+
+    local_pics = Path.home() / "Pictures"
+    if local_pics.is_dir() and local_pics not in candidates:
+        candidates.append(local_pics)
+
+    # Prefer the first candidate that actually has files/subfolders
+    for cand in candidates:
+        if _dir_has_entries(cand):
+            return cand
+    if candidates:
+        return candidates[0]
+    return Path.home()

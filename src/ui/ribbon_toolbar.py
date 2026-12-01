@@ -8181,37 +8181,73 @@ class RibbonToolbar(QWidget):
             self._set_button_compact(btn, width < 1050)
 
         # --- 5. View Tab Priority Collapse ---
-        for btn in getattr(self, "view_details_checkboxes", []):
+        view_tier1 = list(getattr(self, "view_details_checkboxes", []))
+        view_tier2 = list(getattr(self, "view_arrange_buttons", []))
+        view_tier3 = [
+            b
+            for b in (
+                getattr(self, "btn_reverse_sort", None),
+                getattr(self, "btn_detail_rating", None),
+                getattr(self, "btn_detail_caption", None),
+            )
+            if b is not None
+        ]
+        view_tier4 = [
+            b
+            for b in (
+                getattr(self, "btn_zoom_in", None),
+                getattr(self, "btn_zoom_out", None),
+                getattr(self, "btn_view_thumbnails", None),
+                getattr(self, "btn_view_albums", None),
+                getattr(self, "btn_view_people", None),
+                getattr(self, "btn_view_map", None),
+                getattr(self, "btn_view_compare", None),
+                getattr(self, "btn_view_slideshow", None),
+                getattr(self, "btn_toggle_nav_pane", None),
+                getattr(self, "btn_toggle_tag_pane", None),
+                getattr(self, "btn_layout_grid", None),
+                getattr(self, "btn_layout_mosaic", None),
+            )
+            if b is not None
+        ]
+
+        for btn in view_tier1:
+            self._set_button_compact(btn, width < 1460)
+        for btn in view_tier2:
             self._set_button_compact(btn, width < 1380)
-
-        for btn in getattr(self, "view_arrange_buttons", []):
+        for btn in view_tier3:
             self._set_button_compact(btn, width < 1260)
-
-        for btn in (
-            getattr(self, "btn_reverse_sort", None),
-            getattr(self, "btn_detail_rating", None),
-            getattr(self, "btn_detail_caption", None),
-        ):
-            if btn is not None:
-                self._set_button_compact(btn, width < 1120)
-
-        for btn in (
-            getattr(self, "btn_zoom_in", None),
-            getattr(self, "btn_zoom_out", None),
-            getattr(self, "btn_view_thumbnails", None),
-            getattr(self, "btn_view_albums", None),
-            getattr(self, "btn_view_people", None),
-            getattr(self, "btn_view_map", None),
-            getattr(self, "btn_view_slideshow", None),
-            getattr(self, "btn_toggle_nav_pane", None),
-            getattr(self, "btn_toggle_tag_pane", None),
-            getattr(self, "btn_layout_grid", None),
-            getattr(self, "btn_layout_mosaic", None),
-        ):
-            if btn is not None:
-                self._set_button_compact(btn, width < 1020)
+        for btn in view_tier4:
+            self._set_button_compact(btn, width < 1140)
 
         # --- 6. Group Box Minimum Width Synchronization ---
+        def _sync_page_group_widths(page_obj: QWidget | None) -> int:
+            if not page_obj or not page_obj.layout():
+                return 0
+            total_w = 8
+            spacing = max(0, page_obj.layout().spacing())
+            for i in range(page_obj.layout().count()):
+                w = page_obj.layout().itemAt(i).widget()
+                if w and hasattr(w, "content_layout") and hasattr(w, "content_widget"):
+                    w.content_widget.setMinimumWidth(0)
+                    w.content_widget.setMaximumWidth(16777215)
+                    w.setMinimumWidth(0)
+                    w.setMaximumWidth(16777215)
+                    for j in range(w.content_layout.count()):
+                        sub = w.content_layout.itemAt(j)
+                        if sub and sub.layout():
+                            sub.layout().invalidate()
+                    w.content_layout.invalidate()
+                    cw_min = max(
+                        w.content_layout.minimumSize().width(),
+                        w.content_layout.sizeHint().width(),
+                    )
+                    w.content_widget.setMinimumWidth(cw_min)
+                    w.setMinimumWidth(cw_min + 4)
+                    if not w.isHidden():
+                        total_w += cw_min + 4 + spacing
+            return total_w
+
         for page in (
             getattr(self, "tab_home", None),
             getattr(self, "tab_edit", None),
@@ -8220,27 +8256,15 @@ class RibbonToolbar(QWidget):
             getattr(self, "tab_view", None),
             getattr(self, "tab_map", None),
         ):
-            if page and page.layout():
-                for i in range(page.layout().count()):
-                    w = page.layout().itemAt(i).widget()
-                    if w and hasattr(w, "content_layout") and hasattr(w, "content_widget"):
-                        # Clear old min/max widths so group box can shrink when children are hidden
-                        w.content_widget.setMinimumWidth(0)
-                        w.content_widget.setMaximumWidth(16777215)
-                        w.setMinimumWidth(0)
-                        w.setMaximumWidth(16777215)
-                        # Invalidate sub-layouts to ensure compacted button sizes are reflected
-                        for j in range(w.content_layout.count()):
-                            sub = w.content_layout.itemAt(j)
-                            if sub and sub.layout():
-                                sub.layout().invalidate()
-                        w.content_layout.invalidate()
-                        cw_min = max(
-                            w.content_layout.minimumSize().width(),
-                            w.content_layout.sizeHint().width(),
-                        )
-                        w.content_widget.setMinimumWidth(cw_min)
-                        w.setMinimumWidth(cw_min + 4)
+            needed = _sync_page_group_widths(page)
+            # Zero-overlap safety cascade for View tab at 150% DPI / narrower windows
+            if page is getattr(self, "tab_view", None) and width > 200 and needed > width:
+                for tier in (view_tier1, view_tier2, view_tier3, view_tier4):
+                    for btn in tier:
+                        self._set_button_compact(btn, True)
+                    needed = _sync_page_group_widths(page)
+                    if needed <= width:
+                        break
 
     # -------------------------------------------------------------------------
     # Tab Builders & Minimization

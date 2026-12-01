@@ -4,6 +4,33 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.20.1
+
+**Essentials Photo Gallery 0.20.1** is a focused polish patch fixing **OneDrive-redirected Pictures folder detection on first launch** and **View ribbon responsive compaction at 1080p @ 150% DPI scaling (`1280px` logical width)**.
+
+### Highlights
+
+- **OneDrive Known Folder `Pictures` Detection:**
+  - Automatically resolves Windows' redirected `FOLDERID_Pictures` via `SHGetKnownFolderPath` and checks OneDrive (`%OneDrive%`, `%OneDriveConsumer%`, `%OneDriveCommercial%`), preferring the populated `OneDrive\Pictures` directory over an empty local `C:\Users\<user>\Pictures` stub during first-run setup, folder management, and default import destinations.
+- **View Ribbon Responsive Layout at 150% DPI (`1280px`):**
+  - Raised View ribbon compaction thresholds so `Arrange list` and `Show details` switch to compact icons cleanly before colliding on 1080p displays at 150% scaling (`1280px` logical width) and narrower screens (`1024px`).
+  - Included **Compare** in the compact tier and added an automatic zero-overlap cascade fallback across View ribbon groups.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Windows Known Folder & OneDrive Pictures Helper (`src/utils/paths.py`, `src/ui/main_window.py`, `src/ui/dialogs.py`, `src/ui/folder_manager_dialog.py`):**
+  - Added `_query_windows_known_pictures_dir()` (`SHGetKnownFolderPath(FOLDERID_Pictures)`), `_dir_has_entries()`, and `get_user_pictures_dir()` to prefer the first populated Pictures directory across Windows Known Folders and OneDrive roots.
+  - Wired `get_user_pictures_dir()` into `MainWindow._default_pictures_dir()`, `FirstRunSetupWizard._on_add_folder()`, `AppSettingsDialog` default import destination, and `FolderManagerDialog`.
+- **View Ribbon Responsive Compaction (`src/ui/ribbon_toolbar.py`):**
+  - Raised View tab breakpoints (`view_details_checkboxes < 1460`, `view_arrange_buttons < 1380`, `btn_reverse_sort` / `btn_detail_rating` / `btn_detail_caption < 1260`, `view_tier4` including `btn_view_compare < 1140`) and added `_sync_page_group_widths()` with a zero-overlap cascade fallback when total group width exceeds available width.
+- **Documentation & Architecture Audit (`docs/ARCHITECTURE.md`, `docs/editing_engine.md`, `docs/CODE_HEALTH_AUDIT.md`):**
+  - Synced `ARCHITECTURE.md` and `editing_engine.md` with v0.20.x modules, schemas, Depth & Light 2.0, and Create Studio workspaces; added read-only AST maintainability audit (`docs/CODE_HEALTH_AUDIT.md`).
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.20.0
 
 **Essentials Photo Gallery 0.20.0** introduces a **3-step First-Run Setup Wizard**, **Camera & EXIF + Dominant Colour filtering and grouping**, **dual-handle photographer-stop range sliders in Smart Albums**, **Copy / Paste Edit Adjustments (`Ctrl+Shift+C` / `Ctrl+Shift+V`)**, a redesigned **Save Changes** dialog, and crisp WLPG-style group chevrons.

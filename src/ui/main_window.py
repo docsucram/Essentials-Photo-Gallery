@@ -2392,12 +2392,9 @@ class PhotoGalleryMainWindow(QMainWindow):
     # Folder Scanning & Progressive Sync
     # -------------------------------------------------------------------------
     def _default_pictures_dir(self) -> str:
-        from PySide6.QtCore import QStandardPaths
-        pic = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
-        if pic and Path(pic).is_dir():
-            return pic
-        fallback = Path.home() / "Pictures"
-        return str(fallback if fallback.is_dir() else Path.home())
+        from src.utils.paths import get_user_pictures_dir
+
+        return str(get_user_pictures_dir())
 
     def _prompt_and_add_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(
