@@ -11,6 +11,7 @@ import math
 import os
 import sys
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from PySide6.QtCore import (
@@ -539,6 +540,9 @@ class MediaCardDelegate(QStyledItemDelegate):
         self._hover_row: int = -1
         self._hover_star: int = 0
         self._hover_caption: bool = False
+        self._hover_preview_media_id: int | None = None
+        self._hover_preview_pixmap: QPixmap | None = None
+        self._hover_preview_progress: float = -1.0
         self.face_crop_person_id: int | None = None
         self.thumb_repo: Any | None = None
         self.dark_mode: bool = False
@@ -1183,6 +1187,14 @@ class MediaCardDelegate(QStyledItemDelegate):
     def _resolve_pixmap(self, media_id: int | None) -> QPixmap | None:
         if media_id is None:
             return None
+        if (
+            self.face_crop_person_id is None
+            and self._hover_preview_media_id is not None
+            and int(media_id) == self._hover_preview_media_id
+            and self._hover_preview_pixmap is not None
+            and not self._hover_preview_pixmap.isNull()
+        ):
+            return self._hover_preview_pixmap
         pixmap: QPixmap | None = None
         if self.face_crop_person_id is not None:
             key = (int(media_id), int(self.face_crop_person_id))
@@ -1544,7 +1556,15 @@ class MediaCardDelegate(QStyledItemDelegate):
                         pixmap = crop_pm
 
         if pixmap is None and media_id is not None:
-            if self.face_crop_person_id is None or (int(media_id), int(self.face_crop_person_id)) not in self._person_face_rects:
+            if (
+                self.face_crop_person_id is None
+                and self._hover_preview_media_id is not None
+                and int(media_id) == self._hover_preview_media_id
+                and self._hover_preview_pixmap is not None
+                and not self._hover_preview_pixmap.isNull()
+            ):
+                pixmap = self._hover_preview_pixmap
+            elif self.face_crop_person_id is None or (int(media_id), int(self.face_crop_person_id)) not in self._person_face_rects:
                 pixmap = self.pixmap_cache.get(media_id)
 
         # In face crops mode, if the crop is still being decoded, show a clean face placeholder
@@ -2237,6 +2257,55 @@ class ThumbnailGridView(QListView):
 
         self._sync_metrics_and_scrollbar()
 
+        from src.ui.hover_preview_controller import HoverPreviewController
+
+        self._hover_folder_map: dict[int, str] = {}
+        self.hover_preview_controller = HoverPreviewController(self)
+        self.hover_preview_controller.frame_ready.connect(self._on_hover_preview_frame)
+
+    def _resolve_hover_file_path(self, rec: Any) -> Path | None:
+        fp = getattr(rec, "file_path", None)
+        if fp:
+            return Path(str(fp))
+        fdir = getattr(rec, "folder_path", None)
+        fname = getattr(rec, "filename", None)
+        if fdir and fname:
+            return Path(str(fdir)) / str(fname)
+        fid = getattr(rec, "folder_id", None)
+        if fid is not None and fname:
+            fdir = self._hover_folder_map.get(int(fid))
+            if not fdir:
+                repo = getattr(self, "catalog_repo", None) or getattr(self.window(), "catalog_repo", None)
+                if repo is not None:
+                    try:
+                        self._hover_folder_map = {int(f["id"]): str(f["path"]) for f in repo.get_folders()}
+                        fdir = self._hover_folder_map.get(int(fid))
+                    except Exception:
+                        pass
+            if fdir:
+                return Path(fdir) / str(fname)
+        return None
+
+    def _on_hover_preview_frame(self, row: int, media_id: int, pixmap: Any, progress: float) -> None:
+        if self.card_delegate is None:
+            return
+        if pixmap is None:
+            self.card_delegate._hover_preview_media_id = None
+            self.card_delegate._hover_preview_pixmap = None
+            self.card_delegate._hover_preview_progress = -1.0
+        else:
+            self.card_delegate._hover_preview_media_id = int(media_id)
+            self.card_delegate._hover_preview_pixmap = pixmap
+            self.card_delegate._hover_preview_progress = float(progress)
+        if row >= 0 and self.catalog_model is not None:
+            idx = self.catalog_model.index(row, 0)
+            if idx.isValid():
+                vr = self.visualRect(idx)
+                if vr.isValid():
+                    self.viewport().update(vr)
+                    return
+        self.viewport().update()
+
     def _on_view_repaint_requested(self, _media_id: int = -1) -> None:
         self.schedule_viewport_update()
 
@@ -2432,6 +2501,8 @@ class ThumbnailGridView(QListView):
             sb.raise_()
 
     def _on_scroll_value_changed(self, _val: int) -> None:
+        if hasattr(self, "hover_preview_controller"):
+            self.hover_preview_controller.clear()
         self.viewport().update()
         self._scroll_debounce.start()
         self._update_scroll_indicator()
@@ -2968,6 +3039,23 @@ class ThumbnailGridView(QListView):
                 changed = True
         if changed:
             self.viewport().update()
+        if hasattr(self, "hover_preview_controller"):
+            if new_hover >= 0 and self.catalog_model is not None:
+                h_idx = self.catalog_model.index(new_hover, 0)
+                is_group_hdr = bool(h_idx.data(CatalogRoles.IsGroupHeaderRole)) if h_idx.isValid() else True
+                rec = h_idx.data(CatalogRoles.RecordRole) if (h_idx.isValid() and not is_group_hdr) else None
+                if rec is not None:
+                    fpath = self._resolve_hover_file_path(rec)
+                    self.hover_preview_controller.set_hover_target(
+                        new_hover,
+                        getattr(rec, "id", None),
+                        fpath,
+                        bool(getattr(rec, "is_video", False)),
+                    )
+                else:
+                    self.hover_preview_controller.clear()
+            else:
+                self.hover_preview_controller.clear()
 
     def _start_drag(self, drag_button: Qt.MouseButton = Qt.LeftButton) -> None:
         """Initiates Windows Shell OLE drag-and-drop for selected files (Left or Right click drag)."""
@@ -3430,7 +3518,14 @@ class ThumbnailGridView(QListView):
                     return
         super().keyPressEvent(event)
 
+    def hideEvent(self, event: QEvent) -> None:
+        if hasattr(self, "hover_preview_controller"):
+            self.hover_preview_controller.clear()
+        super().hideEvent(event)
+
     def leaveEvent(self, event: QEvent) -> None:
+        if hasattr(self, "hover_preview_controller"):
+            self.hover_preview_controller.clear()
         if self._hover_vrow != -1:
             self._hover_vrow = -1
         if self.card_delegate is not None:
@@ -4305,7 +4400,14 @@ class ThumbnailGridView(QListView):
 
 
 
+    def hideEvent(self, event: QEvent) -> None:
+        if hasattr(self, "hover_preview_controller"):
+            self.hover_preview_controller.clear()
+        super().hideEvent(event)
+
     def leaveEvent(self, event: QEvent) -> None:
+        if hasattr(self, "hover_preview_controller"):
+            self.hover_preview_controller.clear()
         if self._hover_vrow != -1:
             self._hover_vrow = -1
             self.viewport().update()

@@ -91,7 +91,7 @@ from src.ui.create_studio.shared_widgets import (
 )
 from src.ui.create_studio.workers import recommended_grid_layouts
 from src.ui.icon_provider import make_rainbow_color_wheel_icon, make_wlpg_icon
-from src.ui.theme_tokens import get_theme_tokens
+from src.ui.theme_tokens import is_dark_theme, get_theme_tokens
 
 # Curated collage background colour swatches (2 sensible rows: Neutrals & Tones, then Soft Pastels & Accents)
 _BG_SWATCHES: list[tuple[str, str]] = [
@@ -1393,7 +1393,7 @@ class CollageWorkspace(CreateWorkspaceBase):
         self.btn_bg_color = QToolButton(self.grp_grid)
         self.btn_bg_color.setFixedSize(36, 36)
         self.btn_bg_color.setIcon(
-            make_rainbow_color_wheel_icon(getattr(self, "_theme_mode", "wlpg_aero") == "dark", 32)
+            make_rainbow_color_wheel_icon(is_dark_theme(getattr(self, "_theme_mode", "wlpg_aero")), 32)
         )
         self.btn_bg_color.setIconSize(QSize(32, 32))
         self.btn_bg_color.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1669,7 +1669,7 @@ class CollageWorkspace(CreateWorkspaceBase):
     def _refresh_bg_swatch_styles(self) -> None:
         if hasattr(self, "btn_bg_color"):
             self.btn_bg_color.setIcon(
-                make_rainbow_color_wheel_icon(getattr(self, "_theme_mode", "wlpg_aero") == "dark", 32)
+                make_rainbow_color_wheel_icon(is_dark_theme(getattr(self, "_theme_mode", "wlpg_aero")), 32)
             )
         tok = get_theme_tokens(self._theme_name)
         cur_hex = self.bg_color.name().lower()

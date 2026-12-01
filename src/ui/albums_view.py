@@ -440,52 +440,50 @@ class AlbumsView(QWidget):
     def section_filter(self) -> str:
         return self._section_filter
 
+    def apply_theme_mode(self, theme_name: str) -> None:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        self._theme_name = tok.name
+        self._is_dark = tok.is_dark
+        self._apply_theme()
+        self._rebuild_grids()
+
     def set_dark_mode(self, is_dark: bool) -> None:
+        self._theme_name = "dark" if is_dark else "wlpg_aero"
         self._is_dark = bool(is_dark)
         self._apply_theme()
         self._rebuild_grids()
 
     def _apply_theme(self) -> None:
-        if self._is_dark:
-            self.header_bar.setStyleSheet(
-                "QFrame { background-color: #171A20; border-bottom: 1px solid #2A313D; }"
-            )
-            self.lbl_title.setStyleSheet("color: #F8FAFC; border: none;")
-            self.txt_search.setStyleSheet(
-                "QLineEdit { background-color: #1F242D; color: #F1F5F9; border: 1px solid #334155; "
-                "border-radius: 15px; padding: 0px 12px; font-size: 12px; }"
-                "QLineEdit:focus { border-color: #3B82F6; }"
-            )
-            self.scroll_area.setStyleSheet("QScrollArea { background-color: #121417; border: none; }")
-            self.scroll_content.setStyleSheet("background-color: #121417;")
-            self.lbl_static_hdr.setStyleSheet("color: #E2E8F0;")
-            self.lbl_smart_hdr.setStyleSheet("color: #E2E8F0;")
-            btn_style = (
-                "QPushButton { background-color: #1E293B; color: #93C5FD; border: 1px solid #334155; "
-                "border-radius: 13px; padding: 0px 12px; font-size: 11px; font-weight: 600; }"
-                "QPushButton:hover { background-color: #2563EB; color: #FFFFFF; border-color: #2563EB; }"
-            )
-        else:
-            self.header_bar.setStyleSheet(
-                "QFrame { background-color: #FFFFFF; border-bottom: 1px solid #E2E8F0; }"
-            )
-            self.lbl_title.setStyleSheet("color: #0F172A; border: none;")
-            self.txt_search.setStyleSheet(
-                "QLineEdit { background-color: #F8FAFC; color: #0F172A; border: 1px solid #CBD5E1; "
-                "border-radius: 15px; padding: 0px 12px; font-size: 12px; }"
-                "QLineEdit:focus { border-color: #2563EB; background-color: #FFFFFF; }"
-            )
-            self.scroll_area.setStyleSheet("QScrollArea { background-color: #F8FAFC; border: none; }")
-            self.scroll_content.setStyleSheet("background-color: #F8FAFC;")
-            self.lbl_static_hdr.setStyleSheet("color: #1E293B;")
-            self.lbl_smart_hdr.setStyleSheet("color: #1E293B;")
-            btn_style = (
-                "QPushButton { background-color: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; "
-                "border-radius: 13px; padding: 0px 12px; font-size: 11px; font-weight: 600; }"
-                "QPushButton:hover { background-color: #2563EB; color: #FFFFFF; border-color: #2563EB; }"
-            )
-        self.btn_new_album.setStyleSheet(btn_style)
-        self.btn_new_smart_album.setStyleSheet(btn_style)
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=self._is_dark)
+        hdr_bg = tok.bg_header or tok.bg_elevated
+        canvas_bg = "#121417" if tok.is_dark else tok.bg_surface
+        pill_bg = "#1E293B" if tok.is_dark else "#EFF6FF"
+        pill_fg = "#93C5FD" if tok.is_dark else "#1D4ED8"
+        pill_bdr = tok.border_subtle if tok.is_dark else "#BFDBFE"
+        self.header_bar.setObjectName("AlbumsHeaderBar")
+        self.lbl_title.setObjectName("AlbumsTitle")
+        self.lbl_static_hdr.setObjectName("AlbumsSectionHdr")
+        self.lbl_smart_hdr.setObjectName("AlbumsSectionHdr")
+        self.btn_new_album.setObjectName("AlbumsActionPill")
+        self.btn_new_smart_album.setObjectName("AlbumsActionPill")
+        self.scroll_content.setObjectName("AlbumsScrollContent")
+        self.setStyleSheet(
+            f"QFrame#AlbumsHeaderBar {{ background-color: {hdr_bg}; border-bottom: 1px solid {tok.border_subtle}; }}"
+            f"QLabel#AlbumsTitle {{ color: {tok.text_primary}; border: none; background: transparent; }}"
+            f"QLabel#AlbumsSectionHdr {{ color: {tok.text_primary}; background: transparent; }}"
+            f"QLineEdit {{ background-color: {tok.bg_input}; color: {tok.text_primary}; "
+            f"border: 1px solid {tok.border_subtle}; border-radius: 15px; padding: 0px 12px; font-size: 12px; }}"
+            f"QLineEdit:focus {{ border-color: {tok.accent}; background-color: {tok.bg_elevated}; }}"
+            f"QScrollArea {{ background-color: {canvas_bg}; border: none; }}"
+            f"QWidget#AlbumsScrollContent {{ background-color: {canvas_bg}; }}"
+            f"QPushButton#AlbumsActionPill {{ background-color: {pill_bg}; color: {pill_fg}; "
+            f"border: 1px solid {pill_bdr}; border-radius: 13px; padding: 0px 12px; font-size: 11px; font-weight: 600; }}"
+            f"QPushButton#AlbumsActionPill:hover {{ background-color: {tok.accent}; color: {tok.text_on_accent}; border-color: {tok.accent}; }}"
+        )
 
     def _compute_columns(self) -> int:
         avail = max(240, self.scroll_area.viewport().width() - 48)

@@ -389,7 +389,9 @@ class FolderManagerDialog(QDialog):
         self._item_map: dict[int, QTreeWidgetItem] = {}
         self._loading_ui = False
         if is_dark is None:
-            is_dark = getattr(parent, "current_theme", "") == "dark" or (
+            from src.ui.theme_tokens import is_dark_theme
+
+            is_dark = is_dark_theme(getattr(parent, "current_theme", "")) or (
                 self.palette().color(self.backgroundRole()).lightness() < 128
             )
         self._is_dark = bool(is_dark)

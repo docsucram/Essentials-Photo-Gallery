@@ -894,8 +894,8 @@ class PeopleDirectoryView(QWidget):
         # ---------------------------------------------------------------------
         self.header_bar = QFrame(self)
         header_bar = self.header_bar
+        header_bar.setObjectName("PeopleHeaderBar")
         header_bar.setFixedHeight(56)
-        header_bar.setStyleSheet("background-color: #FFFFFF; border-bottom: 1px solid #E2E8F0;")
         h_layout = QHBoxLayout(header_bar)
         h_layout.setContentsMargins(20, 8, 20, 8)
         h_layout.setSpacing(14)
@@ -903,12 +903,10 @@ class PeopleDirectoryView(QWidget):
         # Title & Count
         self.lbl_title = QLabel("People", header_bar)
         self.lbl_title.setFont(QFont("Segoe UI", 15, QFont.Weight.Bold))
-        self.lbl_title.setStyleSheet("color: #0F172A;")
         h_layout.addWidget(self.lbl_title)
 
         self.lbl_total_count = QLabel("(0)", header_bar)
         self.lbl_total_count.setFont(QFont("Segoe UI", 12))
-        self.lbl_total_count.setStyleSheet("color: #64748B;")
         h_layout.addWidget(self.lbl_total_count)
 
         h_layout.addSpacing(16)
@@ -917,10 +915,6 @@ class PeopleDirectoryView(QWidget):
         self.txt_search = QLineEdit(header_bar)
         self.txt_search.setPlaceholderText("🔍 Search people...")
         self.txt_search.setFixedWidth(240)
-        self.txt_search.setStyleSheet(
-            "QLineEdit { border: 1px solid #CBD5E1; border-radius: 16px; padding: 5px 12px; background: #F8FAFC; color: #0F172A; }"
-            "QLineEdit:focus { border-color: #3B82F6; background: #FFFFFF; }"
-        )
         self.txt_search.textChanged.connect(self._filter_cards)
         h_layout.addWidget(self.txt_search)
 
@@ -1098,7 +1092,6 @@ class PeopleDirectoryView(QWidget):
 
         self.lbl_sec1_title = QLabel("Named People", self.sec1_container)
         self.lbl_sec1_title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
-        self.lbl_sec1_title.setStyleSheet("color: #1E293B;")
         v_sec1.addWidget(self.lbl_sec1_title)
 
         self.grid_named = QGridLayout()
@@ -1116,7 +1109,6 @@ class PeopleDirectoryView(QWidget):
 
         self.lbl_sec2_title = QLabel("People to Name", self.sec2_container)
         self.lbl_sec2_title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
-        self.lbl_sec2_title.setStyleSheet("color: #1E293B;")
         v_sec2.addWidget(self.lbl_sec2_title)
 
         self.grid_unnamed = QGridLayout()
@@ -1129,13 +1121,13 @@ class PeopleDirectoryView(QWidget):
         # Empty State Label
         self.lbl_empty = QLabel("No people found in your photo library.\n\nTag faces in photos or enable face detection in Options.", self.scroll_content)
         self.lbl_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_empty.setStyleSheet("color: #64748B; font-size: 14px; margin-top: 60px;")
         self.lbl_empty.hide()
         self.content_layout.addWidget(self.lbl_empty)
 
         self.content_layout.addStretch(1)
         self.scroll_area.setWidget(self.scroll_content)
         main_layout.addWidget(self.scroll_area, 1)
+        self.set_dark_mode(False)
 
     # -------------------------------------------------------------------------
     # Directory Data Refresh & Rendering
@@ -1591,111 +1583,62 @@ class PeopleDirectoryView(QWidget):
         if self._calc_cols() != getattr(self, "_last_rendered_cols", -1):
             self._render_grids()
 
+    def apply_theme_mode(self, theme_name: str) -> None:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        self._theme_name = tok.name
+        self.set_dark_mode(tok.is_dark)
+
     def set_dark_mode(self, is_dark: bool) -> None:
-        """Applies Dark Studio or standard light styling to PeopleDirectoryView."""
+        """Applies theme styling to PeopleDirectoryView from ThemeTokens."""
+        from src.ui.theme_tokens import button_qss, get_theme_tokens
+
         self._is_dark = bool(is_dark)
-        if is_dark:
-            self.setStyleSheet("#PeopleDirectoryView { background-color: #121417; }")
-            if hasattr(self, "header_bar"):
-                self.header_bar.setStyleSheet("background-color: #1B1E24; border-bottom: 1px solid #2D323B;")
-            self.lbl_title.setStyleSheet("color: #E2E8F0;")
-            self.lbl_total_count.setStyleSheet("color: #94A3B8;")
-            self.txt_search.setStyleSheet(
-                "QLineEdit { border: 1px solid #333A45; border-radius: 16px; padding: 5px 12px; background: #14171B; color: #E2E8F0; }"
-                "QLineEdit:focus { border-color: #3B82F6; background: #1B1E24; }"
-            )
-            self.btn_refresh.setStyleSheet(
-                """
-                QPushButton#btnRefreshDirectory {
-                    background-color: #242A36;
-                    border: 1px solid #3E4756;
-                    border-radius: 4px;
-                    color: #E2E8F0;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    padding: 5px 12px;
-                }
-                QPushButton#btnRefreshDirectory:hover {
-                    background-color: #2D3542;
-                    border-color: #3B82F6;
-                    color: #FFFFFF;
-                }
-                """
-            )
-            self.lbl_sec1_title.setStyleSheet("color: #E2E8F0;")
-            self.lbl_sec2_title.setStyleSheet("color: #E2E8F0;")
-            self.lbl_empty.setStyleSheet("color: #94A3B8; font-size: 14px; margin-top: 60px;")
-        else:
-            self.setStyleSheet("#PeopleDirectoryView { background-color: #FFFFFF; }")
-            if hasattr(self, "header_bar"):
-                self.header_bar.setStyleSheet("background-color: #FFFFFF; border-bottom: 1px solid #E2E8F0;")
-            self.lbl_title.setStyleSheet("color: #0F172A;")
-            self.lbl_total_count.setStyleSheet("color: #64748B;")
-            self.txt_search.setStyleSheet(
-                "QLineEdit { border: 1px solid #CBD5E1; border-radius: 16px; padding: 5px 12px; background: #F8FAFC; color: #0F172A; }"
-                "QLineEdit:focus { border-color: #3B82F6; background: #FFFFFF; }"
-            )
-            self.btn_refresh.setStyleSheet(
-                """
-                QPushButton#btnRefreshDirectory {
-                    background-color: #FFFFFF;
-                    border: 1px solid #CBD5E1;
-                    border-radius: 4px;
-                    color: #334155;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    padding: 5px 12px;
-                }
-                QPushButton#btnRefreshDirectory:hover {
-                    background-color: #F8FAFC;
-                    border-color: #94A3B8;
-                    color: #1E293B;
-                }
-                """
-            )
-            self.lbl_sec1_title.setStyleSheet("color: #1E293B;")
-            self.lbl_sec2_title.setStyleSheet("color: #1E293B;")
-            self.lbl_empty.setStyleSheet("color: #64748B; font-size: 14px; margin-top: 60px;")
-        self._apply_face_banner_theme(is_dark=is_dark)
+        tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=self._is_dark)
+        canvas_bg = "#121417" if tok.is_dark else tok.bg_elevated
+        hdr_bg = tok.bg_surface if tok.is_dark else tok.bg_elevated
+        if hasattr(self, "header_bar"):
+            self.header_bar.setObjectName("PeopleHeaderBar")
+        self.lbl_title.setObjectName("PeopleTitle")
+        self.lbl_total_count.setObjectName("PeopleMuted")
+        self.lbl_sec1_title.setObjectName("PeopleSectionTitle")
+        self.lbl_sec2_title.setObjectName("PeopleSectionTitle")
+        self.lbl_empty.setObjectName("PeopleEmptyLabel")
+        self.setStyleSheet(
+            f"#PeopleDirectoryView {{ background-color: {canvas_bg}; }}"
+            f"QWidget#PeopleHeaderBar, QFrame#PeopleHeaderBar {{ background-color: {hdr_bg}; border-bottom: 1px solid {tok.border_subtle}; }}"
+            f"QLabel#PeopleTitle, QLabel#PeopleSectionTitle {{ color: {tok.text_primary}; background: transparent; }}"
+            f"QLabel#PeopleMuted {{ color: {tok.text_secondary}; background: transparent; }}"
+            f"QLabel#PeopleEmptyLabel {{ color: {tok.text_secondary}; font-size: 14px; margin-top: 60px; background: transparent; }}"
+            f"QLineEdit {{ border: 1px solid {tok.border_subtle}; border-radius: 16px; padding: 5px 12px; "
+            f"background: {tok.bg_input}; color: {tok.text_primary}; }}"
+            f"QLineEdit:focus {{ border-color: {tok.accent}; background: {tok.bg_elevated}; }}"
+        )
+        self.btn_refresh.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))
+        self._apply_face_banner_theme(is_dark=tok.is_dark)
         if self.isVisible():
             self._render_grids()
 
     def _apply_face_banner_theme(self, is_dark: bool) -> None:
-        """Styles the yellow face-model notice banner for Light or Dark Studio mode."""
+        """Styles the amber face-model notice banner from ThemeTokens."""
         if not hasattr(self, "face_model_banner"):
             return
-        if is_dark:
-            self.face_model_banner.setStyleSheet(
-                "QFrame#PeopleFaceModelBanner { background-color: #2B2512; border-bottom: 1px solid #785E18; }"
-            )
-            self.lbl_face_model_notice.setStyleSheet("color: #FDE68A; background: transparent; border: none;")
-            self.btn_download_face_models.setStyleSheet(
-                "QPushButton#btnDownloadFaceModels { background-color: #423514; border: 1px solid #B45309; "
-                "border-radius: 4px; color: #FDE68A; font-family: 'Segoe UI'; font-size: 8.5pt; "
-                "font-weight: 600; padding: 3px 10px; }"
-                "QPushButton#btnDownloadFaceModels:hover { background-color: #57441A; border-color: #D97706; }"
-                "QPushButton#btnDownloadFaceModels:disabled { opacity: 0.7; }"
-            )
-            self.btn_dismiss_face_notice.setStyleSheet(
-                "QPushButton { background: transparent; border: none; color: #FDE68A; font-weight: bold; }"
-                "QPushButton:hover { background-color: #423514; border-radius: 3px; }"
-            )
-        else:
-            self.face_model_banner.setStyleSheet(
-                "QFrame#PeopleFaceModelBanner { background-color: #FFFBEB; border-bottom: 1px solid #FDE68A; }"
-            )
-            self.lbl_face_model_notice.setStyleSheet("color: #78350F; background: transparent; border: none;")
-            self.btn_download_face_models.setStyleSheet(
-                "QPushButton#btnDownloadFaceModels { background-color: #FEF3C7; border: 1px solid #F59E0B; "
-                "border-radius: 4px; color: #92400E; font-family: 'Segoe UI'; font-size: 8.5pt; "
-                "font-weight: 600; padding: 3px 10px; }"
-                "QPushButton#btnDownloadFaceModels:hover { background-color: #FDE68A; border-color: #D97706; }"
-                "QPushButton#btnDownloadFaceModels:disabled { color: #A16207; }"
-            )
-            self.btn_dismiss_face_notice.setStyleSheet(
-                "QPushButton { background: transparent; border: none; color: #78350F; font-weight: bold; }"
-                "QPushButton:hover { background-color: #FEF3C7; border-radius: 3px; }"
-            )
+        from src.ui.theme_tokens import banner_qss
+
+        bg_btn = "#423514" if is_dark else "#FEF3C7"
+        bg_btn_h = "#57441A" if is_dark else "#FDE68A"
+        fg = "#FDE68A" if is_dark else "#78350F"
+        bdr = "#B45309" if is_dark else "#F59E0B"
+        self.face_model_banner.setStyleSheet(
+            banner_qss(is_dark=is_dark, kind="warning")
+            + f"QPushButton#btnDownloadFaceModels {{ background-color: {bg_btn}; border: 1px solid {bdr}; "
+            f"border-radius: 4px; color: {fg}; font-family: 'Segoe UI'; font-size: 8.5pt; "
+            f"font-weight: 600; padding: 3px 10px; }}"
+            f"QPushButton#btnDownloadFaceModels:hover {{ background-color: {bg_btn_h}; border-color: #D97706; }}"
+            f"QPushButton {{ background: transparent; border: none; color: {fg}; font-weight: bold; }}"
+            f"QPushButton:hover {{ background-color: {bg_btn}; border-radius: 3px; }}"
+        )
 
     def _dismiss_face_model_banner(self) -> None:
         self._face_notice_dismissed = True

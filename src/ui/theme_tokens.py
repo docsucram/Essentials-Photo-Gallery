@@ -6,7 +6,7 @@ and Dark Studio ('dark') themes across both QSS-styled widgets and QPainter dele
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QWidget
@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class ThemeTokens:
-    """Semantic color palette for a UI theme."""
+    """Semantic color palette & chrome grammar for a UI theme."""
 
     name: str
     is_dark: bool
@@ -35,6 +35,21 @@ class ThemeTokens:
     warning: str
     selection_bg: str
     selection_text: str
+    # Chrome & structural grammar (decouples color palette from Aero vs Modern geometry)
+    display_name: str = ""
+    style_family: Literal["aero", "modern"] = "aero"
+    icon_theme: Literal["wlpg_aero", "fluent"] = "wlpg_aero"
+    radius_sm: int = 3
+    radius_md: int = 5
+    bg_header: str = ""
+    border_strong: str = ""
+    banner_info_bg: str = ""
+    banner_info_border: str = ""
+    banner_info_text: str = ""
+    scrollbar_bg: str = ""
+    scrollbar_handle: str = ""
+    scrollbar_handle_hover: str = ""
+    base_qss_name: str = ""
 
 
 AERO_TOKENS = ThemeTokens(
@@ -57,6 +72,20 @@ AERO_TOKENS = ThemeTokens(
     warning="#B45309",
     selection_bg="#CCE4F7",
     selection_text="#0F172A",
+    display_name="Light Aero",
+    style_family="aero",
+    icon_theme="wlpg_aero",
+    radius_sm=2,
+    radius_md=4,
+    bg_header="#EBF3FC",
+    border_strong="#7DA2CE",
+    banner_info_bg="#FFFBEB",
+    banner_info_border="#F59E0B",
+    banner_info_text="#78350F",
+    scrollbar_bg="#F1F5F9",
+    scrollbar_handle="#CBD5E1",
+    scrollbar_handle_hover="#94A3B8",
+    base_qss_name="wlpg_aero",
 )
 
 MODERN_TOKENS = ThemeTokens(
@@ -79,6 +108,20 @@ MODERN_TOKENS = ThemeTokens(
     warning="#B45309",
     selection_bg="#DBEAFE",
     selection_text="#0F172A",
+    display_name="Light Modern",
+    style_family="modern",
+    icon_theme="fluent",
+    radius_sm=6,
+    radius_md=8,
+    bg_header="#F1F5F9",
+    border_strong="#94A3B8",
+    banner_info_bg="#EFF6FF",
+    banner_info_border="#60A5FA",
+    banner_info_text="#1E3A8A",
+    scrollbar_bg="#F1F5F9",
+    scrollbar_handle="#CBD5E1",
+    scrollbar_handle_hover="#94A3B8",
+    base_qss_name="modern",
 )
 
 DARK_TOKENS = ThemeTokens(
@@ -101,6 +144,63 @@ DARK_TOKENS = ThemeTokens(
     warning="#FBBF24",
     selection_bg="#2C415A",
     selection_text="#F8FAFC",
+    display_name="Dark Studio",
+    style_family="aero",
+    icon_theme="wlpg_aero",
+    radius_sm=3,
+    radius_md=5,
+    bg_header="#171A20",
+    border_strong="#475569",
+    banner_info_bg="#2A2416",
+    banner_info_border="#B45309",
+    banner_info_text="#FDE68A",
+    scrollbar_bg="#14171C",
+    scrollbar_handle="#334155",
+    scrollbar_handle_hover="#475569",
+    base_qss_name="dark",
+)
+
+DARK_MODERN_TOKENS = ThemeTokens(
+    name="dark_modern",
+    is_dark=True,
+    bg_surface="#181B20",
+    bg_elevated="#20242B",
+    bg_card="#13161B",
+    bg_input="#13161B",
+    bg_hover="#2A303C",
+    text_primary="#F1F5F9",
+    text_secondary="#94A3B8",
+    text_on_accent="#FFFFFF",
+    border_subtle="#2D3542",
+    accent="#2563EB",
+    accent_hover="#1D4ED8",
+    danger="#DC2626",
+    danger_hover="#B91C1C",
+    success="#4ADE80",
+    warning="#FBBF24",
+    selection_bg="#1E3A5F",
+    selection_text="#F8FAFC",
+    display_name="Dark Modern",
+    style_family="modern",
+    icon_theme="fluent",
+    radius_sm=6,
+    radius_md=8,
+    bg_header="#14171C",
+    border_strong="#475569",
+    banner_info_bg="#172554",
+    banner_info_border="#3B82F6",
+    banner_info_text="#BFDBFE",
+    scrollbar_bg="#13161B",
+    scrollbar_handle="#334155",
+    scrollbar_handle_hover="#475569",
+    base_qss_name="dark",
+)
+
+_REGISTERED_THEMES: tuple[ThemeTokens, ...] = (
+    AERO_TOKENS,
+    MODERN_TOKENS,
+    DARK_TOKENS,
+    DARK_MODERN_TOKENS,
 )
 
 _THEME_MAP: dict[str, ThemeTokens] = {
@@ -110,7 +210,14 @@ _THEME_MAP: dict[str, ThemeTokens] = {
     "modern": MODERN_TOKENS,
     "fluent": MODERN_TOKENS,
     "dark": DARK_TOKENS,
+    "dark_modern": DARK_MODERN_TOKENS,
+    "dark_fluent": DARK_MODERN_TOKENS,
 }
+
+
+def list_registered_themes() -> list[ThemeTokens]:
+    """Return the canonical ordered list of selectable UI themes."""
+    return list(_REGISTERED_THEMES)
 
 
 def get_theme_tokens(theme_name: str | None = None, *, is_dark: bool | None = None) -> ThemeTokens:
@@ -124,6 +231,16 @@ def get_theme_tokens(theme_name: str | None = None, *, is_dark: bool | None = No
     return AERO_TOKENS
 
 
+def is_dark_theme(theme_name: str | None = None) -> bool:
+    """Return True if *theme_name* resolves to a dark palette."""
+    return get_theme_tokens(theme_name).is_dark
+
+
+def is_modern_theme(theme_name: str | None = None) -> bool:
+    """Return True if *theme_name* uses the Modern / Fluent chrome grammar."""
+    return get_theme_tokens(theme_name).style_family == "modern"
+
+
 def set_ui_role(widget: QWidget, role: str) -> None:
     """Assign a semantic `uiRole` QSS property and re-polish only the target widget."""
     widget.setProperty("uiRole", role)
@@ -133,13 +250,274 @@ def set_ui_role(widget: QWidget, role: str) -> None:
         st.polish(widget)
 
 
+def scrollbar_qss(
+    *,
+    is_dark: bool = False,
+    theme_name: str | None = None,
+    width: int = 10,
+) -> str:
+    """Shared slim QScrollBar stylesheet derived from ThemeTokens."""
+    tok = get_theme_tokens(theme_name, is_dark=is_dark)
+    bg = tok.scrollbar_bg or tok.bg_card
+    handle = tok.scrollbar_handle or tok.border_subtle
+    hover = tok.scrollbar_handle_hover or tok.accent
+    rad = max(3, width // 2)
+    return (
+        f"QScrollBar:vertical {{ background: {bg}; width: {width}px; margin: 0px; }}"
+        f"QScrollBar::handle:vertical {{ background: {handle}; min-height: 24px; border-radius: {rad}px; margin: 1px; }}"
+        f"QScrollBar::handle:vertical:hover {{ background: {hover}; }}"
+        f"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}"
+        f"QScrollBar:horizontal {{ background: {bg}; height: {width}px; margin: 0px; }}"
+        f"QScrollBar::handle:horizontal {{ background: {handle}; min-width: 24px; border-radius: {rad}px; margin: 1px; }}"
+        f"QScrollBar::handle:horizontal:hover {{ background: {hover}; }}"
+        f"QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0px; }}"
+    )
+
+
+def button_qss(
+    role: Literal["primary", "secondary", "danger", "ghost"] = "secondary",
+    *,
+    is_dark: bool = False,
+    theme_name: str | None = None,
+    compact: bool = False,
+) -> str:
+    """Shared QPushButton stylesheet for primary, secondary, danger, and ghost actions."""
+    tok = get_theme_tokens(theme_name, is_dark=is_dark)
+    pad = "3px 10px" if compact else "6px 14px"
+    rad = tok.radius_sm
+    if role == "primary":
+        return (
+            f"QPushButton {{ background: {tok.accent}; color: {tok.text_on_accent}; "
+            f"border: 1px solid {tok.accent_hover}; border-radius: {rad}px; "
+            f"padding: {pad}; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: {tok.accent_hover}; }}"
+            f"QPushButton:disabled {{ background: {tok.border_subtle}; color: {tok.text_secondary}; border-color: {tok.border_subtle}; }}"
+        )
+    if role == "danger":
+        return (
+            f"QPushButton {{ background: {tok.danger}; color: {tok.text_on_accent}; "
+            f"border: 1px solid {tok.danger_hover}; border-radius: {rad}px; "
+            f"padding: {pad}; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: {tok.danger_hover}; }}"
+            f"QPushButton:disabled {{ background: {tok.border_subtle}; color: {tok.text_secondary}; border-color: {tok.border_subtle}; }}"
+        )
+    if role == "ghost":
+        return (
+            f"QPushButton {{ background: transparent; color: {tok.text_primary}; "
+            f"border: 1px solid transparent; border-radius: {rad}px; padding: {pad}; }}"
+            f"QPushButton:hover {{ background: {tok.bg_hover}; border-color: {tok.border_subtle}; }}"
+            f"QPushButton:disabled {{ color: {tok.text_secondary}; }}"
+        )
+    return (
+        f"QPushButton {{ background: {tok.bg_elevated}; color: {tok.text_primary}; "
+        f"border: 1px solid {tok.border_subtle}; border-radius: {rad}px; padding: {pad}; }}"
+        f"QPushButton:hover {{ background: {tok.bg_hover}; border-color: {tok.border_strong or tok.accent}; }}"
+        f"QPushButton:disabled {{ color: {tok.text_secondary}; background: {tok.bg_card}; }}"
+    )
+
+
+def banner_qss(
+    *,
+    is_dark: bool = False,
+    theme_name: str | None = None,
+    kind: Literal["info", "warning", "card"] = "info",
+) -> str:
+    """Shared info/warning banner or subtle card QFrame stylesheet."""
+    tok = get_theme_tokens(theme_name, is_dark=is_dark)
+    rad = tok.radius_md
+    if kind == "card":
+        return (
+            f"QFrame {{ background: {tok.bg_card}; border: 1px solid {tok.border_subtle}; "
+            f"border-radius: {rad}px; }}"
+        )
+    bg = tok.banner_info_bg or tok.bg_card
+    bdr = tok.banner_info_border or tok.warning
+    txt = tok.banner_info_text or tok.text_primary
+    if kind == "warning":
+        bg = "#2A2416" if tok.is_dark else "#FFFBEB"
+        bdr = "#B45309" if tok.is_dark else "#F59E0B"
+        txt = "#FDE68A" if tok.is_dark else "#78350F"
+    return (
+        f"QFrame {{ background: {bg}; border: 1px solid {bdr}; border-radius: {rad}px; }}"
+        f"QLabel {{ color: {txt}; background: transparent; border: none; }}"
+    )
+
+
+def build_shared_roles_qss(
+    tokens: ThemeTokens | None = None,
+    *,
+    theme_name: str | None = None,
+    is_dark: bool = False,
+) -> str:
+    """
+    Build app-wide semantic `uiRole` QSS rules appended to the active theme stylesheet.
+    Allows widgets anywhere in the app to call `set_ui_role(w, 'primary' | 'secondary' |
+    'danger' | 'ghost' | 'card' | 'infoBanner' | 'headerBar' | 'title' | 'subtitle' | 'muted')`
+    instead of duplicating inline `.setStyleSheet(...)` blocks.
+    """
+    tok = tokens or get_theme_tokens(theme_name, is_dark=is_dark)
+    rad_s = tok.radius_sm
+    rad_m = tok.radius_md
+    bg_hdr = tok.bg_header or tok.bg_card
+    bdr_s = tok.border_strong or tok.accent
+    b_bg = tok.banner_info_bg or tok.bg_card
+    b_bdr = tok.banner_info_border or tok.warning
+    b_txt = tok.banner_info_text or tok.text_primary
+    return f"""
+/* --- Shared Semantic uiRole Rules ({tok.name}) --- */
+QPushButton[uiRole="primary"] {{
+    background-color: {tok.accent};
+    color: {tok.text_on_accent};
+    border: 1px solid {tok.accent_hover};
+    border-radius: {rad_s}px;
+    padding: 6px 14px;
+    font-weight: 600;
+}}
+QPushButton[uiRole="primary"]:hover {{
+    background-color: {tok.accent_hover};
+}}
+QPushButton[uiRole="primary"]:disabled {{
+    background-color: {tok.border_subtle};
+    color: {tok.text_secondary};
+    border-color: {tok.border_subtle};
+}}
+QPushButton[uiRole="secondary"] {{
+    background-color: {tok.bg_elevated};
+    color: {tok.text_primary};
+    border: 1px solid {tok.border_subtle};
+    border-radius: {rad_s}px;
+    padding: 6px 14px;
+}}
+QPushButton[uiRole="secondary"]:hover {{
+    background-color: {tok.bg_hover};
+    border-color: {bdr_s};
+}}
+QPushButton[uiRole="secondary"]:disabled {{
+    background-color: {tok.bg_card};
+    color: {tok.text_secondary};
+}}
+QPushButton[uiRole="danger"] {{
+    background-color: {tok.danger};
+    color: {tok.text_on_accent};
+    border: 1px solid {tok.danger_hover};
+    border-radius: {rad_s}px;
+    padding: 6px 14px;
+    font-weight: 600;
+}}
+QPushButton[uiRole="danger"]:hover {{
+    background-color: {tok.danger_hover};
+}}
+QPushButton[uiRole="ghost"] {{
+    background-color: transparent;
+    color: {tok.text_primary};
+    border: 1px solid transparent;
+    border-radius: {rad_s}px;
+    padding: 4px 10px;
+}}
+QPushButton[uiRole="ghost"]:hover {{
+    background-color: {tok.bg_hover};
+    border-color: {tok.border_subtle};
+}}
+QFrame[uiRole="card"] {{
+    background-color: {tok.bg_card};
+    border: 1px solid {tok.border_subtle};
+    border-radius: {rad_m}px;
+}}
+QFrame[uiRole="headerBar"] {{
+    background-color: {bg_hdr};
+    border-bottom: 1px solid {tok.border_subtle};
+}}
+QFrame[uiRole="infoBanner"] {{
+    background-color: {b_bg};
+    border: 1px solid {b_bdr};
+    border-radius: {rad_m}px;
+}}
+QFrame[uiRole="infoBanner"] QLabel {{
+    color: {b_txt};
+    background-color: transparent;
+    border: none;
+}}
+QLabel[uiRole="title"] {{
+    color: {tok.text_primary};
+    font-weight: 600;
+    background-color: transparent;
+}}
+QLabel[uiRole="subtitle"], QLabel[uiRole="muted"] {{
+    color: {tok.text_secondary};
+    background-color: transparent;
+}}
+"""
+
+
+def status_bar_qss(*, is_dark: bool = False, theme_name: str | None = None) -> str:
+    """Shared QStatusBar stylesheet derived from ThemeTokens."""
+    tok = get_theme_tokens(theme_name, is_dark=is_dark)
+    bg = tok.bg_header or tok.bg_surface
+    groove = "#333A45" if tok.is_dark else "#B8CDE0"
+    handle_bg = tok.text_primary if tok.is_dark else "#FFFFFF"
+    hover_bdr = tok.accent if tok.is_dark else (tok.border_strong or tok.accent)
+    return f"""
+QStatusBar {{
+    background: {bg};
+    border-top: 1px solid {tok.border_subtle};
+    color: {tok.text_primary};
+    font-family: 'Segoe UI';
+    font-size: 8.5pt;
+}}
+QStatusBar QLabel {{
+    color: {tok.text_primary};
+    background-color: transparent;
+}}
+QStatusBar QPushButton {{
+    border: 1px solid transparent;
+    background: transparent;
+    color: {tok.text_primary};
+    border-radius: {tok.radius_sm}px;
+    min-width: 22px;
+    max-width: 26px;
+    height: 20px;
+}}
+QStatusBar QPushButton:hover {{
+    border: 1px solid {hover_bdr};
+    background: {tok.bg_hover};
+}}
+QStatusBar QSlider::groove:horizontal {{
+    height: 3px;
+    background: {groove};
+    border-radius: 1px;
+}}
+QStatusBar QSlider::handle:horizontal {{
+    background: {handle_bg};
+    border: 1px solid {hover_bdr};
+    width: 6px;
+    height: 12px;
+    margin: -5px 0;
+    border-radius: 2px;
+}}
+"""
+
+
+def dialog_base_qss(*, is_dark: bool = False, theme_name: str | None = None) -> str:
+    """Shared standalone QDialog stylesheet including semantic uiRole rules & scrollbars."""
+    tok = get_theme_tokens(theme_name, is_dark=is_dark)
+    return (
+        f"QDialog {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }}"
+        f"QLabel {{ color: {tok.text_primary}; }}"
+        f"QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ "
+        f"background-color: {tok.bg_input}; color: {tok.text_primary}; "
+        f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; padding: 4px 6px; }}"
+        + scrollbar_qss(theme_name=tok.name)
+        + build_shared_roles_qss(tok)
+    )
+
+
 def menu_stylesheet(*, is_dark: bool = False, theme_name: str | None = None) -> str:
     """Build a guaranteed-readable QMenu stylesheet from ThemeTokens."""
     tok = get_theme_tokens(theme_name, is_dark=is_dark)
     return (
         f"QMenu {{ background-color: {tok.bg_elevated}; color: {tok.text_primary}; "
-        f"border: 1px solid {tok.border_subtle}; padding: 4px; }}"
-        f"QMenu::item {{ padding: 5px 20px 5px 12px; border-radius: 3px; "
+        f"border: 1px solid {tok.border_subtle}; padding: 4px; border-radius: {tok.radius_sm}px; }}"
+        f"QMenu::item {{ padding: 5px 20px 5px 12px; border-radius: {tok.radius_sm}px; "
         f"color: {tok.text_primary}; background: transparent; }}"
         f"QMenu::item:selected {{ background-color: {tok.selection_bg}; color: {tok.selection_text}; }}"
         f"QMenu::separator {{ height: 1px; background: {tok.border_subtle}; margin: 4px 8px; }}"

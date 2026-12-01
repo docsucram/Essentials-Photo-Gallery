@@ -57,7 +57,7 @@ from PySide6.QtWidgets import (
 
 from src.db.repository import _EPOCH_UTC, _epoch_to_datetime_utc
 from src.ui.icon_provider import make_wlpg_icon
-from src.ui.theme_tokens import get_theme_tokens
+from src.ui.theme_tokens import get_theme_tokens, is_dark_theme, get_theme_tokens
 
 
 def _resolve_dialog_is_dark(parent: QWidget | None = None, is_dark: bool | None = None) -> bool:
@@ -68,9 +68,9 @@ def _resolve_dialog_is_dark(parent: QWidget | None = None, is_dark: bool | None 
             if hasattr(cand, "_is_dark"):
                 return bool(cand._is_dark)
             if getattr(cand, "current_theme", None) is not None:
-                return str(cand.current_theme).strip().lower() == "dark"
+                return is_dark_theme(cand.current_theme)
     settings = QSettings("PhotoGallery64", "PhotoGallery64")
-    return str(settings.value("theme", "wlpg_aero") or "").strip().lower() == "dark"
+    return is_dark_theme(str(settings.value("theme", "wlpg_aero") or ""))
 
 
 def style_progress_dialog(
@@ -467,7 +467,7 @@ class AppSettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Photo Gallery Options")
         self.engine = engine
-        self._is_dark: bool = current_theme == "dark"
+        self._is_dark: bool = is_dark_theme(current_theme)
         self.resize(600, 550)
         self.setMinimumSize(560, 500)
 
@@ -592,8 +592,9 @@ class AppSettingsDialog(QDialog):
         self.cmb_theme.addItem("Classic Aero", "wlpg_aero")
         self.cmb_theme.addItem("Modern Fluent", "modern")
         self.cmb_theme.addItem("Dark Studio", "dark")
+        self.cmb_theme.addItem("Dark Modern", "dark_modern")
         self.cmb_theme.setToolTip(
-            "Changes the overall look and color scheme of Photo Gallery, including Dark Studio mode."
+            "Changes the overall look and color scheme of Photo Gallery (Light Aero, Light Modern, Dark Studio, or Dark Modern)."
         )
         t_idx = self.cmb_theme.findData(current_theme)
         if t_idx >= 0:
@@ -621,7 +622,7 @@ class AppSettingsDialog(QDialog):
 
         def _on_theme_selection_changed(idx: int) -> None:
             theme_val = str(self.cmb_theme.itemData(idx) or "")
-            target_icon = "fluent" if theme_val == "modern" else "wlpg_aero" if theme_val == "wlpg_aero" else None
+            target_icon = get_theme_tokens(theme_val).icon_theme
             if target_icon:
                 match_idx = self.cmb_icon_theme.findData(target_icon)
                 if match_idx >= 0:
@@ -1589,7 +1590,26 @@ class AppSettingsDialog(QDialog):
 
     def _apply_dialog_theme(self, is_dark: bool) -> None:
         """Apply light or dark stylesheet to this dialog and its tab widget (supports live Apply)."""
+        from PySide6.QtGui import QColor, QPalette
+
         self._is_dark = bool(is_dark)
+        dlg_pal = self.palette()
+        if self._is_dark:
+            dlg_pal.setColor(QPalette.ColorRole.Window, QColor("#1A1D24"))
+            dlg_pal.setColor(QPalette.ColorRole.Base, QColor("#1A1D24"))
+            dlg_pal.setColor(QPalette.ColorRole.WindowText, QColor("#E2E8F0"))
+        else:
+            dlg_pal.setColor(QPalette.ColorRole.Window, QColor("#F8FAFC"))
+            dlg_pal.setColor(QPalette.ColorRole.Base, QColor("#FFFFFF"))
+            dlg_pal.setColor(QPalette.ColorRole.WindowText, QColor("#0F172A"))
+        self.setPalette(dlg_pal)
+        self.setAutoFillBackground(True)
+        if self.isVisible():
+            try:
+                from src.ui.win32_frame import apply_windows_dark_titlebar
+                apply_windows_dark_titlebar(self, self._is_dark)
+            except Exception:
+                pass
         if self._is_dark:
             self.setStyleSheet(
                 """
@@ -1739,9 +1759,22 @@ class AppSettingsDialog(QDialog):
                 "QPushButton:hover { background: #FEE2E2; border-color: #EF4444; }"
             )
         if hasattr(self, "btn_opt_semantic_download"):
-            self._refresh_ai_downloads_tab()
+            import os as _os
+            if self.isVisible() or "PYTEST_CURRENT_TEST" in _os.environ:
+                self._refresh_ai_downloads_tab()
+            else:
+                from PySide6.QtCore import QTimer
+                QTimer.singleShot(120, self._refresh_ai_downloads_tab)
         if hasattr(self, "face_tab") and hasattr(self.face_tab, "apply_theme"):
             self.face_tab.apply_theme(self._is_dark)
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        try:
+            from src.ui.win32_frame import apply_windows_dark_titlebar
+            apply_windows_dark_titlebar(self, self._is_dark)
+        except Exception:
+            pass
 
     def _refresh_ai_downloads_tab(self) -> None:
         try:
@@ -2163,7 +2196,7 @@ class AppSettingsDialog(QDialog):
             self.face_tab.save_settings()
         self._save_copy_preferences()
         self.settings_applied.emit()
-        self._apply_dialog_theme(self.selected_theme() == "dark")
+        self._apply_dialog_theme(is_dark_theme(self.selected_theme()))
 
     def accept(self) -> None:
         if hasattr(self, "face_tab") and self.face_tab:
@@ -2898,7 +2931,7 @@ class ResizePhotoDialog(QDialog):
         from src.ui.theme_tokens import get_theme_tokens
 
         is_dark = bool(
-            (str(getattr(parent, "current_theme", "")).strip().lower() == "dark")
+            is_dark_theme(getattr(parent, "current_theme", ""))
             or (self.palette().window().color().lightness() < 128)
         )
         tok = get_theme_tokens(getattr(parent, "current_theme", None), is_dark=is_dark)
@@ -3760,7 +3793,7 @@ class UpdateAvailableDialog(QDialog):
 
         theme_name = getattr(parent, "current_theme", None)
         is_dark = bool(
-            (str(theme_name or "").strip().lower() == "dark")
+            is_dark_theme(theme_name)
             or (self.palette().window().color().lightness() < 128)
         )
         tok = get_theme_tokens(theme_name, is_dark=is_dark)
@@ -4218,6 +4251,8 @@ class UnsavedChangesDialog(QDialog):
 class FirstRunSetupWizard(QDialog):
     """3-step onboarding wizard for Theme, Library & File Safety, and Optional AI Face Recognition."""
 
+    theme_preview_changed = Signal(str)
+
     def __init__(
         self,
         current_theme: str = "wlpg_aero",
@@ -4234,13 +4269,7 @@ class FirstRunSetupWizard(QDialog):
         self.setMinimumSize(580, 420)
         self.resize(610, 445)
 
-        raw_theme = str(current_theme or "wlpg_aero").strip().lower()
-        if raw_theme == "dark":
-            self._theme: str = "dark"
-        elif raw_theme == "modern":
-            self._theme = "modern"
-        else:
-            self._theme = "wlpg_aero"
+        self._theme: str = get_theme_tokens(current_theme).name
         self._face_models_installed: bool = bool(face_models_installed)
         self._step_index: int = 0
 
@@ -4305,32 +4334,40 @@ class FirstRunSetupWizard(QDialog):
         lbl_p1.setObjectName("WizardSectionLabel")
         p1.addWidget(lbl_p1)
 
-        theme_cards = QHBoxLayout()
+        theme_cards = QGridLayout()
         theme_cards.setSpacing(10)
 
         self.btn_theme_light = QPushButton("Light Aero\nClassic bright Windows look", page1)
         self.btn_theme_light.setObjectName("ThemeCardBtn")
         self.btn_theme_light.setCheckable(True)
-        self.btn_theme_light.setMinimumHeight(105)
+        self.btn_theme_light.setMinimumHeight(74)
         self.btn_theme_light.setCursor(Qt.PointingHandCursor)
         self.btn_theme_light.clicked.connect(lambda: self._select_theme("wlpg_aero"))
-        theme_cards.addWidget(self.btn_theme_light, 1)
+        theme_cards.addWidget(self.btn_theme_light, 0, 0)
 
         self.btn_theme_modern = QPushButton("Light Modern\nClean Windows 11 look", page1)
         self.btn_theme_modern.setObjectName("ThemeCardBtn")
         self.btn_theme_modern.setCheckable(True)
-        self.btn_theme_modern.setMinimumHeight(105)
+        self.btn_theme_modern.setMinimumHeight(74)
         self.btn_theme_modern.setCursor(Qt.PointingHandCursor)
         self.btn_theme_modern.clicked.connect(lambda: self._select_theme("modern"))
-        theme_cards.addWidget(self.btn_theme_modern, 1)
+        theme_cards.addWidget(self.btn_theme_modern, 0, 1)
 
         self.btn_theme_dark = QPushButton("Dark Studio\nLow-glare dark editing look", page1)
         self.btn_theme_dark.setObjectName("ThemeCardBtn")
         self.btn_theme_dark.setCheckable(True)
-        self.btn_theme_dark.setMinimumHeight(105)
+        self.btn_theme_dark.setMinimumHeight(74)
         self.btn_theme_dark.setCursor(Qt.PointingHandCursor)
         self.btn_theme_dark.clicked.connect(lambda: self._select_theme("dark"))
-        theme_cards.addWidget(self.btn_theme_dark, 1)
+        theme_cards.addWidget(self.btn_theme_dark, 1, 0)
+
+        self.btn_theme_dark_modern = QPushButton("Dark Modern\nSleek dark Windows 11 look", page1)
+        self.btn_theme_dark_modern.setObjectName("ThemeCardBtn")
+        self.btn_theme_dark_modern.setCheckable(True)
+        self.btn_theme_dark_modern.setMinimumHeight(74)
+        self.btn_theme_dark_modern.setCursor(Qt.PointingHandCursor)
+        self.btn_theme_dark_modern.clicked.connect(lambda: self._select_theme("dark_modern"))
+        theme_cards.addWidget(self.btn_theme_dark_modern, 1, 1)
 
         p1.addLayout(theme_cards)
         p1.addStretch(1)
@@ -4454,24 +4491,21 @@ class FirstRunSetupWizard(QDialog):
         nav.addWidget(self.btn_next)
         vbox.addLayout(nav)
 
-        self._select_theme(self._theme)
+        self._select_theme(self._theme, emit_preview=False)
         self._update_step_ui()
 
-    def _select_theme(self, theme_name: str) -> None:
-        norm = str(theme_name or "wlpg_aero").strip().lower()
-        if norm == "dark":
-            self._theme = "dark"
-        elif norm == "modern":
-            self._theme = "modern"
-        else:
-            self._theme = "wlpg_aero"
+    def _select_theme(self, theme_name: str, *, emit_preview: bool = True) -> None:
+        self._theme = get_theme_tokens(theme_name).name
         self.btn_theme_light.setChecked(self._theme == "wlpg_aero")
         self.btn_theme_modern.setChecked(self._theme == "modern")
         self.btn_theme_dark.setChecked(self._theme == "dark")
+        self.btn_theme_dark_modern.setChecked(self._theme == "dark_modern")
         self._apply_wizard_theme()
+        if emit_preview:
+            self.theme_preview_changed.emit(self._theme)
 
     def _apply_wizard_theme(self) -> None:
-        is_dark = self._theme == "dark"
+        is_dark = is_dark_theme(self._theme)
         bg = "#1B2028" if is_dark else "#FFFFFF"
         fg = "#E2E8F0" if is_dark else "#0F172A"
         sub = "#94A3B8" if is_dark else "#475569"
@@ -4498,7 +4532,7 @@ class FirstRunSetupWizard(QDialog):
         self._update_step_pills()
 
     def _update_step_pills(self) -> None:
-        is_dark = self._theme == "dark"
+        is_dark = is_dark_theme(self._theme)
         for idx, pill in enumerate(self._step_pills):
             if idx == self._step_index:
                 pill.setStyleSheet(
@@ -4678,7 +4712,7 @@ class AboutDialog(QDialog):
 
         theme_name = getattr(parent, "current_theme", None)
         self._is_dark = bool(
-            (str(theme_name or "").strip().lower() == "dark")
+            is_dark_theme(theme_name)
             or (self.palette().window().color().lightness() < 128)
         )
         self._theme_tokens = get_theme_tokens(theme_name, is_dark=self._is_dark)

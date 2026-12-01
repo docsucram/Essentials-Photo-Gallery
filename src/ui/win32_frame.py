@@ -56,6 +56,7 @@ SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
 
 # Window messages & hit-test codes
+WM_ERASEBKGND = 0x0014
 WM_NCCALCSIZE = 0x0083
 WM_NCHITTEST = 0x0084
 
@@ -396,6 +397,11 @@ def handle_win32_native_event(
             return None
         msg = wintypes.MSG.from_address(msg_addr)
         user32 = ctypes.windll.user32
+
+        if msg.message == WM_ERASEBKGND:
+            # Qt paints 100% of the frameless client area; suppress Win32's default
+            # white COLOR_WINDOW erase brush that flashes behind modal dialogs in dark themes.
+            return True, 1
 
         if msg.message == WM_NCCALCSIZE:
             if not msg.wParam:

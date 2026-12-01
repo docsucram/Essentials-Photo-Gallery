@@ -31,6 +31,7 @@ Gallery/
 ├── 3_build_installer.bat / installer.iss        # Inno Setup 6 Windows x64 installer packaging
 ├── docs/
 │   ├── ARCHITECTURE.md                          # Master system specification, schema & concurrency architecture
+│   ├── CODE_HEALTH_AUDIT.md                     # Read-only AST maintainability, coupling & complexity audit baseline
 │   ├── editing_engine.md                        # Unified Edit & Create engine spec (math, LUTs, Depth & Light, markup UX)
 │   ├── BENCHMARKS.md                            # Verified 100k & 500k synthetic catalog benchmark report
 │   ├── futureideas.md                           # Forward-looking roadmap (CLIP search, OCR, GPX tracks, LUTs)
@@ -76,8 +77,7 @@ Gallery/
 │   │   ├── batch_rename_dialog.py               # Token-driven Batch Rename dialog with Windows validation, XMP sync & atomic rollback
 │   │   ├── bottom_filmstrip_dock.py             # Animated bottom Filmstrip dock with attached pull-tab for Single Media Viewer
 │   │   ├── compare_view.py                      # CompareMediaView: Multi-photo Light Table (2-Up, 3-Up, Quad, Wipe slider, Sync zoom, Minimap)
-│   │   ├── create_studio/                       # Integrated full-window Create Studio workspaces (base, panorama, collage, photo_fuse, colour_pop, cinematic, shared_widgets)
-│   │   ├── create_studio_dialogs.py             # Legacy Create Studio dialog wrappers & shared helpers
+│   │   ├── create_studio/                       # Integrated full-window Create Studio workspaces (base, panorama, collage, photo_fuse, colour_pop, cinematic, shared_widgets, workers)
 │   │   ├── crop_tool.py                         # Interactive Rule-of-Thirds CropOverlayItem with fixed-ratio bounds & Uncrop support
 │   │   ├── dialogs.py                           # FirstRunSetupWizard, UnsavedChangesDialog, PasteAdjustmentsDialog, Export/Resize, UpdateAvailableDialog, About, Options & Time Shift
 │   │   ├── duplicate_finder_dialog.py           # Side-by-side comparison workspace, auto-select & preferred-folder rules, Recycle Bin delete
@@ -85,6 +85,7 @@ Gallery/
 │   │   ├── gps_match_dialog.py                  # Companion Phone & GPX Track GPS Matching dialog
 │   │   ├── grid_model.py                        # CatalogListModel (O(log G) binary-searched collapsible section headers)
 │   │   ├── grid_view.py                         # ThumbnailGridView (QListView IconMode), MediaCardDelegate (WLPG chevrons, Flags, Favourites, optional monochrome badges, stacks)
+│   │   ├── hover_preview_controller.py          # Single-controller hover preview animating GIF, animated WebP & Video cards cleanly on hover
 │   │   ├── icon_provider.py                     # Multi-theme vector/raster icon provider (Aero, Fluent, Minimalist)
 │   │   ├── import_dialog.py                     # MTP/PTP WPD device + drive/DCIM scanning, folder presets, progress monitor
 │   │   ├── left_nav_dock.py                     # LeftNavigationDock: Albums, Folders, Dates, Places, Tags (AND/OR/NOT), People, Ratings, Cameras & Subjects
@@ -106,18 +107,21 @@ Gallery/
 │   │   ├── smart_album_dialog.py                # SmartAlbumDialog: Interactive Boolean rule builder with EXIF SteppedRangeSlider & live match preview
 │   │   ├── tag_hierarchy_dialog.py              # Interactive 2-column tag tree editor, Alt+1..9 shortcut badges, Delete tag & Duplicate Root Tags merger
 │   │   ├── tag_someone_dialog.py                # Autocomplete face-tagging dialog with fade-out & click-outside dismissal
-│   │   ├── theme_tokens.py                      # Centralized Light Aero, Modern Fluent & Dark Studio color/surface design tokens
+│   │   ├── theme_tokens.py                      # Centralized ThemeTokens (Light Aero, Light Modern, Dark Studio, Dark Modern), chrome grammar & shared semantic uiRole QSS builders
 │   │   ├── welcome_overlay.py                   # Theme-aware 3-card WelcomeEmptyOverlay for empty libraries
 │   │   ├── win32_frame.py                       # Windows 11 DWM frameless window & custom title bar integration
+│   │   ├── wlpg_icons.py                        # Pure-leaf procedural WLPG Aero vector icon painter, stickers & avatar helpers
 │   │   └── zoom_minimap.py                      # ZoomMinimapOverlay: corner viewport navigator (>100% zoom)
 │   ├── utils/
 │   │   ├── __init__.py
 │   │   ├── downloader.py                        # Shared resumable HTTP Range + SHA-256 X-Linked-Etag add-on downloader
 │   │   ├── freeze_watchdog.py                   # Main-thread GUI stall watchdog & diagnostic stack logger
 │   │   ├── geotag_resolver.py                   # Compatibility bridge to src.core.geotag_resolver
-│   │   ├── paths.py                             # AppData, relocatable DB path helpers, cloud-only OneDrive & offline-volume detection, frozen bundle resolver
-│   │   ├── scan_logger.py                       # Persistent scan & native crash breadcrumb (`ScanCrashTrace`) logger
-│   │   └── wpd_mtp.py                           # Native Windows Portable Devices (WPD) COM MTP/PTP camera & smartphone I/O
+│   │   ├── media_metadata.py                    # Pure-Python EXIF, IPTC, MP4 mvhd/tkhd & filename timestamp metadata extraction
+│   │   ├── paths.py                             # AppData, relocatable DB path helpers, Windows Known Folder / OneDrive Pictures resolution, cloud-only & offline-volume detection
+│   │   ├── scan_logger.py                       # Persistent scan & native crash breadcrumb (`ScanCrashTrace`) logger (pure non-UI)
+│   │   ├── wpd_mtp.py                           # Native Windows Portable Devices (WPD) COM MTP/PTP camera & smartphone I/O
+│   │   └── xmp_parser.py                        # Canonical pure-Python XMP packet/sidecar parser & EXIF/ISO datetime normalizer
 │   └── workers/
 │       ├── __init__.py
 │       ├── face_worker.py                       # 3-stage ONNX face detector, 96x96 WebP crop extractor & backfill
@@ -128,7 +132,7 @@ Gallery/
 │       ├── signature_backfill_worker.py         # Low-priority zero-disk-read backfill of media_signatures (pHash/dHash/LAB Haar/color_mask) from thumbnails.db
 │       ├── thumb_scheduler.py                   # Two-tier viewport-center priority scheduler & ThumbnailWriteCoalescer
 │       └── xmp_sync_worker.py                   # MetadataSyncDaemon: Non-destructive XML-patching XMP/EXIF write-back & mtime preservation
-└── tests/                                       # Automated pytest regression suites (153 suites) & scale benchmark harness
+└── tests/                                       # Automated pytest regression suites (154 suites incl. test_architecture_boundaries.py) & scale benchmark harness
 ```
 
 ---
@@ -228,7 +232,7 @@ CREATE INDEX idx_album_items_media ON album_items(media_id);
 - **Contextual Compare Ribbon Mode:** Triggering multi-photo comparison (`Compare` / `C`) activates the dedicated **`Compare`** tab providing **Layout** controls (`Side-by-Side`, `Top / Bottom`, `3-Up`, `2x2 Quad`, `Wipe Slider`, `Swap Panes`), **Inspect & Sync** (`Lock Pan & Zoom`, `Zoom to Face (F)`, `1:1 (100%)`, `Fit to Pane`, `Focus Peaking`, `Clipping Warnings`, `AF Focus Points`, and `Dark Backdrop` toggle), **Select & Cull** (`Auto-Advance`, `Open Selected in Editor`), and **`Close Compare` (`Esc`)** immediately adjacent.
 - **Contextual Markup Studio Ribbon Mode:** Activating **Edit → Markup** opens the dedicated **`Markup`** contextual tab alongside `Edit | Create | View`, organizing 9 WLPG-style tools (**Select** `V` / hold `Alt`, **Pen**, **Text**, **Shapes ▾**, **Line ▾**, **Obscure ▾**, **Stickers ▾**, **Magnify**, **Stamp ▾**), per-tool option cards (`QStackedWidget`), a 3×6 swatch palette with overlapping foreground/background chip + Paint-style rainbow colour wheel, `Undo`/`Clear`, and `Save`/`Save as copy`/`Close Markup`.
 - **Integrated Custom Title Bar & QAT:** Merges window chrome, customizable Quick Access Toolbar actions (`QSettings`), and ribbon context menu (*Customize QAT*, *Above/Below Ribbon*, *Minimize* `Ctrl+F1`).
-- **Responsive Collapse & Themes:** Multi-stage width compaction (`>1550px` down to `<750px`) across **Classic Aero**, **Microsoft Fluent (Windows 11)**, and **Dark Studio**.
+- **Responsive Collapse & Themes:** Multi-stage width compaction (`>1550px` down to `<750px`, including 150% DPI / `1280px` zero-overlap View ribbon cascade) across **4 token-driven themes**: **Light Aero** (`wlpg_aero`), **Light Modern** (`modern`), **Dark Studio** (`dark`), and **Dark Modern** (`dark_modern`), backed by decoupled color palette + chrome grammar (`style_family`, `icon_theme`, `radius_sm/md`, shared `uiRole` QSS) in `src/ui/theme_tokens.py`.
 - **Quick Find People, Effects & Tag Split Controls:** Expandable corner-resizable Quick Find People dropdown, 8 live photographic preset tiles, Save as Copy split button, and Tag management split button.
 
 ### 3.2 Left Navigation Dock (`src/ui/left_nav_dock.py`)
@@ -252,7 +256,7 @@ CREATE INDEX idx_album_items_media ON album_items(media_id);
 
 ### 3.4 Specialized Dialogs (`dialogs.py`, `smart_album_dialog.py`, `shortcuts_dialog.py`, `options_dialog.py`, `duplicate_finder_dialog.py`, `print_dialog.py`, `tag_hierarchy_dialog.py`, `map_view.py`)
 - **`SmartAlbumDialog`:** Name + Match Mode (`ALL`/`ANY`), scrollable dynamic condition rows across all 21+ dimensions (including `Lens`, `ISO`, `Focal Length`, `Aperture`, and `Subject / Semantic Search (AI)`) with database-backed autocomplete, tactile dual-handle photographer-stop `SteppedRangeSlider` widgets for `is between` EXIF rules, and real-time `"Live Preview: X matching items"`.
-- **`FirstRunSetupWizard`, `UnsavedChangesDialog` & `PasteAdjustmentsDialog` (`src/ui/dialogs.py`):** 3-step onboarding wizard (live Light Aero / Light Modern / Dark Studio theme switcher, watched folders, catalog-only vs. EXIF/XMP write-to-files safety, opt-in background Face Recognition download; re-runnable via *Options → General → Re-run Setup Wizard...*), themed Save Changes dialog clearly separating `Don't Save` from `Keep Editing` (`Esc`) / `Save as Copy` / `Save` (`Enter`), and selective checkmark dialog for pasting copied adjustment groups across single or multi-photo selections.
+- **`FirstRunSetupWizard`, `UnsavedChangesDialog` & `PasteAdjustmentsDialog` (`src/ui/dialogs.py`):** 3-step onboarding wizard (live 2×2 theme selector for Light Aero / Light Modern / Dark Studio / Dark Modern, watched folders with OneDrive-aware Pictures default, catalog-only vs. EXIF/XMP write-to-files safety, opt-in background Face Recognition download; re-runnable via *Options → General → Re-run Setup Wizard...*), themed Save Changes dialog clearly separating `Don't Save` from `Keep Editing` (`Esc`) / `Save as Copy` / `Save` (`Enter`), and selective checkmark dialog for pasting copied adjustment groups across single or multi-photo selections.
 - **`KeyboardShortcutsDialog` (`src/ui/shortcuts_dialog.py`):** Searchable modal opened via `F1` or the Ribbon corner **`?`** help button (adjacent to the Options cog) grouping navigation, culling, viewer, Compare Mode, and face confirmation hotkeys alongside interactive type-to-filter **`Alt+1` .. `Alt+9` Quick-Tag** comboboxes working in Grid View, Single Media Viewer, and Spacebar Quick Preview.
 - **`AppSettingsDialog`:** Theme & icon set pairing, Safe Mode write-back toggle, optional **Cameras** / **Subjects** left-nav toggles, dark/light-themed `ImportSettingsCard`, face sensitivity sliders & InsightFace model lifecycle controls (`Download` / `Verify & Repair` / `Remove`), `.OriginalFiles` retention, online catalog backups, **Fresh Start** catalog/thumbnail reset (`DualDatabaseEngine.reset_all_databases()` with empty-library `EmptyStateWidget` folder prompt), Save/Copy naming presets, and the **Add-ons** manager (`File → Options → Add-ons`) for optional AI/CV models (`Depth & Light`, `LaMa Generative Inpainting`, `RapidOCR`, `LightGlue`, `MobileCLIP-S1` semantic search with HTTP `Range` resumable downloads).
 - **`FolderManagerDialog` & Private Mode:** Per-folder scan & privacy matrix (`Scan Faces`, `Scan OCR Text`, `Private Folder`) inheritable down subfolder trees, optimized with grouped `media_count` queries, `update_folders_policy_batch`, cached icons, in-place tree updates, and deferred main-window refresh on close. Paired with `View → Show Private Folders` (`Ctrl+Shift+P`), PBKDF2-HMAC-SHA256 PIN lock (`120,000` iterations), and automatic idle lock timer (`QTimer` on `QEvent.UserInput`). When locked, private folders are excluded from the folder tree, Grid/Mosaic views, search results, Smart Albums, People faces, and World Map pins.

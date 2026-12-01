@@ -916,7 +916,7 @@ class SmartAlbumDialog(QDialog):
 
         theme_name = getattr(parent, "current_theme", None)
         self._is_dark = bool(
-            (str(theme_name or "").strip().lower() == "dark")
+            get_theme_tokens(theme_name).is_dark
             or (self.palette().window().color().lightness() < 128)
         )
         tok = get_theme_tokens(theme_name, is_dark=self._is_dark)

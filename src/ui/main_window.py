@@ -110,6 +110,7 @@ from src.ui.people_directory_view import PeopleDirectoryView
 from src.utils.paths import get_icons_dir, get_themes_dir
 from src.ui.person_header_bar import PersonHeaderBar
 from src.ui.ribbon_toolbar import RibbonToolbar, make_wlpg_icon
+from src.ui.theme_tokens import is_dark_theme as _is_dark_theme
 from src.ui.right_tag_dock import TagAndCaptionDock
 from src.ui.search_scope_bar import SearchScopeBar
 from src.ui.slideshow_view import FullscreenSlideshowDialog
@@ -1023,8 +1024,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         engine: DualDatabaseEngine,
         start_xmp_daemon: bool = True,
         parent: QWidget | None = None,
+        *,
+        defer_initial_load: bool = False,
     ) -> None:
         super().__init__(parent)
+        self._defer_initial_load: bool = bool(defer_initial_load)
+        self._deferred_startup_done: bool = not self._defer_initial_load
         self.setWindowFlags(self.windowFlags() | Qt.FramelessWindowHint)
         self.setWindowTitle("Essentials Photo Gallery")
         ico_path = Path(__file__).resolve().parent.parent.parent / "resources" / "icons" / "essentials_photo_gallery.ico"
@@ -1330,6 +1335,17 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.ribbon.favourite_filter_selected.connect(self._on_favourite_filter_selected)
         self.grid_view.find_similar_requested.connect(self.open_find_similar_for_media)
 
+        # WLPG-style instant-shell "Loading..." page shown during deferred startup hydration
+        self.startup_loading_page = QWidget(self.central_stack)
+        self.startup_loading_page.setObjectName("StartupLoadingPage")
+        _load_lay = QVBoxLayout(self.startup_loading_page)
+        _load_lay.setContentsMargins(0, 0, 0, 0)
+        self.lbl_startup_loading = QLabel("Loading...", self.startup_loading_page)
+        self.lbl_startup_loading.setObjectName("StartupLoadingLabel")
+        self.lbl_startup_loading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        _load_lay.addWidget(self.lbl_startup_loading, 1)
+        self.central_stack.addWidget(self.startup_loading_page)
+
         self.setCentralWidget(self.central_stack)
 
         # 3. Left Navigation Dock & Right Tag/Caption Dock
@@ -1392,10 +1408,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         initial_theme = "wlpg_aero"
         if "PYTEST_CURRENT_TEST" not in os.environ:
             try:
+                from src.ui.theme_tokens import get_theme_tokens
+
                 _s = QSettings("PhotoGallery64", "PhotoGallery64")
                 _t = _s.value("theme", type=str)
-                if _t in ("wlpg_aero", "modern", "dark"):
-                    initial_theme = _t
+                if _t:
+                    initial_theme = get_theme_tokens(_t).name
                 _it = _s.value("icon_theme", type=str)
                 if _it in ("wlpg_aero", "fluent", "minimal"):
                     self.current_icon_theme = _it
@@ -1403,19 +1421,36 @@ class PhotoGalleryMainWindow(QMainWindow):
             except Exception:
                 pass
         self.apply_theme(initial_theme)
-        self.refresh_navigation_and_autocomplete()
 
-        # Seed initial navigation state into history stack
-        self._nav_history = [self.left_nav_dock.current_filter_state()]
+        self._nav_history = []
         self._nav_index = 0
-        self._update_nav_buttons()
-
-        # 7. Restore persisted application state (runs single initial query with restored filter)
         self._did_initial_query = False
-        self._restore_app_state()
-        if not self._did_initial_query:
-            self.rebuild_and_run_query()
-            self._did_initial_query = True
+        self._geometry_state_restored = False
+
+        if self._defer_initial_load:
+            # Restore window geometry & dock layout BEFORE show() so the window opens at its
+            # exact final size/maximized state with zero resize jump or floating-dock flash.
+            if "PYTEST_CURRENT_TEST" not in os.environ:
+                try:
+                    _gs = QSettings("PhotoGallery64", "PhotoGallery64")
+                    _geom = _gs.value("geometry")
+                    if _geom is not None:
+                        self.restoreGeometry(_geom)
+                    _ws = _gs.value("windowState")
+                    if _ws is not None:
+                        self.restoreState(_ws)
+                    self._geometry_state_restored = True
+                except Exception:
+                    pass
+            # WLPG-style instant shell: show Ribbon + "Loading..." + Status Bar immediately,
+            # then hydrate docks, library trees, and grid right after the first frame paints.
+            self.left_nav_dock.hide()
+            self.right_tag_dock.hide()
+            self.bottom_dock.hide()
+            self.central_stack.setCurrentWidget(self.startup_loading_page)
+            QTimer.singleShot(40, self._complete_deferred_startup)
+        else:
+            self._finish_initial_hydration()
 
         # 8. Stagger background startup tasks so initial UI, thumbnails, and scrolling stay responsive
         QTimer.singleShot(400, self._check_stale_scan_crash_trace)
@@ -1437,6 +1472,35 @@ class PhotoGalleryMainWindow(QMainWindow):
         app = QApplication.instance()
         if app:
             app.installEventFilter(self)
+
+    def _finish_initial_hydration(self) -> None:
+        """Populates navigation trees, restores persisted UI state, and runs the initial catalog query."""
+        self.refresh_navigation_and_autocomplete()
+        self._nav_history = [self.left_nav_dock.current_filter_state()]
+        self._nav_index = 0
+        self._update_nav_buttons()
+
+        self._restore_app_state()
+        if not self._did_initial_query:
+            self.rebuild_and_run_query()
+            self._did_initial_query = True
+        self._deferred_startup_done = True
+
+    def _complete_deferred_startup(self) -> None:
+        """Runs right after the instant WLPG shell paints its first 'Loading...' frame."""
+        if self._deferred_startup_done:
+            return
+        self.setUpdatesEnabled(False)
+        try:
+            self.left_nav_dock.show()
+            self._finish_initial_hydration()
+            if self.central_stack.currentWidget() is self.startup_loading_page:
+                self.central_stack.setCurrentWidget(self.grid_view)
+        finally:
+            self.setUpdatesEnabled(True)
+            self.update()
+        if self.central_stack.currentWidget() is self.grid_view:
+            self.grid_view.setFocus()
 
     def _build_status_bar(self) -> None:
         sb = self.statusBar()
@@ -2781,7 +2845,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.repo,
             self,
             initial_folder_id=folder_id,
-            is_dark=(self.current_theme == "dark"),
+            is_dark=_is_dark_theme(self.current_theme),
         )
 
         policies_dirty = False
@@ -4374,7 +4438,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             dlg = PasteAdjustmentsDialog(
                 changed_groups=changed_groups,
                 target_count=target_count,
-                is_dark=(self.current_theme == "dark"),
+                is_dark=_is_dark_theme(self.current_theme),
                 parent=self,
             )
             if dlg.exec() != QDialog.DialogCode.Accepted:
@@ -4560,7 +4624,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.right_tag_dock.setVisible(False)
         if hasattr(self, "bottom_dock") and getattr(self, "_active_create_workspace", None) is None:
             self.bottom_dock.hide()
-        is_dark_theme = (getattr(self, "current_theme", "wlpg_aero") == "dark")
+        is_dark_theme = _is_dark_theme(getattr(self, "current_theme", "wlpg_aero"))
         self.compare_view.bind_repositories(self.catalog_repo, self.thumb_repo)
         self.compare_view.set_dark_mode(is_dark_theme)
         self.compare_view.open_media_ids(photo_ids, all_grid_ids=all_grid_ids, repo=self.catalog_repo, thumb_repo=self.thumb_repo)
@@ -5884,7 +5948,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 return
 
             from src.core.picasa_importer import apply_picasa_import, scan_picasa_tree
-            from src.ui.theme_tokens import get_theme_tokens
+            from src.ui.theme_tokens import is_dark_theme as _is_dark_theme, get_theme_tokens
 
             plan = scan_picasa_tree(rp)
             if plan.ini_files == 0 or not plan.entries:
@@ -7916,7 +7980,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.centralWidget().layout().activate()
             if not bool(detail["is_video"]):
                 self.media_viewer.set_zoom_mode("fit")
-            self.media_viewer.set_dark_mode(getattr(self, "current_theme", "") == "dark")
+            self.media_viewer.set_dark_mode(_is_dark_theme(getattr(self, "current_theme", "")))
             is_vid_item = bool(detail["is_video"])
             self.ribbon.set_active_mode("viewer")
             self.ribbon.set_video_viewer_mode(is_vid_item)
@@ -10248,9 +10312,10 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.btn_status_filmstrip.setChecked(new_fs)
                 self.btn_status_filmstrip.blockSignals(False)
             if self.central_stack.currentWidget() == self.media_viewer and hasattr(self, "bottom_dock"):
-                self.bottom_dock.refresh_items()
-                self.bottom_dock.set_filmstrip_mode()
-                self.bottom_dock.set_active_media_id(getattr(self.media_viewer, "current_media_id", None))
+                if new_fs:
+                    self.bottom_dock.refresh_items()
+                    self.bottom_dock.set_filmstrip_mode()
+                    self.bottom_dock.set_active_media_id(getattr(self.media_viewer, "current_media_id", None))
                 if hasattr(self.bottom_dock, "animate_visible"):
                     self.bottom_dock.animate_visible(new_fs)
                 else:
@@ -10694,7 +10759,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         elif action_id == "backup_catalog":
             self.backup_catalog_dialog()
         elif action_id == "open_settings":
-            self._open_settings_dialog()
+            QTimer.singleShot(0, self._open_settings_dialog)
         elif action_id == "show_shortcuts":
             self.open_keyboard_shortcuts_dialog(0)
         elif action_id in ("about_photo_gallery", "about_app"):
@@ -10709,7 +10774,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             tags = []
         dlg = KeyboardShortcutsDialog(
             available_tags=tags,
-            is_dark=(getattr(self, "current_theme", "wlpg_aero") == "dark"),
+            is_dark=_is_dark_theme(getattr(self, "current_theme", "wlpg_aero")),
             initial_tab=initial_tab,
             parent=self,
         )
@@ -11911,6 +11976,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         settings = QSettings("PhotoGallery64", "PhotoGallery64")
         existing_folders = self._get_included_root_folder_paths()
 
+        prev_theme = self.current_theme
+        prev_icon_theme = getattr(self, "current_icon_theme", "wlpg_aero")
         dlg = FirstRunSetupWizard(
             current_theme=self.current_theme,
             initial_folders=existing_folders,
@@ -11919,16 +11986,25 @@ class PhotoGalleryMainWindow(QMainWindow):
             face_models_installed=self._are_face_models_installed(),
             parent=self,
         )
+        dlg.theme_preview_changed.connect(self.apply_theme)
         accepted = dlg.exec() == QDialog.DialogCode.Accepted
         settings.setValue("first_run_setup_completed", True)
         if not accepted:
+            if self.current_theme != prev_theme:
+                self.apply_theme(prev_theme)
+            if getattr(self, "current_icon_theme", None) != prev_icon_theme:
+                self.current_icon_theme = prev_icon_theme
+                icon_provider.set_icon_theme(prev_icon_theme)
+                if hasattr(self, "ribbon"):
+                    self.ribbon.refresh_icons()
             return False
 
-        # 1. Theme
+        # 1. Theme & paired icon style (Aero colourful for Light Aero / Dark Studio; Fluent for Light / Dark Modern)
         new_theme = dlg.selected_theme()
         if new_theme != self.current_theme:
             self.apply_theme(new_theme)
         settings.setValue("theme", self.current_theme)
+        settings.setValue("icon_theme", getattr(self, "current_icon_theme", "wlpg_aero"))
 
         # 2. Metadata write-to-files
         self.toggle_pause_write_back(not dlg.write_to_files_enabled())
@@ -13475,25 +13551,48 @@ class PhotoGalleryMainWindow(QMainWindow):
     def apply_theme(self, theme_name: str) -> None:
         self.setUpdatesEnabled(False)
         try:
-            self.current_theme = theme_name  # type: ignore[assignment]
-            is_dark = (theme_name == "dark")
+            from src.ui.theme_tokens import (
+                build_shared_roles_qss,
+                get_theme_tokens,
+                status_bar_qss,
+            )
+
+            tok = get_theme_tokens(theme_name)
+            self.current_theme = tok.name  # type: ignore[assignment]
+            is_dark = tok.is_dark
             if hasattr(self, "welcome_overlay") and self.welcome_overlay is not None:
-                self.welcome_overlay.apply_theme(theme_name)
-            if theme_name == "modern":
-                icon_provider.set_icon_theme("fluent")
-                self.current_icon_theme = "fluent"
-            elif theme_name == "wlpg_aero":
-                icon_provider.set_icon_theme("wlpg_aero")
-                self.current_icon_theme = "wlpg_aero"
-            theme_file = get_themes_dir() / f"{theme_name}.qss"
+                self.welcome_overlay.apply_theme(tok.name)
+            if hasattr(self, "startup_loading_page") and self.startup_loading_page is not None:
+                load_bg = tok.bg_surface if is_dark else tok.bg_elevated
+                load_fg = tok.text_secondary if is_dark else "#9CA3AF"
+                self.startup_loading_page.setStyleSheet(
+                    f"QWidget#StartupLoadingPage {{ background-color: {load_bg}; }}"
+                    f"QLabel#StartupLoadingLabel {{ color: {load_fg}; font-family: 'Segoe UI'; font-size: 14pt; background: transparent; }}"
+                )
+            icon_provider.set_icon_theme(tok.icon_theme)
+            self.current_icon_theme = tok.icon_theme
+
+            qss_name = tok.base_qss_name or tok.name
+            theme_file = get_themes_dir() / f"{qss_name}.qss"
             if theme_file.exists():
                 qss = theme_file.read_text(encoding="utf-8")
                 icons_dir = get_icons_dir().as_posix()
                 qss = qss.replace("{ICONS_PATH}", icons_dir)
+                qss = qss + "\n" + build_shared_roles_qss(tok)
                 self.setStyleSheet(qss)
+                # Sync native QPalette Window/Base colors so Win32 WM_ERASEBKGND never
+                # flashes white behind modal dialogs in Dark Studio / Dark Modern.
+                win_pal = self.palette()
+                win_pal.setColor(QPalette.ColorRole.Window, QColor(tok.bg_surface))
+                win_pal.setColor(QPalette.ColorRole.Base, QColor(tok.bg_elevated))
+                win_pal.setColor(QPalette.ColorRole.WindowText, QColor(tok.text_primary))
+                self.setPalette(win_pal)
                 app = QApplication.instance()
                 if app:
                     pal = app.palette()
+                    pal.setColor(QPalette.ColorRole.Window, QColor(tok.bg_surface))
+                    pal.setColor(QPalette.ColorRole.Base, QColor(tok.bg_elevated))
+                    pal.setColor(QPalette.ColorRole.WindowText, QColor(tok.text_primary))
                     pal.setColor(QPalette.ColorRole.ToolTipBase, QColor("#FFFFFF"))
                     pal.setColor(QPalette.ColorRole.ToolTipText, QColor("#1E395B"))
                     app.setPalette(pal)
@@ -13518,287 +13617,49 @@ class PhotoGalleryMainWindow(QMainWindow):
             ):
                 if w is not None:
                     if hasattr(w, "apply_theme_mode"):
-                        w.apply_theme_mode(theme_name)
+                        w.apply_theme_mode(tok.name)
                     elif hasattr(w, "set_dark_mode"):
                         w.set_dark_mode(is_dark)
 
-            # Update status bar styling for dark mode vs light themes
+            # Update status bar styling from ThemeTokens (works for any registered theme)
             sb = self.statusBar()
             if sb is not None:
-                if is_dark:
-                    sb.setStyleSheet(
-                        """
-                        QStatusBar {
-                            background: #171A20;
-                            border-top: 1px solid #2A2E37;
-                            color: #CBD5E1;
-                            font-family: 'Segoe UI';
-                            font-size: 8.5pt;
-                        }
-                        QStatusBar QLabel {
-                            color: #CBD5E1;
-                            background-color: transparent;
-                        }
-                        QStatusBar QPushButton {
-                            border: 1px solid transparent;
-                            background: transparent;
-                            color: #CBD5E1;
-                            border-radius: 2px;
-                            min-width: 22px;
-                            max-width: 26px;
-                            height: 20px;
-                        }
-                        QStatusBar QPushButton:hover {
-                            border: 1px solid #3B82F6;
-                            background: #242A36;
-                        }
-                        QStatusBar QSlider::groove:horizontal {
-                            height: 3px;
-                            background: #333A45;
-                            border-radius: 1px;
-                        }
-                        QStatusBar QSlider::handle:horizontal {
-                            background: #CBD5E1;
-                            border: 1px solid #3B82F6;
-                            width: 6px;
-                            height: 12px;
-                            margin: -5px 0;
-                            border-radius: 2px;
-                        }
-                        """
+                sb.setStyleSheet(status_bar_qss(theme_name=tok.name))
+                accent_hover = "#60A5FA" if is_dark else tok.accent
+                if hasattr(self, "lbl_status_counts"):
+                    self.lbl_status_counts.setStyleSheet(
+                        f"color: {tok.text_primary}; padding-left: 6px; font-weight: bold; background: transparent;"
                     )
-                    if hasattr(self, "lbl_status_counts"):
-                        self.lbl_status_counts.setStyleSheet("color: #E2E8F0; padding-left: 6px; font-weight: bold; background: transparent;")
-                    if hasattr(self, "btn_pause_workers"):
-                        self.btn_pause_workers.setStyleSheet(
-                            """
-                            QPushButton {
-                                font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif;
-                                font-size: 11pt;
-                                border: none;
-                                background: transparent;
-                                color: #CBD5E1;
-                                padding: 0;
-                                min-width: 18px;
-                                max-width: 20px;
-                                height: 18px;
-                            }
-                            QPushButton:hover {
-                                color: #60A5FA;
-                            }
-                            """
-                        )
-                    if hasattr(self, "lbl_worker_monitor"):
-                        self.lbl_worker_monitor.setStyleSheet(
-                            """
-                            QLabel {
-                                color: #94A3B8;
-                                font-size: 8.5pt;
-                                padding: 1px 4px;
-                                border-radius: 3px;
-                                background: transparent;
-                            }
-                            QLabel:hover {
-                                color: #60A5FA;
-                                background: #242A36;
-                            }
-                            """
-                        )
-                    if hasattr(self, "lbl_sync_status"):
-                        self.lbl_sync_status.setStyleSheet("color: #60A5FA; padding-left: 4px; background: transparent;")
-                    if hasattr(self, "btn_update_pill"):
-                        self.btn_update_pill.setStyleSheet(
-                            "QPushButton { background: #1E3A5F; color: #93C5FD; border: 1px solid #3B82F6; "
-                            "border-radius: 9px; padding: 1px 10px; font-size: 8.5pt; font-weight: 600; }"
-                            "QPushButton:hover { background: #1D4ED8; color: #FFFFFF; }"
-                        )
-                    if hasattr(self, "sep_status_msg"):
-                        self.sep_status_msg.setStyleSheet("color: #333A45; margin: 3px 6px;")
-                elif theme_name == "modern":
-                    sb.setStyleSheet(
-                        """
-                        QStatusBar {
-                            background: #F3F4F6;
-                            border-top: 1px solid #E5E7EB;
-                            color: #374151;
-                            font-family: 'Segoe UI';
-                            font-size: 8.5pt;
-                        }
-                        QStatusBar QLabel {
-                            color: #374151;
-                            background-color: transparent;
-                        }
-                        QStatusBar QPushButton {
-                            border: 1px solid transparent;
-                            background: transparent;
-                            color: #374151;
-                            border-radius: 2px;
-                            min-width: 22px;
-                            max-width: 26px;
-                            height: 20px;
-                        }
-                        QStatusBar QPushButton:hover {
-                            border: 1px solid #E5E7EB;
-                            background: #E5E7EB;
-                        }
-                        QStatusBar QSlider::groove:horizontal {
-                            height: 3px;
-                            background: #E5E7EB;
-                            border-radius: 1px;
-                        }
-                        QStatusBar QSlider::handle:horizontal {
-                            background: #0F6CBD;
-                            border: 1px solid #0F6CBD;
-                            width: 6px;
-                            height: 12px;
-                            margin: -5px 0;
-                            border-radius: 2px;
-                        }
-                        """
+                if hasattr(self, "btn_pause_workers"):
+                    self.btn_pause_workers.setStyleSheet(
+                        f"QPushButton {{ font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif; "
+                        f"font-size: 11pt; border: none; background: transparent; color: {tok.text_primary}; "
+                        f"padding: 0; min-width: 18px; max-width: 20px; height: 18px; }}"
+                        f"QPushButton:hover {{ color: {accent_hover}; }}"
                     )
-                    if hasattr(self, "lbl_status_counts"):
-                        self.lbl_status_counts.setStyleSheet("color: #111827; padding-left: 6px; font-weight: bold; background: transparent;")
-                    if hasattr(self, "btn_pause_workers"):
-                        self.btn_pause_workers.setStyleSheet(
-                            """
-                            QPushButton {
-                                font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif;
-                                font-size: 11pt;
-                                border: none;
-                                background: transparent;
-                                color: #374151;
-                                padding: 0;
-                                min-width: 18px;
-                                max-width: 20px;
-                                height: 18px;
-                            }
-                            QPushButton:hover {
-                                color: #0F6CBD;
-                            }
-                            """
-                        )
-                    if hasattr(self, "lbl_worker_monitor"):
-                        self.lbl_worker_monitor.setStyleSheet(
-                            """
-                            QLabel {
-                                color: #6B7280;
-                                font-size: 8.5pt;
-                                padding: 1px 4px;
-                                border-radius: 3px;
-                                background: transparent;
-                            }
-                            QLabel:hover {
-                                color: #0F6CBD;
-                                background: #E5E7EB;
-                            }
-                            """
-                        )
-                    if hasattr(self, "lbl_sync_status"):
-                        self.lbl_sync_status.setStyleSheet("color: #0F6CBD; padding-left: 4px; background: transparent;")
-                    if hasattr(self, "btn_update_pill"):
-                        self.btn_update_pill.setStyleSheet(
-                            "QPushButton { background: #E0F2FE; color: #0369A1; border: 1px solid #7DD3FC; "
-                            "border-radius: 9px; padding: 1px 10px; font-size: 8.5pt; font-weight: 600; }"
-                            "QPushButton:hover { background: #BAE6FD; border-color: #0284C7; }"
-                        )
-                    if hasattr(self, "sep_status_msg"):
-                        self.sep_status_msg.setStyleSheet("color: #E5E7EB; margin: 3px 6px;")
-                else:
-                    sb.setStyleSheet(
-                        """
-                        QStatusBar {
-                            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F0F4FA, stop:1 #D9E4F2);
-                            border-top: 1px solid #B8CDE3;
-                            color: #1E395B;
-                            font-family: 'Segoe UI';
-                            font-size: 8.5pt;
-                        }
-                        QStatusBar QLabel {
-                            color: #1E395B;
-                            background-color: transparent;
-                        }
-                        QStatusBar QPushButton {
-                            border: 1px solid transparent;
-                            background: transparent;
-                            border-radius: 2px;
-                            min-width: 22px;
-                            max-width: 26px;
-                            height: 20px;
-                        }
-                        QStatusBar QPushButton:hover {
-                            border: 1px solid #7DA2CE;
-                            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FFFFFF, stop:0.5 #E7F1FB, stop:1 #D0E4F9);
-                        }
-                        QStatusBar QPushButton:pressed {
-                            border: 1px solid #5A85B8;
-                            background: #BFDCF7;
-                        }
-                        QStatusBar QSlider::groove:horizontal {
-                            height: 3px;
-                            background: #B6C8DA;
-                            border-radius: 1px;
-                        }
-                        QStatusBar QSlider::handle:horizontal {
-                            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F0F6FA, stop:1 #D8E5F0);
-                            border: 1px solid #7592B5;
-                            width: 6px;
-                            height: 12px;
-                            margin: -5px 0;
-                            border-radius: 2px;
-                        }
-                        QStatusBar QSlider::handle:horizontal:hover {
-                            border: 1px solid #3380CC;
-                            background: #E5F1FC;
-                        }
-                        """
+                if hasattr(self, "lbl_worker_monitor"):
+                    self.lbl_worker_monitor.setStyleSheet(
+                        f"QLabel {{ color: {tok.text_secondary}; font-size: 8.5pt; padding: 1px 4px; "
+                        f"border-radius: {tok.radius_sm}px; background: transparent; }}"
+                        f"QLabel:hover {{ color: {accent_hover}; background: {tok.bg_hover}; }}"
                     )
-                    if hasattr(self, "lbl_status_counts"):
-                        self.lbl_status_counts.setStyleSheet("color: #1E395B; padding-left: 6px; font-weight: bold; background: transparent;")
-                    if hasattr(self, "btn_pause_workers"):
-                        self.btn_pause_workers.setStyleSheet(
-                            """
-                            QPushButton {
-                                font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif;
-                                font-size: 11pt;
-                                border: none;
-                                background: transparent;
-                                color: #1E395B;
-                                padding: 0;
-                                min-width: 18px;
-                                max-width: 20px;
-                                height: 18px;
-                            }
-                            QPushButton:hover {
-                                color: #0078D7;
-                            }
-                            """
-                        )
-                    if hasattr(self, "lbl_worker_monitor"):
-                        self.lbl_worker_monitor.setStyleSheet(
-                            """
-                            QLabel {
-                                color: #5A738E;
-                                font-size: 8.5pt;
-                                padding: 1px 4px;
-                                border-radius: 3px;
-                                background: transparent;
-                            }
-                            QLabel:hover {
-                                color: #0078D7;
-                                background: #E5F1FC;
-                            }
-                            """
-                        )
-                    if hasattr(self, "lbl_sync_status"):
-                        self.lbl_sync_status.setStyleSheet("color: #0066CC; padding-left: 4px; background: transparent;")
-                    if hasattr(self, "btn_update_pill"):
-                        self.btn_update_pill.setStyleSheet(
-                            "QPushButton { background: #E0F2FE; color: #0369A1; border: 1px solid #7DD3FC; "
-                            "border-radius: 9px; padding: 1px 10px; font-size: 8.5pt; font-weight: 600; }"
-                            "QPushButton:hover { background: #BAE6FD; border-color: #0284C7; }"
-                        )
-                    if hasattr(self, "sep_status_msg"):
-                        self.sep_status_msg.setStyleSheet("color: #AFC3D8; margin: 3px 6px;")
+                if hasattr(self, "lbl_sync_status"):
+                    self.lbl_sync_status.setStyleSheet(
+                        f"color: {accent_hover}; padding-left: 4px; background: transparent;"
+                    )
+                if hasattr(self, "btn_update_pill"):
+                    pill_bg = "#1E3A5F" if is_dark else "#E0F2FE"
+                    pill_fg = "#93C5FD" if is_dark else "#0369A1"
+                    pill_bdr = "#3B82F6" if is_dark else "#7DD3FC"
+                    pill_hbg = "#1D4ED8" if is_dark else "#BAE6FD"
+                    pill_hfg = "#FFFFFF" if is_dark else "#0369A1"
+                    self.btn_update_pill.setStyleSheet(
+                        f"QPushButton {{ background: {pill_bg}; color: {pill_fg}; border: 1px solid {pill_bdr}; "
+                        f"border-radius: 9px; padding: 1px 10px; font-size: 8.5pt; font-weight: 600; }}"
+                        f"QPushButton:hover {{ background: {pill_hbg}; color: {pill_hfg}; }}"
+                    )
+                if hasattr(self, "sep_status_msg"):
+                    self.sep_status_msg.setStyleSheet(f"color: {tok.border_subtle}; margin: 3px 6px;")
         finally:
             self.setUpdatesEnabled(True)
             self.update()
@@ -14236,12 +14097,14 @@ class PhotoGalleryMainWindow(QMainWindow):
                         backup_prefs = json.load(f)
             except Exception:
                 backup_prefs = {}
-            geom = settings.value("geometry")
-            if geom is not None:
-                self.restoreGeometry(geom)
-            win_state = settings.value("windowState")
-            if win_state is not None:
-                self.restoreState(win_state)
+            if not getattr(self, "_geometry_state_restored", False):
+                geom = settings.value("geometry")
+                if geom is not None:
+                    self.restoreGeometry(geom)
+                win_state = settings.value("windowState")
+                if win_state is not None:
+                    self.restoreState(win_state)
+                self._geometry_state_restored = True
             self._filmstrip_viewer_enabled = str(settings.value("filmstrip_visible", "false")).lower() in ("true", "1")
             if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
                 fs_h = settings.value("filmstrip_height", type=int)
@@ -14642,6 +14505,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             if self.central_stack.currentWidget() == self.media_viewer:
                 self.media_viewer.graphics_view.setFocus()
                 QTimer.singleShot(0, self.media_viewer.graphics_view.setFocus)
+            elif self.central_stack.currentWidget() == getattr(self, "startup_loading_page", None):
+                pass
             else:
                 self.left_nav_dock.setVisible(True)
                 self.left_nav_dock.show()

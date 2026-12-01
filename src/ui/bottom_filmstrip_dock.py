@@ -106,6 +106,7 @@ class _FilmstripItemDelegate(QStyledItemDelegate):
         self._pixmap_cache: dict[int, QPixmap] | None = None
         self._thumb_repo: Any = None
         self._local_thumbs: OrderedDict[int, QPixmap] = OrderedDict()
+        self._scaled_cache: OrderedDict[tuple[int, int, int], QPixmap] = OrderedDict()
         self._theme_name: str = "wlpg_aero"
         self.favourites_enabled: bool = True  # Always enabled (kept for API compatibility)
 
@@ -113,6 +114,7 @@ class _FilmstripItemDelegate(QStyledItemDelegate):
         self._pixmap_cache = pixmap_cache
         self._thumb_repo = thumb_repo
         self._local_thumbs.clear()
+        self._scaled_cache.clear()
 
     def set_theme_name(self, theme_name: str) -> None:
         self._theme_name = theme_name or "wlpg_aero"
@@ -213,17 +215,26 @@ class _FilmstripItemDelegate(QStyledItemDelegate):
         painter.setClipPath(clip_path)
 
         if pm is not None and not pm.isNull():
-            scaled = pm.scaled(
-                thumb_rect.size(),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            sx = max(0, (scaled.width() - thumb_rect.width()) // 2)
-            sy = max(0, (scaled.height() - thumb_rect.height()) // 2)
+            tw, th = thumb_rect.width(), thumb_rect.height()
+            skey = (int(mid), tw, th)
+            scaled = self._scaled_cache.get(skey)
+            if scaled is None:
+                scaled = pm.scaled(
+                    thumb_rect.size(),
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                self._scaled_cache[skey] = scaled
+                if len(self._scaled_cache) > 160:
+                    self._scaled_cache.popitem(last=False)
+            else:
+                self._scaled_cache.move_to_end(skey)
+            sx = max(0, (scaled.width() - tw) // 2)
+            sy = max(0, (scaled.height() - th) // 2)
             painter.drawPixmap(
                 thumb_rect.topLeft(),
                 scaled,
-                QRect(sx, sy, thumb_rect.width(), thumb_rect.height()),
+                QRect(sx, sy, tw, th),
             )
         else:
             painter.fillRect(thumb_rect, QColor(tok.bg_input))
@@ -539,27 +550,37 @@ class BottomFilmstripDock(QDockWidget):
         if not show and self.isVisible() and self.stack.currentIndex() == 0 and self.height() >= 92:
             self._saved_filmstrip_height = max(92, min(148, self.height()))
 
+        from PySide6.QtCore import QEasingCurve, QTimer, QVariantAnimation
+
         target_h = max(92, min(148, int(getattr(self, "_saved_filmstrip_height", 96))))
         self._animating_visibility = True
         self.btn_scroll_left.hide()
         self.btn_scroll_right.hide()
         # Freeze QListView relayout & delegate item height while animating so
-        # thumbnails slide smoothly off-screen instead of flickering per frame.
+        # thumbnails slide smoothly instead of relayout-flickering per frame.
         self.filmstrip_view.setResizeMode(QListView.ResizeMode.Fixed)
         self.filmstrip_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         if show:
             self.filmstrip_delegate.set_item_height(max(70, target_h - 32))
-        self.setMinimumHeight(0)
-        anim = QPropertyAnimation(self, b"maximumHeight", self)
-        anim.setDuration(140)
+
+        anim = QVariantAnimation(self)
+        anim.setDuration(200)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.valueChanged.connect(lambda _v: self.height_anim_tick.emit() if hasattr(self, "height_anim_tick") else None)
+
+        def _apply_h(val: Any) -> None:
+            h = max(0, int(round(float(val))))
+            self.setFixedHeight(h)
+            if hasattr(self, "height_anim_tick"):
+                self.height_anim_tick.emit()
+
+        anim.valueChanged.connect(_apply_h)
         if show:
+            start_h = self.height() if (self.isVisible() and self.height() > 0) else 0
             if not self.isVisible():
-                self.setMaximumHeight(0)
+                self.setFixedHeight(0)
                 self.show()
-            anim.setStartValue(self.height() if self.height() > 0 else 0)
-            anim.setEndValue(target_h)
+            anim.setStartValue(float(start_h))
+            anim.setEndValue(float(target_h))
 
             def _on_shown() -> None:
                 self._animating_visibility = False
@@ -575,14 +596,18 @@ class BottomFilmstripDock(QDockWidget):
                 self.height_anim_tick.emit()
 
             anim.finished.connect(_on_shown)
+            self._slide_anim = anim
+            # Start on next tick after show() so initial dock layout doesn't eat
+            # the first half of the 200ms slide duration.
+            QTimer.singleShot(0, anim.start)
         else:
             if not self.isVisible():
                 self._animating_visibility = False
                 self.filmstrip_view.setResizeMode(QListView.ResizeMode.Adjust)
                 self.filmstrip_view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
                 return
-            anim.setStartValue(self.height())
-            anim.setEndValue(0)
+            anim.setStartValue(float(self.height()))
+            anim.setEndValue(0.0)
 
             def _on_hidden() -> None:
                 self._animating_visibility = False
@@ -594,9 +619,8 @@ class BottomFilmstripDock(QDockWidget):
                 self.height_anim_tick.emit()
 
             anim.finished.connect(_on_hidden)
-
-        self._slide_anim = anim
-        anim.start()
+            self._slide_anim = anim
+            anim.start()
 
     def eventFilter(self, watched: Any, event: QEvent) -> bool:
         if watched is self.page_filmstrip and event.type() == QEvent.Type.Resize:

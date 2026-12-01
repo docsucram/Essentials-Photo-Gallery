@@ -7917,13 +7917,19 @@ class TagAndCaptionDock(QDockWidget):
         self._on_add_person_return()
 
     def apply_theme_mode(self, theme_name: str) -> None:
-        self._theme_name = theme_name or "wlpg_aero"
-        self.set_dark_mode(self._theme_name == "dark")
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        self._theme_name = tok.name
+        self.set_dark_mode(tok.is_dark)
 
     def set_dark_mode(self, is_dark: bool) -> None:
         """Applies Dark Studio or standard light styling to the Right Tag & Caption / Fine-Tune Dock."""
+        from src.ui.theme_tokens import is_dark_theme
+
         self._is_dark = bool(is_dark)
-        if not hasattr(self, "_theme_name") or (is_dark and self._theme_name != "dark") or (not is_dark and self._theme_name == "dark"):
+        cur_name = getattr(self, "_theme_name", "")
+        if not cur_name or (is_dark != is_dark_theme(cur_name)):
             self._theme_name = "dark" if is_dark else "wlpg_aero"
         theme_key = (self._is_dark, self._theme_name)
         if getattr(self, "_applied_theme_key", None) == theme_key:

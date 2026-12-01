@@ -4,6 +4,46 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.21.0
+
+**Essentials Photo Gallery 0.21.0** introduces a **4th Visual Theme (`Dark Modern`)** with Windows 11 Fluent dark ribbon tabs and automatic icon-style pairing, **Single-Controller Hover Preview** for GIF/WebP/Video cards in Grid View, a **WLPG-style Instant `"Loading..."` Startup Shell**, and a major **architectural hygiene & QSS consolidation pass** (`-3,277` net LOC, circular imports cut `11 → 2`, zero non-UI layer violations).
+
+### Highlights
+
+- **4th Visual Theme — `Dark Modern` (`dark_modern`) & Live Onboarding Preview:**
+  - Combines the sleek Windows 11 Fluent dark palette (`#14171C` / `#181B20`) with borderless flat tabs, animated `#60A5FA` Fluent underlines, rounded corners, and Microsoft Fluent icons.
+  - Upgraded the **First-Run Setup Wizard** to a **2×2 theme selector** (*Light Aero*, *Light Modern*, *Dark Studio*, *Dark Modern*) with **live full-app preview** (clicking any card updates the whole window immediately; clicking **Skip** restores your previous theme).
+  - Automatic icon-style pairing: **Light Aero** & **Dark Studio** use **Classic Aero (Colourful)** icons, while **Light Modern** & **Dark Modern** switch to **Microsoft Fluent** icons.
+- **Single-Controller Hover Preview (GIF / Animated WebP / Video):**
+  - Hovering over an animated GIF, animated WebP, or Video card in Grid View smoothly previews it in place using a single shared controller (`HoverPreviewController`) with a 220ms debounce, zero per-card widgets, a 16-item LRU strip cache, and strict cloud-only placeholder safety (never hydrates OneDrive stubs).
+- **WLPG-Style Instant Shell + `"Loading..."` Startup:**
+  - Interactive launches restore saved window geometry/maximized state before first paint, display the themed Ribbon + centered `"Loading..."` canvas + Status Bar immediately, and hydrate docks and the initial library query cleanly in one flicker-free frame.
+- **Dark-Mode, Ribbon & Filmstrip Polish:**
+  - Fixed the People Directory white header bar and dark section titles in Dark Studio / Dark Modern.
+  - Fixed View ribbon `Arrange list` box shrinking tightly around compact icons and Edit ribbon `Copy edits` / `Paste edits` collapsing cleanly on narrower screens.
+  - Replaced `BottomFilmstripDock` expand animation with a smooth 200ms `OutCubic` `QVariantAnimation` + scaled-thumbnail LRU cache so the filmstrip glides open smoothly without judder.
+  - Suppressed Win32 `WM_ERASEBKGND` white-brush flashes on frameless `QMainWindow`, synced native `QPalette` surfaces, and deferred heavy AI/OCR probes on Options open.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Structural Hygiene & Boundary Ratchet (`src/ui/wlpg_icons.py`, `src/utils/xmp_parser.py`, `src/utils/media_metadata.py`, `src/ui/create_studio/workers.py`, `tests/test_architecture_boundaries.py`):**
+  - Extracted procedural WLPG Aero icon rendering (`_render_aero_raw`, stickers, avatars) out of `ribbon_toolbar.py` into leaf module `src/ui/wlpg_icons.py` (`ribbon_toolbar.py` `-2,905 LOC`, fan-in `24 → 1`, 5 circular imports eliminated).
+  - Deduplicated `parse_xmp_packet_bytes()`, `read_xmp_from_file()`, and `_parse_iso_or_exif_datetime()` into pure-Python `src/utils/xmp_parser.py` and extracted pure EXIF/IPTC/MP4 metadata helpers into `src/utils/media_metadata.py` (eliminating all `db/` ↔ `workers/` circular imports; `scanner_thumb_worker.py` `-963 LOC`, `xmp_sync_worker.py` `-474 LOC`).
+  - Removed the `PySide6.QtWidgets` leak from `src/utils/scan_logger.py` (`install_universal_tooltip_filter` moved to `src/ui/theme_tokens.py`), reaching **0** non-UI layer violations.
+  - Extracted active Create Studio workers/canvas views into `src/ui/create_studio/workers.py` and retired dead legacy `src/ui/create_studio_dialogs.py` (`-4,432 LOC`, `-86` inline stylesheets).
+  - Added automated AST boundary suite `tests/test_architecture_boundaries.py` enforcing strict non-UI layering, zero `ui → main_window` imports, circular-import ratchet (`≤ 2`), and God-file LOC ceilings.
+- **ThemeTokens & QSS Consolidation (`src/ui/theme_tokens.py`, `src/ui/main_window.py`, `src/ui/ribbon_toolbar.py`, `src/ui/albums_view.py`, `src/ui/people_directory_view.py`, `src/ui/dialogs.py`):**
+  - Expanded `ThemeTokens` with decoupled chrome grammar (`style_family`, `icon_theme`, `radius_sm/md`, header/banner/scrollbar tokens) and shared semantic QSS builders (`build_shared_roles_qss`, `button_qss`, `banner_qss`, `scrollbar_qss`, `status_bar_qss`, `dialog_base_qss`), cutting inline `.setStyleSheet(` calls `1,068 → 932` and raw theme-name `==` checks `55 → 12`.
+  - Added `DARK_MODERN_TOKENS` (`dark_modern`) and verified WCAG 2.1 contrast across all 4 themes in `tests/test_theme_contrast_audit.py`.
+- **Hover Preview & Instant Startup (`src/ui/hover_preview_controller.py`, `src/ui/grid_view.py`, `src/ui/main_window.py`, `src/ui/win32_frame.py`, `main.py`):**
+  - Added `HoverPreviewController` (`QMovie` for multi-frame GIF/WebP + background `_VideoStripWorker` for video scrub strips) with targeted single-card `visualRect` repaints and `tests/test_hover_preview_controller.py`.
+  - Added `defer_initial_load` WLPG `"Loading..."` startup shell with pre-`show()` geometry/state restoration and `WM_ERASEBKGND` suppression in `src/ui/win32_frame.py`.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.20.1
 
 **Essentials Photo Gallery 0.20.1** is a focused polish patch fixing **OneDrive-redirected Pictures folder detection on first launch** and **View ribbon responsive compaction at 1080p @ 150% DPI scaling (`1280px` logical width)**.

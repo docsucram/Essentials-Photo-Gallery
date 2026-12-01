@@ -586,16 +586,22 @@ class _RibbonSplitToolButton(QToolButton):
         hover_menu = is_hovered and (mpos.x() >= x_div)
         hover_btn = is_hovered and (mpos.x() < x_div)
 
+        from src.ui.theme_tokens import get_theme_tokens
+
+        _tok = get_theme_tokens(theme_mode)
+        _is_dark = _tok.is_dark
+        _is_modern = _tok.style_family == "modern"
+
         outer_rect = QRectF(0.5, 0.5, max(0.0, w - 1.0), max(0.0, h - 1.0))
         outer_path = QPainterPath()
-        outer_path.addRoundedRect(outer_rect, 2.0, 2.0)
+        outer_path.addRoundedRect(outer_rect, float(_tok.radius_sm), float(_tok.radius_sm))
 
         # 1. Backgrounds and highlights
         if is_hovered:
-            if theme_mode == "dark":
+            if _is_dark:
                 base_color = QColor("#262F3D")
                 border_color = QColor("#4B5563")
-            elif theme_mode == "modern":
+            elif _is_modern:
                 base_color = QColor("#F3F4F6")
                 border_color = QColor("#CBD5E1")
             else:
@@ -610,7 +616,7 @@ class _RibbonSplitToolButton(QToolButton):
                 painter.save()
                 painter.setClipPath(outer_path.intersected(clip_btn))
 
-                if theme_mode == "dark":
+                if _is_dark:
                     if is_down:
                         b_grad = QLinearGradient(0, 0, 0, h)
                         b_grad.setColorAt(0, QColor("#1F2937"))
@@ -619,7 +625,7 @@ class _RibbonSplitToolButton(QToolButton):
                         b_grad = QLinearGradient(0, 0, 0, h)
                         b_grad.setColorAt(0, QColor("#374151"))
                         b_grad.setColorAt(1, QColor("#1F2937"))
-                elif theme_mode == "modern":
+                elif _is_modern:
                     if is_down:
                         b_grad = QLinearGradient(0, 0, 0, h)
                         b_grad.setColorAt(0, QColor("#D1D5DB"))
@@ -651,11 +657,11 @@ class _RibbonSplitToolButton(QToolButton):
                 painter.save()
                 painter.setClipPath(outer_path.intersected(clip_menu))
 
-                if theme_mode == "dark":
+                if _is_dark:
                     m_grad = QLinearGradient(0, 0, 0, h)
                     m_grad.setColorAt(0, QColor("#374151"))
                     m_grad.setColorAt(1, QColor("#1F2937"))
-                elif theme_mode == "modern":
+                elif _is_modern:
                     m_grad = QLinearGradient(0, 0, 0, h)
                     m_grad.setColorAt(0, QColor("#E5E7EB"))
                     m_grad.setColorAt(1, QColor("#D1D5DB"))
@@ -672,9 +678,9 @@ class _RibbonSplitToolButton(QToolButton):
                     clip_left.addRect(QRectF(0, 0, x_div, h))
                     painter.save()
                     painter.setClipPath(outer_path.intersected(clip_left))
-                    if theme_mode == "dark":
+                    if _is_dark:
                         painter.fillRect(QRectF(0, 0, x_div, h), QColor("#1E3A8A"))
-                    elif theme_mode == "modern":
+                    elif _is_modern:
                         painter.fillRect(QRectF(0, 0, x_div, h), QColor("#DBEAFE"))
                     else:
                         c_grad = QLinearGradient(0, 0, 0, h)
@@ -697,11 +703,11 @@ class _RibbonSplitToolButton(QToolButton):
         elif is_checked:
             btn_rect = QRectF(0.5, 0.5, max(0.0, x_div - 0.5), max(0.0, h - 1.0))
             btn_path = QPainterPath()
-            btn_path.addRoundedRect(btn_rect, 2.0, 2.0)
-            if theme_mode == "dark":
+            btn_path.addRoundedRect(btn_rect, float(_tok.radius_sm), float(_tok.radius_sm))
+            if _is_dark:
                 painter.fillPath(btn_path, QColor("#1E3A8A"))
                 painter.setPen(QPen(QColor("#60A5FA"), 1))
-            elif theme_mode == "modern":
+            elif _is_modern:
                 painter.fillPath(btn_path, QColor("#DBEAFE"))
                 painter.setPen(QPen(QColor("#3B82F6"), 1))
             else:
@@ -724,7 +730,7 @@ class _RibbonSplitToolButton(QToolButton):
             self.icon().paint(painter, QRect(ix, iy, 16, 16), Qt.AlignmentFlag.AlignCenter, mode, state)
 
         # 3. Paint Text
-        if theme_mode == "dark":
+        if _is_dark:
             text_color = QColor("#F1F5F9") if self.isEnabled() else QColor("#64748B")
         else:
             text_color = QColor("#1E395B") if self.isEnabled() else QColor("#8E99A4")
@@ -737,7 +743,7 @@ class _RibbonSplitToolButton(QToolButton):
             painter.drawText(QRect(tx, 0, tw, h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.text())
 
         # 4. Paint Dropdown Arrow (identically matching Orientation and Media type)
-        svg_file = "arrow_dropdown_mini_dark.svg" if theme_mode == "dark" else "arrow_dropdown_mini.svg"
+        svg_file = "arrow_dropdown_mini_dark.svg" if _is_dark else "arrow_dropdown_mini.svg"
         svg_path = get_icons_dir() / svg_file
         ax = w - 11
         ay = (h - 4) // 2 + 1
@@ -745,7 +751,7 @@ class _RibbonSplitToolButton(QToolButton):
             arrow_icon = QIcon(str(svg_path))
             arrow_icon.paint(painter, QRect(ax, ay, 7, 4))
         else:
-            arrow_color = QColor("#F1F5F9") if theme_mode == "dark" else (QColor("#374151") if theme_mode == "modern" else QColor("#1E395B"))
+            arrow_color = QColor("#F1F5F9") if _is_dark else (QColor("#374151") if _is_modern else QColor("#1E395B"))
             painter.setPen(Qt.NoPen)
             painter.setBrush(arrow_color)
             painter.drawPolygon(
@@ -3334,8 +3340,10 @@ class _RibbonTabBar(QTabBar):
                 p = p.parent()
             parent_ribbon = p
 
+        from src.ui.theme_tokens import is_modern_theme
+
         theme_mode = getattr(parent_ribbon, "_current_theme_mode", "wlpg_aero")
-        if theme_mode == "modern":
+        if is_modern_theme(theme_mode):
             cur_idx = self.currentIndex()
             is_dark = getattr(parent_ribbon, "_dark_mode", False)
 
@@ -5197,6 +5205,13 @@ class RibbonToolbar(QWidget):
         for btn in getattr(self, "edit_manage_rot_delete", []):
             self._set_button_compact(btn, width < 1180)
 
+        for btn in (
+            getattr(self, "btn_edit_copy_edits", None),
+            getattr(self, "btn_edit_paste_edits", None),
+        ):
+            if btn is not None:
+                self._set_button_compact(btn, width < 1180)
+
         for btn in getattr(self, "edit_manage_select_copy_paste", []):
             self._set_button_compact(btn, width < 880)
 
@@ -5270,7 +5285,7 @@ class RibbonToolbar(QWidget):
         for btn in view_tier3:
             self._set_button_compact(btn, width < 1260)
         for btn in view_tier4:
-            self._set_button_compact(btn, width < 1140)
+            self._set_button_compact(btn, width < 1040)
 
         # --- 6. Group Box Minimum Width Synchronization ---
         def _sync_page_group_widths(page_obj: QWidget | None) -> int:
@@ -5289,7 +5304,17 @@ class RibbonToolbar(QWidget):
                         sub = w.content_layout.itemAt(j)
                         if sub and sub.layout():
                             sub.layout().invalidate()
+                        elif sub and sub.widget():
+                            sw = sub.widget()
+                            if sw.layout():
+                                for k in range(sw.layout().count()):
+                                    ss = sw.layout().itemAt(k)
+                                    if ss and ss.layout():
+                                        ss.layout().invalidate()
+                                sw.layout().invalidate()
+                            sw.updateGeometry()
                     w.content_layout.invalidate()
+                    w.content_layout.activate()
                     cw_min = max(
                         w.content_layout.minimumSize().width(),
                         w.content_layout.sizeHint().width(),
@@ -7401,7 +7426,7 @@ class RibbonToolbar(QWidget):
             btn = self._make_btn(label, icon_kind, grp_arrange, checkable=True)
             btn.setFixedHeight(22)
             btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            btn.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
             btn.clicked.connect(lambda _c=False, m=mode: self._on_arrange_button_clicked(m))
             matrix_grid.addWidget(btn, row, col)
             self._arrange_buttons[mode] = btn
@@ -7411,7 +7436,10 @@ class RibbonToolbar(QWidget):
 
         # Container frame for Arrange list matching Quick Find People & Effects Gallery
         arrange_box = QFrame(grp_arrange)
+        self._arrange_box = arrange_box
+        self._arrange_matrix_grid = matrix_grid
         arrange_box.setObjectName("RibbonArrangeBox")
+        arrange_box.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         arrange_box.setStyleSheet(
             """
             QFrame#RibbonArrangeBox {
@@ -13295,16 +13323,33 @@ class RibbonToolbar(QWidget):
         self._apply_file_menu_stylesheet(True)
 
     def apply_theme_mode(self, theme_name: str) -> None:
-        if getattr(self, "_applied_theme_mode", None) == theme_name:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        if getattr(self, "_applied_theme_mode", None) == tok.name:
             return
-        self._applied_theme_mode = theme_name
-        self._current_theme_mode = theme_name
-        if theme_name == "dark":
+        self._applied_theme_mode = tok.name
+        self._current_theme_mode = tok.name
+        if tok.is_dark:
             self.set_dark_mode(True)
-        elif theme_name == "modern":
+            if tok.style_family == "modern":
+                self.setStyleSheet(
+                    self.styleSheet()
+                    + "\nQWidget#RibbonTopHeader { background: #14171C; border-bottom: none; }"
+                    + "\nRibbonToolbar { background: #14171C; }"
+                    + "\nQTabWidget#RibbonTabs::pane { background: #181B20; border-top: 1px solid #2D3542; border-bottom: 1px solid #2D3542; border-left: none; border-right: none; top: -1px; }"
+                    + "\nQTabWidget#RibbonTabs > QTabBar::tab { background: transparent; border: none; padding: 4px 14px; margin-top: 2px; margin-bottom: 0px; color: #94A3B8; font-weight: 500; }"
+                    + "\nQTabWidget#RibbonTabs > QTabBar::tab:hover { background: #1F242D; border: none; border-radius: 4px; color: #F1F5F9; }"
+                    + "\nQTabWidget#RibbonTabs > QTabBar::tab:selected { background: #181B20; border: none; border-top-left-radius: 4px; border-top-right-radius: 4px; border-bottom-left-radius: 0px; border-bottom-right-radius: 0px; color: #60A5FA; font-weight: 600; }"
+                    + "\nQTabWidget#RibbonTabs > QTabBar::tab:selected:hover { background: #181B20; border: none; color: #93C5FD; }"
+                    + "\nQToolButton#LargeRibbonBtn, QToolButton#SmallRibbonBtn { border-radius: 6px; }"
+                    + "\nQToolButton#LargeRibbonBtn:hover, QToolButton#SmallRibbonBtn:hover { background: #2A303C; border: 1px solid #3B4659; }"
+                )
+        elif tok.style_family == "modern":
             self._apply_fluent_stylesheet()
         else:
             self.set_dark_mode(False)
+        self._current_theme_mode = tok.name
         for btn in getattr(self, "_responsive_secondary_buttons", []):
             if hasattr(btn, "_theme_mode"):
                 btn._theme_mode = theme_name

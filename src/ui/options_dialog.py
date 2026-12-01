@@ -122,7 +122,12 @@ class FaceRecognitionOptionsTab(QWidget):
         self.btn_toggle_tech.clicked.connect(_toggle_tech)
         status_layout.addWidget(self.btn_toggle_tech)
         status_layout.addWidget(self.lbl_tech_details)
-        self._refresh_engine_status()
+        import os as _os
+        if "PYTEST_CURRENT_TEST" in _os.environ:
+            self._refresh_engine_status()
+        else:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(120, self._refresh_engine_status)
 
         main_layout.addWidget(status_group)
 

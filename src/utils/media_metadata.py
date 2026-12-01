@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import calendar
 import datetime
+import math
 import os
 import re
 import struct
@@ -22,6 +23,7 @@ from PIL import ExifTags, Image, IptcImagePlugin
 
 from legacy_reference.imgBrowserv13 import _to_degrees_from_exif_gps
 from src.utils.xmp_parser import (
+    _ms_percent_to_stars,
     _parse_iso_or_exif_datetime,
     parse_xmp_packet_bytes,
     read_xmp_from_file,

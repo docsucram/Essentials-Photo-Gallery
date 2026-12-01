@@ -3022,7 +3022,8 @@ class SingleMediaViewer(QWidget):
         if btn.parentWidget() is not target_parent:
             btn.setParent(target_parent)
 
-        is_dark = bool(getattr(mw, "current_theme", "dark") == "dark")
+        from src.ui.theme_tokens import is_dark_theme as _is_dark_theme
+        is_dark = _is_dark_theme(getattr(mw, "current_theme", "dark"))
         style_key = (is_dark, enabled)
         if getattr(self, "_filmstrip_toggle_style_key", None) != style_key:
             self._filmstrip_toggle_style_key = style_key

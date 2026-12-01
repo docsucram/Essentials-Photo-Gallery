@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--theme",
-        choices=["wlpg_aero", "modern", "dark"],
+        choices=["wlpg_aero", "modern", "dark", "dark_modern"],
         default=None,
         help="Initial visual stylesheet theme",
     )
@@ -175,10 +175,15 @@ def main(argv: list[str] | None = None) -> int:
         thumbnails_path=db_dir / "thumbnails.db",
     )
 
-    window = PhotoGalleryMainWindow(engine=engine, start_xmp_daemon=True)
+    window = PhotoGalleryMainWindow(
+        engine=engine,
+        start_xmp_daemon=True,
+        defer_initial_load=(args.file_path is None),
+    )
     if args.theme:
         window.apply_theme(args.theme)
     window.show()
+    app.processEvents()
 
     # If a file was passed via Explorer 'Open with...' or CLI positional argument
     if args.file_path is not None and args.file_path.exists():

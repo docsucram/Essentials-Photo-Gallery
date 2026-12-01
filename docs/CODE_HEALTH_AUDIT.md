@@ -147,3 +147,21 @@ All 11 cycles currently work at runtime only because they use function-local laz
 5. **Retire or Thin Legacy `create_studio_dialogs.py` (4,432 LOC, 87 inline stylesheets):**
    - *Impact:* Audit which helpers in `create_studio_dialogs.py` are still imported by `src/ui/create_studio/` or tests, move shared workers/helpers into `src/ui/create_studio/shared_widgets.py`, and archive dead modal dialog code.
    - *Risk:* Low-to-moderate — verify via import graph + Create Studio pytest suite (`test_create_tools*.py`).
+
+---
+
+## 7. v0.21.0 Post-Refactor Verification Delta
+
+After completing Passes 1–4 (icon extraction, XMP/metadata deduplication, `scan_logger.py` cleanup, `create_studio_dialogs.py` retirement, `ThemeTokens` chrome/QSS consolidation, 4th `Dark Modern` theme, and `HoverPreviewController`), the same AST audit was re-run:
+
+| Metric | v0.20.0 Baseline | v0.21.0 Current | Delta |
+| :--- | ---: | ---: | ---: |
+| **`src/` Python files** | 86 | **90** | `+4` focused modules (`wlpg_icons`, `xmp_parser`, `media_metadata`, `create_studio/workers`, `hover_preview_controller`, `-1` retired `create_studio_dialogs`) |
+| **`src/` Total LOC** | 157,685 | **154,408** | **`-3,277 LOC`** (even after adding Dark Modern + Hover Preview) |
+| **`ribbon_toolbar.py` LOC / Fan-in** | 16,728 / **24** | **13,823** / **1** | **`-2,905 LOC`**, fan-in **-96%** |
+| **`main_window.py` LOC** | 15,081 | **14,850** | **`-231 LOC`** |
+| **Circular import cycles in `src/`** | 11 | **2** | **`-9` cycles** (locked by `test_architecture_boundaries.py`) |
+| **Non-UI layer violations (`QtWidgets`/`src.ui`)** | 1 | **0** | **100% clean** |
+| **Inline `.setStyleSheet(` calls (`src/ui/`)** | 1,068 | **932** | **`-136` calls** |
+| **Raw theme `==` comparisons (`src/ui/` excl. `theme_tokens.py`)** | 55 | **12** | **`-43` checks** (remaining 12 are theme-picker UI buttons) |
+| **`tests/` Pytest suites / test cases** | 153 / 979 | **155 / 989** | **`+2` suites, `+10` tests** |

@@ -666,13 +666,16 @@ class LeftNavigationDock(QDockWidget):
         self.refresh_icons()
 
     def apply_theme_mode(self, theme_name: str) -> None:
-        self._current_theme_mode = str(theme_name)
-        is_dark = theme_name == "dark"
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        self._current_theme_mode = tok.name
+        is_dark = tok.is_dark
         self._dark_mode = is_dark
         self._is_dark = is_dark
         if is_dark:
             self.set_dark_mode(True)
-        elif theme_name == "modern":
+        elif tok.style_family == "modern":
             self.setStyleSheet(
                 """
                 QFrame#LeftNavContainer {
