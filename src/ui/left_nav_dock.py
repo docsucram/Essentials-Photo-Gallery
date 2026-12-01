@@ -71,7 +71,7 @@ from legacy_reference.imgBrowserv13 import FavouritesMenu
 from src.db.repository import ArrangeMode, CatalogRepository, FilterQuerySpec
 from src.ui import icon_provider
 from src.ui.dialogs import TagMergeConfirmDialog
-from src.ui.ribbon_toolbar import make_person_avatar_pixmap, make_wlpg_icon
+from src.ui.icon_provider import make_person_avatar_pixmap, make_wlpg_icon
 
 _NODE_TYPE_ROLE = Qt.UserRole + 10
 _NODE_PAYLOAD_ROLE = Qt.UserRole + 11

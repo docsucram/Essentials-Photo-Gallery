@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.ui.ribbon_toolbar import make_wlpg_icon
+from src.ui.icon_provider import make_wlpg_icon
 from src.ui.theme_tokens import get_theme_tokens
 
 _QUICK_TAG_SETTINGS_KEY = "quick_tag_hotkeys"

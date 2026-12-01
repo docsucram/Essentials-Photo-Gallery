@@ -89,8 +89,8 @@ from src.ui.create_studio.shared_widgets import (
     build_studio_panel_qss,
     prompt_save_new_file,
 )
-from src.ui.create_studio_dialogs import recommended_grid_layouts
-from src.ui.ribbon_toolbar import make_rainbow_color_wheel_icon, make_wlpg_icon
+from src.ui.create_studio.workers import recommended_grid_layouts
+from src.ui.icon_provider import make_rainbow_color_wheel_icon, make_wlpg_icon
 from src.ui.theme_tokens import get_theme_tokens
 
 # Curated collage background colour swatches (2 sensible rows: Neutrals & Tones, then Soft Pastels & Accents)

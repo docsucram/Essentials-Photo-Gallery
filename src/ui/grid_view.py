@@ -434,7 +434,7 @@ def get_windows_app_icon(app_name: str, app_cmd: str) -> QIcon:
     if _ICON_PROVIDER is None:
         _ICON_PROVIDER = QFileIconProvider()
 
-    from src.ui.ribbon_toolbar import make_wlpg_icon
+    from src.ui.icon_provider import make_wlpg_icon
     name_l = app_name.lower()
     cmd_l = app_cmd.lower()
     if "photos" in name_l or "photos" in cmd_l:
@@ -3686,7 +3686,7 @@ class ThumbnailGridView(QListView):
         self, menu: QMenu, media_id: int, main_win: Any
     ) -> None:
         """Append ``Add to Album ▸`` and optional ``Remove from Album`` actions."""
-        from src.ui.ribbon_toolbar import make_wlpg_icon
+        from src.ui.icon_provider import make_wlpg_icon
 
         repo = getattr(main_win, "catalog_repo", None)
         if repo is None:
@@ -3749,7 +3749,7 @@ class ThumbnailGridView(QListView):
         self, global_pos: QPoint, media_id: int, is_video: bool = False
     ) -> QMenu:
         """Authentic WLPG Media Card context menu (Photo vs Video vs Face Crop)."""
-        from src.ui.ribbon_toolbar import make_wlpg_icon
+        from src.ui.icon_provider import make_wlpg_icon
 
         if getattr(self.card_delegate, "face_crop_person_id", None) is not None:
             return self._show_face_crop_context_menu(

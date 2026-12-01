@@ -73,7 +73,7 @@ from PySide6.QtWidgets import (
 
 from src.db.repository import CatalogRepository
 from src.imaging.image_loader import NEXTGEN_DOT_EXT_SET, RAW_DOT_EXT_SET
-from src.ui.ribbon_toolbar import make_wlpg_icon
+from src.ui.icon_provider import make_wlpg_icon
 from src.utils.wpd_mtp import MtpDeviceSession, enumerate_mtp_devices
 
 

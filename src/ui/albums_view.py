@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository, ThumbnailRepository
-from src.ui.ribbon_toolbar import make_wlpg_icon
+from src.ui.icon_provider import make_wlpg_icon
 
 logger = logging.getLogger(__name__)
 

@@ -354,3 +354,33 @@ def get_icon(kind: str, size: int = 20, color_override: str | None = None) -> QI
     if color_override is None:
         _ICON_CACHE[key] = icon
     return icon
+
+
+from src.ui.wlpg_icons import (  # noqa: E402
+    ARROW_DROPDOWN_PATH,
+    _render_aero_raw,
+    make_person_avatar_pixmap,
+    make_rainbow_color_wheel_icon,
+    make_symbol_icon,
+)
+
+set_aero_renderer(_render_aero_raw)
+
+
+def make_wlpg_icon(kind: str, size: int = 20) -> QIcon:
+    """Returns a High-DPI icon respecting the active icon theme (WLPG Aero, Fluent, Minimalist)."""
+    return get_icon(kind, size)
+
+
+__all__ = [
+    "ARROW_DROPDOWN_PATH",
+    "get_icon",
+    "get_icon_theme",
+    "make_person_avatar_pixmap",
+    "make_rainbow_color_wheel_icon",
+    "make_symbol_icon",
+    "make_wlpg_icon",
+    "set_aero_renderer",
+    "set_icon_theme",
+    "signals",
+]

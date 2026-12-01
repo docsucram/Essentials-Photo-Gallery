@@ -101,7 +101,7 @@ from src.core.geotag_resolver import (
     search_places_online,
 )
 from src.db.repository import _epoch_to_datetime_utc
-from src.ui.ribbon_toolbar import make_person_avatar_pixmap, make_symbol_icon, make_wlpg_icon
+from src.ui.icon_provider import make_person_avatar_pixmap, make_symbol_icon, make_wlpg_icon
 from src.ui.theme_tokens import set_ui_role
 
 

@@ -1201,7 +1201,7 @@ class FolderManagerDialog(QDialog):
 
         btn_tess = QPushButton("Select tesseract.exe...", dlg)
         btn_rapid = QPushButton("Select RapidOCR Models Folder...", dlg)
-        from src.ui.ribbon_toolbar import make_wlpg_icon
+        from src.ui.icon_provider import make_wlpg_icon
 
         btn_reset = QPushButton("Auto-Detect / Reset to Default", dlg)
         btn_reset.setIcon(make_wlpg_icon("restore", 14))

@@ -202,7 +202,7 @@ from src.ui.markup_overlay import (
     _DraggableGripHandle,
 )
 from src.imaging.creative_effects import apply_blur_redact, apply_pixelate
-from src.ui.ribbon_toolbar import make_person_avatar_pixmap, make_symbol_icon, make_wlpg_icon
+from src.ui.icon_provider import make_person_avatar_pixmap, make_symbol_icon, make_wlpg_icon
 from src.ui.tag_someone_dialog import TagSomeoneDialog
 from src.imaging.opencv_engine import (
     PhotoAdjustmentRecipe,

@@ -78,7 +78,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.db.repository import CatalogRepository, MediaItemRecord
-from src.ui.ribbon_toolbar import make_wlpg_icon
+from src.ui.icon_provider import make_wlpg_icon
 
 
 def make_slideshow_theme_icon(theme_id: str) -> QIcon:

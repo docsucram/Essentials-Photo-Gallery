@@ -4906,7 +4906,7 @@ class CatalogRepository:
         and resets face_scan_version = 0 so FaceDetectionWorker verifies and snaps historical boxes.
         Returns the count of media records updated.
         """
-        from src.workers.xmp_sync_worker import read_xmp_from_file
+        from src.utils.xmp_parser import read_xmp_from_file
         from PIL import Image
 
         conn_read = self.engine.catalog_conn()

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QApplication, QToolTip, QWidget
 from src.db.connection import DualDatabaseEngine
 from src.imaging.image_loader import register_nextgen_codecs
 from src.ui.main_window import PhotoGalleryMainWindow
+from src.ui.theme_tokens import install_universal_tooltip_filter
 from src.utils.paths import (
     get_custom_db_dir,
     get_default_db_dir,
@@ -35,10 +36,7 @@ from src.utils.paths import (
     is_volume_offline,
     set_custom_db_dir,
 )
-from src.utils.scan_logger import (
-    install_global_crash_logger,
-    install_universal_tooltip_filter,
-)
+from src.utils.scan_logger import install_global_crash_logger
 
 
 def create_app(argv: list[str] | None = None) -> QApplication:

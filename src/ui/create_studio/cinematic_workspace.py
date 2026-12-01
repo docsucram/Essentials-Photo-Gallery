@@ -37,8 +37,8 @@ from src.ui.create_studio.shared_widgets import (
     prompt_save_new_file,
     stop_qthread_safely,
 )
-from src.ui.create_studio_dialogs import CinematicMotionWorker
-from src.ui.ribbon_toolbar import make_wlpg_icon
+from src.ui.create_studio.workers import CinematicMotionWorker
+from src.ui.icon_provider import make_wlpg_icon
 from src.ui.theme_tokens import get_theme_tokens
 
 _MOTION_STYLES = [

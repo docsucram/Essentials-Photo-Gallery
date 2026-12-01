@@ -40,8 +40,8 @@ from src.ui.create_studio.shared_widgets import (
     build_studio_panel_qss,
     prompt_save_new_file,
 )
-from src.ui.create_studio_dialogs import ColourPopCanvasView
-from src.ui.ribbon_toolbar import make_wlpg_icon
+from src.ui.create_studio.workers import ColourPopCanvasView
+from src.ui.icon_provider import make_wlpg_icon
 from src.ui.theme_tokens import get_theme_tokens
 
 

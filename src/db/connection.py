@@ -372,7 +372,7 @@ class DualDatabaseEngine:
                 except Exception:
                     pass
 
-                from src.workers.scanner_thumb_worker import extract_media_metadata
+                from src.utils.media_metadata import extract_media_metadata
 
                 for m_row in media_rows:
                     mid = int(m_row[0])
@@ -688,7 +688,7 @@ class DualDatabaseEngine:
             ).fetchone()
             if has_media and not done:
                 from PIL import Image, ExifTags
-                from src.workers.scanner_thumb_worker import _parse_iso_or_exif_datetime
+                from src.utils.xmp_parser import _parse_iso_or_exif_datetime
 
                 media_rows = cur.execute("""
                     SELECT m.id, f.path, m.filename, m.date_taken
@@ -735,7 +735,7 @@ class DualDatabaseEngine:
                 "SELECT 1 FROM schema_flags WHERE name = 'heal_bogus_video_and_filename_dates_v1';"
             ).fetchone()
             if has_media and not done:
-                from src.workers.scanner_thumb_worker import (
+                from src.utils.media_metadata import (
                     _MAC_EPOCH_OFFSET,
                     _MAX_VALID_CAMERA_EPOCH,
                     _MIN_VALID_CAMERA_EPOCH,

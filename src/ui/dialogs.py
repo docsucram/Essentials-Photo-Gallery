@@ -56,7 +56,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.db.repository import _EPOCH_UTC, _epoch_to_datetime_utc
-from src.ui.ribbon_toolbar import make_wlpg_icon
+from src.ui.icon_provider import make_wlpg_icon
 from src.ui.theme_tokens import get_theme_tokens
 
 

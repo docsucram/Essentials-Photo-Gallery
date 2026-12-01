@@ -532,7 +532,7 @@ class _ImageComparisonCard(QFrame):
         btn_folder.setCursor(Qt.PointingHandCursor)
         btn_folder.setToolTip("Open containing folder and select file in Windows Explorer")
         try:
-            from src.ui.ribbon_toolbar import make_wlpg_icon
+            from src.ui.icon_provider import make_wlpg_icon
             btn_folder.setIcon(make_wlpg_icon("folder", 14))
             btn_folder.setIconSize(QSize(14, 14))
         except Exception:
@@ -1627,7 +1627,7 @@ class DuplicateFinderView(QWidget):
         self.scope_tree.clear()
 
         try:
-            from src.ui.ribbon_toolbar import make_wlpg_icon
+            from src.ui.icon_provider import make_wlpg_icon
             icn_all = make_wlpg_icon("all_media", 16)
             icn_view = make_wlpg_icon("pictures_library", 16)
             icn_sel = make_wlpg_icon("select_all", 16)

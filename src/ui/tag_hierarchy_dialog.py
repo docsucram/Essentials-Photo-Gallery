@@ -46,7 +46,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.ui.dialogs import TagMergeConfirmDialog
-from src.ui.ribbon_toolbar import make_wlpg_icon
+from src.ui.icon_provider import make_wlpg_icon
 
 _NODE_TYPE_ROLE = 256
 _NODE_PAYLOAD_ROLE = 257

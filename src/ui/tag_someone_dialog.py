@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.ui.ribbon_toolbar import make_person_avatar_pixmap
+from src.ui.icon_provider import make_person_avatar_pixmap
 
 logger = logging.getLogger(__name__)
 

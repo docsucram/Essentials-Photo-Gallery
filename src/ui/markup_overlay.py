@@ -51,7 +51,13 @@ from PySide6.QtWidgets import (
 )
 
 from src.imaging.creative_effects import apply_pixelate, apply_blur_redact
-from src.ui.ribbon_toolbar import make_wlpg_icon, make_symbol_icon, ARROW_DROPDOWN_PATH
+from src.ui.icon_provider import ARROW_DROPDOWN_PATH, make_symbol_icon, make_wlpg_icon
+from src.ui.wlpg_icons import (
+    build_heart_path_in_rect,
+    build_speech_bubble_path_in_rect,
+    build_star_polygon_in_rect,
+    draw_vector_sticker,
+)
 
 
 _ROUND_ROTATION_CURSOR: QCursor | None = None
@@ -276,23 +282,6 @@ def build_arrow_geometry(p1: QPointF, p2: QPointF, stroke_width: int = 4) -> tup
     return p_base, arrowhead
 
 
-def build_star_polygon_in_rect(rect: QRectF) -> QPolygonF:
-    """Constructs a clean 5-pointed star polygon inscribed in the given bounding rectangle."""
-    cx = rect.center().x()
-    cy = rect.center().y()
-    outer_r = max(2.0, min(rect.width(), rect.height()) / 2.0)
-    inner_r = outer_r * 0.42
-    points: list[QPointF] = []
-    for i in range(10):
-        angle_deg = -90.0 + (i * 36.0)
-        rad = math.radians(angle_deg)
-        r = outer_r if i % 2 == 0 else inner_r
-        points.append(
-            QPointF(cx + r * math.cos(rad), cy + r * math.sin(rad))
-        )
-    return QPolygonF(points)
-
-
 def build_regular_polygon_in_rect(rect: QRectF, sides: int, start_deg: float = -90.0) -> QPolygonF:
     """Constructs a regular N-gon (triangle, pentagon, hexagon) inscribed in *rect*."""
     rx = max(2.0, rect.width() / 2.0)
@@ -305,206 +294,6 @@ def build_regular_polygon_in_rect(rect: QRectF, sides: int, start_deg: float = -
         pts.append(QPointF(cx + rx * math.cos(rad), cy + ry * math.sin(rad)))
     return QPolygonF(pts)
 
-
-def build_heart_path_in_rect(rect: QRectF) -> QPainterPath:
-    """Constructs a balanced symmetric vector heart path inscribed in *rect*."""
-    x, y, w, h = rect.x(), rect.y(), max(4.0, rect.width()), max(4.0, rect.height())
-    path = QPainterPath()
-    path.moveTo(x + w * 0.50, y + h * 0.90)
-    path.cubicTo(x + w * 0.08, y + h * 0.62, x + w * 0.02, y + h * 0.28, x + w * 0.26, y + h * 0.14)
-    path.cubicTo(x + w * 0.40, y + h * 0.06, x + w * 0.50, y + h * 0.22, x + w * 0.50, y + h * 0.28)
-    path.cubicTo(x + w * 0.50, y + h * 0.22, x + w * 0.60, y + h * 0.06, x + w * 0.74, y + h * 0.14)
-    path.cubicTo(x + w * 0.98, y + h * 0.28, x + w * 0.92, y + h * 0.62, x + w * 0.50, y + h * 0.90)
-    path.closeSubpath()
-    return path
-
-
-def build_speech_bubble_path_in_rect(rect: QRectF) -> QPainterPath:
-    """Constructs a clean rounded speech-bubble callout path with a bottom-left pointer tail."""
-    x, y, w, h = rect.x(), rect.y(), max(4.0, rect.width()), max(4.0, rect.height())
-    body_h = h * 0.76
-    rad = min(14.0, w * 0.18, body_h * 0.28)
-    tail_x1 = x + w * 0.22
-    tail_x2 = x + w * 0.36
-    tail_tip = QPointF(x + w * 0.14, y + h)
-
-    path = QPainterPath()
-    path.moveTo(x + rad, y)
-    path.lineTo(x + w - rad, y)
-    path.quadTo(x + w, y, x + w, y + rad)
-    path.lineTo(x + w, y + body_h - rad)
-    path.quadTo(x + w, y + body_h, x + w - rad, y + body_h)
-    path.lineTo(tail_x2, y + body_h)
-    path.lineTo(tail_tip)
-    path.lineTo(tail_x1, y + body_h)
-    path.lineTo(x + rad, y + body_h)
-    path.quadTo(x, y + body_h, x, y + body_h - rad)
-    path.lineTo(x, y + rad)
-    path.quadTo(x, y, x + rad, y)
-    path.closeSubpath()
-    return path
-
-
-def draw_vector_sticker(
-    painter: QPainter,
-    rect: QRectF,
-    sticker_id: str,
-    *,
-    rotation_deg: float = 0.0,
-    opacity: float = 1.0,
-) -> None:
-    """Renders crisp resolution-independent social vector stickers with glossy shading inside *rect*."""
-    if rect.isEmpty():
-        return
-    from PySide6.QtGui import QLinearGradient, QRadialGradient
-
-    sid = (sticker_id or "heart").strip().lower()
-    painter.save()
-    painter.setOpacity(max(0.15, min(1.0, float(opacity))))
-    if abs(float(rotation_deg)) >= 0.05:
-        c = rect.center()
-        painter.translate(c.x(), c.y())
-        painter.rotate(float(rotation_deg))
-        painter.translate(-c.x(), -c.y())
-
-    x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
-    edge_w = max(1.4, min(w, h) * 0.032)
-    shadow_off = max(1.0, min(w, h) * 0.04)
-
-    if sid == "heart":
-        hp_shadow = build_heart_path_in_rect(rect.translated(0.0, shadow_off))
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 48))
-        painter.drawPath(hp_shadow)
-
-        hp = build_heart_path_in_rect(rect)
-        hgrad = QRadialGradient(QPointF(x + w * 0.34, y + h * 0.28), max(w, h) * 0.78)
-        hgrad.setColorAt(0.0, QColor("#FDA4AF"))
-        hgrad.setColorAt(0.28, QColor("#F43F5E"))
-        hgrad.setColorAt(0.78, QColor("#E11D48"))
-        hgrad.setColorAt(1.0, QColor("#9F1239"))
-        painter.setPen(QPen(QColor("#881337"), edge_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        painter.setBrush(hgrad)
-        painter.drawPath(hp)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 135))
-        painter.drawEllipse(QRectF(x + w * 0.19, y + h * 0.20, w * 0.17, h * 0.10))
-
-    elif sid == "smiley":
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 46))
-        painter.drawEllipse(rect.translated(0.0, shadow_off))
-
-        sgrad = QRadialGradient(QPointF(x + w * 0.35, y + h * 0.28), max(w, h) * 0.72)
-        sgrad.setColorAt(0.0, QColor("#FEF08A"))
-        sgrad.setColorAt(0.45, QColor("#FACC15"))
-        sgrad.setColorAt(1.0, QColor("#D97706"))
-        painter.setPen(QPen(QColor("#B45309"), edge_w))
-        painter.setBrush(sgrad)
-        painter.drawEllipse(rect)
-
-        # Top gloss arc & rosy cheeks
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 95))
-        painter.drawEllipse(QRectF(x + w * 0.24, y + h * 0.10, w * 0.44, h * 0.16))
-        painter.setBrush(QColor(244, 63, 94, 72))
-        painter.drawEllipse(QRectF(x + w * 0.14, y + h * 0.48, w * 0.18, h * 0.13))
-        painter.drawEllipse(QRectF(x + w * 0.68, y + h * 0.48, w * 0.18, h * 0.13))
-
-        # Expressive eyes with tiny catchlights
-        painter.setBrush(QColor("#1E293B"))
-        ew, eh = w * 0.115, h * 0.155
-        painter.drawEllipse(QRectF(x + w * 0.28, y + h * 0.30, ew, eh))
-        painter.drawEllipse(QRectF(x + w * 0.605, y + h * 0.30, ew, eh))
-        painter.setBrush(QColor(255, 255, 255, 210))
-        painter.drawEllipse(QRectF(x + w * 0.30, y + h * 0.32, ew * 0.38, eh * 0.34))
-        painter.drawEllipse(QRectF(x + w * 0.625, y + h * 0.32, ew * 0.38, eh * 0.34))
-
-        painter.setPen(QPen(QColor("#1E293B"), max(2.2, min(w, h) * 0.068), Qt.SolidLine, Qt.RoundCap))
-        painter.setBrush(Qt.NoBrush)
-        smile_rect = QRectF(x + w * 0.25, y + h * 0.34, w * 0.50, h * 0.40)
-        painter.drawArc(smile_rect, 205 * 16, 130 * 16)
-
-    elif sid == "star":
-        sp_shadow = build_star_polygon_in_rect(rect.translated(0.0, shadow_off))
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 46))
-        painter.drawPolygon(sp_shadow)
-
-        sp = build_star_polygon_in_rect(rect)
-        stgrad = QLinearGradient(QPointF(x, y), QPointF(x + w * 0.3, y + h))
-        stgrad.setColorAt(0.0, QColor("#FEF08A"))
-        stgrad.setColorAt(0.45, QColor("#FBBF24"))
-        stgrad.setColorAt(1.0, QColor("#D97706"))
-        painter.setPen(QPen(QColor("#92400E"), edge_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        painter.setBrush(stgrad)
-        painter.drawPolygon(sp)
-
-        # Subtle inner facet highlight
-        painter.setPen(QPen(QColor(255, 255, 255, 130), max(1.0, edge_w * 0.65), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawLine(QPointF(x + w * 0.50, y + h * 0.14), QPointF(x + w * 0.42, y + h * 0.42))
-
-    elif sid == "fire":
-        flame_s = QPainterPath()
-        flame_s.moveTo(x + w * 0.50, y + h * 0.05 + shadow_off)
-        flame_s.cubicTo(x + w * 0.85, y + h * 0.32 + shadow_off, x + w * 0.94, y + h * 0.64 + shadow_off, x + w * 0.78, y + h * 0.86 + shadow_off)
-        flame_s.cubicTo(x + w * 0.66, y + h * 0.98 + shadow_off, x + w * 0.34, y + h * 0.98 + shadow_off, x + w * 0.22, y + h * 0.86 + shadow_off)
-        flame_s.cubicTo(x + w * 0.06, y + h * 0.64 + shadow_off, x + w * 0.16, y + h * 0.36 + shadow_off, x + w * 0.36, y + h * 0.22 + shadow_off)
-        flame_s.cubicTo(x + w * 0.36, y + h * 0.38 + shadow_off, x + w * 0.48, y + h * 0.36 + shadow_off, x + w * 0.50, y + h * 0.05 + shadow_off)
-        flame_s.closeSubpath()
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 44))
-        painter.drawPath(flame_s)
-
-        flame = QPainterPath()
-        flame.moveTo(x + w * 0.50, y + h * 0.05)
-        flame.cubicTo(x + w * 0.85, y + h * 0.32, x + w * 0.94, y + h * 0.64, x + w * 0.78, y + h * 0.86)
-        flame.cubicTo(x + w * 0.66, y + h * 0.98, x + w * 0.34, y + h * 0.98, x + w * 0.22, y + h * 0.86)
-        flame.cubicTo(x + w * 0.06, y + h * 0.64, x + w * 0.16, y + h * 0.36, x + w * 0.36, y + h * 0.22)
-        flame.cubicTo(x + w * 0.36, y + h * 0.38, x + w * 0.48, y + h * 0.36, x + w * 0.50, y + h * 0.05)
-        flame.closeSubpath()
-        fgrad = QLinearGradient(QPointF(x + w * 0.5, y), QPointF(x + w * 0.5, y + h))
-        fgrad.setColorAt(0.0, QColor("#FB7185"))
-        fgrad.setColorAt(0.35, QColor("#F97316"))
-        fgrad.setColorAt(1.0, QColor("#DC2626"))
-        painter.setPen(QPen(QColor("#9A3412"), edge_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        painter.setBrush(fgrad)
-        painter.drawPath(flame)
-
-        inner = QPainterPath()
-        inner.moveTo(x + w * 0.52, y + h * 0.36)
-        inner.cubicTo(x + w * 0.74, y + h * 0.54, x + w * 0.72, y + h * 0.86, x + w * 0.50, y + h * 0.90)
-        inner.cubicTo(x + w * 0.28, y + h * 0.86, x + w * 0.28, y + h * 0.54, x + w * 0.52, y + h * 0.36)
-        igrad = QLinearGradient(QPointF(x + w * 0.5, y + h * 0.36), QPointF(x + w * 0.5, y + h * 0.9))
-        igrad.setColorAt(0.0, QColor("#FEF9C3"))
-        igrad.setColorAt(1.0, QColor("#FACC15"))
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(igrad)
-        painter.drawPath(inner)
-
-    else:  # check
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 44))
-        painter.drawEllipse(rect.translated(0.0, shadow_off))
-
-        cgrad = QRadialGradient(QPointF(x + w * 0.35, y + h * 0.28), max(w, h) * 0.78)
-        cgrad.setColorAt(0.0, QColor("#86EFAC"))
-        cgrad.setColorAt(0.35, QColor("#22C55E"))
-        cgrad.setColorAt(1.0, QColor("#15803D"))
-        painter.setPen(QPen(QColor("#14532D"), edge_w))
-        painter.setBrush(cgrad)
-        painter.drawEllipse(rect)
-
-        painter.setPen(QPen(QColor("#FFFFFF"), max(2.6, min(w, h) * 0.125), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        painter.setBrush(Qt.NoBrush)
-        chk = QPainterPath()
-        chk.moveTo(x + w * 0.27, y + h * 0.52)
-        chk.lineTo(x + w * 0.44, y + h * 0.69)
-        chk.lineTo(x + w * 0.74, y + h * 0.33)
-        painter.drawPath(chk)
-
-    painter.restore()
 
 
 def compute_circle_tangent_lines(
