@@ -1,0 +1,70 @@
+name: Bug Report
+description: Report a crash, visual glitch, or unexpected behaviour in Essentials Photo Gallery.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! Filling in the details below helps us reproduce and fix it quickly.
+
+  - type: input
+    id: app_version
+    attributes:
+      label: App Version
+      description: Found in File → About Essentials Photo Gallery (e.g. v0.22.0)
+      placeholder: "v0.22.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os_version
+    attributes:
+      label: Windows Version
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - Running from source (Python)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: theme
+    attributes:
+      label: Theme
+      options:
+        - Light Aero
+        - Light Modern
+        - Dark Studio
+        - Dark Modern
+        - Not sure / all themes
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: How can we trigger this issue?
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See error / glitch
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or Logs (Optional)
+      description: Drag and drop screenshots here, or paste relevant lines from `%LOCALAPPDATA%\PhotoGallery\logs\`.
+    validations:
+      required: false

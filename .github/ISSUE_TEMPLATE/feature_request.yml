@@ -1,0 +1,34 @@
+name: Feature Request
+description: Suggest a new feature, workflow improvement, or WLPG/Picasa capability.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to make Essentials Photo Gallery better? Share the details below!
+        *(For general questions or open-ended brainstorming, consider starting a thread in **Discussions**.)*
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: Describe the feature or improvement you'd like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Why is this useful?
+      description: What problem does this solve, or how does it fit into your photo workflow?
+    validations:
+      required: false
+
+  - type: textarea
+    id: reference
+    attributes:
+      label: Reference / Examples (Optional)
+      description: Mention how Windows Live Photo Gallery, Picasa, or another photo manager handles this, or attach mockups/screenshots.
+    validations:
+      required: false

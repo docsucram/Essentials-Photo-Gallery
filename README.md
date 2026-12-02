@@ -8,7 +8,9 @@
 
 **Essentials Photo Gallery** is a modern, 64-bit, **100% local & privacy-first** successor to Microsoft's **Windows Live Photo Gallery (WLPG)**.
 
-Microsoft discontinued Windows Essentials in 2017, and for anyone with a large local folder collection of family photos, nothing since has matched how fast, intuitive, and practical WLPG was for browsing, organising, tagging, and quick edits. This project brings that exact workflow back on Windows 10 and 11—engineered for **500,000+ photo libraries** (`<10 ms` queries, `60 FPS` scrolling), modern camera RAW & next-gen codecs, local AI face recognition & OCR, and non-destructive 32-bit editing.
+> **Download the latest Windows x64 installer from [Releases](https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest)** — standalone setup (`EssentialsPhotoGallery_Setup_x64.exe`), no Python required. See [RELEASES.md](RELEASES.md) for version history.
+
+Microsoft discontinued Windows Essentials in 2017, and for anyone with a large local folder collection of family photos, nothing since has matched how fast, intuitive, and practical WLPG was for browsing, organising, tagging, and quick edits. This project brings that exact workflow back on Windows 10 and 11—engineered for **500,000+ photo libraries** (`<10 ms` queries, `60 FPS` scrolling), modern camera RAW & next-gen codecs, optional on-demand local AI add-ons, and non-destructive 32-bit editing.
 
 > [!IMPORTANT]
 > **Project Status — In Active Development**
@@ -42,23 +44,26 @@ Standalone 64-bit Windows installers (`EssentialsPhotoGallery_Setup_x64.exe`) ar
 - **Built for Large Libraries (64-Bit Architecture)**
   WLPG was a 32-bit app that would frequently hit out-of-memory errors on large collections or high-megapixel cameras. Essentials Photo Gallery is native 64-bit with virtualised grid scrolling and separate SQLite catalog and thumbnail databases, designed to stay snappy even with **500,000+ photos and videos**.
 
-- **Next-Generation Image Formats, RAW Fast-Path & USB Import**
-  Alongside JPEG, PNG, BMP, TIFF, WebP, animated GIFs, and video playback, includes native support for **HEIC / HEIF / HIF**, **AVIF**, **JPEG XL (`.jxl`)**, and proprietary camera **RAW** formats (with embedded JPEG fast-path for instant browsing before full 16-bit demosaicing), Display P3 ICC-to-sRGB colour management, and native Windows **MTP/PTP** camera & smartphone import.
+- **Next-Generation Formats, Live / Motion Photos, RAW Fast-Path & USB Import**
+  Alongside JPEG, PNG, BMP, TIFF, WebP, animated GIFs, and video playback, includes native support for **Apple Live Photos**, **Android Motion Photos** playback, **HEIC / HEIF / HIF**, **AVIF**, **JPEG XL (`.jxl`)**, and proprietary camera **RAW** formats (with embedded JPEG fast-path for instant browsing before full 16-bit demosaicing), Display P3 ICC-to-sRGB colour management, and native Windows **MTP/PTP** camera & smartphone import.
 
-- **Folder Manager, Private Mode & Offline Text-in-Photo OCR**
-  Control per-folder scanning (*Scan Always*, *Scan Once*, *Exclude*), opt in to offline **Text-in-Photo OCR** (`Tesseract` / `RapidOCR` / `Windows OCR` with SQLite `FTS5` search and copyable OCR text), and protect sensitive folders with **Private Mode** (PIN lock & idle auto-lock).
+- **Optional, On-Demand Local AI Add-ons (No Forced Bloat)**
+  Want a fast, lean photo gallery without gigabytes of bundled AI models? **Face Recognition (`SCRFD + ArcFace`)**, **LaMa Object Eraser**, **RapidOCR**, and **`MobileCLIP-S1` Semantic Search** are all **optional local downloads** managed in **File → Options → Add-ons**. Install only what you want—everything runs 100% offline on your own machine.
 
-- **Multi-Photo Compare Mode, Static Albums & 18-Dimension Boolean Smart Albums**
-  Organise photos manually into curated **My Albums** (non-destructive links; removing an item leaves original files untouched), or build live **Smart Albums** using multi-condition **ALL (AND)** / **ANY (OR)** rule builders across People, Tags, Places, Time of Day, Date / On This Day, Camera Make/Model, Rating, Flag, File Type, Orientation, Megapixels, Size, Folder, Caption/Filename, and AI **Subject / Semantic Search**—plus one-click *Save Current Filter as Smart Album...*.
+- **Folder Manager, Scheduled Backups, Private Mode & Offline Text-in-Photo OCR**
+  Control per-folder scanning (*Scan Always*, *Scan Once*, *Exclude*), enable optional **Scheduled Automatic Catalog Backups** in **Options → Database**, opt in to offline **Text-in-Photo OCR** (`Tesseract` / `RapidOCR` / `Windows OCR` with SQLite `FTS5` search and copyable OCR text), and protect sensitive folders with **Private Mode** (PIN lock & idle auto-lock).
 
-- **WLPG Hierarchical Tagging**
-  Full support for nested descriptive tags (`Place/England/London`, `Subject/Occasions/...`), drag-and-drop tag tree management, star ratings, flags, captions, and fast multi-tag filtering—compatible with existing WLPG XMP/EXIF tags.
+- **Multi-Photo Compare Mode, Static Albums & 21+ Dimension Boolean Smart Albums**
+  Organise photos manually into curated **My Albums** (non-destructive links; removing an item leaves original files untouched), or build live **Smart Albums** using multi-condition **ALL (AND)** / **ANY (OR)** rule builders across **21+ dimensions** (People, Tags, Places, Time of Day, Date / On This Day, Camera Make/Model, ISO/Aperture/Focal Length, Rating, Flag, File Type, Orientation, Megapixels, Size, Folder, Caption/Filename, Colour, and optional AI **Subject / Semantic Search**)—plus one-click *Save Current Filter as Smart Album...*.
+
+- **WLPG Hierarchical Tagging & Google Picasa Auto-Import**
+  Full support for nested descriptive tags (`Place/England/London`, `Subject/Occasions/...`), drag-and-drop tag tree management, star ratings, flags, captions, and fast multi-tag filtering—compatible with existing **WLPG XMP/EXIF tags** as well as automatic **Google Picasa** (`.picasa.ini`) import for albums, stars, people/faces, and captions.
 
 - **Updated Facial Recognition & People View**
-  Replaces WLPG's ageing face detector with local **SCRFD + ArcFace (ONNX)** models for faster, more accurate face detection and suggestions. Includes a dedicated People view, expandable Quick Find People dropdown with corner resizing, face crop view, and batch confirmation tools—all running 100% locally offline.
+  Replaces WLPG's ageing face detector with optional local **SCRFD + ArcFace (ONNX)** models for faster, more accurate face detection and suggestions. Includes a dedicated People view, expandable Quick Find People dropdown with corner resizing, face crop view, and batch confirmation tools—all running 100% locally offline.
 
 - **Interactive World Map & Hierarchical Places Tree**
-  Full interactive Leaflet world map with a dedicated **Map** ribbon tab (Location Search, Clean/Street/Satellite styles, live Year/Person/Rating map filters synced to the Search Scope bar, drag-to-zoom, and *View area in grid*), persistent disk tile caching, and offline vector canvas fallback. Backed by SQLite R*Tree (`media_rtree`), an offline gazetteer (3,500+ world cities & UK settlements), cached Nominatim reverse geocoding, and a collapsible **Places** hierarchy (`Country -> State / County -> City / Town`).
+  Full interactive Leaflet world map with a dedicated **Map** ribbon tab (Location Search, Clean/Street/Satellite styles, live Year/Person/Rating map filters synced to the Search Scope bar, drag-to-zoom, and *View area in grid*), persistent disk tile caching, and offline vector canvas fallback. Backed by SQLite R*Tree (`media_rtree`), an offline gazetteer (**12,800+** world cities & UK settlements), cached Nominatim reverse geocoding, and a collapsible **Places** hierarchy (`Country -> State / County -> City / Town`).
 
 - **Updated Creation, Editing & Printing Tools**
   Brings back WLPG's multi-photo creation workflows and quick editors without external plugins:
@@ -77,7 +82,7 @@ Standalone 64-bit Windows installers (`EssentialsPhotoGallery_Setup_x64.exe`) ar
 
 | Category | Formats |
 | :--- | :--- |
-| **Standard & Animated Images** | `JPG`/`JPEG`, `PNG`, `BMP`, `TIFF`/`TIF`, `WebP` (static & animated), `GIF` (animated), `ICO` |
+| **Standard & Animated Images** | `JPG`/`JPEG`, `PNG`, `BMP`, `TIFF`/`TIF`, `WebP` (static & animated), `GIF` (animated), `ICO`, **Apple Live Photos**, **Android Motion Photos** |
 | **Next-Gen & Wide-Gamut** | `HEIC`, `HEIF`, `HIF`, `AVIF`, `JPEG XL (.jxl)` — with LittleCMS2 Display P3 / Adobe RGB → sRGB colour management |
 | **Camera RAW (Non-Destructive)** | `CR2`, `CR3`, `NEF`, `ARW`, `RAF`, `DNG`, `ORF`, `RW2`, `PEF`, `SRW` (+ Windows Imaging Component fallback) |
 | **Videos** | `MP4`, `MOV`, `M4V`, `MKV`, `AVI`, `WMV`, `FLV`, `WebM`, `3GP`, `TS`, `MTS`, `M2TS` |
