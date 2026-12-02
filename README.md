@@ -4,7 +4,7 @@
 [![Downloads](https://img.shields.io/github/downloads/docsucram/Essentials-Photo-Gallery/total?color=green)](https://github.com/docsucram/Essentials-Photo-Gallery/releases)
 [![Stars](https://img.shields.io/github/stars/docsucram/Essentials-Photo-Gallery)](https://github.com/docsucram/Essentials-Photo-Gallery/stargazers)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078D6.svg)](https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest)
-[![License](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 **Essentials Photo Gallery** is a modern, 64-bit, **100% local & privacy-first** successor to Microsoft's **Windows Live Photo Gallery (WLPG)**.
 
@@ -139,4 +139,4 @@ If you want to build a standalone executable or installer locally (installer req
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Released under the [GNU General Public License v3.0 (GPLv3)](LICENSE).
