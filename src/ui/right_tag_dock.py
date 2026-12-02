@@ -2853,7 +2853,7 @@ class TagAndCaptionDock(QDockWidget):
     fine_tune_color_changed = Signal(int, int, int, int)           # temp, tint, saturation, dehaze
     fine_tune_straighten_changed = Signal(float)                   # angle
     fine_tune_detail_changed = Signal(int, int)                    # sharpen, denoise
-    fine_tune_detail_ext_changed = Signal(int, int, int, int, int, int) # denoise_chroma, grain_amount, grain_size, sharpen_masking, sharpen_radius, denoise_detail
+    fine_tune_detail_ext_changed = Signal(int, int, int, int, int, int, int) # denoise_chroma, grain_amount, grain_size, sharpen_masking, sharpen_radius, denoise_detail, defringe
     fine_tune_curve_changed = Signal(dict)                         # {"rgb": [...], "r": [...], "g": [...], "b": [...]}
     fine_tune_hsl_changed = Signal(dict, dict, dict)               # hue, sat, lum dicts
     fine_tune_region_changed = Signal(str, dict)                   # region_name, region_dict
@@ -4544,6 +4544,15 @@ class TagAndCaptionDock(QDockWidget):
         self.ft_slider_sharpen_masking.sliderReleased.connect(
             lambda: self._on_fine_tune_slider_released("Sharpen Masking")
         )
+
+        self.ft_slider_defringe = self._make_aero_slider(0, 100, 0)
+        adv_det_layout.addWidget(self._make_slider_header("Axial defringe", self.ft_slider_defringe))
+        adv_det_layout.addWidget(self.ft_slider_defringe)
+        self.ft_slider_defringe.sliderPressed.connect(self.fine_tune_slider_pressed.emit)
+        self.ft_slider_defringe.valueChanged.connect(self._emit_fine_tune_detail_ext)
+        self.ft_slider_defringe.sliderReleased.connect(
+            lambda: self._on_fine_tune_slider_released("Axial Defringe")
+        )
         grp_det.vbox.addWidget(self.adv_detail_ext_widget)
 
         vbox.addWidget(grp_det)
@@ -4696,6 +4705,7 @@ class TagAndCaptionDock(QDockWidget):
             "ft_slider_sharpen_masking": "Sharpen masking: restrict sharpening to real edges so smooth skies stay noise-free",
             "ft_slider_denoise": "Reduce noise: smooth luminance grain while preserving sharp edges",
             "ft_slider_denoise_detail": "Detail preservation: keep fine textures crisp while denoising flat areas",
+            "ft_slider_defringe": "Axial defringe: suppress purple and green chromatic aberration fringes along high-contrast edges",
             "ft_slider_denoise_chroma": "Color noise: remove red/green/blue chroma blotches from high-ISO shots",
             "ft_slider_vignette": "Vignette: darken or lighten photo corners to draw focus to the center",
             "ft_slider_vignette_feather": "Vignette feather: control how softly the vignette fades toward the center",
@@ -5300,6 +5310,7 @@ class TagAndCaptionDock(QDockWidget):
                 self.ft_slider_sharpen.value() > 0
                 or self.ft_slider_denoise.value() > 0
                 or (hasattr(self, "ft_slider_denoise_chroma") and self.ft_slider_denoise_chroma.value() > 0)
+                or (hasattr(self, "ft_slider_defringe") and self.ft_slider_defringe.value() > 0)
             )
             self._grp_det.set_active_indicator(det_active)
         if hasattr(self, "_grp_optics"):
@@ -5557,6 +5568,7 @@ class TagAndCaptionDock(QDockWidget):
                 "ft_slider_sharpen_radius",
                 "ft_slider_sharpen_masking",
                 "ft_slider_denoise_detail",
+                "ft_slider_defringe",
                 "ft_slider_denoise_chroma",
                 "ft_slider_grain_amount",
                 "ft_slider_grain_size",
@@ -6099,6 +6111,7 @@ class TagAndCaptionDock(QDockWidget):
             "ft_slider_sharpen_masking": "Sharpen masking: restrict sharpening to real edges so smooth skies stay noise-free",
             "ft_slider_denoise": "Reduce noise: smooth luminance grain while preserving sharp edges",
             "ft_slider_denoise_detail": "Detail preservation: keep fine textures crisp while denoising flat areas",
+            "ft_slider_defringe": "Axial defringe: suppress purple and green chromatic aberration fringes along high-contrast edges",
             "ft_slider_denoise_chroma": "Color noise: remove red/green/blue chroma blotches from high-ISO shots",
             "ft_slider_vignette": "Vignette: darken or lighten photo corners to draw focus to the center",
             "ft_slider_vignette_feather": "Vignette feather: control how softly the vignette fades toward the center",
@@ -6416,6 +6429,7 @@ class TagAndCaptionDock(QDockWidget):
                 self.ft_slider_sharpen_masking.value() if hasattr(self, "ft_slider_sharpen_masking") else 0,
                 self.ft_slider_sharpen_radius.value() if hasattr(self, "ft_slider_sharpen_radius") else 25,
                 self.ft_slider_denoise_detail.value() if hasattr(self, "ft_slider_denoise_detail") else 50,
+                self.ft_slider_defringe.value() if hasattr(self, "ft_slider_defringe") else 0,
             )
         if self._pending_ft_curve:
             self._pending_ft_curve = False
@@ -6921,6 +6935,8 @@ class TagAndCaptionDock(QDockWidget):
                     self.ft_slider_sharpen_masking.setValue(sh_mask)
                 if hasattr(self, "ft_slider_denoise_detail"):
                     self.ft_slider_denoise_detail.setValue(dn_det)
+                if hasattr(self, "ft_slider_defringe"):
+                    self.ft_slider_defringe.setValue(0 if recipe is None else int(round(getattr(recipe, "defringe", 0.0))))
                 if hasattr(self, "ft_slider_denoise_chroma"):
                     self.ft_slider_denoise_chroma.setValue(0 if recipe is None else dn_c)
                     self.ft_slider_grain_amount.setValue(0 if recipe is None else gr_amt)
@@ -8690,37 +8706,9 @@ class TagAndCaptionDock(QDockWidget):
             )
             self.btn_mask_fill.setStyleSheet(mask_fill_css)
 
-        from src.utils.paths import get_icons_dir
+        from src.ui.theme_tokens import build_combobox_qss
 
-        icons_posix = get_icons_dir().as_posix()
-        arrow_svg = (
-            f"{icons_posix}/arrow_dropdown_mini_dark.svg"
-            if is_dark
-            else f"{icons_posix}/arrow_dropdown_mini.svg"
-        )
-        combo_css = (
-            "QComboBox { background-color: #252B36; color: #F1F5F9; border: 1px solid #475569; "
-            "border-radius: 4px; padding: 1px 22px 1px 7px; font-family: 'Segoe UI'; font-size: 8.5pt; }"
-            "QComboBox:hover { border-color: #60A5FA; background-color: #2C3442; }"
-            "QComboBox:focus { border-color: #3B82F6; }"
-            "QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; "
-            "width: 18px; border-left: 1px solid #3A4454; border-top-right-radius: 4px; border-bottom-right-radius: 4px; "
-            "background: transparent; }"
-            f"QComboBox::down-arrow {{ image: url({arrow_svg}); width: 10px; height: 10px; }}"
-            "QComboBox QAbstractItemView { background-color: #1B1E24; color: #E2E8F0; "
-            "border: 1px solid #3E4756; selection-background-color: #2563EB; selection-color: #FFFFFF; outline: none; }"
-            if is_dark
-            else "QComboBox { background-color: #FFFFFF; color: #1E293B; border: 1px solid #CBD5E1; "
-            "border-radius: 4px; padding: 1px 22px 1px 7px; font-family: 'Segoe UI'; font-size: 8.5pt; }"
-            "QComboBox:hover { border-color: #7BA7C9; background-color: #F8FBFF; }"
-            "QComboBox:focus { border-color: #2563EB; }"
-            "QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; "
-            "width: 18px; border-left: 1px solid #E2E8F0; border-top-right-radius: 4px; border-bottom-right-radius: 4px; "
-            "background: #F8FAFC; }"
-            f"QComboBox::down-arrow {{ image: url({arrow_svg}); width: 10px; height: 10px; }}"
-            "QComboBox QAbstractItemView { background-color: #FFFFFF; color: #1E293B; "
-            "border: 1px solid #CBD5E1; selection-background-color: #E4F0FC; selection-color: #0F172A; outline: none; }"
-        )
+        combo_css = build_combobox_qss(is_dark, compact=True)
         view_css = (
             "QAbstractItemView { background-color: #1B1E24; color: #E2E8F0; "
             "selection-background-color: #2563EB; selection-color: #FFFFFF; outline: none; }"

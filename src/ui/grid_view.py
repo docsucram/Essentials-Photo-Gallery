@@ -2782,33 +2782,39 @@ class ThumbnailGridView(QListView):
     # -------------------------------------------------------------------------
     # Mouse & Wheel Interaction (Card Hit-Tests, Selection, Rubber-Band, Double-Click)
     # -------------------------------------------------------------------------
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        if self.catalog_model is None or self.card_delegate is None:
-            return
-        if event.button() in (Qt.LeftButton, Qt.RightButton):
-            self.setFocus(Qt.MouseFocusReason)
-        pos = event.position().toPoint()
-        idx = self.indexAt(pos)
-        self._press_index = idx
+    def _is_interactive_badge_hit(
+        self, idx: QModelIndex, pos: QPoint, *, include_stack_badge: bool = False
+    ) -> bool:
+        """Return True iff *pos* hits a currently active/visible interactive badge on *idx*."""
+        delegate = self.card_delegate
+        if delegate is None or not idx.isValid():
+            return False
+        vrect = self.visualRect(idx)
+        is_mosaic = getattr(delegate, "_layout_mode", "wlpg_grid") in ("tiles", "mosaic", "masonry")
+        card_rect = vrect if is_mosaic else vrect.adjusted(2, 2, -2, -2)
+        visible_details = getattr(delegate, "_visible_details", set())
+        has_stars = ("rating" in visible_details or "all" in visible_details)
 
-        if event.button() in (Qt.LeftButton, Qt.RightButton):
-            if not idx.isValid():
-                # Clicked empty background -> start rubber-band selection
-                if event.button() == Qt.LeftButton:
-                    if not (event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)):
-                        if self.selectionModel() is not None:
-                            self.selectionModel().clearSelection()
-                    self._rubber_band_origin = pos
-                    self._rubber_band_current = pos
-                self._drag_start_pos = None
-                self._pending_single_select = None
-                self.viewport().update()
-                return
-
-            if idx.data(CatalogRoles.IsGroupHeaderRole):
-                self._drag_start_pos = None
-                self._pending_single_select = None
-                return
+        if delegate.checkbox_rect(card_rect).contains(pos):
+            return True
+        if delegate.heart_rect(card_rect).contains(pos):
+            return True
+        if getattr(delegate, "show_flag_badges", True) and delegate.flag_rect(card_rect).contains(pos):
+            return True
+        if has_stars and delegate.stars_bar_rect(card_rect).contains(pos):
+            return True
+        if include_stack_badge and getattr(delegate, "show_group_badges", True):
+            rec_meta = idx.data(CatalogRoles.RecordRole)
+            if rec_meta is not None and int(getattr(rec_meta, "stack_count", 1) or 1) > 1:
+                st_pos = int(getattr(rec_meta, "stack_pos", 0) or 0)
+                is_wide = bool(
+                    (getattr(rec_meta, "is_raw_jpg_stack", False) and st_pos == 0)
+                    or st_pos > 0
+                    or int(getattr(rec_meta, "stack_count", 1) or 1) >= 10
+                )
+                if delegate.stack_badge_rect(card_rect, wide=is_wide).contains(pos):
+                    return True
+        return False
 
     def _edit_caption_inline(self, index: QModelIndex, card_rect: QRect, has_stars: bool = True) -> None:
         if not index.isValid() or self.card_delegate is None:
@@ -2898,7 +2904,8 @@ class ThumbnailGridView(QListView):
 
             # Check if Left-click is inside checkbox, flag, star bar, or caption
             vrect = self.visualRect(idx)
-            card_rect = vrect.adjusted(2, 2, -2, -2)
+            is_mosaic = getattr(self.card_delegate, "_layout_mode", "wlpg_grid") in ("tiles", "mosaic", "masonry")
+            card_rect = vrect if is_mosaic else vrect.adjusted(2, 2, -2, -2)
             has_stars = ("rating" in self.card_delegate._visible_details or "all" in self.card_delegate._visible_details)
             has_caption = ("caption" in self.card_delegate._visible_details or "all" in self.card_delegate._visible_details)
             if event.button() == Qt.LeftButton:
@@ -2907,12 +2914,7 @@ class ThumbnailGridView(QListView):
                     self._pending_single_select = None
                     self._edit_caption_inline(idx, card_rect, has_stars=has_stars)
                     return
-                if (
-                    self.card_delegate.checkbox_rect(card_rect).contains(pos)
-                    or self.card_delegate.flag_rect(card_rect).contains(pos)
-                    or self.card_delegate.heart_rect(card_rect).contains(pos)
-                    or self.card_delegate.stars_bar_rect(card_rect).contains(pos)
-                ):
+                if self._is_interactive_badge_hit(idx, pos, include_stack_badge=True):
                     self._drag_start_pos = None
                     self._pending_single_select = None
                     return
@@ -2999,7 +3001,8 @@ class ThumbnailGridView(QListView):
             and self._rubber_band_origin is None
         ):
             dist = (pos - self._drag_start_pos).manhattanLength()
-            if dist >= QApplication.startDragDistance():
+            drag_threshold = max(16, QApplication.startDragDistance() + 6)
+            if dist >= drag_threshold:
                 drag_btn = getattr(self, "_drag_button", Qt.LeftButton)
                 self._pending_single_select = None
                 self._drag_start_pos = None
@@ -3639,6 +3642,10 @@ class ThumbnailGridView(QListView):
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.LeftButton and self.catalog_model is not None:
+            self._drag_start_pos = None
+            self._pending_single_select = None
+            self._rubber_band_origin = None
+            self._rubber_band_current = None
             pos = event.position().toPoint()
             idx = self.indexAt(pos)
             if idx.isValid():
@@ -3650,20 +3657,11 @@ class ThumbnailGridView(QListView):
                     return
                 mid = self.catalog_model.media_id_at(idx)
                 if mid is not None:
-                    # Do not open Single Image View when rapidly clicking card badges;
+                    # Do not open Single Image View when rapidly clicking active card badges;
                     # let the accompanying mouseReleaseEvent -> editorEvent perform the single toggle/cycle step.
-                    if self.card_delegate is not None:
-                        card_rect = self.visualRect(idx).adjusted(2, 2, -2, -2)
-                        if (
-                            self.card_delegate.flag_rect(card_rect).contains(pos)
-                            or self.card_delegate.heart_rect(card_rect).contains(pos)
-                            or self.card_delegate.checkbox_rect(card_rect).contains(pos)
-                            or self.card_delegate.stars_bar_rect(card_rect).contains(pos)
-                            or self.card_delegate.stack_badge_rect(card_rect, wide=True).contains(pos)
-                            or self.card_delegate.stack_badge_rect(card_rect, wide=True, inset_deck=True).contains(pos)
-                        ):
-                            event.accept()
-                            return
+                    if self._is_interactive_badge_hit(idx, pos, include_stack_badge=True):
+                        event.accept()
+                        return
                     self.media_activated.emit(mid)
                     event.accept()
                     return
@@ -4192,6 +4190,20 @@ class ThumbnailGridView(QListView):
             act_select_group = menu.addAction("Select All Group Items")
             act_select_group.triggered.connect(lambda: self.select_group_items(group_key))
 
+            mw_ref = self.window()
+            if hasattr(mw_ref, "save_group_as_album"):
+                is_trip_grp = str(getattr(mw_ref, "current_arrange_by", "") or "").lower() in ("trips", "events") or str(group_key).startswith("Trip")
+                save_lbl = "Save Trip / Event as Album..." if is_trip_grp else "Save Group as Album..."
+                act_save_album = menu.addAction(save_lbl)
+                act_save_album.triggered.connect(
+                    lambda: mw_ref.save_group_as_album(
+                        group_key,
+                        list(self.catalog_model.media_ids_for_group(group_key) or [])
+                        if self.catalog_model is not None
+                        else [],
+                    )
+                )
+
             menu.addSeparator()
 
         main_win = self.window()
@@ -4231,32 +4243,8 @@ class ThumbnailGridView(QListView):
         grp_group = QActionGroup(group_menu)
         grp_group.setExclusive(True)
 
-        group_criteria = [
-            ("Auto", "auto"),
-            ("Date taken", "date"),
-            ("Month taken", "month"),
-            ("Year taken", "year"),
-            ("Time taken", "time"),
-            ("File size", "size"),
-            ("Image size", "image_size"),
-            ("Orientation", "orientation"),
-            ("File type", "file_type"),
-            ("Media type", "media_type"),
-            ("Rating", "rating"),
-            ("Flag", "flag"),
-            ("Favourites", "favourites"),
-            ("Folder", "folder"),
-            ("Tag", "tag"),
-            ("People", "people"),
-            ("Published", "published"),
-            ("Geotag", "geotag"),
-            ("Camera", "camera"),
-            ("ISO", "iso"),
-            ("Aperture", "aperture"),
-            ("Focal length", "focal_length"),
-            ("Colour", "colour"),
-            ("None", "none"),
-        ]
+        from src.db.repository import GROUP_BY_CRITERIA
+        group_criteria = list(GROUP_BY_CRITERIA)
 
         curr_group = getattr(main_win, "_group_by", "month") if is_mw else "month"
         curr_grp_rev = getattr(main_win, "_group_reverse", False) if is_mw else False

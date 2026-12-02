@@ -1396,6 +1396,46 @@ def _parse_item_timestamp(item: dict[str, Any]) -> float:
     return 0.0
 
 
+def compute_then_and_now_slots(
+    count: int,
+    target_size: tuple[int, int] = (2560, 1440),
+) -> list[tuple[int, int, int, int]]:
+    """
+    Compute resolution-proportional `(x, y, w, h)` slots for 'Then & Now' cards.
+    - Scales outer margin and inner gap strictly with `max(tw, th) / 1280.0` so borders
+      stay visually identical across 640px fast preview, 1280px HQ preview, and full export.
+    - Stacks photos vertically (one above the other) on portrait/vertical canvases (`th > tw`),
+      and side-by-side horizontally on landscape/square canvases (`tw >= th`).
+    """
+    tw, th = target_size
+    n = max(1, min(4, int(count)))
+    px_scale = max(1.0, float(max(tw, th))) / 1280.0
+    gap = max(2, int(round(10.0 * px_scale)))
+    margin_x = max(4, int(round(24.0 * px_scale)))
+    margin_y = max(4, int(round(24.0 * px_scale)))
+
+    slots: list[tuple[int, int, int, int]] = []
+    if th > tw:
+        # Vertical / portrait layout: stack one above the other
+        avail_h = max(n, th - 2 * margin_y - (n - 1) * gap)
+        cell_w = max(1, tw - 2 * margin_x)
+        cell_h = max(1, avail_h // n)
+        for i in range(n):
+            cy = margin_y + i * (cell_h + gap)
+            ch = (th - margin_y - cy) if i == n - 1 else cell_h
+            slots.append((margin_x, cy, cell_w, max(1, ch)))
+    else:
+        # Horizontal / square layout: side-by-side
+        avail_w = max(n, tw - 2 * margin_x - (n - 1) * gap)
+        cell_w = max(1, avail_w // n)
+        cell_h = max(1, th - 2 * margin_y)
+        for i in range(n):
+            cx = margin_x + i * (cell_w + gap)
+            cw = (tw - margin_x - cx) if i == n - 1 else cell_w
+            slots.append((cx, margin_y, max(1, cw), cell_h))
+    return slots
+
+
 def create_then_and_now_card(
     images_data: list[dict[str, Any]],
     target_size: tuple[int, int] = (2560, 1440),
@@ -1403,6 +1443,8 @@ def create_then_and_now_card(
     """
     Renders a 'Then & Now' Comparison Card:
     - Automatically sorts photos chronologically from earliest to latest.
+    - Stacks photos vertically on vertical/portrait canvases (`th > tw`) and horizontally otherwise.
+    - Scales margins, gaps, and pill badges proportionally to canvas size so borders never jump during zoom.
     - Badges each photo with accurate year/date badge (e.g. '2015' vs '2026').
     """
     tw, th = target_size
@@ -1415,20 +1457,15 @@ def create_then_and_now_card(
     if count == 0:
         return cv2.cvtColor(np.array(canvas_pil), cv2.COLOR_RGBA2BGR)
 
-    gap = 12
-    margin_x = 32
-    margin_y = 32
-    avail_w = tw - 2 * margin_x - (count - 1) * gap
-    cell_w = avail_w // count
-    cell_h = th - 2 * margin_y
+    slots = compute_then_and_now_slots(count, target_size)
+    px_scale = max(1.0, float(max(tw, th))) / 1280.0
 
     for i, item in enumerate(sorted_photos[:count]):
         img_bgr = item.get("image_bgr")
         if img_bgr is None:
             continue
 
-        cx = margin_x + i * (cell_w + gap)
-        cy = margin_y
+        cx, cy, cell_w, cell_h = slots[i]
 
         # Aspect fill crop
         cropped_bgr = _crop_to_aspect(
@@ -1451,11 +1488,11 @@ def create_then_and_now_card(
         else:
             badge_text = year_str or f"SHOT {i+1}"
 
-        # Draw pill badge in top-left of each photo
-        pill_margin = max(16, int(th * 0.02))
-        pill_pad_x = max(14, int(cell_w * 0.03))
-        pill_pad_y = max(8, int(cell_w * 0.018))
-        badge_font = _load_scalable_font(max(16, int(th * 0.026)), bold=True)
+        # Draw resolution-proportional pill badge in top-left of each photo
+        pill_margin = max(6, int(round(14.0 * px_scale)))
+        pill_pad_x = max(6, int(round(12.0 * px_scale)))
+        pill_pad_y = max(3, int(round(6.0 * px_scale)))
+        badge_font = _load_scalable_font(max(10, int(round(18.0 * px_scale))), bold=True)
         bbox = draw_canvas.textbbox((0, 0), badge_text, font=badge_font)
         tw_text = bbox[2] - bbox[0]
         th_text = bbox[3] - bbox[1]

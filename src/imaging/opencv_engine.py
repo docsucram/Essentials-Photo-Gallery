@@ -284,6 +284,60 @@ def _region_dict_has_edits(reg_dict: dict[str, Any] | None) -> bool:
     return False
 
 
+def apply_axial_defringe(
+    img_rgb: np.ndarray,
+    strength: float,
+    *,
+    res_scale: float = 1.0,
+) -> np.ndarray:
+    """
+    Lightweight edge-masked purple/green axial chromatic aberration fringe
+    suppression in CIE Lab (v0.22.0).
+
+    - Preserves luminance (L) 100% untouched.
+    - Only attenuates purple/magenta (+a, -b) and green (-a) chroma halos
+      that sit directly on or adjacent to high-contrast luminance edges,
+      leaving flat purple/green objects (flowers, foliage, clothing) intact.
+    """
+    s = float(np.clip(strength, 0.0, 100.0)) / 100.0
+    if s <= 0.005 or img_rgb is None or img_rgb.ndim != 3 or img_rgb.shape[2] < 3:
+        return img_rgb
+
+    lab = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2LAB)
+    L_u8 = lab[:, :, 0]
+    a_f = lab[:, :, 1].astype(np.float32) - 128.0
+    b_f = lab[:, :, 2].astype(np.float32) - 128.0
+
+    # High-contrast luminance edge mask, slightly dilated to catch 1-3px halos
+    gx = cv2.Sobel(L_u8, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(L_u8, cv2.CV_32F, 0, 1, ksize=3)
+    grad = cv2.magnitude(gx, gy)
+    edge_mask = np.clip((grad - 18.0) / 55.0, 0.0, 1.0)
+    k_dil = max(3, int(round(3 * max(1.0, res_scale))) | 1)
+    edge_mask = cv2.dilate(edge_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_dil, k_dil)))
+
+    # Purple/magenta fringe (+a, -b) and green axial fringe (-a)
+    purple_w = np.clip((a_f - 6.0) / 28.0, 0.0, 1.0) * np.clip((-b_f - 4.0) / 28.0, 0.0, 1.0)
+    green_w = np.clip((-a_f - 8.0) / 30.0, 0.0, 1.0) * np.clip((b_f + 12.0) / 32.0, 0.0, 1.0)
+    fringe_w = np.clip((purple_w + green_w) * edge_mask * s, 0.0, 0.92)
+
+    if float(fringe_w.max()) < 0.01:
+        return img_rgb
+
+    # Blend fringe chroma toward a gently blurred local chroma (neutralizes halo without grey artifacts)
+    k_blur = max(5, int(round(7 * max(1.0, res_scale))) | 1)
+    a_ref = cv2.GaussianBlur(a_f, (k_blur, k_blur), 0) * 0.35
+    b_ref = cv2.GaussianBlur(b_f, (k_blur, k_blur), 0) * 0.35
+
+    a_out = np.clip(a_f * (1.0 - fringe_w) + a_ref * fringe_w + 128.0, 0.0, 255.0).astype(np.uint8)
+    b_out = np.clip(b_f * (1.0 - fringe_w) + b_ref * fringe_w + 128.0, 0.0, 255.0).astype(np.uint8)
+
+    out_lab = lab.copy()
+    out_lab[:, :, 1] = a_out
+    out_lab[:, :, 2] = b_out
+    return cv2.cvtColor(out_lab, cv2.COLOR_LAB2RGB)
+
+
 @dataclass
 class PhotoAdjustmentRecipe:
     """Non-destructive adjustment parameter stack applied to the master image."""
@@ -313,6 +367,7 @@ class PhotoAdjustmentRecipe:
     sharpen_masking: float = 0.0  # 0.0 .. 100.0 (Edge-only sharpening threshold)
     denoise: float = 0.0          # 0.0 .. 100.0 (Luminance / combined bilateral amount)
     denoise_detail: float = 50.0  # 0.0 .. 100.0 (Luma denoise edge/detail preservation)
+    defringe: float = 0.0         # 0.0 .. 100.0 (Axial purple/green chromatic aberration suppression)
     denoise_chroma: float = 0.0   # 0.0 .. 100.0 (Independent chroma denoise; 0 = follow denoise)
     grain_amount: float = 0.0     # 0.0 .. 100.0 (Organic film grain strength)
     grain_size: float = 25.0      # 0.0 .. 100.0 (Film grain particle scale)
@@ -378,6 +433,7 @@ class PhotoAdjustmentRecipe:
             and abs(self.sharpen_masking) < 0.1
             and abs(self.denoise) < 0.1
             and abs(self.denoise_detail - 50.0) < 0.1
+            and abs(self.defringe) < 0.1
             and abs(self.denoise_chroma) < 0.1
             and abs(self.grain_amount) < 0.1
             and abs(self.black_point) < 0.1
@@ -440,6 +496,7 @@ class PhotoAdjustmentRecipe:
             sharpen_masking=self.sharpen_masking,
             denoise=self.denoise,
             denoise_detail=self.denoise_detail,
+            defringe=self.defringe,
             denoise_chroma=self.denoise_chroma,
             grain_amount=self.grain_amount,
             grain_size=self.grain_size,
@@ -520,6 +577,7 @@ _RECIPE_DETAIL_FIELDS = (
     "sharpen_masking",
     "denoise",
     "denoise_detail",
+    "defringe",
     "denoise_chroma",
     "grain_amount",
     "grain_size",
@@ -863,6 +921,7 @@ def render_adjusted_image(
     dd_key = (
         round(recipe.denoise, 2),
         round(recipe.denoise_detail, 2),
+        round(recipe.defringe, 2),
         round(recipe.denoise_chroma, 2),
         round(recipe.dehaze, 2),
     )
@@ -971,6 +1030,10 @@ def render_adjusted_image(
                 d_lab[:, :, 1] = dA
                 d_lab[:, :, 2] = dB
                 img = cv2.cvtColor(d_lab, cv2.COLOR_LAB2RGB)
+
+            # 1c. Axial Defringe (Edge-masked CIE Lab purple/green chromatic aberration suppression)
+            if recipe.defringe >= 0.5:
+                img = apply_axial_defringe(img, float(recipe.defringe), res_scale=res_scale)
 
             # 2. Dehaze (Fast 1/4-res dark-channel & bilateral transmission map, bilinearly upsampled)
             if abs(recipe.dehaze) >= 0.1:

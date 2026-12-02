@@ -1701,7 +1701,7 @@ class MarkupFloatingToolbar(QFrame):
                 font-size: 11px;
                 color: #1E395B;
             }}
-        """)
+        """ + __import__("src.ui.theme_tokens", fromlist=["build_combobox_qss"]).build_combobox_qss(False, compact=True))
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(5, 3, 6, 3)
@@ -2116,7 +2116,7 @@ class MarkupFloatingToolbar(QFrame):
                     background: #2E3440;
                     border-color: #60A5FA;
                 }}
-            """)
+            """ + __import__("src.ui.theme_tokens", fromlist=["build_combobox_qss"]).build_combobox_qss(True, compact=True))
             if hasattr(self, "btn_magnify_zoom"):
                 self.btn_magnify_zoom.setStyleSheet("""
                     QToolButton {
@@ -2212,7 +2212,7 @@ class MarkupFloatingToolbar(QFrame):
                     background: #EDF2F7;
                     border-color: #94A3B8;
                 }}
-            """)
+            """ + __import__("src.ui.theme_tokens", fromlist=["build_combobox_qss"]).build_combobox_qss(False, compact=True))
             if hasattr(self, "btn_magnify_zoom"):
                 self.btn_magnify_zoom.setStyleSheet("""
                     QToolButton {
@@ -2466,23 +2466,29 @@ class MarkupFloatingToolbar(QFrame):
             if self.text_style == "pill":
                 self.set_text_style("plain")
 
-    def swap_colors(self) -> None:
+    def swap_colors(
+        self,
+        primary: QColor | None = None,
+        secondary: QColor | None = None,
+    ) -> None:
+        if primary is not None and secondary is not None and primary.isValid() and secondary.isValid():
+            new_p = QColor(primary)
+            new_s = QColor(secondary)
+        else:
+            new_p = QColor(self.secondary_color)
+            new_s = QColor(self.current_color)
+        self.current_color = new_p
+        self.secondary_color = new_s
         if hasattr(self, "color_picker"):
             self.color_picker.blockSignals(True)
-            self.color_picker.swap_colors()
+            self.color_picker.set_primary_color(new_p)
+            self.color_picker.set_secondary_color(new_s)
             self.color_picker.blockSignals(False)
-            self.current_color = self.color_picker.primary_color
-            self.secondary_color = self.color_picker.secondary_color
-        else:
-            p, s = self.current_color, self.secondary_color
-            self.current_color = s
-            self.secondary_color = p
         if self.secondary_color.alpha() > 0:
             self._last_opaque_secondary_color = QColor(self.secondary_color)
         self._update_color_indicators()
-        self.color_changed.emit(self.current_color)
-        self.secondary_color_changed.emit(self.secondary_color)
-        self.colors_swapped.emit(self.current_color, self.secondary_color)
+        # Emit colors_swapped once atomically so reselected elements commit a single clean swap
+        self.colors_swapped.emit(QColor(self.current_color), QColor(self.secondary_color))
 
     def _on_primary_color_changed(self, col: QColor) -> None:
         self.current_color = col

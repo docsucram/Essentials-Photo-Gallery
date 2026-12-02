@@ -498,7 +498,6 @@ class AppSettingsDialog(QDialog):
         self.tab_widget = QTabWidget(self)
         self.tabs = self.tab_widget  # Compatibility alias
         self.tab_widget.setFont(QFont("Segoe UI", 9))
-        self._apply_dialog_theme(self._is_dark)
 
         # -------------------------------------------------------------
         # Tab 1: General
@@ -619,16 +618,6 @@ class AppSettingsDialog(QDialog):
         h_icon_theme.addWidget(lbl_icon_theme)
         h_icon_theme.addWidget(self.cmb_icon_theme, 1)
         v_appear.addLayout(h_icon_theme)
-
-        def _on_theme_selection_changed(idx: int) -> None:
-            theme_val = str(self.cmb_theme.itemData(idx) or "")
-            target_icon = get_theme_tokens(theme_val).icon_theme
-            if target_icon:
-                match_idx = self.cmb_icon_theme.findData(target_icon)
-                if match_idx >= 0:
-                    self.cmb_icon_theme.setCurrentIndex(match_idx)
-
-        self.cmb_theme.currentIndexChanged.connect(_on_theme_selection_changed)
         v_gen.addWidget(grp_appear)
 
         # Card 3: People & File Metadata
@@ -675,7 +664,7 @@ class AppSettingsDialog(QDialog):
             f"font-size: 8.5pt; padding-left: 20px; color: {'#94A3B8' if self._is_dark else '#55687D'};"
         )
         v_meta.addWidget(self.lbl_safe_hint)
-        v_gen.addWidget(grp_meta)
+        v_gen.insertWidget(0, grp_meta)
 
         # Card 4: Updates
         from src.version import (
@@ -761,129 +750,143 @@ class AppSettingsDialog(QDialog):
         self.tab_widget.addTab(self.face_tab, "Face Recognition")
 
         # -------------------------------------------------------------
-        # Tab 3: Import (docs: screenshot 3)
+        # Tab 3: Import
         # -------------------------------------------------------------
         tab_import = QWidget()
         v_imp = QVBoxLayout(tab_import)
         v_imp.setContentsMargins(14, 14, 14, 14)
         v_imp.setSpacing(10)
 
-        h_dev = QHBoxLayout()
-        lbl_set_for = QLabel("Settings for:", tab_import)
-        self.cmb_import_device = QComboBox(tab_import)
-        self.cmb_import_device.addItems(["Cameras", "CD/DVD", "Flash drive"])
-        h_dev.addWidget(lbl_set_for)
-        h_dev.addWidget(self.cmb_import_device, 1)
-        v_imp.addLayout(h_dev)
+        imp_settings = QSettings("PhotoGallery64", "ImportWizard")
 
-        imp_frame = QFrame(tab_import)
-        imp_frame.setObjectName("ImportSettingsCard")
-        imp_frame.setFrameShape(QFrame.StyledPanel)
-        self.imp_frame = imp_frame
-        imp_frame_layout = QVBoxLayout(imp_frame)
+        imp_group = QGroupBox("Cameras, Phones, SD Cards && USB Drives", tab_import)
+        self.imp_frame = imp_group
+        imp_frame_layout = QVBoxLayout(imp_group)
         imp_frame_layout.setContentsMargins(12, 10, 12, 10)
         imp_frame_layout.setSpacing(8)
 
         # Import to row
         h_to = QHBoxLayout()
-        lbl_to = QLabel("Import to:", imp_frame)
-        lbl_to.setFixedWidth(85)
-        self.cmb_import_dest = QComboBox(imp_frame)
+        lbl_to = QLabel("Import to:", imp_group)
+        lbl_to.setFixedWidth(105)
+        self.cmb_import_dest = QComboBox(imp_group)
         from src.utils.paths import get_user_pictures_dir
-        self.cmb_import_dest.addItem("Pictures", str(get_user_pictures_dir()))
-        self.cmb_import_dest.addItem("Documents", str(Path.home() / "Documents"))
+        pics_dir = str(get_user_pictures_dir())
+        docs_dir = str(Path.home() / "Documents")
+        self.cmb_import_dest.addItem("Pictures", pics_dir)
+        self.cmb_import_dest.addItem("Documents", docs_dir)
+        saved_dest = str(imp_settings.value("dest_root", pics_dir) or pics_dir)
+        dest_idx = self.cmb_import_dest.findData(saved_dest)
+        if dest_idx < 0 and saved_dest:
+            self.cmb_import_dest.addItem(Path(saved_dest).name or saved_dest, saved_dest)
+            dest_idx = self.cmb_import_dest.count() - 1
+        if dest_idx >= 0:
+            self.cmb_import_dest.setCurrentIndex(dest_idx)
         self.cmb_import_dest.setToolTip(
-            "Chooses the base folder where photos imported from cameras or removable drives are saved."
+            "Default base folder where photos and videos imported from cameras, phones, SD cards, or USB drives are saved."
         )
-        self.btn_browse_dest = QPushButton("Browse...", imp_frame)
+        self.btn_browse_dest = QPushButton("Browse...", imp_group)
         self.btn_browse_dest.setFixedWidth(80)
-        self.btn_browse_dest.setToolTip("Browse for a custom folder to save imported photos into.")
+        self.btn_browse_dest.setToolTip("Browse for a custom destination folder for imported media.")
         self.btn_browse_dest.clicked.connect(self._on_browse_import_dest)
         h_to.addWidget(lbl_to)
         h_to.addWidget(self.cmb_import_dest, 1)
         h_to.addWidget(self.btn_browse_dest)
         imp_frame_layout.addLayout(h_to)
 
-        # Folder name row
+        # Folder structure row (matches ImportFromDeviceDialog.SUBFOLDER_TEMPLATES)
         h_fn = QHBoxLayout()
-        lbl_fn = QLabel("Folder name:", imp_frame)
-        lbl_fn.setFixedWidth(85)
-        self.cmb_folder_naming = QComboBox(imp_frame)
-        self.cmb_folder_naming.addItems(["Name", "Date + Name", "Name + Date", "Date"])
+        lbl_fn = QLabel("Folder structure:", imp_group)
+        lbl_fn.setFixedWidth(105)
+        self.cmb_folder_naming = QComboBox(imp_group)
+        self.cmb_folder_naming.addItems([
+            "YYYY \\ YYYY-MM-DD [Event Name]",
+            "YYYY \\ YYYY_MM [Event Name]",
+            "YYYY-MM-DD [Event Name]",
+            "Single Folder (No date subfolders)",
+        ])
+        saved_sub = int(imp_settings.value("subfolder_template", 0) or 0)
+        self.cmb_folder_naming.setCurrentIndex(max(0, min(saved_sub, self.cmb_folder_naming.count() - 1)))
         self.cmb_folder_naming.setToolTip(
-            "Sets how new import subfolders are named so your imported shoots stay organized."
+            "Default subfolder structure used by the Import Wizard when organizing new imports."
         )
         self.cmb_folder_naming.currentIndexChanged.connect(self._update_import_example)
         h_fn.addWidget(lbl_fn)
         h_fn.addWidget(self.cmb_folder_naming, 1)
         imp_frame_layout.addLayout(h_fn)
 
-        # File name row
+        # File naming row (matches ImportFromDeviceDialog.RENAMING_TEMPLATES)
         h_fin = QHBoxLayout()
-        lbl_fin = QLabel("File name:", imp_frame)
-        lbl_fin.setFixedWidth(85)
-        self.cmb_file_naming = QComboBox(imp_frame)
-        self.cmb_file_naming.addItems(["Original File Name", "Name + Number", "Date + Name"])
+        lbl_fin = QLabel("File naming:", imp_group)
+        lbl_fin.setFixedWidth(105)
+        self.cmb_file_naming = QComboBox(imp_group)
+        self.cmb_file_naming.addItems([
+            "Keep original filename (IMG_1234.jpg)",
+            "Date & Time taken (YYYY-MM-DD HH.MM.SS.jpg)",
+        ])
+        saved_ren = int(imp_settings.value("renaming_template", 0) or 0)
+        self.cmb_file_naming.setCurrentIndex(max(0, min(saved_ren, self.cmb_file_naming.count() - 1)))
         self.cmb_file_naming.setToolTip(
-            "Sets whether imported photos keep their camera filename or get renamed automatically."
+            "Keep the original camera/phone filename or rename files by date and time taken."
         )
         self.cmb_file_naming.currentIndexChanged.connect(self._update_import_example)
         h_fin.addWidget(lbl_fin)
         h_fin.addWidget(self.cmb_file_naming, 1)
         imp_frame_layout.addLayout(h_fin)
 
-        # Example label
+        # Live Example label
         h_ex = QHBoxLayout()
-        lbl_ex_title = QLabel("Example:", imp_frame)
-        lbl_ex_title.setFixedWidth(85)
-        self.lbl_import_example = QLabel("Himalayas\\DSC_1234.jpg", imp_frame)
+        lbl_ex_title = QLabel("Example:", imp_group)
+        lbl_ex_title.setFixedWidth(105)
+        self.lbl_import_example = QLabel("", imp_group)
         h_ex.addWidget(lbl_ex_title)
         h_ex.addWidget(self.lbl_import_example, 1)
         imp_frame_layout.addLayout(h_ex)
 
-        # Other options checkboxes
-        lbl_other = QLabel("Other options:", imp_frame)
-        imp_frame_layout.addWidget(lbl_other)
+        # Import behaviour checkboxes
+        self.chk_skip_duplicates = QCheckBox(
+            "Automatically skip duplicates already in library", imp_group
+        )
+        self.chk_skip_duplicates.setChecked(imp_settings.value("skip_duplicates", True, type=bool))
+        self.chk_skip_duplicates.setToolTip(
+            "Pre-unchecks files on your device that already match an existing photo or video in your catalog."
+        )
 
-        self.chk_open_after_import = QCheckBox("Open Photo Gallery after importing files", imp_frame)
-        self.chk_open_after_import.setChecked(True)
+        self.chk_open_after_import = QCheckBox(
+            "Open imported folder after import finishes", imp_group
+        )
+        self.chk_open_after_import.setChecked(imp_settings.value("open_after_import", True, type=bool))
         self.chk_open_after_import.setToolTip(
-            "Automatically opens the newly imported folder in Photo Gallery when an import finishes."
-        )
-        self.chk_delete_after_import = QCheckBox("Delete files from device after importing", imp_frame)
-        self.chk_delete_after_import.setChecked(False)
-        self.chk_delete_after_import.setToolTip(
-            "Removes photos from your camera or memory card after they are safely copied to your PC."
-        )
-        self.chk_rotate_during_import = QCheckBox("Rotate photos during import", imp_frame)
-        self.chk_rotate_during_import.setChecked(False)
-        self.chk_rotate_during_import.setToolTip(
-            "Automatically rotates portrait photos upright during import using your camera's orientation sensor (EXIF orientation)."
+            "Automatically navigates to the newly imported folder once copying finishes."
         )
 
+        self.chk_delete_after_import = QCheckBox(
+            "Delete original files from device after verifying import", imp_group
+        )
+        self.chk_delete_after_import.setChecked(imp_settings.value("delete_source", False, type=bool))
+        self.chk_delete_after_import.setToolTip(
+            "Removes files from the camera, SD card, or USB drive only after each copy is verified on disk."
+        )
+
+        imp_frame_layout.addWidget(self.chk_skip_duplicates)
         imp_frame_layout.addWidget(self.chk_open_after_import)
         imp_frame_layout.addWidget(self.chk_delete_after_import)
-        imp_frame_layout.addWidget(self.chk_rotate_during_import)
-
-        v_imp.addWidget(imp_frame)
 
         h_imp_footer = QHBoxLayout()
-        lbl_autoplay = QLabel("<a href='autoplay' style='color:#0066CC;'>Change default autoplay options</a>", tab_import)
-        lbl_autoplay.setOpenExternalLinks(False)
-        self.lbl_autoplay = lbl_autoplay
-        h_imp_footer.addWidget(lbl_autoplay)
         h_imp_footer.addStretch(1)
-
-        self.btn_restore_import_defaults = QPushButton("Restore defaults", tab_import)
+        self.btn_restore_import_defaults = QPushButton("Restore defaults", imp_group)
         self.btn_restore_import_defaults.setIcon(make_wlpg_icon("restore", 14))
         self.btn_restore_import_defaults.setIconSize(QSize(14, 14))
         self.btn_restore_import_defaults.setMinimumWidth(134)
         self.btn_restore_import_defaults.setToolTip(
-            "Resets all device import folder, naming, and checkbox options back to their defaults."
+            "Resets all device import folder, naming, and checkbox defaults."
         )
         self.btn_restore_import_defaults.clicked.connect(self._restore_import_defaults)
         h_imp_footer.addWidget(self.btn_restore_import_defaults)
-        v_imp.addLayout(h_imp_footer)
+        imp_frame_layout.addLayout(h_imp_footer)
+
+        self._update_import_example()
+        v_imp.addWidget(imp_group)
 
         # Legacy Photo Manager Metadata Import (Google Picasa)
         picasa_group = QGroupBox("Import from Other Photo Managers", tab_import)
@@ -1472,6 +1475,12 @@ class AppSettingsDialog(QDialog):
 
         v_db.addWidget(maint_frame)
 
+        from src.ui.options_dialog import ScheduledBackupGroupBox
+        self.scheduled_backup_group = ScheduledBackupGroupBox(
+            engine=self.engine, is_dark=self._is_dark, parent=tab_database
+        )
+        v_db.addWidget(self.scheduled_backup_group)
+
         # Card 2: Storage Location & Reset
         storage_frame = QGroupBox("Storage Location && Reset", tab_database)
         storage_v = QVBoxLayout(storage_frame)
@@ -1610,6 +1619,9 @@ class AppSettingsDialog(QDialog):
                 apply_windows_dark_titlebar(self, self._is_dark)
             except Exception:
                 pass
+        from src.ui.theme_tokens import build_combobox_qss
+
+        combo_qss = build_combobox_qss(self._is_dark)
         if self._is_dark:
             self.setStyleSheet(
                 """
@@ -1618,23 +1630,32 @@ class AppSettingsDialog(QDialog):
                 QFrame#ImportSettingsCard {
                     background-color: #232832;
                     border: 1px solid #3E4756;
-                    border-radius: 5px;
+                    border-radius: 4px;
                 }
                 QFrame[frameShape="4"] { color: #3E4756; }
-                QGroupBox { border: 1px solid #3E4756; border-radius: 4px; margin-top: 8px; padding-top: 10px; }
-                QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #94A3B8; }
-                QLineEdit, QSpinBox, QComboBox { background: #262B35; color: #E2E8F0; border: 1px solid #3E4756; border-radius: 3px; padding: 3px 6px; }
-                QPushButton { background: #262B35; color: #E2E8F0; border: 1px solid #3E4756; border-radius: 3px; padding: 4px 10px; }
+                QGroupBox {
+                    border: 1px solid #3E4756;
+                    border-radius: 4px;
+                    margin-top: 9px;
+                    padding-top: 10px;
+                    background: transparent;
+                }
+                QGroupBox::title {
+                    subcontrol-origin: margin;
+                    subcontrol-position: top left;
+                    left: 10px;
+                    padding: 0 5px;
+                    color: #CBD5E1;
+                }
+                QLineEdit, QSpinBox { background: #262B35; color: #E2E8F0; border: 1px solid #3E4756; border-radius: 4px; padding: 3px 6px; }
+                QPushButton { background: #262B35; color: #E2E8F0; border: 1px solid #3E4756; border-radius: 4px; padding: 4px 10px; }
                 QPushButton:hover { background: #303744; }
                 QProgressDialog { background: #1B1E24; color: #E2E8F0; }
                 QProgressBar { border: 1px solid #334155; border-radius: 5px; background: #14171C; color: #F8FAFC; text-align: center; min-height: 20px; font-weight: 600; }
                 QProgressBar::chunk { background-color: #2563EB; border-radius: 4px; }
                 """
+                + combo_qss
             )
-            if hasattr(self, "lbl_autoplay"):
-                self.lbl_autoplay.setText(
-                    "<a href='autoplay' style='color:#60A5FA;'>Change default autoplay options</a>"
-                )
             self.tab_widget.setStyleSheet(
                 """
                 QTabWidget::pane {
@@ -1671,17 +1692,30 @@ class AppSettingsDialog(QDialog):
         else:
             self.setStyleSheet(
                 """
+                QDialog { background: #F8FAFC; color: #0F172A; }
                 QFrame#ImportSettingsCard {
                     background-color: #FFFFFF;
-                    border: 1px solid #C8D6E5;
-                    border-radius: 5px;
+                    border: 1px solid #D1D5DB;
+                    border-radius: 4px;
+                }
+                QGroupBox {
+                    border: 1px solid #D1D5DB;
+                    border-radius: 4px;
+                    margin-top: 9px;
+                    padding-top: 10px;
+                    background: transparent;
+                    color: #1E293B;
+                }
+                QGroupBox::title {
+                    subcontrol-origin: margin;
+                    subcontrol-position: top left;
+                    left: 10px;
+                    padding: 0 5px;
+                    color: #334155;
                 }
                 """
+                + combo_qss
             )
-            if hasattr(self, "lbl_autoplay"):
-                self.lbl_autoplay.setText(
-                    "<a href='autoplay' style='color:#0066CC;'>Change default autoplay options</a>"
-                )
             self.tab_widget.setStyleSheet(
                 """
                 QTabWidget::pane {
@@ -1714,10 +1748,6 @@ class AppSettingsDialog(QDialog):
                 }
                 """
             )
-        from src.ui.win32_frame import apply_windows_dark_titlebar
-
-        apply_windows_dark_titlebar(self, self._is_dark)
-
         muted = "#94A3B8" if self._is_dark else "#55687D"
         link_col = "#60A5FA" if self._is_dark else "#0066CC"
         if hasattr(self, "lbl_safe_hint"):
@@ -1760,28 +1790,98 @@ class AppSettingsDialog(QDialog):
             )
         if hasattr(self, "btn_opt_semantic_download"):
             import os as _os
-            if self.isVisible() or "PYTEST_CURRENT_TEST" in _os.environ:
+            if "PYTEST_CURRENT_TEST" in _os.environ:
                 self._refresh_ai_downloads_tab()
-            else:
-                from PySide6.QtCore import QTimer
-                QTimer.singleShot(120, self._refresh_ai_downloads_tab)
+            elif not getattr(self, "_ai_probe_started", False):
+                self._start_ai_downloads_probe_async()
         if hasattr(self, "face_tab") and hasattr(self.face_tab, "apply_theme"):
             self.face_tab.apply_theme(self._is_dark)
+        if hasattr(self, "scheduled_backup_group"):
+            self.scheduled_backup_group.apply_theme(self._is_dark)
+
+    def closeEvent(self, event: Any) -> None:
+        self._stop_background_probes()
+        super().closeEvent(event)
+
+    def done(self, result: int) -> None:
+        self._stop_background_probes()
+        super().done(result)
+
+    def _stop_background_probes(self) -> None:
+        w = getattr(self, "_ai_probe_worker", None)
+        if w is not None:
+            try:
+                if w.isRunning():
+                    w.quit()
+                    w.wait(1500)
+            except RuntimeError:
+                pass
+            self._ai_probe_worker = None
+        if hasattr(self, "face_tab") and hasattr(self.face_tab, "stop_background_probes"):
+            self.face_tab.stop_background_probes()
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
-        try:
-            from src.ui.win32_frame import apply_windows_dark_titlebar
-            apply_windows_dark_titlebar(self, self._is_dark)
-        except Exception:
-            pass
+        if self._is_dark:
+            try:
+                from src.ui.win32_frame import apply_windows_dark_titlebar
+                apply_windows_dark_titlebar(self, True)
+            except Exception:
+                pass
 
-    def _refresh_ai_downloads_tab(self) -> None:
+    @staticmethod
+    def _collect_ai_downloads_status() -> dict[str, Any]:
+        """Collect LaMa, OCR, and MobileCLIP status dicts (safe to run on a worker thread)."""
+        res: dict[str, Any] = {}
         try:
             from src.imaging.creative_effects import get_lama_model_status, is_lama_enabled
+            res["lama_st"] = get_lama_model_status()
+            res["lama_enabled"] = is_lama_enabled()
+        except Exception as exc:
+            res["lama_err"] = str(exc)
+        try:
+            from src.core.ocr_engine import OcrEngine, get_ocr_engine_status
+            res["ocr_pref"] = OcrEngine.get_preferred_backend()
+            res["ocr_st"] = get_ocr_engine_status()
+        except Exception as exc:
+            res["ocr_err"] = str(exc)
+        try:
+            from src.core.semantic_engine import get_semantic_addon_status
+            res["sem_st"] = get_semantic_addon_status()
+        except Exception as exc:
+            res["sem_err"] = str(exc)
+        return res
 
-            st = get_lama_model_status()
-            enabled = is_lama_enabled()
+    def _start_ai_downloads_probe_async(self) -> None:
+        """Probe optional AI add-on statuses off the GUI thread so Options never stalls on first open."""
+        self._ai_probe_started = True
+        if hasattr(self, "lbl_opt_lama_status"):
+            self.lbl_opt_lama_status.setText("Status: Checking...")
+        if hasattr(self, "lbl_opt_ocr_status"):
+            self.lbl_opt_ocr_status.setText("Active OCR Engine: Checking...")
+        if hasattr(self, "lbl_opt_semantic_status"):
+            self.lbl_opt_semantic_status.setText("MobileCLIP-S1 Add-on: Checking...")
+
+        collect_fn = self._collect_ai_downloads_status
+
+        class _AiProbeWorker(QThread):
+            done = Signal(dict)
+
+            def run(self) -> None:
+                self.done.emit(collect_fn())
+
+        worker = _AiProbeWorker(self)
+        self._ai_probe_worker = worker
+        worker.done.connect(self._apply_ai_downloads_probe_result)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _apply_ai_downloads_probe_result(self, res: dict[str, Any]) -> None:
+        if "lama_err" in res:
+            self.lbl_opt_lama_status.setText(f"Status unavailable: {res['lama_err']}")
+        elif "lama_st" in res:
+            st = res["lama_st"]
+            enabled = bool(res.get("lama_enabled", False))
             self.chk_opt_lama_enabled.blockSignals(True)
             self.chk_opt_lama_enabled.setChecked(enabled)
             self.chk_opt_lama_enabled.blockSignals(False)
@@ -1801,19 +1901,16 @@ class AppSettingsDialog(QDialog):
                 self.btn_opt_lama_download.setText(f"Download AI Object Eraser (~{st.get('size_mb', 50)} MB)")
                 self.btn_opt_lama_uninstall.setVisible(False)
                 self.btn_opt_lama_uninstall.setEnabled(False)
-        except Exception as exc:
-            self.lbl_opt_lama_status.setText(f"Status unavailable: {exc}")
 
-        try:
-            from src.core.ocr_engine import OcrEngine, get_ocr_engine_status
-
-            pref = OcrEngine.get_preferred_backend()
+        if "ocr_err" in res:
+            self.lbl_opt_ocr_status.setText(f"OCR status unavailable: {res['ocr_err']}")
+        elif "ocr_st" in res:
+            pref = res.get("ocr_pref", "auto")
+            ocr_st = res["ocr_st"]
             self.cmb_opt_ocr_backend.blockSignals(True)
             p_idx = self.cmb_opt_ocr_backend.findData(pref)
             self.cmb_opt_ocr_backend.setCurrentIndex(max(0, p_idx))
             self.cmb_opt_ocr_backend.blockSignals(False)
-
-            ocr_st = get_ocr_engine_status()
             labels = {
                 "rapidocr": "RapidOCR (ONNX)",
                 "winocr": "Windows Native OCR (WinRT)",
@@ -1826,7 +1923,6 @@ class AppSettingsDialog(QDialog):
             tess_det = ocr_st.get("tesseract_detected") or ""
             self.txt_opt_tesseract_path.setText(tess_det or "Not found on PC")
             self.txt_opt_tesseract_path.setToolTip(tess_det)
-
             rapid_installed = bool(ocr_st.get("rapidocr_installed"))
             rapid_mb = ocr_st.get("rapidocr_size_mb", 15)
             custom_dir = ocr_st.get("custom_model_dir") or ""
@@ -1839,7 +1935,6 @@ class AppSettingsDialog(QDialog):
                     self.txt_opt_rapid_dir.setText(f"{custom_dir} (no .onnx models found — click Reset)")
             else:
                 self.txt_opt_rapid_dir.setText("Default (AppData)")
-
             green_col = "#4ADE80" if self._is_dark else "#1B6E2D"
             muted_col = "#94A3B8" if self._is_dark else "#55687D"
             if rapid_installed:
@@ -1854,13 +1949,11 @@ class AppSettingsDialog(QDialog):
                 self.btn_opt_rapid_download.setText(f"Download RapidOCR (~{rapid_mb} MB)")
                 self.btn_opt_rapid_uninstall.setVisible(False)
                 self.btn_opt_rapid_uninstall.setEnabled(False)
-        except Exception as exc:
-            self.lbl_opt_ocr_status.setText(f"OCR status unavailable: {exc}")
 
-        try:
-            from src.core.semantic_engine import get_semantic_addon_status
-
-            sem_st = get_semantic_addon_status()
+        if "sem_err" in res:
+            self.lbl_opt_semantic_status.setText(f"Semantic status unavailable: {res['sem_err']}")
+        elif "sem_st" in res:
+            sem_st = res["sem_st"]
             sem_installed = bool(sem_st.get("installed"))
             sem_mb = sem_st.get("size_mb", 82)
             green_col = "#4ADE80" if self._is_dark else "#1B6E2D"
@@ -1879,8 +1972,9 @@ class AppSettingsDialog(QDialog):
                 self.btn_opt_semantic_download.setText(f"Download MobileCLIP-S1 (~{sem_mb} MB)")
                 self.btn_opt_semantic_uninstall.setVisible(False)
                 self.btn_opt_semantic_uninstall.setEnabled(False)
-        except Exception as exc:
-            self.lbl_opt_semantic_status.setText(f"Semantic status unavailable: {exc}")
+
+    def _refresh_ai_downloads_tab(self) -> None:
+        self._apply_ai_downloads_probe_result(self._collect_ai_downloads_status())
 
     def _on_opt_lama_enabled_toggled(self, checked: bool) -> None:
         from src.imaging.creative_effects import set_lama_enabled
@@ -2218,6 +2312,23 @@ class AppSettingsDialog(QDialog):
         if hasattr(self, "cmb_update_frequency"):
             settings.setValue(AUTO_UPDATE_FREQ_KEY, self.update_check_frequency())
 
+        if hasattr(self, "scheduled_backup_group"):
+            self.scheduled_backup_group.save_settings()
+        # Persist Import Wizard defaults so Options -> Import directly drives ImportFromDeviceDialog
+        if hasattr(self, "cmb_import_dest"):
+            imp_settings = QSettings("PhotoGallery64", "ImportWizard")
+            dest_val = self.cmb_import_dest.currentData() or self.cmb_import_dest.currentText()
+            if dest_val:
+                imp_settings.setValue("dest_root", str(dest_val))
+            imp_settings.setValue("subfolder_template", self.cmb_folder_naming.currentIndex())
+            imp_settings.setValue("renaming_template", self.cmb_file_naming.currentIndex())
+            if hasattr(self, "chk_skip_duplicates"):
+                imp_settings.setValue("skip_duplicates", self.chk_skip_duplicates.isChecked())
+            if hasattr(self, "chk_open_after_import"):
+                imp_settings.setValue("open_after_import", self.chk_open_after_import.isChecked())
+            if hasattr(self, "chk_delete_after_import"):
+                imp_settings.setValue("delete_source", self.chk_delete_after_import.isChecked())
+
     def _on_browse_save_copy_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select Save as Copy Destination Folder")
         if folder:
@@ -2233,30 +2344,26 @@ class AppSettingsDialog(QDialog):
             self.cmb_import_dest.setCurrentIndex(idx)
 
     def _update_import_example(self) -> None:
-        fn = self.cmb_folder_naming.currentText()
-        fin = self.cmb_file_naming.currentText()
-        folder_ex = "Himalayas" if "Name" in fn else "2026-10-17"
-        if fn == "Date + Name":
-            folder_ex = "2026-10-17 Himalayas"
-        elif fn == "Name + Date":
-            folder_ex = "Himalayas 2026-10-17"
-
-        file_ex = "DSC_1234.jpg"
-        if fin == "Name + Number":
-            file_ex = "Himalayas 001.jpg"
-        elif fin == "Date + Name":
-            file_ex = "2026-10-17 Himalayas.jpg"
-
+        sub_idx = self.cmb_folder_naming.currentIndex()
+        ren_idx = self.cmb_file_naming.currentIndex()
+        folder_examples = [
+            "2026\\2026-06-14 Himalayas",
+            "2026\\2026_06 Himalayas",
+            "2026-06-14 Himalayas",
+            "Himalayas",
+        ]
+        folder_ex = folder_examples[sub_idx] if 0 <= sub_idx < len(folder_examples) else "2026\\2026-06-14 Himalayas"
+        file_ex = "2026-06-14 14.32.08.jpg" if ren_idx == 1 else "IMG_1234.jpg"
         self.lbl_import_example.setText(f"{folder_ex}\\{file_ex}")
 
     def _restore_import_defaults(self) -> None:
-        self.cmb_import_device.setCurrentIndex(0)
         self.cmb_import_dest.setCurrentIndex(0)
         self.cmb_folder_naming.setCurrentIndex(0)
         self.cmb_file_naming.setCurrentIndex(0)
+        if hasattr(self, "chk_skip_duplicates"):
+            self.chk_skip_duplicates.setChecked(True)
         self.chk_open_after_import.setChecked(True)
         self.chk_delete_after_import.setChecked(False)
-        self.chk_rotate_during_import.setChecked(False)
         self._update_import_example()
 
     def _on_open_originals_link(self, _link: str) -> None:

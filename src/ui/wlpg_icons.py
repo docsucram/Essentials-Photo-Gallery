@@ -2132,11 +2132,11 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawPolygon(tri)
 
     elif kind == "select_all":
-        p.setPen(QPen(QColor("#245888"), 1.2, Qt.DashLine))
-        p.setBrush(QColor(210, 230, 252, 100))
-        p.drawRoundedRect(QRectF(s * 0.12, s * 0.12, s * 0.76, s * 0.76), 2.0, 2.0)
-        p.setPen(QPen(QColor("#167A16"), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.drawLine(QPointF(s * 0.30, s * 0.52), QPointF(s * 0.44, s * 0.68))
+        p.setPen(QPen(QColor("#3B82C4"), 1.3, Qt.DashLine))
+        p.setBrush(QColor("#F4F9FF"))
+        p.drawRoundedRect(QRectF(s * 0.12, s * 0.12, s * 0.76, s * 0.76), 2.2, 2.2)
+        p.setPen(QPen(QColor("#16A34A"), 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawLine(QPointF(s * 0.29, s * 0.52), QPointF(s * 0.44, s * 0.68))
         p.drawLine(QPointF(s * 0.44, s * 0.68), QPointF(s * 0.72, s * 0.32))
 
     elif kind == "cut":

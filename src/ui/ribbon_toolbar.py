@@ -4105,6 +4105,10 @@ class RibbonToolbar(QWidget):
             self.show_search_scope()
 
     def _set_button_compact(self, btn: QToolButton | QPushButton, compact: bool) -> None:
+        compact = bool(compact)
+        if getattr(btn, "_last_compact_state", None) is compact:
+            return
+        btn._last_compact_state = compact
         container = getattr(btn, "container_widget", None)
         orig = getattr(btn, "original_text", getattr(btn, "_orig_text", btn.text()))
         btn.original_text = orig
@@ -5104,7 +5108,13 @@ class RibbonToolbar(QWidget):
             if lst:
                 setattr(self, attr, [b for b in lst if self._is_widget_alive(b)])
 
-    def _apply_responsive_layout(self, width: int) -> None:
+    @staticmethod
+    def _responsive_bucket(width: int) -> tuple[int, ...]:
+        """Quantize ribbon width to discrete breakpoints so smooth window resizing is O(1)."""
+        breakpoints = (740, 750, 800, 880, 900, 990, 1040, 1050, 1060, 1070, 1150, 1180, 1220, 1240, 1260, 1290, 1370, 1380, 1450, 1460, 1550)
+        return tuple(1 if width >= bp else 0 for bp in breakpoints)
+
+    def _apply_responsive_layout(self, width: int, *, force: bool = False) -> None:
         """
         Authentic WLPG priority collapse order across all tabs:
 
@@ -5129,14 +5139,25 @@ class RibbonToolbar(QWidget):
         - Show details checkboxes collapse to Icon-Only at < 1150.
         - Arrange list buttons collapse to Icon-Only at < 980.
         """
+        bucket = (self._responsive_bucket(width), getattr(self, "_active_mode", "grid"))
+        if not force and getattr(self, "_last_responsive_bucket", None) == bucket:
+            return
+        self._last_responsive_bucket = bucket
+
         # --- 1. Large Button Scaling (Always vertical, authentic WLPG style) ---
         self._prune_dead_ribbon_buttons()
         for btn in self._responsive_large_buttons:
-            btn.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-            btn.setFixedHeight(73)
+            if btn.toolButtonStyle() != Qt.ToolButtonTextUnderIcon:
+                btn.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            if btn.height() != 73 or btn.minimumHeight() != 73:
+                btn.setFixedHeight(73)
             if hasattr(btn, "_orig_min_w"):
-                btn.setMinimumWidth(btn._orig_min_w if width >= 800 else 44)
-            btn.setText(getattr(btn, "_orig_text", btn.text()))
+                target_min = btn._orig_min_w if width >= 800 else 44
+                if btn.minimumWidth() != target_min:
+                    btn.setMinimumWidth(target_min)
+            target_txt = getattr(btn, "_orig_text", btn.text())
+            if btn.text() != target_txt:
+                btn.setText(target_txt)
 
         # --- 2. Home Tab Priority Collapse ---
         if hasattr(self, "home_face_carousel"):
@@ -5847,6 +5868,46 @@ class RibbonToolbar(QWidget):
             self.set_save_copy_enabled(False)
             self.set_revert_enabled(False)
 
+    def set_edit_grid_selection_enabled(
+        self, has_selection: bool, *, has_copied_edits: bool = False
+    ) -> None:
+        """Consistently enable/grey out Edit ribbon photo actions in Grid View based on selection."""
+        on = bool(has_selection)
+        from PySide6.QtWidgets import QGraphicsOpacityEffect
+
+        for attr in (
+            "btn_edit_copy",
+            "btn_edit_paste",
+            "btn_edit_rot_l",
+            "btn_edit_rot_r",
+            "btn_edit_del",
+            "btn_find_similar",
+        ):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setEnabled(on)
+
+        for grp_attr in ("grp_edit_properties", "grp_edit_adjust", "grp_edit_effects"):
+            grp = getattr(self, grp_attr, None)
+            if grp is not None:
+                grp.setEnabled(on)
+
+        for tw_attr in ("grp_edit_adjust", "effects_gallery"):
+            tw = getattr(self, tw_attr, None)
+            if tw is not None:
+                if not on:
+                    eff = QGraphicsOpacityEffect(tw)
+                    eff.setOpacity(0.40)
+                    tw.setGraphicsEffect(eff)
+                elif not getattr(self, "_is_video_viewer_mode", False):
+                    tw.setGraphicsEffect(None)
+
+        # In Grid View, Copy edits only works in Single Image View; Paste edits requires both selection & copied edits
+        self.set_copy_edits_enabled(False)
+        self.set_paste_edits_enabled(on and bool(has_copied_edits))
+        if not on:
+            self.set_revert_enabled(False)
+
     def set_immersive_mode(self, enabled: bool) -> None:
         """Hides the entire ribbon tab bar & strips in Immersive Mode so only the title bar + Exit button remain."""
         on = bool(enabled)
@@ -6228,7 +6289,7 @@ class RibbonToolbar(QWidget):
         o_right_col.setContentsMargins(0, 0, 0, 0)
         o_right_col.setSpacing(1)
 
-        self.btn_geotag = self._make_btn("Geotag", "geotag", grp_org)
+        self.btn_geotag = self._make_btn("Map", "geotag", grp_org)
         self.btn_geotag.setPopupMode(QToolButton.MenuButtonPopup)
         self.btn_geotag.setToolTip("Add or edit photo location, pick a map pin, or copy GPS from phone photos / GPX")
         self.btn_geotag._tooltip_override = "Add or edit photo location, pick a map pin, or copy GPS from phone photos / GPX"
@@ -6933,6 +6994,11 @@ class RibbonToolbar(QWidget):
         self._build_flagged_menu(self.btn_find_flagged)
         f_hbox.addWidget(self.btn_find_flagged)
 
+        self.btn_find_similar = self._make_btn("Find\nsimilar", "compare", grp_file, large=True)
+        self.btn_find_similar.setToolTip("Find visually similar photos to the selected photo")
+        self.btn_find_similar.clicked.connect(lambda: self.action_triggered.emit("find_similar"))
+        f_hbox.addWidget(self.btn_find_similar)
+
         f_col = QVBoxLayout()
         f_col.setContentsMargins(0, 0, 0, 0)
         f_col.setSpacing(2)
@@ -7421,6 +7487,7 @@ class RibbonToolbar(QWidget):
             (0, 3, "Folder", "folder", "folder"),
             (1, 3, "Media type", "media_type", "media_type"),
             (0, 4, "Rating", "star", "rating"),
+            (1, 4, "Events / Trips", "map_light", "trips"),
         ]
         for row, col, label, icon_kind, mode in matrix_items:
             btn = self._make_btn(label, icon_kind, grp_arrange, checkable=True)
@@ -7490,15 +7557,17 @@ class RibbonToolbar(QWidget):
         btn_dn.setCursor(Qt.PointingHandCursor)
         btn_dn.setStyleSheet(btn_style)
 
-        btn_more = QPushButton("▾", arrange_box)
+        btn_more = QPushButton("", arrange_box)
         btn_more.setFixedSize(14, 19)
         btn_more.setFlat(True)
         btn_more.setCursor(Qt.PointingHandCursor)
+        btn_more.setToolTip("More arrange options")
         btn_more.setStyleSheet(btn_style)
 
         self._arrange_box = arrange_box
         self._arrange_scroll_btns = (btn_up, btn_dn, btn_more)
         self.btn_arrange_more = btn_more
+        self._update_arrange_more_icon(is_dark=False)
         btn_more.clicked.connect(self._show_arrange_more_menu)
         v_arrows.addWidget(btn_up)
         v_arrows.addWidget(btn_dn)
@@ -7852,32 +7921,8 @@ class RibbonToolbar(QWidget):
         grp = QActionGroup(menu)
         grp.setExclusive(True)
 
-        group_criteria = [
-            ("Auto", "auto"),
-            ("Date taken", "date"),
-            ("Month taken", "month"),
-            ("Year taken", "year"),
-            ("Time taken", "time"),
-            ("File size", "size"),
-            ("Image size", "image_size"),
-            ("Orientation", "orientation"),
-            ("File type", "file_type"),
-            ("Media type", "media_type"),
-            ("Rating", "rating"),
-            ("Flag", "flag"),
-            ("Favourites", "favourites"),
-            ("Folder", "folder"),
-            ("Tag", "tag"),
-            ("People", "people"),
-            ("Published", "published"),
-            ("Geotag", "geotag"),
-            ("Camera", "camera"),
-            ("ISO", "iso"),
-            ("Aperture", "aperture"),
-            ("Focal length", "focal_length"),
-            ("Colour", "colour"),
-            ("None", "none"),
-        ]
+        from src.db.repository import GROUP_BY_CRITERIA
+        group_criteria = list(GROUP_BY_CRITERIA)
 
         curr = getattr(self, "_arrange_by", "date")
 
@@ -10221,7 +10266,8 @@ class RibbonToolbar(QWidget):
         self.cmb_mk_txt_size.setStyleSheet(
             "QComboBox { border: none; background: transparent; color: #0F172A; "
             "font-family: 'Segoe UI'; font-size: 9pt; font-weight: 600; padding: 0 2px 0 2px; }"
-            "QComboBox::drop-down { border: none; width: 6px; }"
+            "QComboBox::drop-down { border: none; width: 0px; background: transparent; }"
+            "QComboBox::down-arrow { image: none; width: 0px; height: 0px; }"
         )
         self.cmb_mk_txt_size.activated.connect(self._on_ribbon_mk_text_size_activated)
 
@@ -11192,21 +11238,10 @@ class RibbonToolbar(QWidget):
             if is_dark
             else f"{icons_posix}/arrow_dropdown_mini.svg"
         )
-        # Match Fine Tune's exact 'Look:' dropdown aesthetic across Dark and Light/Aero themes
+        from src.ui.theme_tokens import build_combobox_qss
+
+        cmb_qss = build_combobox_qss(is_dark, compact=True)
         if is_dark:
-            cmb_qss = (
-                "QComboBox { background-color: #252B36; color: #F1F5F9; border: 1px solid #475569; "
-                "border-radius: 4px; padding: 1px 22px 1px 7px; font-family: 'Segoe UI'; font-size: 8.5pt; }"
-                "QComboBox:hover { border-color: #60A5FA; background-color: #2C3442; }"
-                "QComboBox:focus { border-color: #3B82F6; }"
-                "QComboBox:disabled { color: #64748B; background-color: #1E222A; }"
-                "QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; "
-                "width: 18px; border-left: 1px solid #3A4454; border-top-right-radius: 4px; border-bottom-right-radius: 4px; "
-                "background: transparent; }"
-                f"QComboBox::down-arrow {{ image: url({arrow_svg}); width: 10px; height: 10px; }}"
-                "QComboBox QAbstractItemView { background-color: #1B1E24; color: #E2E8F0; "
-                "border: 1px solid #3E4756; selection-background-color: #2563EB; selection-color: #FFFFFF; outline: none; }"
-            )
             view_qss = (
                 "QAbstractItemView { background-color: #1B1E24; color: #E2E8F0; "
                 "selection-background-color: #2563EB; selection-color: #FFFFFF; outline: none; }"
@@ -11225,19 +11260,6 @@ class RibbonToolbar(QWidget):
             )
             lbl_qss = "QLabel { color: #D8E0EA; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent; }"
         else:
-            cmb_qss = (
-                "QComboBox { background-color: #FFFFFF; color: #1E293B; border: 1px solid #CBD5E1; "
-                "border-radius: 4px; padding: 1px 22px 1px 7px; font-family: 'Segoe UI'; font-size: 8.5pt; }"
-                "QComboBox:hover { border-color: #7BA7C9; background-color: #F8FBFF; }"
-                "QComboBox:focus { border-color: #2563EB; }"
-                "QComboBox:disabled { color: #8A99AD; background-color: #F1F5F9; }"
-                "QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: top right; "
-                "width: 18px; border-left: 1px solid #E2E8F0; border-top-right-radius: 4px; border-bottom-right-radius: 4px; "
-                "background: #F8FAFC; }"
-                f"QComboBox::down-arrow {{ image: url({arrow_svg}); width: 10px; height: 10px; }}"
-                "QComboBox QAbstractItemView { background-color: #FFFFFF; color: #1E293B; "
-                "border: 1px solid #CBD5E1; selection-background-color: #E4F0FC; selection-color: #0F172A; outline: none; }"
-            )
             view_qss = (
                 "QAbstractItemView { background-color: #FFFFFF; color: #1E293B; "
                 "selection-background-color: #E4F0FC; selection-color: #0F172A; outline: none; }"
@@ -12502,6 +12524,11 @@ class RibbonToolbar(QWidget):
             QToolButton#QATBtn:disabled {
                 opacity: 0.35;
             }
+            QToolButton#QATBtn::menu-indicator {
+                image: none;
+                width: 0px;
+                height: 0px;
+            }
             QPushButton#RibbonFileBtn {
                 background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2A79C6, stop:1 #175B9E);
                 color: #FFFFFF;
@@ -12805,6 +12832,25 @@ class RibbonToolbar(QWidget):
                 """
             for b in scroll_btns:
                 b.setStyleSheet(btn_style)
+        self._update_arrange_more_icon(is_dark)
+
+    def _update_arrange_more_icon(self, is_dark: bool) -> None:
+        btn_more = getattr(self, "btn_arrange_more", None)
+        if btn_more is None:
+            return
+        more_pix = QPixmap(10, 10)
+        more_pix.fill(Qt.transparent)
+        mp = QPainter(more_pix)
+        mp.setRenderHint(QPainter.Antialiasing)
+        col = QColor("#94A3B8") if is_dark else QColor("#55687C")
+        mp.setPen(QPen(col, 1.2))
+        mp.drawLine(1, 2, 9, 2)
+        mp.setBrush(col)
+        tri = QPolygonF([QPointF(2, 4.5), QPointF(8, 4.5), QPointF(5, 7.5)])
+        mp.drawPolygon(tri)
+        mp.end()
+        btn_more.setIcon(QIcon(more_pix))
+        btn_more.setIconSize(QSize(10, 10))
 
     def _apply_crop_and_markup_theme(self, is_dark: bool) -> None:
         """Applies consistent Light/Dark styling to Crop Ribbon controls and the Markup Text Size pill."""
@@ -12854,7 +12900,8 @@ class RibbonToolbar(QWidget):
             self.cmb_mk_txt_size.setStyleSheet(
                 f"QComboBox {{ border: none; background: transparent; color: {fg}; "
                 "font-family: 'Segoe UI'; font-size: 9pt; font-weight: 600; padding: 0 2px 0 2px; }"
-                "QComboBox::drop-down { border: none; width: 6px; }"
+                "QComboBox::drop-down { border: none; width: 0px; background: transparent; }"
+                "QComboBox::down-arrow { image: none; width: 0px; height: 0px; }"
             )
         for pbtn in (getattr(self, "btn_mk_txt_size_dec", None), getattr(self, "btn_mk_txt_size_inc", None)):
             if pbtn is not None:
@@ -13239,6 +13286,11 @@ class RibbonToolbar(QWidget):
             QToolButton#QATBtn:hover {
                 background: #2A323D;
                 border: 1px solid #475569;
+            }
+            QToolButton#QATBtn::menu-indicator {
+                image: none;
+                width: 0px;
+                height: 0px;
             }
             QPushButton#RibbonFileBtn {
                 background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2563EB, stop:1 #1D4ED8);
@@ -13807,6 +13859,11 @@ class RibbonToolbar(QWidget):
             QToolButton#QATBtn:disabled,
             QToolButton#QATCircleBtn:disabled {
                 opacity: 0.35;
+            }
+            QToolButton#QATBtn::menu-indicator {
+                image: none;
+                width: 0px;
+                height: 0px;
             }
             QFrame#SearchScopeBar,
             QWidget#RibbonBelowQAT {

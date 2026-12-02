@@ -196,8 +196,6 @@ def build_studio_panel_qss(theme_name: str = "wlpg_aero") -> str:
             font-weight: 600;
             border-radius: 3px;
         }}
-        QWidget#StudioInspectorRoot QComboBox,
-        QFrame#StudioTrayRoot QComboBox,
         QWidget#StudioInspectorRoot QSpinBox,
         QFrame#StudioTrayRoot QSpinBox {{
             background-color: {tok.bg_input};
@@ -207,29 +205,7 @@ def build_studio_panel_qss(theme_name: str = "wlpg_aero") -> str:
             padding: 3px 8px;
             min-height: 22px;
         }}
-        QWidget#StudioInspectorRoot QComboBox:hover,
-        QFrame#StudioTrayRoot QComboBox:hover {{
-            border-color: {tok.accent};
-        }}
-        QComboBox QAbstractItemView {{
-            background-color: {tok.bg_elevated};
-            color: {tok.text_primary};
-            border: 1px solid {tok.border_subtle};
-            selection-background-color: {tok.selection_bg};
-            selection-color: {tok.selection_text};
-            outline: none;
-        }}
-        QComboBox QAbstractItemView::item {{
-            color: {tok.text_primary};
-            background-color: transparent;
-            padding: 4px 8px;
-            min-height: 22px;
-        }}
-        QComboBox QAbstractItemView::item:selected,
-        QComboBox QAbstractItemView::item:hover {{
-            background-color: {tok.selection_bg};
-            color: {tok.selection_text};
-        }}
+        {__import__("src.ui.theme_tokens", fromlist=["build_combobox_qss"]).build_combobox_qss(tok.is_dark)}
         QWidget#StudioInspectorRoot QListWidget {{
             background-color: {tok.bg_input};
             color: {tok.text_primary};

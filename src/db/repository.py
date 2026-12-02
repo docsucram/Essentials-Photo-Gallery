@@ -30,6 +30,7 @@ def _iter_id_chunks(media_ids: Sequence[int], chunk_size: int = 900) -> Iterator
 
 ArrangeMode = Literal[
     "auto",
+    "trips",
     "date",
     "month",
     "year",
@@ -57,6 +58,35 @@ ArrangeMode = Literal[
     "name",
     "none",
 ]
+
+# Single source of truth for View -> Arrange list dropdown and Grid right-click -> Group by menu
+GROUP_BY_CRITERIA: tuple[tuple[str, str], ...] = (
+    ("Auto", "auto"),
+    ("Events / Trips", "trips"),
+    ("Date taken", "date"),
+    ("Month taken", "month"),
+    ("Year taken", "year"),
+    ("Time taken", "time"),
+    ("File size", "size"),
+    ("Image size", "image_size"),
+    ("Orientation", "orientation"),
+    ("File type", "file_type"),
+    ("Media type", "media_type"),
+    ("Rating", "rating"),
+    ("Flag", "flag"),
+    ("Favourites", "favourites"),
+    ("Folder", "folder"),
+    ("Tag", "tag"),
+    ("People", "people"),
+    ("Published", "published"),
+    ("Geotag", "geotag"),
+    ("Camera", "camera"),
+    ("ISO", "iso"),
+    ("Aperture", "aperture"),
+    ("Focal length", "focal_length"),
+    ("Colour", "colour"),
+    ("None", "none"),
+)
 
 # EXIF Orientation rotation lookup tables
 _ROTATE_CW_MAP: dict[int, int] = {
@@ -387,8 +417,26 @@ class CatalogRepository:
         mtime: int,
         is_favourite: int = 0,
     ) -> int:
+        import os as _os
+        import sys as _sys
+
+        norm_path = _os.path.normpath(path) if _sys.platform == "win32" else path
         with self.engine.write_lock:
             conn = self.engine.catalog_conn()
+            if _sys.platform == "win32":
+                # Reuse existing folder row even if stored with different slashes or drive-letter case
+                existing = conn.execute(
+                    "SELECT id FROM folders WHERE LOWER(REPLACE(path, '/', '\\')) = LOWER(REPLACE(?, '/', '\\')) LIMIT 1;",
+                    (norm_path,),
+                ).fetchone()
+                if existing is not None:
+                    fid = int(existing[0])
+                    conn.execute(
+                        "UPDATE folders SET name = ?, parent_id = COALESCE(?, parent_id), mtime = ? WHERE id = ?;",
+                        (name, parent_id, mtime, fid),
+                    )
+                    conn.commit()
+                    return fid
             cur = conn.execute(
                 """
                 INSERT INTO folders (path, name, parent_id, mtime, is_favourite)
@@ -399,11 +447,49 @@ class CatalogRepository:
                     mtime = excluded.mtime
                 RETURNING id;
                 """,
-                (path, name, parent_id, mtime, is_favourite),
+                (norm_path, name, parent_id, mtime, is_favourite),
             )
             folder_id = int(cur.fetchone()[0])
             conn.commit()
             return folder_id
+
+    def deduplicate_slash_folders(self) -> int:
+        """Merge any duplicate Windows folder rows that differ only by '/' vs '\\' or case."""
+        import os as _os
+        import sys as _sys
+
+        if _sys.platform != "win32":
+            return 0
+        merged = 0
+        with self.engine.write_lock:
+            conn = self.engine.catalog_conn()
+            rows = conn.execute("SELECT id, path, parent_id FROM folders ORDER BY id ASC;").fetchall()
+            by_norm: dict[str, list[tuple[int, str, int | None]]] = {}
+            for fid, fpath, pid in rows:
+                key = _os.path.normpath(str(fpath or "")).lower()
+                if key:
+                    by_norm.setdefault(key, []).append((int(fid), str(fpath), pid))
+            for _key, group in by_norm.items():
+                if len(group) < 2:
+                    continue
+                # Prefer the canonical row with backslashes (and earliest id / existing children)
+                group.sort(key=lambda r: ("/" in r[1], r[0]))
+                keep_id = group[0][0]
+                for dup_id, _dup_path, _dup_pid in group[1:]:
+                    # Re-point media rows (ignore filename collisions already in keep_id)
+                    conn.execute(
+                        """
+                        UPDATE OR IGNORE media SET folder_id = ? WHERE folder_id = ?;
+                        """,
+                        (keep_id, dup_id),
+                    )
+                    conn.execute("DELETE FROM media WHERE folder_id = ?;", (dup_id,))
+                    conn.execute("UPDATE folders SET parent_id = ? WHERE parent_id = ?;", (keep_id, dup_id))
+                    conn.execute("DELETE FROM folders WHERE id = ?;", (dup_id,))
+                    merged += 1
+            if merged:
+                conn.commit()
+        return merged
 
     def set_folder_favourite(self, folder_id: int, is_favourite: bool) -> None:
         with self.engine.write_lock:
@@ -1629,6 +1715,8 @@ class CatalogRepository:
         elif group_mode == "name":
             name_dir = "DESC" if (getattr(spec, "group_reverse", False) or getattr(spec, "sort_reverse", False) or getattr(spec, "reverse_sort", False)) else "ASC"
             grp_expr = f"m.filename COLLATE NOCASE {name_dir}"
+        elif group_mode in ("trips", "events", "events / trips"):
+            grp_expr = "COALESCE(m.date_taken, m.mtime, 0)"
         elif group_mode in ("none", "flat"):
             grp_expr = None
 
@@ -1671,6 +1759,62 @@ class CatalogRepository:
                 order_sql = f"ORDER BY {grp_expr} {grp_dir}, {sort_expr} {sort_dir}, m.id ASC"
         else:
             order_sql = f"ORDER BY {sort_expr} {sort_dir}, m.id ASC"
+
+        if group_mode in ("trips", "events", "events / trips"):
+            from src.core.trip_clustering import cluster_media_rows_into_trips
+
+            trip_order_sql = f"ORDER BY COALESCE(m.date_taken, m.mtime, 0) {grp_dir}, m.id ASC"
+            sql_trips = f"""
+                SELECT
+                    m.id,
+                    m.folder_id,
+                    m.filename,
+                    m.size,
+                    m.mtime,
+                    m.date_taken,
+                    m.rating,
+                    m.flag,
+                    COALESCE(m.width, 0),
+                    COALESCE(m.height, 0),
+                    m.orientation,
+                    m.is_video,
+                    m.caption,
+                    m.lat,
+                    m.lon,
+                    COALESCE(m.location_city, ''),
+                    COALESCE(m.location_country, '')
+                FROM media m
+                {where_sql}
+                {trip_order_sql};
+            """
+            trip_rows = cur.execute(sql_trips, params).fetchall()
+            cluster_input = [
+                (
+                    dt_taken if dt_taken is not None else (mtime if mtime else None),
+                    lat,
+                    lon,
+                    city,
+                    country,
+                )
+                for (
+                    _mid, _fid, _fname, _size, mtime, dt_taken, _rating, _flag,
+                    _w, _h, _orient, _is_vid, _caption, lat, lon, city, country,
+                ) in trip_rows
+            ]
+            trip_labels = cluster_media_rows_into_trips(cluster_input)
+            _Record = MediaItemRecord
+            records_trips = [
+                _Record(
+                    mid, fid, fname, size, mtime,
+                    dt_taken if dt_taken is not None else (mtime or 0),
+                    rating, flag, w, h, orient, is_vid, caption, gkey,
+                )
+                for (
+                    mid, fid, fname, size, mtime, dt_taken, rating, flag,
+                    w, h, orient, is_vid, caption, _lat, _lon, _city, _country,
+                ), gkey in zip(trip_rows, trip_labels)
+            ]
+            return self._annotate_media_records(cur, records_trips)
 
         # Fast-path 13-column SELECT when extra joins/columns are not needed
         if group_mode in ("month", "month taken", "auto", "none", "flat", "year", "year taken", "date", "date taken", "day"):
@@ -6808,21 +6952,18 @@ class CatalogRepository:
         return results
 
     def get_media_id_by_file_path(self, file_path: Path | str) -> int | None:
-        """Finds media id by full file path."""
+        """Finds media id by full file path (slash- and case-insensitive on Windows)."""
         p = Path(file_path).resolve()
-        norm_f1 = str(p.parent).replace("\\", "/")
-        norm_f2 = str(p.parent)
-        filename = p.name
-        conn = self.engine.catalog_conn()
-        row = conn.execute(
-            """
-            SELECT m.id
-            FROM media m
-            JOIN folders f ON f.id = m.folder_id
-            WHERE (f.path = ? OR f.path = ?) AND m.filename = ? COLLATE NOCASE;
-            """,
-            (norm_f1, norm_f2, filename),
-        ).fetchone()
+        norm_parent = os.path.normpath(str(p.parent))
+        sql = (
+            "SELECT m.id FROM media m JOIN folders f ON f.id = m.folder_id "
+            "WHERE LOWER(REPLACE(f.path, '/', '\\')) = LOWER(REPLACE(?, '/', '\\')) "
+            "AND m.filename = ? COLLATE NOCASE LIMIT 1;"
+            if os.name == "nt"
+            else "SELECT m.id FROM media m JOIN folders f ON f.id = m.folder_id "
+            "WHERE f.path = ? AND m.filename = ? LIMIT 1;"
+        )
+        row = self.engine.catalog_conn().execute(sql, (norm_parent, p.name)).fetchone()
         return int(row[0]) if row else None
 
     def get_media_detail(self, media_id: int) -> dict[str, Any]:

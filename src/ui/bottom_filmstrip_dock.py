@@ -373,6 +373,8 @@ class BottomFilmstripDock(QDockWidget):
         self._thumb_repo: Any = None
         self._hosted_tray: QWidget | None = None
         self._syncing_selection = False
+        self._active_media_id: int | None = None
+        self._last_viewport_width: int = 0
         self._saved_filmstrip_height: int = 96
         self._animating_visibility: bool = False
 
@@ -592,14 +594,22 @@ class BottomFilmstripDock(QDockWidget):
                 vp_h = self.filmstrip_view.viewport().height()
                 if vp_h >= 70 and self.filmstrip_delegate.set_item_height(vp_h - 4):
                     self.filmstrip_view.doItemsLayout()
+                self._center_active_media()
+                QTimer.singleShot(0, self._center_active_media)
                 self._position_scroll_buttons()
                 self.height_anim_tick.emit()
 
             anim.finished.connect(_on_shown)
             self._slide_anim = anim
+
+            def _start_show_anim() -> None:
+                self._center_active_media()
+                anim.start()
+
             # Start on next tick after show() so initial dock layout doesn't eat
-            # the first half of the 200ms slide duration.
-            QTimer.singleShot(0, anim.start)
+            # the first half of the 200ms slide duration, and center the active
+            # image once the viewport has a real width.
+            QTimer.singleShot(0, _start_show_anim)
         else:
             if not self.isVisible():
                 self._animating_visibility = False
@@ -639,8 +649,13 @@ class BottomFilmstripDock(QDockWidget):
                 ):
                     self._saved_filmstrip_height = max(92, min(148, self.height()))
                 vp_h = self.filmstrip_view.viewport().height()
-                if vp_h >= 70 and self.filmstrip_delegate.set_item_height(vp_h - 4):
+                vp_w = self.filmstrip_view.viewport().width()
+                height_changed = vp_h >= 70 and self.filmstrip_delegate.set_item_height(vp_h - 4)
+                if height_changed:
                     self.filmstrip_view.doItemsLayout()
+                if height_changed or vp_w != self._last_viewport_width:
+                    self._last_viewport_width = vp_w
+                    self._center_active_media()
                 self._position_scroll_buttons()
                 self.height_anim_tick.emit()
             elif event.type() == QEvent.Type.Wheel:
@@ -669,17 +684,44 @@ class BottomFilmstripDock(QDockWidget):
             self.lbl_count.setText("")
             return
         records = list(getattr(self._catalog_model, "_records", []) or [])
-        self.filmstrip_model.set_records(records)
+        filtered = [
+            rec
+            for rec in records
+            if not getattr(rec, "is_group_header", False) and getattr(rec, "id", None) is not None
+        ]
+        # Avoid resetting the QListView model (and its scrollbar/layout) on every
+        # Next/Previous navigation when the ordered list of media IDs is unchanged.
+        same_order = len(filtered) == len(self.filmstrip_model._items) and all(
+            int(a.id) == int(b.id) for a, b in zip(filtered, self.filmstrip_model._items)
+        )
+        if same_order:
+            self.filmstrip_model._items = filtered
+            self.filmstrip_view.viewport().update()
+        else:
+            self.filmstrip_model.set_records(filtered)
+            self.filmstrip_view.doItemsLayout()
         cnt = self.filmstrip_model.rowCount()
         self.lbl_count.setText(f"({cnt:,} items)" if cnt else "")
+        if self._active_media_id is not None and cnt > 0:
+            self._center_active_media()
 
     def _scroll_filmstrip(self, step_items: int) -> None:
         sb = self.filmstrip_view.horizontalScrollBar()
         if sb is not None:
             sb.setValue(sb.value() + step_items * _FilmstripItemDelegate.ITEM_W)
 
-    def set_active_media_id(self, media_id: int | None) -> None:
-        row = self.filmstrip_model.row_for_media_id(media_id)
+    def showEvent(self, event: QEvent) -> None:
+        super().showEvent(event)
+        if self.stack.currentIndex() == 0 and self._active_media_id is not None:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self._center_active_media)
+
+    def _center_active_media(self) -> None:
+        """Scroll the filmstrip so the active item sits centered in the viewport,
+        clamping cleanly to the first/last items at either end (no looping)."""
+        if self.stack.currentIndex() != 0 or self._active_media_id is None:
+            return
+        row = self.filmstrip_model.row_for_media_id(self._active_media_id)
         if row is None:
             return
         self._syncing_selection = True
@@ -687,11 +729,32 @@ class BottomFilmstripDock(QDockWidget):
             idx = self.filmstrip_model.index(row, 0)
             self.filmstrip_view.setCurrentIndex(idx)
             self.filmstrip_view.scrollTo(idx, QAbstractItemView.ScrollHint.PositionAtCenter)
-            cnt = self.filmstrip_model.rowCount()
-            if self.stack.currentIndex() == 0 and cnt > 0:
-                self.lbl_count.setText(f"({row + 1:,} of {cnt:,})")
+            sb = self.filmstrip_view.horizontalScrollBar()
+            vp_w = self.filmstrip_view.viewport().width()
+            if sb is not None and vp_w > 0:
+                vr = self.filmstrip_view.visualRect(idx)
+                if vr.isValid() and vr.width() > 0:
+                    item_center_x = sb.value() + vr.x() + vr.width() / 2.0
+                else:
+                    item_w = max(1, int(self.filmstrip_delegate.ITEM_W))
+                    item_center_x = row * item_w + item_w / 2.0
+                target = int(round(item_center_x - vp_w / 2.0))
+                target = max(sb.minimum(), min(sb.maximum(), target))
+                sb.setValue(target)
         finally:
             self._syncing_selection = False
+
+    def set_active_media_id(self, media_id: int | None) -> None:
+        self._active_media_id = int(media_id) if media_id is not None else None
+        row = self.filmstrip_model.row_for_media_id(self._active_media_id)
+        if row is None:
+            return
+        self._center_active_media()
+        cnt = self.filmstrip_model.rowCount()
+        if self.stack.currentIndex() == 0 and cnt > 0:
+            self.lbl_count.setText(f"({row + 1:,} of {cnt:,})")
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, self._center_active_media)
 
     def _on_filmstrip_current_changed(self, current: QModelIndex, _prev: QModelIndex) -> None:
         if self._syncing_selection or not current.isValid():
@@ -708,14 +771,16 @@ class BottomFilmstripDock(QDockWidget):
             self.media_selected.emit(mid)
 
     def set_filmstrip_mode(self) -> None:
+        already_filmstrip = self.stack.currentIndex() == 0 and self._hosted_tray is None
         self.clear_tray_widget()
         self.stack.setCurrentIndex(0)
         if hasattr(self, "_header"):
             self._header.setVisible(False)
-        self.setMinimumHeight(92)
-        self.setMaximumHeight(148)
-        self._apply_saved_filmstrip_height()
-        self._position_scroll_buttons()
+        if not already_filmstrip:
+            self.setMinimumHeight(92)
+            self.setMaximumHeight(148)
+            self._apply_saved_filmstrip_height()
+            self._position_scroll_buttons()
 
     def set_tray_widget(self, widget: QWidget | None, title: str = "") -> None:
         self.clear_tray_widget()

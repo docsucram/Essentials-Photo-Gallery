@@ -446,6 +446,134 @@ QLabel[uiRole="subtitle"], QLabel[uiRole="muted"] {{
     color: {tok.text_secondary};
     background-color: transparent;
 }}
+""" + build_combobox_qss(tok.is_dark)
+
+
+def build_combobox_qss(is_dark: bool = False, *, compact: bool = False) -> str:
+    """Single source-of-truth QComboBox style across the entire app (Fine Tune frame + theme chevron)."""
+    from src.utils.paths import get_icons_dir
+
+    icons_posix = get_icons_dir().as_posix()
+    chevron_svg = (
+        f"{icons_posix}/chevron_down_dark.svg"
+        if is_dark
+        else f"{icons_posix}/chevron_down_light.svg"
+    )
+    pad = "1px 24px 1px 7px" if compact else "3px 26px 3px 8px"
+    drop_w = 20 if compact else 22
+    font_sz = "8.5pt" if compact else "9pt"
+    if is_dark:
+        return f"""
+QComboBox {{
+    background-color: #252B36;
+    color: #F1F5F9;
+    border: 1px solid #475569;
+    border-radius: 4px;
+    padding: {pad};
+    font-family: 'Segoe UI';
+    font-size: {font_sz};
+}}
+QComboBox:hover {{
+    border-color: #60A5FA;
+    background-color: #2C3442;
+}}
+QComboBox:focus {{
+    border-color: #3B82F6;
+}}
+QComboBox:disabled {{
+    background-color: #1E222A;
+    color: #64748B;
+    border-color: #333A45;
+}}
+QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: {drop_w}px;
+    border-left: 1px solid #3A4454;
+    border-top-right-radius: 4px;
+    border-bottom-right-radius: 4px;
+    background: #1E242E;
+}}
+QComboBox::down-arrow {{
+    image: url({chevron_svg});
+    width: 11px;
+    height: 11px;
+}}
+QComboBox QAbstractItemView {{
+    background-color: #1B1E24;
+    color: #E2E8F0;
+    border: 1px solid #3E4756;
+    selection-background-color: #2563EB;
+    selection-color: #FFFFFF;
+    outline: none;
+}}
+QComboBox QAbstractItemView::item {{
+    color: #E2E8F0;
+    background-color: transparent;
+    padding: 4px 8px;
+    min-height: 20px;
+}}
+QComboBox QAbstractItemView::item:selected,
+QComboBox QAbstractItemView::item:hover {{
+    background-color: #2563EB;
+    color: #FFFFFF;
+}}
+"""
+    return f"""
+QComboBox {{
+    background-color: #FFFFFF;
+    color: #1E293B;
+    border: 1px solid #CBD5E1;
+    border-radius: 4px;
+    padding: {pad};
+    font-family: 'Segoe UI';
+    font-size: {font_sz};
+}}
+QComboBox:hover {{
+    border-color: #7BA7C9;
+    background-color: #F8FBFF;
+}}
+QComboBox:focus {{
+    border-color: #2563EB;
+}}
+QComboBox:disabled {{
+    background-color: #F1F5F9;
+    color: #94A3B8;
+    border-color: #E2E8F0;
+}}
+QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: {drop_w}px;
+    border-left: 1px solid #E2E8F0;
+    border-top-right-radius: 4px;
+    border-bottom-right-radius: 4px;
+    background: #F8FAFC;
+}}
+QComboBox::down-arrow {{
+    image: url({chevron_svg});
+    width: 11px;
+    height: 11px;
+}}
+QComboBox QAbstractItemView {{
+    background-color: #FFFFFF;
+    color: #1E293B;
+    border: 1px solid #CBD5E1;
+    selection-background-color: #E4F0FC;
+    selection-color: #0F172A;
+    outline: none;
+}}
+QComboBox QAbstractItemView::item {{
+    color: #1E293B;
+    background-color: transparent;
+    padding: 4px 8px;
+    min-height: 20px;
+}}
+QComboBox QAbstractItemView::item:selected,
+QComboBox QAbstractItemView::item:hover {{
+    background-color: #E4F0FC;
+    color: #0F172A;
+}}
 """
 
 

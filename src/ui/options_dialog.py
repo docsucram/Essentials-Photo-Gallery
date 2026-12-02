@@ -26,7 +26,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.core.face_engine import FaceEngine
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository
 
@@ -126,8 +125,7 @@ class FaceRecognitionOptionsTab(QWidget):
         if "PYTEST_CURRENT_TEST" in _os.environ:
             self._refresh_engine_status()
         else:
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(120, self._refresh_engine_status)
+            self._start_engine_status_probe_async()
 
         main_layout.addWidget(status_group)
 
@@ -423,47 +421,89 @@ class FaceRecognitionOptionsTab(QWidget):
                 logger.exception("Scan unscanned photos failed: %s", e)
                 QMessageBox.critical(self, "Error", f"Failed to queue photos: {e}")
 
+    def _start_engine_status_probe_async(self) -> None:
+        """Probe FaceEngine status off the GUI thread so Options never stalls on first open."""
+        from PySide6.QtCore import QThread
+
+        self.lbl_status_badge.setText("●  Engine Status: Checking...")
+        self.lbl_hw_provider.setText("Hardware Processing: Detecting...")
+
+        class _FaceProbeWorker(QThread):
+            done = Signal(object, str)
+
+            def run(self) -> None:
+                try:
+                    from src.core.face_engine import FaceEngine
+                    st = FaceEngine.probe_status()
+                    self.done.emit(st, "")
+                except Exception as ex:
+                    self.done.emit(None, str(ex))
+
+        worker = _FaceProbeWorker(self)
+        self._face_probe_worker = worker
+        worker.done.connect(self._apply_engine_status)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def stop_background_probes(self) -> None:
+        w = getattr(self, "_face_probe_worker", None)
+        if w is not None:
+            try:
+                if w.isRunning():
+                    w.quit()
+                    w.wait(1500)
+            except RuntimeError:
+                pass
+            self._face_probe_worker = None
+
     def _refresh_engine_status(self) -> None:
         try:
+            from src.core.face_engine import FaceEngine
             st = FaceEngine.probe_status()
-            installed = bool(st.get("available"))
-            self._face_models_installed = installed
-            if installed:
-                m_name = str(st.get("model_name") or "buffalo_l")
-                p_name = str(st.get("active_provider") or "CPUExecutionProvider")
-                self.lbl_status_badge.setText("●  Engine Status: Ready (High Accuracy Model)")
-                self.lbl_status_badge.setStyleSheet("color: #16A34A; font-weight: bold; font-size: 9.5pt;")
-                hw_desc = "GPU Accelerated" if any(k in p_name for k in ("CUDA", "DirectML", "Tensorrt", "Dml")) else f"Standard CPU ({p_name})"
-                self.lbl_hw_provider.setText(f"Hardware Processing: {hw_desc}")
-                self.lbl_hw_provider.setStyleSheet("color: #475569; font-size: 8.5pt;")
-                tech_text = (
-                    f"Model: InsightFace {m_name} ONNX\n"
-                    f"Architecture: ArcFace 512-D + SCRFD Landmark Geometry\n"
-                    f"Active Execution Provider: {p_name}"
-                )
-                self.btn_face_download.setText("Reinstall / Repair")
-                self.btn_face_uninstall.setVisible(True)
-                self.btn_face_uninstall.setEnabled(True)
-            else:
-                self.lbl_status_badge.setText("●  Engine Status: Not Downloaded / Offline")
-                self.lbl_status_badge.setStyleSheet("color: #D97706; font-weight: bold; font-size: 9.5pt;")
-                self.lbl_hw_provider.setText("Download the face models below, or they will download automatically on first scan.")
-                self.lbl_hw_provider.setStyleSheet("color: #475569; font-size: 8.5pt;")
-                tech_text = f"InsightFace models not yet cached in {st.get('models_root', '~/.insightface/models')}."
-                self.btn_face_download.setText("Download Face Models (~281 MB)")
-                self.btn_face_uninstall.setVisible(False)
-                self.btn_face_uninstall.setEnabled(False)
-            self.btn_face_download.setEnabled(bool(st.get("insightface_installed", True)))
+            self._apply_engine_status(st, "")
         except Exception as ex:
+            self._apply_engine_status(None, str(ex))
+
+    def _apply_engine_status(self, st: dict[str, Any] | None, err: str = "") -> None:
+        if err or st is None:
             self._face_models_installed = False
             self.lbl_status_badge.setText("●  Engine Status: Error Checking Status")
             self.lbl_status_badge.setStyleSheet("color: #DC2626; font-weight: bold; font-size: 9.5pt;")
-            self.lbl_hw_provider.setText(str(ex))
+            self.lbl_hw_provider.setText(err or "Unknown error")
             self.lbl_hw_provider.setStyleSheet("color: #EF4444; font-size: 8.5pt;")
-            tech_text = str(ex)
+            self.lbl_tech_details.setText(err or "Unknown error")
             self.btn_face_download.setText("Download Face Models (~281 MB)")
             self.btn_face_uninstall.setVisible(False)
             self.btn_face_uninstall.setEnabled(False)
+            return
+        installed = bool(st.get("available"))
+        self._face_models_installed = installed
+        if installed:
+            m_name = str(st.get("model_name") or "buffalo_l")
+            p_name = str(st.get("active_provider") or "CPUExecutionProvider")
+            self.lbl_status_badge.setText("●  Engine Status: Ready (High Accuracy Model)")
+            self.lbl_status_badge.setStyleSheet("color: #16A34A; font-weight: bold; font-size: 9.5pt;")
+            hw_desc = "GPU Accelerated" if any(k in p_name for k in ("CUDA", "DirectML", "Tensorrt", "Dml")) else f"Standard CPU ({p_name})"
+            self.lbl_hw_provider.setText(f"Hardware Processing: {hw_desc}")
+            self.lbl_hw_provider.setStyleSheet("color: #475569; font-size: 8.5pt;")
+            tech_text = (
+                f"Model: InsightFace {m_name} ONNX\n"
+                f"Architecture: ArcFace 512-D + SCRFD Landmark Geometry\n"
+                f"Active Execution Provider: {p_name}"
+            )
+            self.btn_face_download.setText("Reinstall / Repair")
+            self.btn_face_uninstall.setVisible(True)
+            self.btn_face_uninstall.setEnabled(True)
+        else:
+            self.lbl_status_badge.setText("●  Engine Status: Not Downloaded / Offline")
+            self.lbl_status_badge.setStyleSheet("color: #D97706; font-weight: bold; font-size: 9.5pt;")
+            self.lbl_hw_provider.setText("Download the face models below, or they will download automatically on first scan.")
+            self.lbl_hw_provider.setStyleSheet("color: #475569; font-size: 8.5pt;")
+            tech_text = f"InsightFace models not yet cached in {st.get('models_root', '~/.insightface/models')}."
+            self.btn_face_download.setText("Download Face Models (~281 MB)")
+            self.btn_face_uninstall.setVisible(False)
+            self.btn_face_uninstall.setEnabled(False)
+        self.btn_face_download.setEnabled(bool(st.get("insightface_installed", True)))
         self.lbl_tech_details.setText(tech_text)
 
     def apply_theme(self, is_dark: bool) -> None:
@@ -515,6 +555,7 @@ class FaceRecognitionOptionsTab(QWidget):
             finished_ok = QtSignal(bool)
 
             def run(self) -> None:
+                from src.core.face_engine import FaceEngine
                 ok = FaceEngine.download_models("buffalo_l", force_reinstall=force_reinstall)
                 self.finished_ok.emit(bool(ok))
 
@@ -550,9 +591,146 @@ class FaceRecognitionOptionsTab(QWidget):
             QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
+            from src.core.face_engine import FaceEngine
             if FaceEngine.uninstall_models():
                 QMessageBox.information(self, "Uninstalled", "InsightFace models removed.")
             self._refresh_engine_status()
+
+
+class ScheduledBackupGroupBox(QGroupBox):
+    """
+    Options → Database group box for Scheduled Automatic Catalog Backups (v0.22.0).
+    Default OFF; supports frequency (Daily / Weekly / Monthly), rotation count
+    (keep last N snapshots), and a custom backup folder with Reset to default.
+    """
+
+    def __init__(
+        self,
+        engine: Any | None = None,
+        is_dark: bool = False,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__("Automatic Catalog Backups", parent)
+        from pathlib import Path
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QLineEdit, QSpinBox
+        from src.core.scheduled_backup import load_scheduled_backup_config, resolve_backup_dir
+        from src.utils.paths import get_default_db_dir
+
+        self._engine = engine
+        self._is_dark = bool(is_dark)
+        self._settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        self._default_catalog_path = (
+            Path(engine.catalog_path)
+            if engine is not None and getattr(engine, "catalog_path", None)
+            else get_default_db_dir() / "catalog.db"
+        )
+        cfg = load_scheduled_backup_config(self._settings)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(7)
+
+        self.chk_enabled = QCheckBox("Enable scheduled automatic backups of catalog.db", self)
+        self.chk_enabled.setChecked(cfg.enabled)
+        self.chk_enabled.setToolTip(
+            "Automatically saves rotated online snapshots of your catalog database (tags, ratings, albums, and people) in the background."
+        )
+        lay.addWidget(self.chk_enabled)
+
+        row_sched = QHBoxLayout()
+        row_sched.setSpacing(8)
+        lbl_freq = QLabel("Schedule:", self)
+        self.cmb_frequency = QComboBox(self)
+        self.cmb_frequency.addItem("Daily", "daily")
+        self.cmb_frequency.addItem("Weekly", "weekly")
+        self.cmb_frequency.addItem("Monthly", "monthly")
+        f_idx = self.cmb_frequency.findData(cfg.frequency)
+        if f_idx >= 0:
+            self.cmb_frequency.setCurrentIndex(f_idx)
+        row_sched.addWidget(lbl_freq)
+        row_sched.addWidget(self.cmb_frequency, 1)
+
+        lbl_keep = QLabel("Keep last:", self)
+        self.spin_keep = QSpinBox(self)
+        self.spin_keep.setRange(1, 20)
+        self.spin_keep.setValue(cfg.keep_count)
+        self.spin_keep.setSuffix(" backups")
+        self.spin_keep.setToolTip("Older automatic snapshots beyond this count are pruned automatically.")
+        row_sched.addWidget(lbl_keep)
+        row_sched.addWidget(self.spin_keep)
+        lay.addLayout(row_sched)
+
+        row_dir = QHBoxLayout()
+        row_dir.setSpacing(6)
+        lbl_dir = QLabel("Backup folder:", self)
+        self.txt_backup_dir = QLineEdit(self)
+        self.txt_backup_dir.setReadOnly(True)
+        self._custom_dir: str = cfg.backup_dir
+        self._sync_dir_text()
+        self.btn_browse_dir = QPushButton("Browse...", self)
+        self.btn_browse_dir.setFixedWidth(76)
+        self.btn_browse_dir.setToolTip("Choose a folder (for example on a secondary drive or cloud folder) for automatic backups.")
+        self.btn_browse_dir.clicked.connect(self._on_browse_dir)
+        self.btn_reset_dir = QPushButton("Default", self)
+        self.btn_reset_dir.setFixedWidth(64)
+        self.btn_reset_dir.setToolTip("Reset automatic backup folder to the default Backups subfolder next to catalog.db.")
+        self.btn_reset_dir.clicked.connect(self._on_reset_dir)
+        row_dir.addWidget(lbl_dir)
+        row_dir.addWidget(self.txt_backup_dir, 1)
+        row_dir.addWidget(self.btn_browse_dir)
+        row_dir.addWidget(self.btn_reset_dir)
+        lay.addLayout(row_dir)
+
+        import datetime
+        if cfg.last_run_ts > 0:
+            last_txt = datetime.datetime.fromtimestamp(cfg.last_run_ts).strftime("%Y-%m-%d %H:%M")
+        else:
+            last_txt = "Never"
+        self.lbl_last_backup = QLabel(f"Last automatic backup: {last_txt}", self)
+        lay.addWidget(self.lbl_last_backup)
+
+        self.chk_enabled.toggled.connect(self._update_controls_enabled)
+        self._update_controls_enabled(cfg.enabled)
+        self.apply_theme(self._is_dark)
+
+    def _sync_dir_text(self) -> None:
+        from src.core.scheduled_backup import ScheduledBackupConfig, resolve_backup_dir
+        eff = resolve_backup_dir(ScheduledBackupConfig(backup_dir=self._custom_dir), self._default_catalog_path)
+        self.txt_backup_dir.setText(str(eff))
+        self.txt_backup_dir.setToolTip(str(eff))
+        self.txt_backup_dir.setCursorPosition(0)
+
+    def _update_controls_enabled(self, enabled: bool) -> None:
+        for w in (self.cmb_frequency, self.spin_keep, self.txt_backup_dir, self.btn_browse_dir, self.btn_reset_dir):
+            w.setEnabled(bool(enabled))
+
+    def _on_browse_dir(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+        folder = QFileDialog.getExistingDirectory(
+            self, "Select Automatic Backup Folder", self.txt_backup_dir.text()
+        )
+        if folder:
+            self._custom_dir = folder
+            self._sync_dir_text()
+
+    def _on_reset_dir(self) -> None:
+        self._custom_dir = ""
+        self._sync_dir_text()
+
+    def apply_theme(self, is_dark: bool) -> None:
+        self._is_dark = bool(is_dark)
+        muted = "#94A3B8" if self._is_dark else "#55687D"
+        self.lbl_last_backup.setStyleSheet(f"font-size: 8.5pt; color: {muted};")
+
+    def save_settings(self) -> None:
+        from src.core.scheduled_backup import ScheduledBackupConfig, save_scheduled_backup_config
+        cfg = ScheduledBackupConfig(
+            enabled=self.chk_enabled.isChecked(),
+            frequency=str(self.cmb_frequency.currentData() or "weekly"),
+            keep_count=int(self.spin_keep.value()),
+            backup_dir=self._custom_dir,
+        )
+        save_scheduled_backup_config(self._settings, cfg)
 
 
 from src.ui.dialogs import AppSettingsDialog

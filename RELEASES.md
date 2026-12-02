@@ -4,25 +4,65 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.22.0
+
+**Essentials Photo Gallery 0.22.0** adds **Automatic Trip & Event Clustering**, an **Axial Defringe** slider in Fine Tune, **Scheduled Automatic Catalog Backups**, a **Find similar** ribbon button, and major polish across editing, Markup, Collage, Options, and the filmstrip.
+
+### What's New
+
+- **Automatic Trip & Event Clustering:** Group your library by **Events / Trips** (from **View → Arrange list** or right-click **Group by**) to separate day-to-day events and merge multi-day travel into named trips (e.g. *Trip to Paris — 12–16 Jun 2025*). Right-click any group header to **Save Trip / Event as Album...** in one click.
+- **Axial Defringe Slider:** New optical correction slider in **Fine Tune (Advanced) → Adjust Detail** to suppress purple and green colour fringes along high-contrast backlit edges without affecting flat colours or sharpness.
+- **Scheduled Automatic Catalog Backups:** Optional automatic backups of your catalog database in **Options → Database** (off by default) with Daily, Weekly, or Monthly schedules, automatic rotation (keep last 1–20 backups), and a customizable backup folder.
+- **Modernized Options → Import:** Streamlined device import defaults for **Cameras, Phones, SD Cards & USB Drives** that feed the Import Wizard directly (destination folder, subfolder structure, file naming with live preview, duplicate skipping, and verified source deletion).
+- **Find Similar in Ribbon:** Added a **Find similar** button to the **Find** tab (next to **Flagged**) matching the right-click **Find Similar Photos...** action.
+
+### Improvements & Fixes
+
+- **Filmstrip Centering:** Keeps the selected photo centered in the filmstrip as you browse, clamping smoothly at the start and end without looping.
+- **Save as Copy & Duplicate Folder Fix:** Saving an edited or marked-up photo as a copy now refreshes and highlights the new copy in the filmstrip, clears unsaved state so closing no longer prompts *Save Changes*, and prevents duplicate folder entries in the Navigation Pane (existing slash-variant duplicates are automatically merged on startup).
+- **Create Collage — Then & Now:** Borders now scale proportionally when zooming, and portrait canvases stack images vertically instead of side by side.
+- **Markup Tools:** Removed the redundant dropdown arrow on the text size stepper and fixed foreground/background colour swapping (`⇄`) on reselected text and shapes.
+- **Options & Theme Polish:** Fixed the brief blank/white screen on first Options open, unified dropdown arrows and section frames across the app, removed the extra chevron on the Quick Access Toolbar customize button, matched the **View → Arrange list** bottom arrow to **Quick find**, moved **People & File Metadata** above **Navigation Pane**, and kept automatic icon-style pairing strictly in the First-Run Setup Wizard.
+- **Ribbon, Window & Navigation:** Consistently greyed out **Edit** ribbon tools in Grid View when no photo is selected, restored smooth 4-edge window resizing without the black border lag, improved **Esc** in Single Image View and double-clicking thumbnails in Grid View, renamed Home **Geotag** to **Map**, and brightened the **Select all** icon.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Trip & Event Clustering (`src/core/trip_clustering.py`, `src/db/repository.py`, `src/ui/ribbon_toolbar.py`, `src/ui/grid_view.py`, `src/ui/main_window.py`):**
+  - Added O(N) temporal/geographic clustering (`Δt > 6h` local event split, `≤ 36h` away-from-home multi-day trip continuity, home-centroid estimation, city/country transitions), fast-path `group_mode == "trips"` SQL query, unified `Arrange list` / right-click `Group by` options, and `save_group_as_album()` group-header action.
+- **Axial Defringe (`src/imaging/opencv_engine.py`, `src/ui/right_tag_dock.py`, `src/ui/media_viewer.py`):**
+  - Added `defringe` to `PhotoAdjustmentRecipe` and `apply_axial_defringe()` (CIE Lab high-contrast Sobel edge-masked purple/green chroma suppression) wired to `ft_slider_defringe` in Fine Tune (Advanced) → Adjust Detail.
+- **Scheduled Automatic Catalog Backups (`src/core/scheduled_backup.py`, `src/ui/options_dialog.py`, `src/ui/dialogs.py`, `src/ui/main_window.py`):**
+  - Added `ScheduledBackupConfig`, `is_backup_due()`, `run_scheduled_backup()` with `catalog_auto_*.db` rotation, `ScheduledBackupGroupBox` in Options → Database, and deferred startup background runner `_maybe_run_scheduled_catalog_backup()`.
+- **Save as Copy, Folder Deduplication & Filmstrip (`src/ui/media_viewer.py`, `src/ui/main_window.py`, `src/db/repository.py`, `src/ui/import_dialog.py`, `src/ui/bottom_filmstrip_dock.py`):**
+  - Flushed active markup before `save_as_copy()`, cleared dirty/undo state on copy switch, normalized Windows paths in `save_as_copy()`, direct-file startup ingest, `upsert_folder()`, and `get_media_id_by_file_path()`, and added `deduplicate_slash_folders()` on startup.
+  - Updated `BottomFilmstripDock._center_active_media()` for exact clamped horizontal centering on navigation and width resize, and avoided unnecessary `beginResetModel()` resets in `refresh_items()`.
+- **Collage, Markup, Options, Ribbon & Window Framing (`src/imaging/create_tools.py`, `src/ui/create_studio/collage_workspace.py`, `src/ui/markup_overlay.py`, `src/ui/dialogs.py`, `src/ui/options_dialog.py`, `src/ui/theme_tokens.py`, `src/ui/grid_view.py`, `src/ui/win32_frame.py`, `src/ui/ribbon_toolbar.py`, `src/ui/wlpg_icons.py`):**
+  - Scaled Then & Now inner border/badges proportionally and stacked slots vertically when `th > tw`.
+  - Removed dropdown arrow from `cmb_mk_txt_size` and wired `swap_colors_requested` / `swap_selected_colors()` for reselected markup objects.
+  - Eliminated premature `winId()` / `apply_windows_dark_titlebar()` calls during `AppSettingsDialog.__init__()` and moved Face/OCR/AI status probes onto background `QThread` workers.
+  - Added `build_combobox_qss(is_dark, compact=...)` with `chevron_down_light.svg` / `chevron_down_dark.svg`, unified `QGroupBox` borders (`#D1D5DB` light / `#3E4756` dark), hid `QToolButton#QATBtn::menu-indicator`, matched `btn_arrange_more` bar-over-triangle icon, added `btn_find_similar` (`action_id == "find_similar"`), added `set_edit_grid_selection_enabled()`, and fixed Win32 DWM resize framing (`src/ui/win32_frame.py`) + O(1) breakpoint-bucketed ribbon layout.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.21.0
 
-**Essentials Photo Gallery 0.21.0** introduces a **4th Visual Theme (`Dark Modern`)** with Windows 11 Fluent dark ribbon tabs and automatic icon-style pairing, **Single-Controller Hover Preview** for GIF/WebP/Video cards in Grid View, a **WLPG-style Instant `"Loading..."` Startup Shell**, and a major **architectural hygiene & QSS consolidation pass** (`-3,277` net LOC, circular imports cut `11 → 2`, zero non-UI layer violations).
+**Essentials Photo Gallery 0.21.0** introduces a 4th visual theme (**Dark Modern**), smooth **Hover Previews** for GIFs and videos in Grid View, an instant startup shell, and major under-the-hood cleanup.
 
-### Highlights
+### What's New
 
-- **4th Visual Theme — `Dark Modern` (`dark_modern`) & Live Onboarding Preview:**
-  - Combines the sleek Windows 11 Fluent dark palette (`#14171C` / `#181B20`) with borderless flat tabs, animated `#60A5FA` Fluent underlines, rounded corners, and Microsoft Fluent icons.
-  - Upgraded the **First-Run Setup Wizard** to a **2×2 theme selector** (*Light Aero*, *Light Modern*, *Dark Studio*, *Dark Modern*) with **live full-app preview** (clicking any card updates the whole window immediately; clicking **Skip** restores your previous theme).
-  - Automatic icon-style pairing: **Light Aero** & **Dark Studio** use **Classic Aero (Colourful)** icons, while **Light Modern** & **Dark Modern** switch to **Microsoft Fluent** icons.
-- **Single-Controller Hover Preview (GIF / Animated WebP / Video):**
-  - Hovering over an animated GIF, animated WebP, or Video card in Grid View smoothly previews it in place using a single shared controller (`HoverPreviewController`) with a 220ms debounce, zero per-card widgets, a 16-item LRU strip cache, and strict cloud-only placeholder safety (never hydrates OneDrive stubs).
-- **WLPG-Style Instant Shell + `"Loading..."` Startup:**
-  - Interactive launches restore saved window geometry/maximized state before first paint, display the themed Ribbon + centered `"Loading..."` canvas + Status Bar immediately, and hydrate docks and the initial library query cleanly in one flicker-free frame.
-- **Dark-Mode, Ribbon & Filmstrip Polish:**
-  - Fixed the People Directory white header bar and dark section titles in Dark Studio / Dark Modern.
-  - Fixed View ribbon `Arrange list` box shrinking tightly around compact icons and Edit ribbon `Copy edits` / `Paste edits` collapsing cleanly on narrower screens.
-  - Replaced `BottomFilmstripDock` expand animation with a smooth 200ms `OutCubic` `QVariantAnimation` + scaled-thumbnail LRU cache so the filmstrip glides open smoothly without judder.
-  - Suppressed Win32 `WM_ERASEBKGND` white-brush flashes on frameless `QMainWindow`, synced native `QPalette` surfaces, and deferred heavy AI/OCR probes on Options open.
+- **Dark Modern Theme & Live Setup Preview:** A new Windows 11-style dark theme with flat borderless tabs, subtle blue active underlines, and automatic Microsoft Fluent icons. The First-Run Setup Wizard now offers all 4 themes (*Light Aero*, *Light Modern*, *Dark Studio*, *Dark Modern*) with instant live preview.
+- **Hover Preview for GIFs & Videos:** Hovering over an animated GIF, animated WebP, or video in Grid View smoothly previews it in place without creating extra widgets or triggering OneDrive cloud downloads.
+- **Instant Startup Shell:** Launches straight into the themed Ribbon and a clean `"Loading..."` view at your saved window size before populating your library in one flicker-free frame.
+
+### Improvements & Fixes
+
+- Automatically pairs Classic Aero icons with Light Aero / Dark Studio and Fluent icons with Light Modern / Dark Modern.
+- Fixed People Directory header and section title contrast in dark themes.
+- Improved View and Edit ribbon compaction on narrower windows (`Arrange list` and `Copy / Paste edits`).
+- Smoothed the filmstrip open/close slide animation and reduced thumbnail flicker.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -46,15 +86,12 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ## Essentials Photo Gallery v0.20.1
 
-**Essentials Photo Gallery 0.20.1** is a focused polish patch fixing **OneDrive-redirected Pictures folder detection on first launch** and **View ribbon responsive compaction at 1080p @ 150% DPI scaling (`1280px` logical width)**.
+**Essentials Photo Gallery 0.20.1** is a focused polish update fixing OneDrive `Pictures` folder detection on first launch and View ribbon layout at 150% Windows DPI scaling.
 
-### Highlights
+### Improvements & Fixes
 
-- **OneDrive Known Folder `Pictures` Detection:**
-  - Automatically resolves Windows' redirected `FOLDERID_Pictures` via `SHGetKnownFolderPath` and checks OneDrive (`%OneDrive%`, `%OneDriveConsumer%`, `%OneDriveCommercial%`), preferring the populated `OneDrive\Pictures` directory over an empty local `C:\Users\<user>\Pictures` stub during first-run setup, folder management, and default import destinations.
-- **View Ribbon Responsive Layout at 150% DPI (`1280px`):**
-  - Raised View ribbon compaction thresholds so `Arrange list` and `Show details` switch to compact icons cleanly before colliding on 1080p displays at 150% scaling (`1280px` logical width) and narrower screens (`1024px`).
-  - Included **Compare** in the compact tier and added an automatic zero-overlap cascade fallback across View ribbon groups.
+- Automatically detects OneDrive-redirected `Pictures` folders during first-run setup, folder management, and imports instead of defaulting to an empty local folder.
+- Improved View ribbon compaction at 1080p @ 150% DPI scaling (`1280px` logical width) and narrower screens so `Arrange list`, `Show details`, and `Compare` never overlap.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -73,25 +110,19 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ## Essentials Photo Gallery v0.20.0
 
-**Essentials Photo Gallery 0.20.0** introduces a **3-step First-Run Setup Wizard**, **Camera & EXIF + Dominant Colour filtering and grouping**, **dual-handle photographer-stop range sliders in Smart Albums**, **Copy / Paste Edit Adjustments (`Ctrl+Shift+C` / `Ctrl+Shift+V`)**, a redesigned **Save Changes** dialog, and crisp WLPG-style group chevrons.
+**Essentials Photo Gallery 0.20.0** introduces a **3-step First-Run Setup Wizard**, **Camera & EXIF + Dominant Colour filtering**, **Smart Album range sliders**, and **Copy / Paste Edit Adjustments**.
 
-### Highlights
+### What's New
 
-- **First-Run Onboarding Wizard (3-Step Setup) & Options Re-Run:**
-  - New installs launch a clean 3-step welcome wizard to choose **Theme** (**Light Aero**, **Light Modern**, or **Dark Studio** with live preview), initial **Watched Folders**, **Catalog-only vs. Write-to-Files (EXIF/XMP)** metadata safety, and opt-in **Face Recognition (`~281 MB`)** background download.
-  - Revisit anytime via **Options → General → Re-run Setup Wizard...**, which pre-fills your currently active theme, watched folders, and preferences.
-- **Camera & EXIF Filtering, Dominant Colour Swatches, Favourites Toggle & New `Group by` Modes:**
-  - Added compact **`Camera & EXIF`**, **`Colour`** (exclusive single-colour selection), and **`Favourites`** toggle buttons to **Find → File details**: filter by **Camera**, **ISO** (`Low ≤400`, `Medium 400–1600`, `High >1600`), **Aperture** (`Wide ≤f/2.8`, `Mid f/2.8–f/8`, `Narrow >f/8`), **Focal length** (`Ultra-wide <24mm`, `Wide 24–35mm`, `Standard 35–70mm`, `Telephoto >70mm`), any of **10 Dominant Colours**, or **Favourites (♥)** (with removable chips in the **Search by** bar and zero-disk-read background backfill).
-  - Added **`ISO`**, **`Aperture`**, **`Focal length`**, and **`Colour`** to **View → Group by** and the Grid right-click **Group by** menu.
-- **Smart Albums EXIF Rules & Dual-Handle Range Sliders:**
-  - Added **Lens**, **ISO**, **Focal Length (mm)**, and **Aperture (f/)** rules to **Smart Albums**.
-  - Selecting **`is between`** for ISO, Aperture, or Focal Length displays a tactile **dual-handle photographer-stop range slider** (`ISO 50–25600`, `f/1.2–f/22`, `10–600mm`) with live min/max readout.
-- **Copy & Paste Edit Adjustments (`Ctrl+Shift+C` / `Ctrl+Shift+V`):**
-  - Added compact small-icon **Copy edits** and **Paste edits** buttons to **Edit → Adjustments** (enabled only when Fine Tune or geometry adjustments exist).
-  - Paste directly in Single Image View with single-step `Ctrl+Z` undo, or choose exact adjustment groups (**Exposure & Tone**, **Colour & Look**, **Detail & Clarity**, **Straighten, Perspective & Flip**) to apply across a single photo or multi-selection in Grid View with automatic `.OriginalFiles/` backups.
-- **Redesigned Save Changes Dialog & WLPG Group Chevrons:**
-  - Replaced the raw `QMessageBox` unsaved-edits prompt with a themed **Save Changes** dialog that clearly isolates **Don't Save** on the left from **Keep Editing (`Esc`)**, **Save as Copy**, and primary **Save (`Enter`)** on the right, with a clear `"Use Save / Save as Copy as default"` checkbox.
-  - Replaced mismatched Unicode group arrows with crisp, symmetric 90° WLPG-style geometric chevrons in the Thumbnail Grid.
+- **First-Run Setup Wizard:** New installs launch a clean 3-step wizard to choose your theme, watched folders, metadata write-back safety, and optional Face Recognition. Revisit anytime from **Options → General**.
+- **Camera, EXIF & Dominant Colour Filters:** Filter your library from **Find → File details** by Camera, ISO, Aperture, Focal length, 10 dominant colour swatches, or Favourites, and group by **ISO**, **Aperture**, **Focal length**, or **Colour**.
+- **Smart Albums EXIF Rules & Range Sliders:** Build Smart Albums using Lens, ISO, Aperture, and Focal Length with dual-handle photographer-stop sliders for range queries.
+- **Copy & Paste Edit Adjustments (`Ctrl+Shift+C` / `Ctrl+Shift+V`):** Copy Fine Tune and geometry adjustments from one photo and paste selected groups onto another photo or a batch selection in Grid View (with automatic backups and undo).
+
+### Improvements & Fixes
+
+- Replaced the unsaved-edits prompt with a themed **Save Changes** dialog that clearly separates **Don't Save**, **Keep Editing**, **Save as Copy**, and **Save**.
+- Upgraded group header arrows in Grid View to crisp geometric chevrons.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -115,30 +146,26 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ## Essentials Photo Gallery v0.19.0
 
-**Essentials Photo Gallery 0.19.0** introduces a redesigned contextual **Markup Studio**, a dedicated contextual **Crop & Perspective** Ribbon tab, configurable **Auto Adjust**, **`Shift+Drag` Line Healing** in Spot Fix, **relocatable databases & cache** with integrity verification, **resumable SHA-256 add-on downloads**, and **automatic startup update checks with inline release notes**.
+**Essentials Photo Gallery 0.19.0** introduces a redesigned contextual **Markup Studio**, a dedicated **Crop & Perspective** Ribbon tab, configurable **Auto Adjust**, **`Shift+Drag` Line Healing** in Spot Fix, **relocatable databases**, and **automatic update checks**.
 
-### Highlights
+### What's New
 
-- **Contextual Crop Ribbon, Live Keystone Perspective & Configurable Auto Adjust:**
-  - Selecting **Crop** in Single Image View opens a dedicated 5-group contextual **Crop** tab (`Aspect Ratio` with **Swap Aspect**, `Orientation` with **Flip horizontal / Flip vertical** and **3×3 / 4×4 / Fine 9×9 Grid**, `Straighten & Perspective` sliders + **Line / Auto ▾ / Reset**, **AI Expand** fill, and crisp green-tick **Apply crop** / **Cancel crop**), automatically returning to `Edit` on apply or cancel.
-  - **Vertical & Horizontal Perspective Sliders (`-100..+100`):** Correct tilting buildings and keystoned horizons with live GPU proxy previews, analytical inscribed zero-black-wedge auto-crop, and confidence-gated **Auto → Perspective**.
-  - **Configurable `Edit → Auto adjust ▾` Split Menu:** Toggle any of 7 independent adjustment passes (**Exposure & contrast**, **Colour & white balance**, **Detail & crispness**, **Reduce noise (low light)**, **Remove haze**, **Straighten**, **Perspective**) with smart defaults and noise-aware sharpening.
-- **Dedicated Contextual Markup Studio Ribbon (`Edit | Create | View | Markup`) & Text UX:**
-  - Selecting **Markup** opens a dedicated contextual **Markup** tab with 9 WLPG category buttons (**Select**, **Pen**, **Text**, **Shapes ▾**, **Line ▾**, **Obscure ▾**, **Stickers ▾**, **Magnify**, **Stamp ▾**), visual MS Paint-style **Shapes** & **Stickers** galleries, a compact Canva/Fluent-style `[ − | pt | + ]` **Text Size** stepper (`12–440 pt`), a wider unclipped **Text Style** selector (`Pill`, `Outline`, `Shadow`, `Plain`), resolution-aware stroke sizing, **Select (`V`)** session reselection, 120 FPS live rotation, expanded 16-colour + rainbow wheel palette, and EXIF/GPS/Watermark stamps.
-  - **Drag-Border Before Commit, Double-Click In-Place Text Edit & Live Effects:** Drag the dashed blue border of an active inline Text box to reposition it before committing and click back inside to keep typing until pressing `Enter` or clicking away; double-click existing text to edit it in place with a clean single-step Undo/Redo stack; **Outline**, **Shadow**, and **Left / Center / Right** alignment apply immediately from the first keystroke; pressing `Delete` in Markup mode only removes active markup (never the photo), and markup renders immediately even on cropped or Fine-Tuned photos.
+- **Contextual Crop & Perspective Tab:** Opening **Crop** switches to a dedicated tab with aspect ratios, flip/grid toggles, live **Vertical & Horizontal Perspective** keystone sliders, **Auto Perspective**, and **AI Expand**.
+- **Configurable Auto Adjust:** Choose which of 7 passes (**Exposure**, **Colour**, **Detail**, **Noise**, **Haze**, **Straighten**, **Perspective**) run when clicking **Auto adjust**.
+- **Contextual Markup Studio Ribbon:** Dedicated **Markup** tab with visual **Shapes** and **Stickers** galleries, a compact text-size stepper, drag-to-move live text boxes, double-click in-place text editing, and EXIF/GPS/Watermark stamps.
 
 ![Redesigned contextual Markup Studio Ribbon with live outlined text and stickers](docs/images/release-0.19.0/markup-studio.jpg)
-- **Spot Fix Line Healing, Edit Ribbon States & Unified Keyboard Workflow:**
-  - **Straight Line Mode (`Shift+Drag`):** Heal telephone wires, film scratches, and power lines in Spot Fix with a live brush-width + dashed center-guide preview in one undoable stroke.
-  - **Active Side-Pane Highlighting & Mask Cleanup:** **Fine tune** and **Depth & Light** remain highlighted on the **Edit** ribbon while open and automatically clear any active mask overlays or eyedropper modes when dismissed; closing the app with uncommitted edits or active markup prompts with **Save / Save as copy / Discard / Cancel**.
-  - **Unified Hold-to-Compare (`B`) & Lightroom Culling (`Z` / `X`):** Press and hold **`B`** (*Before*, works identically on ANSI and UK ISO keyboards) in **Spot Fix**, **Fine Tune**, or **Depth & Light** to compare against the original photo; press **`Z` / `Shift+Z`** (Pick) and **`X` / `Shift+X`** (Reject) to cull and auto-advance.
-- **Relocatable Database & Cache, Integrity Checks & Resilient Downloads:**
-  - **Move Database & Thumbnail Cache (`Options → Database`):** Relocate `catalog.db`, `thumbnails.db`, and optional AI vectors to another drive or folder with background worker draining, byte-verified migration, offline-drive startup recovery prompts, and a redesigned 3-card **Database** tab with one-click **Check Integrity** (`PRAGMA quick_check(1)`).
-  - **Resumable Add-on Downloads & Content-Sniffed Image Fallback:** Optional AI add-ons resume interrupted HTTP transfers from `.part` files and verify `X-Linked-Etag` SHA-256 digests, while misnamed PNG/WebP images (e.g. from messaging apps) decode cleanly by inspecting magic bytes.
-- **Auto-Update Checks, Inline Release Notes, Cleaner Defaults & Options Polish:**
-  - Quietly checks GitHub Releases on startup (**Daily**, **Weekly [default]**, or **Monthly** in **Options → General**), renders clean inline release notes in **Update Available** and **Help → About**, turns **Home → Photo stacks** into a master toggle remembering **Bursts** / **RAW + JPEG** preferences, refines first-install defaults (**Auto-stack RAW + JPEG** on, **JPEG Quality 90%**, clean default **Navigation Pane** sections, simplified **Subjects** label), adds a subtle yellow **People** notice banner when face recognition models aren't downloaded yet with a one-click **Download & Scan (~281 MB)** button, and rewrites **Options** tooltips to lead with plain English plus full Dark Studio contrast.
-- **Video Handling, Immersive `F4` & Filmstrip Smoothness:**
-  - Suppresses Markup tools in **Immersive (`F4`)**, places themed **Exit Immersive (`F4`)** in the title bar, adds Play badges and video frame capture in Spacebar **Quick Preview**, adds clear video-unavailable cards in Fine Tune / Depth & Light / Colour Pop / Compare, and eliminates filmstrip minimize flicker.
+
+- **Spot Fix Line Healing (`Shift+Drag`):** Remove power lines, wires, and scratches in one straight-line stroke with a live brush preview.
+- **Relocatable Database & Integrity Checks:** Move your catalog and thumbnail cache to another drive in **Options → Database** with byte-verified migration and one-click **Check Integrity**.
+- **Automatic Update Checks & Inline Release Notes:** Quietly checks for new versions on startup (configurable in **Options → General**) and displays readable release notes in **Help → About**.
+
+### Improvements & Fixes
+
+- Added unified **Hold-to-Compare (`B`)** across Spot Fix, Fine Tune, and Depth & Light, plus Lightroom-style **`Z` / `X`** Pick/Reject culling shortcuts.
+- Made optional AI add-on downloads resumable with integrity verification, and added content-sniffed decoding for misnamed PNG/WebP files.
+- Added a subtle notice banner in **People** when Face Recognition models aren't downloaded yet, and refined default Options settings and plain-English tooltips.
+- Improved video handling in Quick Preview, Compare, and Immersive (`F4`) mode.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -163,25 +190,22 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ## Essentials Photo Gallery v0.18.0
 
-**Essentials Photo Gallery 0.18.0** delivers major **large-library performance & responsiveness upgrades**—cutting cold startup from **~14.2 s → ~3.2 s**, making navigation pane refreshes up to **6×–22× faster** at 500,000 photos, **Batch People Tagging** up to **10× faster**, and making **Find Similar**, **People Directory**, **AI Straighten / Expand**, **Retouch**, and **Visual Signature Backfill** completely non-blocking—alongside **new monochrome tag badges**, **Photo stacks** filtering & tooltips, **Semantic Smart Albums**, and **Auto Exposure / Auto Color / Fine Tune** polish.
+**Essentials Photo Gallery 0.18.0** delivers major **startup and large-library speedups**, **non-blocking Find Similar**, **Semantic Smart Albums**, **Photo Stacks** improvements, and **Video Frame Capture**.
 
-### Highlights
+### What's New
 
-- **Much Faster Launch, Navigation Pane & Zero-Freeze Editing:**
-  - Cut cold startup on a 92k-photo library from **~14.2 s → ~3.2 s**, and made Navigation pane refreshes **6×–7× faster** at 500,000 photos with scoped incremental refreshes that update only the affected sections.
-  - **Batch People Tagging** opens up to **10× faster** (~28 ms at 500k photos / 333k faces), **People Directory** loads asynchronously without stalling the UI, and **AI Straighten / Expand** plus large **Retouch / Spot Heal** strokes run off the GUI thread.
-- **Smarter, Non-Blocking Find Similar, Faster Duplicate Scans & Semantic Smart Albums:**
-  - **Find Similar** (right-click any photo, right below **Scan ▸**) opens **immediately** with already-cached matches (no blocking modal dialog), streams progressive matches via a sleek inline Scope Bar progress bar + **Stop** button, scores in vectorized NumPy (`~200×` faster), and blends local **MobileCLIP-S1** semantic similarity with visual similarity (falling back cleanly to pure visual signatures whenever MobileCLIP-S1 is not installed).
-  - A gentle, very-low-priority **Visual Signature Backfill** worker quietly indexes `media_signatures` in the background from already-cached thumbnails in `thumbnails.db` (**zero** disk or OneDrive reads, respects **Pause Background Tasks**) so **Find Similar** is instant.
-  - **Find Duplicates** reuses cached thumbnail-time visual signatures & sharpness, resolves folder paths across all scan scopes, and uses sharpness as a tie-breaker in Auto-Pick.
-  - **Smart Albums** now support **Subject / Semantic Search (AI)** rules matching any of the 12 built-in Subjects or natural-language queries (e.g. *"golden retriever on beach"*).
-- **Photo Stacks, Monochrome Tag Badges & Gallery Polish:**
-  - Renamed *Photo grouping* to **Photo stacks**, added a **View stacks only** filter in **Home → Photo stacks ▾** (with a removable Scope Bar chip), upgraded stack hover tooltips to list the first 5 filenames (`+ (and N more)`), and upgraded **Stack-Aware Delete, Move & Rename** for RAW+JPEG pairs and bursts.
-  - Added three default-off monochrome vector badges in **View → Badges ▾** (**Geotagged**, **Descriptive tagged**, **People tagged**, zero query overhead when off) stacking cleanly in the **bottom-left** corner alongside any **Photo stack** or **Motion photo** pill, and made the **Motion photos** badge togglable (default on).
-  - Added translucent top-right **Flag** squircles in Mosaic/Tiles/Masonry, widened and inset the gallery scrollbar so it stays easy to grab when the right pane is closed, made **Favourites** always on, tightened **Photo stacks** and **Descriptive tag** ribbon widths, clarified **Geotag ▾** menu labels, and added **Video Frame Capture** ("Save still frame as photo") in Single Media Viewer.
-- **Upgraded Auto Exposure / Auto Color, Fine Tune & Map View Polish:**
-  - Upgraded **Auto Exposure** (key-aware and highlight-safe) and **Auto Color** (near-neutral CIE Lab white balance + adaptive saturation), aligned the 9-tile Exposure & Color preset grids to classic WLPG ordering with hover tooltips, restyled Fine Tune dropdowns with crisp SVG chevrons, redesigned the **WB Eyedropper** and **Line Straighten** icons, added **Reset to default** icons across the app, and kept the **Favourite / Flag HUD** visible when Fine Tune is open.
-  - **World Map View** now automatically generates thumbnails for all visible uncached blue cluster circles in parallel while browsing, and clicking a cluster filters directly without a throwaway full-library query.
+- **Much Faster Launch & Browsing:** Cut cold startup on large libraries from ~14 s to ~3 s, sped up Navigation pane updates and **Batch People Tagging** up to 10×, and moved People Directory loading and large Retouch strokes off the UI thread.
+- **Instant, Non-Blocking Find Similar:** Right-click any photo to find visual and AI-semantic matches immediately with progressive background results and a Stop button—plus quiet background signature indexing from existing thumbnails (zero disk or OneDrive reads).
+- **Semantic Smart Albums:** Add **Subject / Semantic Search (AI)** rules to Smart Albums using built-in Subjects or natural-language queries (e.g. *"golden retriever on beach"*).
+- **Photo Stacks & Monochrome Tag Badges:** Filter by **View stacks only**, see stack filenames on hover, delete/move/rename RAW+JPEG pairs and bursts together, and optionally show clean monochrome **Geotagged**, **Descriptive tagged**, and **People tagged** badges.
+- **Video Frame Capture:** Save any still frame from a video as a photo directly from Single Image View.
+
+### Improvements & Fixes
+
+- Upgraded **Auto Exposure** and **Auto Color** for safer highlights and more natural white balance, and aligned Exposure/Color 3×3 preset grids to classic WLPG ordering.
+- Added Flag squircle badges in Mosaic/Tiles/Masonry layouts, widened the gallery scrollbar, and made **Favourites** always enabled.
+- Improved **World Map View** so visible cluster thumbnails generate in parallel and clicking a cluster filters directly.
+- Unified the right-click photo menu across Grid View and Single Image View, and sped up **Find Duplicates** by reusing cached visual signatures and sharpness.
 
 <details>
 <summary>Full Technical Changelog</summary>

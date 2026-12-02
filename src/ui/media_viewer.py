@@ -2669,6 +2669,8 @@ class SingleMediaViewer(QWidget):
         self.markup_toolbar.color_changed.connect(lambda _: self._on_markup_settings_changed())
         if hasattr(self.markup_toolbar, "secondary_color_changed"):
             self.markup_toolbar.secondary_color_changed.connect(lambda _: self._on_markup_settings_changed())
+        if hasattr(self.markup_toolbar, "colors_swapped"):
+            self.markup_toolbar.colors_swapped.connect(lambda _p, _s: self._on_markup_settings_changed())
         if hasattr(self.markup_toolbar, "font_family_changed"):
             self.markup_toolbar.font_family_changed.connect(self._on_markup_font_family_changed)
         if hasattr(self.markup_toolbar, "text_format_changed"):
@@ -7026,6 +7028,26 @@ class SingleMediaViewer(QWidget):
         self._active_movable_before_roi = None
         self._active_movable_from_reselect = True
         self._active_movable_reselect_orig_master = rebuilt.copy()
+        # Sync toolbar & ribbon colours/style from the reselected element so Swap/edits reflect it accurately
+        if hasattr(self, "markup_toolbar") and self.markup_toolbar is not None:
+            tb = self.markup_toolbar
+            el_p = QColor(el.color) if el.color is not None else QColor(tb.current_color)
+            el_s = QColor(el.bg_color) if el.bg_color is not None else QColor(tb.secondary_color)
+            tb.blockSignals(True)
+            try:
+                tb.current_color = el_p
+                tb.secondary_color = el_s
+                if hasattr(tb, "color_picker"):
+                    tb.color_picker.blockSignals(True)
+                    tb.color_picker.set_primary_color(el_p)
+                    tb.color_picker.set_secondary_color(el_s)
+                    tb.color_picker.blockSignals(False)
+                tb._update_color_indicators()
+            finally:
+                tb.blockSignals(False)
+            mw = self.window()
+            if hasattr(mw, "ribbon") and hasattr(mw.ribbon, "sync_markup_state"):
+                mw.ribbon.sync_markup_state(primary_color=el_p, secondary_color=el_s)
         self._update_active_markup_selection_handles()
         self.markup_rotation_changed.emit(float(getattr(el, "rotation_deg", 0.0) or 0.0))
         self.markup_selection_changed.emit(True, el.kind == "text")
@@ -9484,6 +9506,7 @@ class SingleMediaViewer(QWidget):
         sharpen_masking: int = 0,
         sharpen_radius: int = 25,
         denoise_detail: int = 50,
+        defringe: int = 0,
     ) -> None:
         if self._recipe_before_slider is None:
             self._recipe_before_slider = self.current_recipe.copy()
@@ -9494,6 +9517,7 @@ class SingleMediaViewer(QWidget):
         self.current_recipe.sharpen_masking = float(sharpen_masking)
         self.current_recipe.sharpen_radius = float(sharpen_radius)
         self.current_recipe.denoise_detail = float(denoise_detail)
+        self.current_recipe.defringe = float(defringe)
         self._render_current_recipe()
 
     def set_tone_curves(self, curves: dict[str, list[tuple[float, float]]]) -> None:
@@ -9827,6 +9851,12 @@ class SingleMediaViewer(QWidget):
         ):
             return None
 
+        # Flush any active inline text or movable markup element before rendering the copy
+        if getattr(self, "_inline_text_input", None) is not None:
+            self._commit_inline_text()
+        if getattr(self, "_active_movable_element", None) is not None or getattr(self, "_pending_markup_element", None) is not None:
+            self._finalize_movable_markup()
+
         self.ensure_master_rendered()
 
         # Never overwrite proprietary Camera RAW sensor files in-place; route safely to Save as Copy (.jpg)
@@ -9973,6 +10003,12 @@ class SingleMediaViewer(QWidget):
         ):
             return None
 
+        # Flush any active inline text or movable markup element before rendering the copy
+        if getattr(self, "_inline_text_input", None) is not None:
+            self._commit_inline_text()
+        if getattr(self, "_active_movable_element", None) is not None or getattr(self, "_pending_markup_element", None) is not None:
+            self._finalize_movable_markup()
+
         self.ensure_master_rendered()
 
         from PySide6.QtCore import QSettings
@@ -10077,13 +10113,25 @@ class SingleMediaViewer(QWidget):
         if getattr(self, "catalog_repo", None) is not None:
             try:
                 p_dir = candidate.parent
-                folder_id = self.catalog_repo.upsert_folder(
-                    path=str(p_dir).replace("\\", "/"),
-                    name=p_dir.name or str(p_dir),
-                    parent_id=None,
-                    mtime=int(p_dir.stat().st_mtime) if p_dir.exists() else 0,
-                )
                 orig_detail = self.catalog_repo.get_media_detail(mid) if mid else {}
+                same_folder = False
+                try:
+                    same_folder = (
+                        self.current_file_path is not None
+                        and p_dir.resolve() == self.current_file_path.parent.resolve()
+                    )
+                except OSError:
+                    same_folder = str(p_dir).lower() == str(self.current_file_path.parent).lower()
+                if same_folder and orig_detail.get("folder_id") is not None:
+                    folder_id = int(orig_detail["folder_id"])
+                else:
+                    import os as _os
+                    folder_id = self.catalog_repo.upsert_folder(
+                        path=_os.path.normpath(str(p_dir)),
+                        name=p_dir.name or str(p_dir),
+                        parent_id=None,
+                        mtime=int(p_dir.stat().st_mtime) if p_dir.exists() else 0,
+                    )
                 date_taken = orig_detail.get("date_taken")
                 # New file has rendered raster pixels upright and normalized EXIF orientation=1
                 orientation = 1
@@ -10175,6 +10223,13 @@ class SingleMediaViewer(QWidget):
             self.master_pil_image = Image.fromarray(self.master_np_rgb)
             self.current_recipe = PhotoAdjustmentRecipe()
             self.undo_stack.clear()
+            self._markup_elements = []
+            self._active_movable_element = None
+            self._pending_markup_element = None
+            self._session_markup_command_count = 0
+            self._markup_session_base_master = self.master_np_rgb.copy()
+            if getattr(self, "is_markup_mode", False):
+                self.set_markup_mode(False)
             self._update_display_proxy()
             self._original_pixmap = None
             self._render_current_recipe()

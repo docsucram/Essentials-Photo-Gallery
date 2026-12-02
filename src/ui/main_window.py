@@ -1056,6 +1056,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.thumb_repo.purge_mismatched_orientation_thumbnails()
         except Exception:
             pass
+        try:
+            self.catalog_repo.deduplicate_slash_folders()
+        except Exception:
+            pass
         self.pixmap_cache = LruCache(2500)
 
         self.retention_days: int = 180
@@ -1888,7 +1892,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.ribbon.markup_stroke_width_changed.connect(lambda w: self._run_markup_ribbon_action(lambda: mk_tb.set_stroke_width(w)))
         self.ribbon.markup_primary_color_changed.connect(lambda c: self._run_markup_ribbon_action(lambda: mk_tb.set_primary_color(c)))
         self.ribbon.markup_secondary_color_changed.connect(lambda c: self._run_markup_ribbon_action(lambda: mk_tb.set_secondary_color(c)))
-        self.ribbon.markup_colors_swapped.connect(lambda _p, _s: self._run_markup_ribbon_action(mk_tb.swap_colors))
+        self.ribbon.markup_colors_swapped.connect(lambda p, s: self._run_markup_ribbon_action(lambda: mk_tb.swap_colors(p, s)))
         self.ribbon.markup_font_family_changed.connect(lambda f: self._run_markup_ribbon_action(lambda: mk_tb.set_font_family(f)))
         self.ribbon.markup_text_format_changed.connect(
             lambda b, it: self._run_markup_ribbon_action(lambda: (mk_tb.set_text_bold(b), mk_tb.set_text_italic(it)))
@@ -8017,9 +8021,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             if hasattr(self, "bottom_dock") and self.bottom_dock is not None and getattr(self, "_active_create_workspace", None) is None:
                 self.bottom_dock.refresh_items()
                 self.bottom_dock.set_filmstrip_mode()
-                self.bottom_dock.set_active_media_id(media_id)
                 show_fs = bool(getattr(self, "_filmstrip_viewer_enabled", False))
                 self.bottom_dock.setVisible(show_fs)
+                self.bottom_dock.set_active_media_id(media_id)
                 if hasattr(self.ribbon, "btn_toggle_filmstrip"):
                     self.ribbon.btn_toggle_filmstrip.blockSignals(True)
                     self.ribbon.btn_toggle_filmstrip.setChecked(show_fs)
@@ -8093,7 +8097,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 is_vid = target_file.suffix.lower() in {".mp4", ".mov", ".avi", ".mkv", ".wmv", ".m4v"}
                 meta = extract_media_metadata(target_file, is_video=is_vid)
                 folder_id = self.catalog_repo.upsert_folder(
-                    str(parent_dir).replace("\\", "/"),
+                    os.path.normpath(str(parent_dir)),
                     parent_dir.name,
                     None,
                     int(parent_dir.stat().st_mtime) if parent_dir.exists() else 0,
@@ -8921,18 +8925,35 @@ class PhotoGalleryMainWindow(QMainWindow):
         if self.central_stack.currentWidget() == self.media_viewer:
             if switch_view:
                 self.setWindowTitle(f"{p.name} - Essentials Photo Gallery")
+                if hasattr(self.ribbon, "lbl_app_title"):
+                    self.ribbon.lbl_app_title.setText(f"{p.name} - Essentials Photo Gallery")
                 new_id = self.catalog_repo.get_media_id_by_file_path(p) or getattr(self.media_viewer, "current_media_id", None)
                 if new_id:
                     self.media_viewer.current_media_id = new_id
-                    self._selected_ids = {new_id}
+                    self._selected_ids = [new_id]
+                    self._lead_selected_id = new_id
                     if hasattr(self, "right_tag_dock") and self.right_tag_dock is not None:
                         try:
                             summary = self.catalog_repo.get_selection_summary([new_id])
                             if not summary.get("filename"):
                                 summary["filename"] = p.name
                             self.right_tag_dock.bind_selection([new_id], summary)
+                            if self.right_tag_dock.current_mode() == "fine_tune":
+                                self.right_tag_dock.sync_recipe(self.media_viewer.current_recipe)
                         except Exception as ex:
                             logger.debug("Failed binding selection to dock: %s", ex)
+                    # Immediately refresh catalog & filmstrip so the new copy is visible and highlighted
+                    try:
+                        self.rebuild_and_run_query()
+                    except Exception:
+                        pass
+                    if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
+                        self.bottom_dock.refresh_items()
+                        self.bottom_dock.set_active_media_id(new_id)
+                    records = getattr(self.catalog_model, "_records", [])
+                    pos = self.catalog_model.record_index_for_id(new_id) if hasattr(self, "catalog_model") else None
+                    if pos is not None and records and hasattr(self, "lbl_status_counts"):
+                        self.lbl_status_counts.setText(f"{pos + 1} of {len(records)}")
             else:
                 # Kept on original photo: ensure window title stays original
                 if self.media_viewer.current_file_path:
@@ -10067,6 +10088,16 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._prompt_and_add_folder()
         elif action_id == "open_folder_manager":
             self.open_folder_manager()
+        elif action_id == "find_similar":
+            target_id: int | None = None
+            if self.central_stack.currentWidget() == self.media_viewer:
+                target_id = getattr(self.media_viewer, "current_media_id", None)
+            if target_id is None:
+                target_id = self._lead_selected_id or (self._selected_ids[0] if self._selected_ids else None)
+            if target_id is not None:
+                self.open_find_similar_for_media(int(target_id))
+            else:
+                QMessageBox.information(self, "Find Similar Photos", "Please select a photo first to find similar photos.")
         elif action_id == "toggle_private_folders":
             checked = bool(getattr(self.ribbon, "act_show_private_folders", None) and self.ribbon.act_show_private_folders.isChecked())
             self.set_show_private_folders(checked)
@@ -10322,7 +10353,10 @@ class PhotoGalleryMainWindow(QMainWindow):
                     self.bottom_dock.setVisible(new_fs)
                 if hasattr(self.media_viewer, "_update_filmstrip_toggle"):
                     self.media_viewer._update_filmstrip_toggle()
-                self.media_viewer.setFocus()
+                if hasattr(self.media_viewer, "graphics_view"):
+                    self.media_viewer.graphics_view.setFocus()
+                else:
+                    self.media_viewer.setFocus()
         elif action_id == "create_ws_save":
             ws = getattr(self, "_active_create_workspace", None)
             if ws is not None:
@@ -10759,7 +10793,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         elif action_id == "backup_catalog":
             self.backup_catalog_dialog()
         elif action_id == "open_settings":
-            QTimer.singleShot(0, self._open_settings_dialog)
+            # Allow the File menu popup to close and MainWindow to finish repainting
+            # before constructing the modal Options dialog.
+            QTimer.singleShot(25, self._open_settings_dialog)
         elif action_id == "show_shortcuts":
             self.open_keyboard_shortcuts_dialog(0)
         elif action_id in ("about_photo_gallery", "about_app"):
@@ -11763,13 +11799,9 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def _select_file_in_grid(self, file_path: Path) -> None:
         try:
-            conn = self.catalog_repo.engine.catalog_conn()
-            row = conn.execute(
-                "SELECT m.id FROM media m JOIN folders f ON f.id = m.folder_id WHERE f.path = ? AND m.filename = ?",
-                (str(file_path.parent), file_path.name),
-            ).fetchone()
-            if row:
-                self.grid_view.select_media_id(row[0])
+            mid = self.catalog_repo.get_media_id_by_file_path(file_path)
+            if mid is not None:
+                self.grid_view.select_media_id(mid)
         except Exception:
             pass
 
@@ -12661,6 +12693,57 @@ class PhotoGalleryMainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "Backup Error", f"Failed to create database backup:\n{e}")
 
+    def _maybe_run_scheduled_catalog_backup(self) -> None:
+        """If Scheduled Automatic Catalog Backups are enabled and due, run a background snapshot."""
+        if getattr(self, "_auto_backup_checked", False) or self.engine is None:
+            return
+        self._auto_backup_checked = True
+        import os as _os
+        if "PYTEST_CURRENT_TEST" in _os.environ:
+            return
+        from src.core.scheduled_backup import (
+            AUTO_BACKUP_LAST_RUN_KEY,
+            is_backup_due,
+            load_scheduled_backup_config,
+            resolve_backup_dir,
+            run_scheduled_backup,
+        )
+
+        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        cfg = load_scheduled_backup_config(settings)
+        if not is_backup_due(cfg):
+            return
+
+        dest_dir = resolve_backup_dir(cfg, Path(self.engine.catalog_path))
+        keep_n = cfg.keep_count
+        engine_ref = self.engine
+
+        class _AutoBackupWorker(QThread):
+            done = Signal(str, str)
+
+            def run(self) -> None:
+                try:
+                    snap = run_scheduled_backup(engine_ref, dest_dir, keep_count=keep_n)
+                    self.done.emit(str(snap), "")
+                except Exception as exc:
+                    self.done.emit("", str(exc))
+
+        def _on_done(snap_path: str, err: str) -> None:
+            if snap_path and not err:
+                QSettings("PhotoGallery64", "PhotoGallery64").setValue(
+                    AUTO_BACKUP_LAST_RUN_KEY, time.time()
+                )
+                if hasattr(self, "show_status_message"):
+                    self.show_status_message(
+                        f"✓ Automatic catalog backup saved ({Path(snap_path).name})", 4500
+                    )
+
+        worker = _AutoBackupWorker(self)
+        self._auto_backup_worker = worker
+        worker.done.connect(_on_done)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
     def toggle_pause_all_workers(self) -> None:
         """Toggles pause/resume state across all background tasks (scanner, faces, and write-back)."""
         self._workers_paused = not self._workers_paused
@@ -12940,6 +13023,19 @@ class PhotoGalleryMainWindow(QMainWindow):
         if not hasattr(self, "ribbon"):
             return
         if self.central_stack.currentWidget() == self.media_viewer:
+            if not getattr(self.media_viewer, "current_is_video", False):
+                for attr in ("btn_edit_copy", "btn_edit_paste", "btn_edit_rot_l", "btn_edit_rot_r", "btn_edit_del"):
+                    b = getattr(self.ribbon, attr, None)
+                    if b is not None:
+                        b.setEnabled(True)
+                for grp_attr in ("grp_edit_properties", "grp_edit_adjust", "grp_edit_effects"):
+                    g = getattr(self.ribbon, grp_attr, None)
+                    if g is not None:
+                        g.setEnabled(True)
+                for tw_attr in ("grp_edit_adjust", "effects_gallery"):
+                    tw = getattr(self.ribbon, tw_attr, None)
+                    if tw is not None:
+                        tw.setGraphicsEffect(None)
             if getattr(self.media_viewer, "current_is_video", False):
                 self.ribbon.set_revert_enabled(False)
                 self.ribbon.set_save_enabled(False)
@@ -12989,6 +13085,11 @@ class PhotoGalleryMainWindow(QMainWindow):
                                 can_revert = True
                                 break
             self.ribbon.set_revert_enabled(can_revert)
+            if hasattr(self.ribbon, "set_edit_grid_selection_enabled"):
+                self.ribbon.set_edit_grid_selection_enabled(
+                    bool(sel),
+                    has_copied_edits=getattr(self, "_copied_edit_recipe", None) is not None,
+                )
 
     def _on_status_viewer_clicked(self) -> None:
         target = self._lead_selected_id or (self._selected_ids[0] if self._selected_ids else None)
@@ -12999,7 +13100,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         if not hasattr(self.ribbon, "tab_widget") or not hasattr(self, "right_tag_dock"):
             return
         cur_tab = self.ribbon.tab_widget.widget(index)
-        if cur_tab != getattr(self.ribbon, "tab_edit", None):
+        if cur_tab == getattr(self.ribbon, "tab_edit", None):
+            self._update_revert_button_state()
+        else:
             if self.right_tag_dock.current_mode() in ("depth_light", "fine_tune"):
                 self.right_tag_dock.set_mode("info")
 
@@ -14431,16 +14534,37 @@ class PhotoGalleryMainWindow(QMainWindow):
             if (
                 QApplication.activeModalWidget() is None
                 and QApplication.activePopupWidget() is None
+                and (QApplication.activeWindow() in (None, self) or self.isActiveWindow())
             ):
                 app_focus = QApplication.focusWidget()
                 focus_w = app_focus or self.focusWidget()
-                target_watched = app_focus if app_focus is not None else self
-                is_input_w = isinstance(
-                    focus_w, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox, QComboBox)
+                win_handle = self.windowHandle()
+                is_target = (
+                    (watched is app_focus)
+                    if app_focus is not None
+                    else (watched is self or (win_handle is not None and watched is win_handle))
                 )
-                if watched is target_watched and not is_input_w:
+                is_text_input = isinstance(
+                    focus_w, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)
+                )
+                is_combo = isinstance(focus_w, QComboBox)
+                is_input_w = is_text_input or is_combo
+                no_ctrl_alt_shift = not (
+                    event.modifiers()
+                    & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier)
+                )
+                if is_target:
                     if self.central_stack.currentWidget() == self.media_viewer:
-                        if event.key() == Qt.Key_Escape and event.modifiers() == Qt.NoModifier:
+                        if event.key() == Qt.Key_Escape and no_ctrl_alt_shift:
+                            if is_text_input or (is_combo and focus_w.isEditable()):
+                                if getattr(self.media_viewer, "_inline_text_input", None) is focus_w:
+                                    self.media_viewer.handle_escape_key()
+                                else:
+                                    focus_w.clearFocus()
+                                    if hasattr(self.media_viewer, "graphics_view"):
+                                        self.media_viewer.graphics_view.setFocus()
+                                event.accept()
+                                return True
                             if hasattr(self.media_viewer, "handle_escape_key"):
                                 self.media_viewer.handle_escape_key()
                             else:
@@ -14448,14 +14572,15 @@ class PhotoGalleryMainWindow(QMainWindow):
                             event.accept()
                             return True
                         if (
-                            not getattr(self.media_viewer, "is_crop_mode", False)
+                            not is_input_w
+                            and not getattr(self.media_viewer, "is_crop_mode", False)
                             and event.key() in (Qt.Key_Left, Qt.Key_Right)
                             and event.modifiers() in (Qt.NoModifier, Qt.KeypadModifier)
                         ):
                             self.navigate_single_viewer(-1 if event.key() == Qt.Key_Left else 1)
                             event.accept()
                             return True
-                    elif self.central_stack.currentWidget() == self.grid_view:
+                    elif not is_input_w and self.central_stack.currentWidget() == self.grid_view:
                         # Allow left_nav_dock trees to keep their own arrow navigation when focused;
                         # otherwise (ribbon buttons, status bar buttons, grid, or main window) navigate grid!
                         in_left_dock = (
@@ -14524,6 +14649,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 QTimer.singleShot(5000, self._maybe_start_startup_face_scan)
             if "PYTEST_CURRENT_TEST" not in os.environ:
                 QTimer.singleShot(450, self._maybe_show_first_run_setup_wizard)
+            QTimer.singleShot(5000, self._maybe_run_scheduled_catalog_backup)
 
     def nativeEvent(self, eventType, message):
         res = handle_win32_native_event(self, eventType, message)
@@ -14568,6 +14694,34 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._refresh_albums_ui()
         if hasattr(self, "show_status_message"):
             self.show_status_message(f"Created album '{name.strip()}' with {len(mids)} item(s).")
+        return aid
+
+    def save_group_as_album(self, group_title: str, media_ids: list[int]) -> int | None:
+        """One-click Save Trip / Event (or any Grid group) as a virtual Album."""
+        if not media_ids:
+            return None
+        from PySide6.QtWidgets import QInputDialog
+
+        default_name = str(group_title or "New Trip").strip()
+        name, ok = QInputDialog.getText(
+            self,
+            "Save as Album",
+            f"Album name for {len(media_ids):,} item(s):",
+            text=default_name,
+        )
+        if not ok or not name.strip():
+            return None
+        try:
+            aid = self.catalog_repo.create_album(name.strip())
+        except Exception as exc:
+            QMessageBox.warning(self, "Save as Album", f"Could not create album: {exc}")
+            return None
+        self.catalog_repo.add_media_to_album(aid, media_ids)
+        self._refresh_albums_ui()
+        if hasattr(self, "show_status_message"):
+            self.show_status_message(
+                f"✓ Saved album '{name.strip()}' with {len(media_ids):,} item(s).", 4000
+            )
         return aid
 
     def remove_media_from_album(self, album_id: int, media_ids: Sequence[int]) -> int:

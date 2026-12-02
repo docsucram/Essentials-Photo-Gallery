@@ -943,6 +943,7 @@ class ImportMediaDialog(QDialog):
         ren_idx = int(settings.value("renaming_template", 0))
         self.combo_subfolder.setCurrentIndex(max(0, min(sub_idx, len(self.SUBFOLDER_TEMPLATES) - 1)))
         self.combo_renaming.setCurrentIndex(max(0, min(ren_idx, len(self.RENAMING_TEMPLATES) - 1)))
+        self.chk_delete_source.setChecked(settings.value("delete_source", False, type=bool))
         self._update_live_preview()
 
     def _save_settings(self) -> None:
@@ -950,6 +951,7 @@ class ImportMediaDialog(QDialog):
         settings.setValue("dest_root", self.txt_dest_root.text())
         settings.setValue("subfolder_template", self.combo_subfolder.currentIndex())
         settings.setValue("renaming_template", self.combo_renaming.currentIndex())
+        settings.setValue("delete_source", self.chk_delete_source.isChecked())
 
     def _populate_sources(self) -> None:
         self.combo_source.blockSignals(True)
@@ -1162,19 +1164,10 @@ class ImportMediaDialog(QDialog):
                 worker = FolderSyncWorker(self.catalog_repo.engine, folder_path, include_subfolders=False)
                 worker.run()
 
-            conn = self.catalog_repo.engine.catalog_conn()
             for dest_path, tags in imported_entries:
                 if tags:
-                    row = conn.execute(
-                        """
-                        SELECT m.id FROM media m
-                        JOIN folders f ON m.folder_id = f.id
-                        WHERE f.path = ? AND m.filename = ?;
-                        """,
-                        (str(dest_path.parent), dest_path.name),
-                    ).fetchone()
-                    if row:
-                        mid = int(row["id"])
+                    mid = self.catalog_repo.get_media_id_by_file_path(dest_path)
+                    if mid is not None:
                         for tag_str in tags:
                             tag_id = self.catalog_repo.create_tag(tag_str)
                             self.catalog_repo.assign_tag([mid], tag_id)

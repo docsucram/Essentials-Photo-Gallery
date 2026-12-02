@@ -343,14 +343,16 @@ def apply_win32_frameless_styles(hwnd: int) -> bool:
         policy = ctypes.c_int(DWMNCRP_ENABLED)
         dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, ctypes.byref(policy), ctypes.sizeof(policy))
 
-        margins = _MARGINS(1, 1, 1, 1)
-        dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
-
-        # Windows 11 native rounded corners (ignored cleanly on Windows 10)
+        # Windows 11 native rounded corners + drop shadow without extending DWM glass
+        # into the client area (extending glass makes newly grown resize strips render
+        # alpha-0 black during live drag-resize). Fall back to 1px glass shadow only on Win10.
         corner_pref = ctypes.c_int(DWMWCP_ROUND)
-        dwmapi.DwmSetWindowAttribute(
+        hr_corner = dwmapi.DwmSetWindowAttribute(
             hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(corner_pref), ctypes.sizeof(corner_pref)
         )
+        if hr_corner != 0:
+            margins = _MARGINS(1, 1, 1, 1)
+            dwmapi.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(margins))
         return True
     except Exception:
         return False
@@ -399,8 +401,20 @@ def handle_win32_native_event(
         user32 = ctypes.windll.user32
 
         if msg.message == WM_ERASEBKGND:
-            # Qt paints 100% of the frameless client area; suppress Win32's default
-            # white COLOR_WINDOW erase brush that flashes behind modal dialogs in dark themes.
+            # Fill newly exposed resize strips with the active theme's Window color
+            # (never leave a black DWM gutter or white flash during live resize).
+            hdc = int(msg.wParam)
+            if hdc:
+                rc = wintypes.RECT()
+                if user32.GetClientRect(msg.hWnd, ctypes.byref(rc)):
+                    from PySide6.QtGui import QPalette
+                    col = window.palette().color(QPalette.ColorRole.Window)
+                    colorref = (col.blue() << 16) | (col.green() << 8) | col.red()
+                    gdi32 = ctypes.windll.gdi32
+                    brush = gdi32.CreateSolidBrush(colorref)
+                    if brush:
+                        user32.FillRect(hdc, ctypes.byref(rc), brush)
+                        gdi32.DeleteObject(brush)
             return True, 1
 
         if msg.message == WM_NCCALCSIZE:
@@ -422,11 +436,12 @@ def handle_win32_native_event(
                 return None
 
             dpr = max(1.0, float(window.devicePixelRatioF()))
-            side_bw = max(4, int(round(4 * dpr)))
-            bottom_bw = max(6, int(round(6 * dpr)))
-            # Keep top resize border tight so near-top-right Close/Max buttons remain easy to click
-            top_bw = max(5, int(round(5 * dpr)))
-            corner_bw = max(12, int(round(12 * dpr)))
+            # Match native Windows SM_CXSIZEFRAME+SM_CXPADDEDBORDER (~8px) so all 4
+            # edges are effortless to grab and resize, not just the corners.
+            side_bw = max(8, int(round(8 * dpr)))
+            bottom_bw = max(8, int(round(8 * dpr)))
+            top_bw = max(6, int(round(6 * dpr)))
+            corner_bw = max(14, int(round(14 * dpr)))
             is_max = bool(user32.IsZoomed(msg.hWnd))
 
             edge_hit = compute_resize_border_hit(

@@ -8,14 +8,9 @@ This document tracks **genuinely unbuilt future enhancements** for **Essentials 
 
 ## v0.22.0 — Detail, Compare, Polish & Automation
 
-* **Axial Defringe Slider (`Fine Tune → Detail`):**
-  * Lightweight edge-masked purple/green chromatic aberration fringe suppression in CIE Lab inside `src/imaging/opencv_engine.py`.
 * **Side-by-Side Split-Curtain Compare (`Fine Tune` & `Crop`):**
   * Optional draggable before/after divider line on canvas alongside Hold-to-Compare (`B`) for fine tonal or keystone comparisons.
-* **Scheduled Automatic Catalog Backups:**
-  * Optional automatic snapshot rotation (e.g., keep last 3 weekly backups of `catalog.db`) paired with the **Backup Catalog...** action in **Options → Database**.
-* **Automatic Trip & Event Clustering (`Group by` Option):**
-  * Combine temporal gap detection ($\Delta t > 6\text{ hours}$ or multi-day travel away from home centroid) with `location_city` / `location_country` transitions to offer an **`Arrange / Group by: Events / Trips`** option (provided grouping stays fast on large libraries), with optional one-click **"Save Trip as Album"**.
+* *(Implemented in v0.22.0 prerelease: Axial Defringe Slider in `Fine Tune → Detail` Advanced, Scheduled Automatic Catalog Backups with custom location & rotation, and Automatic Trip & Event Clustering with one-click Save Trip as Album.)*
 ---
 
 ## Longer-Term / Unscheduled Ideas

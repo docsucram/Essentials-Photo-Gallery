@@ -2266,9 +2266,19 @@ class CollageWorkspace(CreateWorkspaceBase):
             hit_pol = self._hit_test_polaroid(scene_pos)
             return hit_pol[0] if hit_pol is not None else None
         count = min(4, len(self.photos_data))
-        if count > 0 and rw > 0:
-            idx = int(px / max(1.0, rw / float(count)))
-            return max(0, min(count - 1, idx))
+        if count > 0 and rw > 0 and rh > 0:
+            from src.imaging.create_tools import _parse_item_timestamp, compute_then_and_now_slots
+            slots = compute_then_and_now_slots(count, self._last_render_size)
+            sorted_orig = sorted(
+                range(len(self.photos_data)),
+                key=lambda i: _parse_item_timestamp(self.photos_data[i]),
+            )[:count]
+            for slot_i, (sx, sy, sw, sh) in enumerate(slots):
+                if sx <= px <= sx + sw and sy <= py <= sy + sh:
+                    return sorted_orig[slot_i]
+            # Fallback to nearest slot along primary axis
+            slot_i = int((py / max(1.0, rh / float(count))) if rh > rw else (px / max(1.0, rw / float(count))))
+            return sorted_orig[max(0, min(count - 1, slot_i))]
         return None
 
     def _hit_test_cropped_slot(self, scene_pos: QPointF) -> tuple[int, int, int] | None:
@@ -2309,6 +2319,20 @@ class CollageWorkspace(CreateWorkspaceBase):
                 if self._is_photo_cropped_for_slot(idx, photo_w, photo_h):
                     return idx, photo_w, photo_h
             return None
+
+        count = min(4, len(self.photos_data))
+        if count > 0 and rw > 0 and rh > 0:
+            from src.imaging.create_tools import _parse_item_timestamp, compute_then_and_now_slots
+            slots = compute_then_and_now_slots(count, self._last_render_size)
+            sorted_orig = sorted(
+                range(len(self.photos_data)),
+                key=lambda i: _parse_item_timestamp(self.photos_data[i]),
+            )[:count]
+            for slot_i, (sx, sy, sw, sh) in enumerate(slots):
+                if sx <= px <= sx + sw and sy <= py <= sy + sh:
+                    orig_idx = sorted_orig[slot_i]
+                    if self._is_photo_cropped_for_slot(orig_idx, sw, sh):
+                        return orig_idx, sw, sh
         return None
 
     def _start_crop_pan(self, idx: int, sw: int, sh: int, scene_pos: QPointF) -> None:
