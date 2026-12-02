@@ -14,6 +14,7 @@ from typing import Any
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
+    QActionGroup,
     QColor,
     QFont,
     QIcon,
@@ -21,12 +22,14 @@ from PySide6.QtGui import (
     QPainter,
     QPen,
     QPixmap,
+    QPolygonF,
 )
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -37,7 +40,76 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.db.repository import CatalogRepository
+from src.db.repository import GROUP_BY_CRITERIA, SORT_BY_CRITERIA, CatalogRepository
+from src.ui.theme_tokens import resolve_chevron_svg_url
+from src.ui.icon_provider import make_wlpg_icon
+
+_GROUP_ICON_KIND: dict[str, str] = {
+    "auto": "calendar",
+    "trips": "map_light",
+    "date": "calendar",
+    "month": "calendar",
+    "year": "calendar",
+    "time": "calendar",
+    "size": "detail_filesize",
+    "image_size": "detail_dimensions",
+    "orientation": "orientation",
+    "file_type": "media_type",
+    "media_type": "media_type",
+    "rating": "star",
+    "flag": "flag",
+    "favourites": "favourite",
+    "folder": "folder",
+    "tag": "tag",
+    "people": "person",
+    "published": "published",
+    "geotag": "geotag",
+    "camera": "camera",
+    "iso": "camera",
+    "aperture": "camera",
+    "focal_length": "camera",
+    "colour": "color_adjust",
+    "none": "layout_grid",
+}
+
+_SORT_ICON_KIND: dict[str, str] = {
+    "date": "calendar",
+    "name": "name",
+    "rating": "star",
+    "size": "detail_filesize",
+    "media_type": "media_type",
+}
+
+
+def _make_scope_pill_icon(kind: str, is_dark: bool, size: int = 14) -> QIcon:
+    """Draws crisp monochrome outline icons (filter funnel, sort arrows, group stack) for scope pills."""
+    pix = QPixmap(size, size)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    col = QColor("#CBD5E1") if is_dark else QColor("#475569")
+    pen = QPen(col, 1.35, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    if kind == "filter":
+        poly = QPolygonF([
+            QPointF(2.0, 2.5), QPointF(12.0, 2.5),
+            QPointF(8.2, 6.8), QPointF(8.2, 11.2),
+            QPointF(5.8, 12.2), QPointF(5.8, 6.8),
+        ])
+        p.drawPolygon(poly)
+    elif kind == "sort":
+        p.drawLine(QPointF(2.0, 3.5), QPointF(7.0, 3.5))
+        p.drawLine(QPointF(2.0, 7.0), QPointF(6.0, 7.0))
+        p.drawLine(QPointF(2.0, 10.5), QPointF(5.0, 10.5))
+        p.drawLine(QPointF(10.0, 11.5), QPointF(10.0, 2.8))
+        p.drawLine(QPointF(7.8, 5.0), QPointF(10.0, 2.8))
+        p.drawLine(QPointF(12.2, 5.0), QPointF(10.0, 2.8))
+    elif kind == "group":
+        p.drawRoundedRect(QRectF(2.0, 4.5, 6.8, 6.8), 1.6, 1.6)
+        p.drawRoundedRect(QRectF(5.2, 2.2, 6.8, 6.8), 1.6, 1.6)
+    p.end()
+    return QIcon(pix)
 
 
 def _make_pin_icon(pinned: bool, size: int = 16) -> QIcon:
@@ -251,6 +323,9 @@ class SearchScopeBar(QFrame):
     color_clear_requested = Signal(str)
     similarity_threshold_changed = Signal(int)  # 70..98 %
     similar_scan_stop_requested = Signal()
+    quick_filter_selected = Signal(str)         # "all", "favourites", "flag_picked", "flag_rejected", "image", "video", "raw"
+    quick_sort_selected = Signal(str, bool)     # (sort_by, reverse)
+    quick_group_selected = Signal(str, bool)    # (group_by, reverse)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -289,6 +364,25 @@ class SearchScopeBar(QFrame):
         r1_layout.addWidget(self.lbl_title)
 
         r1_layout.addStretch(1)
+
+        # Quick Filter / Sort / Group dropdown pills (to the left of Pin)
+        self._quick_filter_key: str = "all"
+        self._quick_sort_by: str = "date"
+        self._quick_sort_rev: bool = False
+        self._quick_group_by: str = "month"
+        self._quick_group_rev: bool = False
+
+        self.btn_quick_filter = self._make_scope_pill("All", "filter", "Quick filter")
+        self.btn_quick_sort = self._make_scope_pill("Date taken", "sort", "Sort photos by")
+        self.btn_quick_group = self._make_scope_pill("Month taken", "group", "Group photos by")
+        self._rebuild_quick_filter_menu()
+        self._rebuild_quick_sort_menu()
+        self._rebuild_quick_group_menu()
+
+        r1_layout.addWidget(self.btn_quick_filter)
+        r1_layout.addWidget(self.btn_quick_sort)
+        r1_layout.addWidget(self.btn_quick_group)
+        r1_layout.addSpacing(4)
 
         # Pin button (latches open)
         self.btn_pin = QToolButton(self)
@@ -562,6 +656,7 @@ class SearchScopeBar(QFrame):
     def set_dark_mode(self, is_dark: bool) -> None:
         self._dark_mode = bool(is_dark)
         self._is_dark = self._dark_mode
+        self._apply_quick_pills_theme(self._dark_mode)
         if not self._dark_mode:
             self._apply_style()
             self.lbl_title.setStyleSheet(
@@ -1157,3 +1252,190 @@ class SearchScopeBar(QFrame):
             self._sim_debounce_timer.stop()
         if hasattr(self, "slider_similarity"):
             self.similarity_threshold_changed.emit(int(self.slider_similarity.value()))
+
+    # -------------------------------------------------------------------------
+    # Quick Filter / Sort / Group Dropdown Pills (Row 1, left of Pin button)
+    # -------------------------------------------------------------------------
+    def _make_scope_pill(self, label: str, icon_kind: str, tooltip: str) -> QToolButton:
+        btn = QToolButton(self)
+        btn.setObjectName("ScopeBarQuickPill")
+        btn.setProperty("_pill_icon_kind", icon_kind)
+        btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        btn.setPopupMode(QToolButton.InstantPopup)
+        btn.setText(label)
+        btn.setIcon(_make_scope_pill_icon(icon_kind, self._dark_mode, 14))
+        btn.setIconSize(QSize(14, 14))
+        btn.setFixedHeight(22)
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setToolTip(tooltip)
+        self._apply_single_pill_style(btn, self._dark_mode)
+        return btn
+
+    def _apply_single_pill_style(self, btn: QToolButton, is_dark: bool) -> None:
+        chev = resolve_chevron_svg_url(is_dark)
+        if is_dark:
+            qss = f"""
+                QToolButton#ScopeBarQuickPill {{
+                    background: #1B2028;
+                    color: #E2E8F0;
+                    border: 1px solid #3B4252;
+                    border-radius: 6px;
+                    padding: 1px 19px 1px 7px;
+                    font-family: 'Segoe UI';
+                    font-size: 8.5pt;
+                }}
+                QToolButton#ScopeBarQuickPill:hover {{
+                    background: #252C37;
+                    border-color: #60A5FA;
+                }}
+                QToolButton#ScopeBarQuickPill::menu-indicator {{
+                    image: url({chev});
+                    subcontrol-origin: padding;
+                    subcontrol-position: center right;
+                    right: 6px;
+                    width: 9px;
+                    height: 9px;
+                }}
+            """
+        else:
+            qss = f"""
+                QToolButton#ScopeBarQuickPill {{
+                    background: #FFFFFF;
+                    color: #1E395B;
+                    border: 1px solid #B8CDE3;
+                    border-radius: 6px;
+                    padding: 1px 19px 1px 7px;
+                    font-family: 'Segoe UI';
+                    font-size: 8.5pt;
+                }}
+                QToolButton#ScopeBarQuickPill:hover {{
+                    background: #EDF4FC;
+                    border-color: #7AAAD4;
+                }}
+                QToolButton#ScopeBarQuickPill::menu-indicator {{
+                    image: url({chev});
+                    subcontrol-origin: padding;
+                    subcontrol-position: center right;
+                    right: 6px;
+                    width: 9px;
+                    height: 9px;
+                }}
+            """
+        btn.setStyleSheet(qss + _AERO_TOOLTIP_STYLE)
+
+    def _apply_quick_pills_theme(self, is_dark: bool) -> None:
+        for btn in (
+            getattr(self, "btn_quick_filter", None),
+            getattr(self, "btn_quick_sort", None),
+            getattr(self, "btn_quick_group", None),
+        ):
+            if btn is not None:
+                kind = str(btn.property("_pill_icon_kind") or "")
+                if kind:
+                    btn.setIcon(_make_scope_pill_icon(kind, is_dark, 14))
+                self._apply_single_pill_style(btn, is_dark)
+
+    def _rebuild_quick_filter_menu(self) -> None:
+        menu = QMenu(self.btn_quick_filter)
+        menu.setFont(QFont("Segoe UI", 9))
+        grp = QActionGroup(menu)
+        grp.setExclusive(True)
+
+        def _add(target_menu: QMenu, label: str, key: str, icon_name: str | None = None) -> None:
+            act = target_menu.addAction(label)
+            if icon_name:
+                act.setIcon(make_wlpg_icon(icon_name, 16))
+            act.setCheckable(True)
+            act.setChecked(self._quick_filter_key == key)
+            grp.addAction(act)
+            act.triggered.connect(lambda _c=False, k=key: self.quick_filter_selected.emit(k))
+
+        _add(menu, "All", "all", "layout_grid")
+        menu.addSeparator()
+        _add(menu, "Favourites", "favourites", "favourite")
+        flagged_sub = menu.addMenu(make_wlpg_icon("flag", 16), "Flagged")
+        flagged_sub.setFont(QFont("Segoe UI", 9))
+        _add(flagged_sub, "Picked", "flag_picked", "flag")
+        _add(flagged_sub, "Rejected", "flag_rejected", "flag")
+        menu.addSeparator()
+        _add(menu, "Images Only", "image", "pictures_library")
+        _add(menu, "Videos Only", "video", "videos_library")
+        _add(menu, "RAW Only", "raw", "camera")
+        menu._submenus = [flagged_sub]
+        self.btn_quick_filter.setMenu(menu)
+
+    def _rebuild_quick_sort_menu(self) -> None:
+        menu = QMenu(self.btn_quick_sort)
+        menu.setFont(QFont("Segoe UI", 9))
+        grp = QActionGroup(menu)
+        grp.setExclusive(True)
+        for label, key in SORT_BY_CRITERIA:
+            act = menu.addAction(make_wlpg_icon(_SORT_ICON_KIND.get(key, "calendar"), 16), label)
+            act.setCheckable(True)
+            act.setChecked(self._quick_sort_by == key)
+            grp.addAction(act)
+            act.triggered.connect(lambda _c=False, k=key: self.quick_sort_selected.emit(k, self._quick_sort_rev))
+        menu.addSeparator()
+        dir_grp = QActionGroup(menu)
+        dir_grp.setExclusive(True)
+        for lbl, rev in (("Ascending", False), ("Descending", True)):
+            a = menu.addAction(lbl)
+            a.setCheckable(True)
+            a.setChecked(self._quick_sort_rev is rev)
+            dir_grp.addAction(a)
+            a.triggered.connect(lambda _c=False, r=rev: self.quick_sort_selected.emit(self._quick_sort_by, r))
+        self.btn_quick_sort.setMenu(menu)
+
+    def _rebuild_quick_group_menu(self) -> None:
+        menu = QMenu(self.btn_quick_group)
+        menu.setFont(QFont("Segoe UI", 9))
+        grp = QActionGroup(menu)
+        grp.setExclusive(True)
+        for label, key in GROUP_BY_CRITERIA:
+            act = menu.addAction(make_wlpg_icon(_GROUP_ICON_KIND.get(key, "calendar"), 16), label)
+            act.setCheckable(True)
+            act.setChecked(self._quick_group_by == key)
+            grp.addAction(act)
+            act.triggered.connect(lambda _c=False, k=key: self.quick_group_selected.emit(k, self._quick_group_rev))
+        menu.addSeparator()
+        dir_grp = QActionGroup(menu)
+        dir_grp.setExclusive(True)
+        for lbl, rev in (("Ascending", False), ("Descending", True)):
+            a = menu.addAction(lbl)
+            a.setCheckable(True)
+            a.setChecked(self._quick_group_rev is rev)
+            dir_grp.addAction(a)
+            a.triggered.connect(lambda _c=False, r=rev: self.quick_group_selected.emit(self._quick_group_by, r))
+        self.btn_quick_group.setMenu(menu)
+
+    def sync_quick_filter_state(self, filter_key: str) -> None:
+        key = str(filter_key or "all").lower()
+        labels = {
+            "all": "All",
+            "favourites": "Favourites",
+            "flag_picked": "Picked",
+            "flag_rejected": "Rejected",
+            "image": "Images",
+            "video": "Videos",
+            "raw": "RAW",
+        }
+        self._quick_filter_key = key if key in labels else "all"
+        if hasattr(self, "btn_quick_filter"):
+            self.btn_quick_filter.setText(labels[self._quick_filter_key])
+            self._rebuild_quick_filter_menu()
+
+    def sync_quick_sort_state(self, sort_by: str, reverse: bool = False) -> None:
+        self._quick_sort_by = str(sort_by or "date").lower()
+        self._quick_sort_rev = bool(reverse)
+        label_map = {k: lbl for lbl, k in SORT_BY_CRITERIA}
+        if hasattr(self, "btn_quick_sort"):
+            self.btn_quick_sort.setText(label_map.get(self._quick_sort_by, "Date taken"))
+            self._rebuild_quick_sort_menu()
+
+    def sync_quick_group_state(self, group_by: str, reverse: bool = False) -> None:
+        self._quick_group_by = str(group_by or "month").lower()
+        self._quick_group_rev = bool(reverse)
+        label_map = {k: lbl for lbl, k in GROUP_BY_CRITERIA}
+        if hasattr(self, "btn_quick_group"):
+            self.btn_quick_group.setText(label_map.get(self._quick_group_by, "Month taken"))
+            self._rebuild_quick_group_menu()

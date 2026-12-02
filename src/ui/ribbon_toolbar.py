@@ -498,14 +498,39 @@ class _RibbonLargeToolButton(QToolButton):
             arrow_y = ty + line_h + 1
         else:
             ty = iy + sz.height() + 1
-            total_th = fm.lineSpacing() * len(lines)
-            text_rect = QRect(1, ty, r.width() - 2, total_th + 4)
-            painter.drawText(text_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, self.text())
-            arrow_y = ty + total_th + 1
+            line_h = fm.lineSpacing()
+            if has_menu:
+                # Line 1 centered; Line 2 + inline dropdown arrow centered together (never 3 lines)
+                painter.drawText(
+                    QRect(1, ty, r.width() - 2, line_h + 2),
+                    Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                    lines[0],
+                )
+                l2_text = lines[1]
+                l2_w = fm.horizontalAdvance(l2_text)
+                gap = 3
+                arrow_w = 5
+                total_w = l2_w + gap + arrow_w
+                start_x = max(1, (r.width() - total_w) // 2)
+                l2_y = ty + line_h
+                painter.drawText(
+                    QRect(start_x, l2_y, l2_w + 2, line_h + 2),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+                    l2_text,
+                )
+                arrow_x = start_x + l2_w + gap
+                arrow_y = l2_y + max(2, (fm.height() - 3) // 2) + 1
+            else:
+                total_th = line_h * len(lines)
+                text_rect = QRect(1, ty, r.width() - 2, total_th + 4)
+                painter.drawText(text_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, self.text())
+                arrow_x = (r.width() - 5) // 2
+                arrow_y = ty + total_th + 1
 
-        # 3. Draw single menu drop-down arrow directly beneath the label text
+        # 3. Draw single menu drop-down arrow
         if has_menu:
-            arrow_x = (r.width() - 5) // 2
+            if len(lines) == 1:
+                arrow_x = (r.width() - 5) // 2
             painter.setPen(pen_color)
             painter.drawLine(arrow_x, arrow_y, arrow_x + 4, arrow_y)
             painter.drawLine(arrow_x + 1, arrow_y + 1, arrow_x + 3, arrow_y + 1)
@@ -3385,6 +3410,9 @@ class RibbonToolbar(QWidget):
     """
 
     arrange_changed = Signal(str, bool)             # (ArrangeMode, reverse_sort)
+    group_by_selected = Signal(str, bool)           # (group_mode, reverse)
+    sort_by_selected = Signal(str, bool)            # (sort_mode, reverse)
+    group_index_toggled = Signal(bool)              # Show group index toggle
     details_overlay_changed = Signal(set)           # set of active detail keys
     person_quick_find_selected = Signal(int)        # person_id
     search_text_changed = Signal(str)               # debounced search query
@@ -4839,14 +4867,10 @@ class RibbonToolbar(QWidget):
             )
             self.btn_detail_badges.blockSignals(False)
 
-    def _make_split_mosaic_button(self, parent: QWidget) -> tuple[QWidget, QToolButton]:
-        """
-        Creates a 2-button vertical split 'View mosaic' control matching 'Descriptive tag':
-        - Top button: Icon cycles between Mosaic, Tiles, and Masonry (first click from Grid enters last mosaic mode).
-        - Bottom button ('View\\nmosaic ▾'): Direct mode picker menu.
-        """
+    def _make_split_people_tag_button(self, parent: QWidget) -> tuple[QWidget, QToolButton]:
+        """Split 'People tag ▾' button: top click opens Batch People Tag; bottom menu offers Single Image & People View."""
         container = QWidget(parent)
-        container.setObjectName("MosaicLayoutSplitContainer")
+        container.setObjectName("TagDescSplitContainer")
         container.setFixedSize(72, 73)
         container._orig_w = 72
         vbox = QVBoxLayout(container)
@@ -4854,39 +4878,115 @@ class RibbonToolbar(QWidget):
         vbox.setSpacing(0)
 
         btn_top = QToolButton(container)
-        btn_top.setObjectName("MosaicLayoutTopBtn")
+        btn_top.setObjectName("TagDescTopBtn")
         btn_top.setFixedSize(72, 38)
-        btn_top.setCheckable(True)
         btn_top.setCursor(Qt.PointingHandCursor)
-        btn_top.setIcon(make_wlpg_icon("layout_mosaic", 32))
+        btn_top.setIcon(make_wlpg_icon("batch_people", 32))
+        btn_top.setIconSize(QSize(28, 28))
+        btn_top.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        btn_top.setToolTip("Batch people tag — identify and confirm faces across your library")
+        btn_top.clicked.connect(lambda: self.action_triggered.emit("batch_people_tag"))
+        vbox.addWidget(btn_top)
+
+        btn_bot = QToolButton(container)
+        btn_bot.setObjectName("TagDescBottomBtn")
+        btn_bot.setFixedSize(72, 35)
+        btn_bot.setCursor(Qt.PointingHandCursor)
+        btn_bot.setText("People\ntag ▾")
+        btn_bot.setToolTip("People tagging options")
+        btn_bot.setPopupMode(QToolButton.InstantPopup)
+
+        menu = QMenu(btn_bot)
+        menu.setFont(QFont("Segoe UI", 9))
+        menu.addAction(
+            make_wlpg_icon("batch_people", 16),
+            "Batch people tag",
+            lambda: self.action_triggered.emit("batch_people_tag"),
+        )
+        menu.addAction(
+            make_wlpg_icon("people_tag", 16),
+            "Single image face tagging",
+            lambda: self.action_triggered.emit("people_tag"),
+        )
+        menu.addSeparator()
+        menu.addAction(
+            make_wlpg_icon("person", 16),
+            "Open People view",
+            lambda: self.action_triggered.emit("toggle_people_directory"),
+        )
+        btn_bot.setMenu(menu)
+        vbox.addWidget(btn_bot)
+
+        btn_top.menu = btn_bot.menu
+        btn_top.setMenu = btn_bot.setMenu
+        btn_top.popupMode = btn_bot.popupMode
+        btn_top.container_widget = container
+        btn_top.btn_bottom = btn_bot
+        if hasattr(self, "_all_themed_buttons"):
+            btn_top._icon_kind = "batch_people"
+            btn_top._is_large = True
+            self._all_themed_buttons.append(btn_top)
+        return container, btn_top
+
+    def _make_split_mosaic_button(self, parent: QWidget) -> tuple[QWidget, QToolButton]:
+        """
+        Unified 2-button vertical split 'Layout ▾' control:
+        - Top button: Cycles between Grid, Mosaic, Tiles, and Masonry.
+        - Bottom button ('Layout ▾'): Direct picker for Grid, All details, Tiles, Mosaic, Masonry.
+        """
+        container = QWidget(parent)
+        container.setObjectName("MosaicLayoutSplitContainer")
+        container.setFixedSize(64, 73)
+        container._orig_w = 64
+        vbox = QVBoxLayout(container)
+        vbox.setContentsMargins(0, 0, 0, 0)
+        vbox.setSpacing(0)
+
+        btn_top = QToolButton(container)
+        btn_top.setObjectName("MosaicLayoutTopBtn")
+        btn_top.setFixedSize(64, 38)
+        btn_top.setCheckable(False)
+        btn_top.setCursor(Qt.PointingHandCursor)
+        btn_top.setIcon(make_wlpg_icon("layout_grid", 32))
         btn_top.setIconSize(QSize(28, 28))
         btn_top.setToolButtonStyle(Qt.ToolButtonIconOnly)
         btn_top.setText("")
-        btn_top.setToolTip("Mosaic — click to cycle Mosaic / Tiles / Masonry")
-        btn_top._tooltip_override = "Mosaic — click to cycle Mosaic / Tiles / Masonry"
+        btn_top.setToolTip("Gallery layout — click to cycle Grid / Mosaic / Tiles / Masonry")
+        btn_top._tooltip_override = "Gallery layout — click to cycle Grid / Mosaic / Tiles / Masonry"
         btn_top.clicked.connect(self._cycle_mosaic_layout)
         vbox.addWidget(btn_top)
 
         btn_bot = QToolButton(container)
         btn_bot.setObjectName("MosaicLayoutBottomBtn")
-        btn_bot.setFixedSize(72, 35)
-        btn_bot.setCheckable(True)
+        btn_bot.setFixedSize(64, 35)
+        btn_bot.setCheckable(False)
         btn_bot.setCursor(Qt.PointingHandCursor)
-        btn_bot.setText("View\nmosaic ▾")
-        btn_bot.setToolTip("Choose Mosaic, Tiles, or Masonry photo layout")
+        btn_bot.setText("Gallery\nLayout ▾")
+        btn_bot.setToolTip("Choose Grid, All details, Tiles, Mosaic, or Masonry layout")
         btn_bot.setPopupMode(QToolButton.InstantPopup)
 
         menu = QMenu(btn_bot)
+        menu.setFont(QFont("Segoe UI", 9))
         grp_actions = QActionGroup(menu)
         grp_actions.setExclusive(True)
 
-        self.act_layout_mosaic = menu.addAction(
-            make_wlpg_icon("layout_mosaic", 16), "Mosaic (Landscape rows)"
-        )
-        self.act_layout_mosaic.setCheckable(True)
-        self.act_layout_mosaic.setChecked(True)
-        self.act_layout_mosaic.triggered.connect(lambda: self.set_layout_mode("mosaic"))
-        grp_actions.addAction(self.act_layout_mosaic)
+        def _pick_grid(all_details: bool) -> None:
+            self.set_layout_mode("wlpg_grid")
+            if hasattr(self, "chk_all_details") and self.chk_all_details.isChecked() != all_details:
+                self.chk_all_details.setChecked(all_details)
+
+        self.act_layout_grid = menu.addAction(make_wlpg_icon("layout_grid", 16), "Grid")
+        self.act_layout_grid.setCheckable(True)
+        self.act_layout_grid.setChecked(True)
+        self.act_layout_grid.triggered.connect(lambda: _pick_grid(False))
+        grp_actions.addAction(self.act_layout_grid)
+
+        self.act_layout_all_details = menu.addAction(make_wlpg_icon("detail_all", 16), "All details")
+        self.act_layout_all_details.setCheckable(True)
+        self.act_layout_all_details.triggered.connect(lambda: _pick_grid(True))
+        grp_actions.addAction(self.act_layout_all_details)
+
+        menu.addSeparator()
 
         self.act_layout_tiles = menu.addAction(
             make_wlpg_icon("layout_tiles", 16), "Tiles (Uniform square)"
@@ -4894,6 +4994,13 @@ class RibbonToolbar(QWidget):
         self.act_layout_tiles.setCheckable(True)
         self.act_layout_tiles.triggered.connect(lambda: self.set_layout_mode("tiles"))
         grp_actions.addAction(self.act_layout_tiles)
+
+        self.act_layout_mosaic = menu.addAction(
+            make_wlpg_icon("layout_mosaic", 16), "Mosaic (Landscape rows)"
+        )
+        self.act_layout_mosaic.setCheckable(True)
+        self.act_layout_mosaic.triggered.connect(lambda: self.set_layout_mode("mosaic"))
+        grp_actions.addAction(self.act_layout_mosaic)
 
         self.act_layout_masonry = menu.addAction(
             make_wlpg_icon("layout_masonry", 16), "Masonry (Portrait waterfall)"
@@ -4917,7 +5024,7 @@ class RibbonToolbar(QWidget):
         btn_top._orig_text = ""
 
         if hasattr(self, "_all_themed_buttons"):
-            btn_top._icon_kind = "layout_mosaic"
+            btn_top._icon_kind = "layout_grid"
             btn_top._is_large = True
             self._all_themed_buttons.append(btn_top)
 
@@ -4935,11 +5042,16 @@ class RibbonToolbar(QWidget):
                 w.blockSignals(False)
 
     def _cycle_mosaic_layout(self) -> None:
-        order: tuple[Literal["mosaic", "tiles", "masonry"], ...] = ("mosaic", "tiles", "masonry")
+        order: tuple[Literal["wlpg_grid", "mosaic", "tiles", "masonry"], ...] = (
+            "wlpg_grid",
+            "mosaic",
+            "tiles",
+            "masonry",
+        )
         if self._current_layout_mode in order:
             next_mode = order[(order.index(self._current_layout_mode) + 1) % len(order)]
         else:
-            next_mode = self._last_mosaic_mode
+            next_mode = "mosaic"
         self.set_layout_mode(next_mode)
 
     def _build_descriptive_tag_menu(self, parent: QWidget | None = None) -> QMenu:
@@ -5266,47 +5378,52 @@ class RibbonToolbar(QWidget):
                 self.find_face_carousel.set_visible_faces(1)
 
         for btn in getattr(self, "find_file_edited_media", []):
-            self._set_button_compact(btn, width < 1050)
+            self._set_button_compact(btn, width < 1180)
 
-        # --- 5. View Tab Priority Collapse ---
+        # --- 5. View Tab Priority Collapse (zero-overlap cascade) ---
+        is_viewer_zoom = hasattr(self, "btn_zoom_actual") and self.btn_zoom_actual.isVisible()
         view_tier1 = list(getattr(self, "view_details_checkboxes", []))
-        view_tier2 = list(getattr(self, "view_arrange_buttons", []))
+        view_tier2 = [
+            b
+            for b in (
+                getattr(self, "btn_detail_rating", None),
+                getattr(self, "btn_detail_caption", None),
+                getattr(self, "btn_reverse_sort", None),
+                getattr(self, "btn_toggle_nav_pane", None),
+                getattr(self, "btn_toggle_tag_pane", None),
+            )
+            if b is not None
+        ]
         view_tier3 = [
             b
             for b in (
-                getattr(self, "btn_reverse_sort", None),
-                getattr(self, "btn_detail_rating", None),
-                getattr(self, "btn_detail_caption", None),
-            )
-            if b is not None
-        ]
-        view_tier4 = [
-            b
-            for b in (
-                getattr(self, "btn_zoom_in", None),
-                getattr(self, "btn_zoom_out", None),
-                getattr(self, "btn_view_thumbnails", None),
-                getattr(self, "btn_view_albums", None),
-                getattr(self, "btn_view_people", None),
-                getattr(self, "btn_view_map", None),
-                getattr(self, "btn_view_compare", None),
+                getattr(self, "btn_detail_badges", None),
                 getattr(self, "btn_view_slideshow", None),
-                getattr(self, "btn_toggle_nav_pane", None),
-                getattr(self, "btn_toggle_tag_pane", None),
-                getattr(self, "btn_layout_grid", None),
                 getattr(self, "btn_layout_mosaic", None),
+                getattr(self, "btn_photo_grouping", None),
+                getattr(self, "btn_group_by", None),
+                getattr(self, "btn_sort_by", None),
             )
             if b is not None
         ]
 
+        # Reset / apply width-tier defaults before measuring exact fit
+        t1_compact = width < 1460
+        zoom_compact = (not is_viewer_zoom) and (width < 1260)
+        zoom_icon_only = (not is_viewer_zoom) and (width < 1040)
+        views_collapsed = width < 1160
+        t2_compact = width < 1060
+        t3_compact = width < 920
+
         for btn in view_tier1:
-            self._set_button_compact(btn, width < 1460)
+            self._set_button_compact(btn, t1_compact)
+        if not is_viewer_zoom:
+            self._set_zoom_compact(zoom_compact, icon_only=zoom_icon_only)
+        self._set_views_collapsed(views_collapsed)
         for btn in view_tier2:
-            self._set_button_compact(btn, width < 1380)
+            self._set_button_compact(btn, t2_compact)
         for btn in view_tier3:
-            self._set_button_compact(btn, width < 1260)
-        for btn in view_tier4:
-            self._set_button_compact(btn, width < 1040)
+            self._set_button_compact(btn, t3_compact)
 
         # --- 6. Group Box Minimum Width Synchronization ---
         def _sync_page_group_widths(page_obj: QWidget | None) -> int:
@@ -5325,6 +5442,7 @@ class RibbonToolbar(QWidget):
                         sub = w.content_layout.itemAt(j)
                         if sub and sub.layout():
                             sub.layout().invalidate()
+                            sub.layout().activate()
                         elif sub and sub.widget():
                             sw = sub.widget()
                             if sw.layout():
@@ -5333,6 +5451,7 @@ class RibbonToolbar(QWidget):
                                     if ss and ss.layout():
                                         ss.layout().invalidate()
                                 sw.layout().invalidate()
+                                sw.layout().activate()
                             sw.updateGeometry()
                     w.content_layout.invalidate()
                     w.content_layout.activate()
@@ -5340,29 +5459,85 @@ class RibbonToolbar(QWidget):
                         w.content_layout.minimumSize().width(),
                         w.content_layout.sizeHint().width(),
                     )
+                    title_w = w.lbl_title.sizeHint().width() if hasattr(w, "lbl_title") else 0
+                    box_min = max(cw_min, title_w) + 4
                     w.content_widget.setMinimumWidth(cw_min)
-                    w.setMinimumWidth(cw_min + 4)
+                    w.setMinimumWidth(box_min)
+                    w.updateGeometry()
                     if not w.isHidden():
-                        total_w += cw_min + 4 + spacing
+                        total_w += box_min + spacing
+            page_obj.layout().invalidate()
+            page_obj.layout().activate()
             return total_w
 
+        tab_view_obj = getattr(self, "tab_view", None)
         for page in (
             getattr(self, "tab_home", None),
             getattr(self, "tab_edit", None),
             getattr(self, "tab_find", None),
             getattr(self, "tab_create", None),
-            getattr(self, "tab_view", None),
+            tab_view_obj,
             getattr(self, "tab_map", None),
         ):
             needed = _sync_page_group_widths(page)
-            # Zero-overlap safety cascade for View tab at 150% DPI / narrower windows
-            if page is getattr(self, "tab_view", None) and width > 200 and needed > width:
-                for tier in (view_tier1, view_tier2, view_tier3, view_tier4):
-                    for btn in tier:
-                        self._set_button_compact(btn, True)
+            # Progressive zero-overlap safety cascade for View & Find tabs
+            if page is tab_view_obj and width > 200 and needed > width:
+                for step_fn in (
+                    lambda: [self._set_button_compact(b, True) for b in view_tier1],
+                    lambda: (None if is_viewer_zoom else self._set_zoom_compact(True, icon_only=False)),
+                    lambda: self._set_views_collapsed(True),
+                    lambda: (None if is_viewer_zoom else self._set_zoom_compact(True, icon_only=True)),
+                    lambda: [self._set_button_compact(b, True) for b in view_tier2],
+                    lambda: [self._set_button_compact(b, True) for b in view_tier3],
+                ):
+                    step_fn()
                     needed = _sync_page_group_widths(page)
                     if needed <= width:
                         break
+            elif page is getattr(self, "tab_home", None) and width > 200 and needed > width:
+                hc = getattr(self, "home_face_carousel", None)
+                for step_fn in (
+                    lambda: hc.set_visible_faces(3) if hc is not None else None,
+                    lambda: [self._set_button_compact(b, True) for b in getattr(self, "home_qf_buttons", [])],
+                    lambda: hc.set_visible_faces(2) if hc is not None else None,
+                    lambda: [self._set_button_compact(b, True) for b in getattr(self, "home_manage_rot_delete", [])],
+                    lambda: hc.set_visible_faces(1) if hc is not None else None,
+                    lambda: [self._set_button_compact(b, True) for b in getattr(self, "home_manage_select_copy_paste", [])],
+                    lambda: [self._set_button_compact(b, True) for b in getattr(self, "home_org_geotag_rate_flag", [])],
+                    lambda: [self._set_button_compact(b, True) for b in getattr(self, "home_org_batch_desc_caption", [])],
+                ):
+                    step_fn()
+                    needed = _sync_page_group_widths(page)
+                    if needed <= width:
+                        break
+            elif page is getattr(self, "tab_edit", None) and width > 200 and needed > width:
+                eg = getattr(self, "effects_gallery", None)
+                e_tier1 = (
+                    getattr(self, "edit_redeye_retouch_straighten", [])
+                    + getattr(self, "edit_noise_color_exposure", [])
+                    + getattr(self, "edit_manage_rot_delete", [])
+                    + [b for b in (getattr(self, "btn_edit_copy_edits", None), getattr(self, "btn_edit_paste_edits", None)) if b is not None]
+                )
+                for step_fn in (
+                    lambda: [self._set_button_compact(b, True) for b in e_tier1],
+                    lambda: eg.set_visible_tiles(4) if eg is not None else None,
+                    lambda: eg.set_visible_tiles(3) if eg is not None else None,
+                    lambda: eg.set_visible_tiles(2) if eg is not None else None,
+                    lambda: [self._set_button_compact(b, True) for b in getattr(self, "edit_manage_select_copy_paste", [])],
+                    lambda: [self._set_button_compact(b, True) for b in getattr(self, "edit_org_rate_flag_props", []) + getattr(self, "edit_grid_properties", [])],
+                    lambda: eg.set_visible_tiles(1) if eg is not None else None,
+                ):
+                    step_fn()
+                    needed = _sync_page_group_widths(page)
+                    if needed <= width:
+                        break
+            elif page is getattr(self, "tab_find", None) and width > 200 and needed > width:
+                fc = getattr(self, "find_face_carousel", None)
+                if fc is not None:
+                    fc.set_visible_faces(1)
+                for b in getattr(self, "find_file_edited_media", []):
+                    self._set_button_compact(b, True)
+                _sync_page_group_widths(page)
 
     # -------------------------------------------------------------------------
     # Tab Builders & Minimization
@@ -6263,26 +6438,16 @@ class RibbonToolbar(QWidget):
         hbox.addWidget(grp_manage)
 
         # ---------------------------------------------------------------------
-        # Group 3: Organize (People tag, Batch people tag, Descriptive tag, Caption | Geotag, Rate, Flag)
+        # Group 3: Organize (People tag ▾ split, Descriptive tag ▾ | Map, Rate, Flag)
         # ---------------------------------------------------------------------
         grp_org = _RibbonGroupBox("Organize", page)
 
-        self.btn_people_tag = self._make_btn("People\ntag", "people_tag", grp_org, large=True)
-        self.btn_people_tag.setToolTip("Identify a person in a photo")
-        self.btn_people_tag.clicked.connect(lambda: self.action_triggered.emit("people_tag"))
-        grp_org.content_layout.addWidget(self.btn_people_tag)
-
-        self.btn_batch_people = self._make_btn("Batch\npeople tag", "batch_people", grp_org, large=True)
-        self.btn_batch_people.setToolTip("Batch people tag")
-        self.btn_batch_people.clicked.connect(lambda: self.action_triggered.emit("batch_people_tag"))
-        grp_org.content_layout.addWidget(self.btn_batch_people)
+        split_people, self.btn_people_tag = self._make_split_people_tag_button(grp_org)
+        self.btn_batch_people = self.btn_people_tag  # Compatibility alias
+        grp_org.content_layout.addWidget(split_people)
 
         split_tag_desc, self.btn_tag_desc = self._make_split_tag_desc_button(grp_org)
         grp_org.content_layout.addWidget(split_tag_desc)
-
-        split_pg, self.btn_photo_grouping = self._make_split_photo_grouping_button(grp_org)
-        self.btn_stacks = self.btn_photo_grouping  # Compatibility alias
-        grp_org.content_layout.addWidget(split_pg)
 
         # Right sub-column: Geotag, Rate, Flag (3 stacked rows)
         o_right_col = QVBoxLayout()
@@ -6362,7 +6527,7 @@ class RibbonToolbar(QWidget):
         self.home_manage_rot_delete = [self.btn_rot_ccw, self.btn_rot_cw, self.btn_delete]
         self.home_manage_select_copy_paste = [self.btn_select_all, self.btn_copy, self.btn_paste]
         self.home_org_geotag_rate_flag = [self.btn_geotag, self.btn_home_rate, self.btn_home_flag]
-        self.home_org_batch_desc_caption = [self.btn_batch_people, self.btn_tag_desc, self.btn_stacks]
+        self.home_org_batch_desc_caption = [self.btn_people_tag, self.btn_tag_desc]
 
         # ---------------------------------------------------------------------
         # Group 4: Quick find (Face carousel + Months/Rated/Flagged + Text search)
@@ -7454,126 +7619,31 @@ class RibbonToolbar(QWidget):
         hbox.setSpacing(4)
 
         # ---------------------------------------------------------------------
-        # Group 1: Arrange list (4x2 button matrix + Rating Gallery Box + Reverse sort)
+        # Group 1: Arrange (Group by ▾, Sort by ▾, Reverse sort)
         # ---------------------------------------------------------------------
-        grp_arrange = _RibbonGroupBox("Arrange list", page)
+        grp_arrange = _RibbonGroupBox("Arrange", page)
         self.grp_arrange = grp_arrange
         arr_hbox = QHBoxLayout()
         arr_hbox.setContentsMargins(0, 0, 0, 0)
-        arr_hbox.setSpacing(4)
+        arr_hbox.setSpacing(3)
 
-        matrix_grid = QGridLayout()
-        matrix_grid.setContentsMargins(0, 0, 0, 0)
-        matrix_grid.setHorizontalSpacing(2)
-        matrix_grid.setVerticalSpacing(2)
+        from src.db.repository import GROUP_BY_CRITERIA, SORT_BY_CRITERIA
 
         self._arrange_buttons: dict[ArrangeMode, QPushButton | QToolButton] = {}
         self._arrange_btn_group = QButtonGroup(self)
         self._arrange_btn_group.setExclusive(True)
+        self._view_group_by: str = "month"
+        self._view_group_rev: bool = False
+        self._view_sort_by: str = "date"
+        self._view_sort_rev: bool = False
 
-        # 5 columns x 2 rows matching WLPG
-        # Col 0: Date, Geotag
-        # Col 1: Person, Name
-        # Col 2: Tag, Published
-        # Col 3: Folder, Media type
-        # Col 4: Rating
-        matrix_items = [
-            (0, 0, "Date", "calendar", "date"),
-            (1, 0, "Geotag", "geotag", "geotag"),
-            (0, 1, "Person", "person", "person"),
-            (1, 1, "Name", "name", "name"),
-            (0, 2, "Tag", "tag", "tag"),
-            (1, 2, "Published", "published", "published"),
-            (0, 3, "Folder", "folder", "folder"),
-            (1, 3, "Media type", "media_type", "media_type"),
-            (0, 4, "Rating", "star", "rating"),
-            (1, 4, "Events / Trips", "map_light", "trips"),
-        ]
-        for row, col, label, icon_kind, mode in matrix_items:
-            btn = self._make_btn(label, icon_kind, grp_arrange, checkable=True)
-            btn.setFixedHeight(22)
-            btn.setMinimumWidth(0)
-            btn.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-            btn.clicked.connect(lambda _c=False, m=mode: self._on_arrange_button_clicked(m))
-            matrix_grid.addWidget(btn, row, col)
-            self._arrange_buttons[mode] = btn
-            self._arrange_btn_group.addButton(btn)
+        self.btn_group_by = self._make_tool_btn("Group\nby", "calendar", grp_arrange, large=True)
+        self.btn_group_by.setToolTip("Group photos by date, trips, folder, rating, people, tags, and more")
+        arr_hbox.addWidget(self.btn_group_by)
 
-        self.btn_arr_rating = self._arrange_buttons["rating"]
-
-        # Container frame for Arrange list matching Quick Find People & Effects Gallery
-        arrange_box = QFrame(grp_arrange)
-        self._arrange_box = arrange_box
-        self._arrange_matrix_grid = matrix_grid
-        arrange_box.setObjectName("RibbonArrangeBox")
-        arrange_box.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
-        arrange_box.setStyleSheet(
-            """
-            QFrame#RibbonArrangeBox {
-                background: #FFFFFF;
-                border: 1px solid #ABBFD3;
-                border-radius: 2px;
-            }
-            """
-        )
-        box_layout = QHBoxLayout(arrange_box)
-        box_layout.setContentsMargins(2, 2, 2, 2)
-        box_layout.setSpacing(2)
-        box_layout.addLayout(matrix_grid)
-
-        # Mini vertical scroll buttons matching Aero Ribbon gallery
-        v_arrows = QVBoxLayout()
-        v_arrows.setContentsMargins(0, 0, 0, 0)
-        v_arrows.setSpacing(1)
-
-        btn_style = """
-            QPushButton {
-                border: 1px solid #D2DFEE;
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F6F9FD, stop:1 #E2ECF7);
-                color: #55687C;
-                font-size: 7pt;
-                padding: 0;
-            }
-            QPushButton:hover {
-                background: #CCE4F7;
-                border-color: #7BAEDB;
-            }
-            QPushButton:disabled {
-                color: #B0C4DE;
-                background: #F4F6F9;
-                border-color: #DCE6F2;
-            }
-        """
-
-        btn_up = QPushButton("▲", arrange_box)
-        btn_up.setFixedSize(14, 19)
-        btn_up.setFlat(True)
-        btn_up.setCursor(Qt.PointingHandCursor)
-        btn_up.setStyleSheet(btn_style)
-
-        btn_dn = QPushButton("▼", arrange_box)
-        btn_dn.setFixedSize(14, 19)
-        btn_dn.setFlat(True)
-        btn_dn.setCursor(Qt.PointingHandCursor)
-        btn_dn.setStyleSheet(btn_style)
-
-        btn_more = QPushButton("", arrange_box)
-        btn_more.setFixedSize(14, 19)
-        btn_more.setFlat(True)
-        btn_more.setCursor(Qt.PointingHandCursor)
-        btn_more.setToolTip("More arrange options")
-        btn_more.setStyleSheet(btn_style)
-
-        self._arrange_box = arrange_box
-        self._arrange_scroll_btns = (btn_up, btn_dn, btn_more)
-        self.btn_arrange_more = btn_more
-        self._update_arrange_more_icon(is_dark=False)
-        btn_more.clicked.connect(self._show_arrange_more_menu)
-        v_arrows.addWidget(btn_up)
-        v_arrows.addWidget(btn_dn)
-        v_arrows.addWidget(btn_more)
-        box_layout.addLayout(v_arrows)
-        arr_hbox.addWidget(arrange_box)
+        self.btn_sort_by = self._make_tool_btn("Sort\nby", "name", grp_arrange, large=True)
+        self.btn_sort_by.setToolTip("Sort photos by date taken, name, rating, file size, or media type")
+        arr_hbox.addWidget(self.btn_sort_by)
 
         # Large Reverse sort button (with dual blue vertical arrows)
         self.btn_reverse_sort = self._make_btn("Reverse\nsort", "reverse_sort", grp_arrange, large=True, checkable=True)
@@ -7585,12 +7655,9 @@ class RibbonToolbar(QWidget):
         # Hidden QComboBox for backward test compatibility
         self.cmb_arrange = QComboBox(page)
         self.cmb_arrange.hide()
-        for _, _, label, _, mode in matrix_items:
+        for label, mode in GROUP_BY_CRITERIA:
             self.cmb_arrange.addItem(label, mode)
-        self.cmb_arrange.addItem("Rating", "rating")
-
-        # Set default active
-        self._arrange_buttons["date"].setChecked(True)
+        self._rebuild_view_group_sort_menus()
 
         grp_arrange.content_layout.addLayout(arr_hbox)
         hbox.addWidget(grp_arrange)
@@ -7691,6 +7758,21 @@ class RibbonToolbar(QWidget):
         self.btn_zoom_out.clicked.connect(lambda: self.action_triggered.emit("zoom_out"))
         grp_zoom.content_layout.addWidget(self.btn_zoom_out)
 
+        self._zoom_compact_widget = QWidget(grp_zoom)
+        zc_lay = QVBoxLayout(self._zoom_compact_widget)
+        zc_lay.setContentsMargins(0, 0, 0, 0)
+        zc_lay.setSpacing(2)
+        self.btn_zoom_in_sm = self._make_btn("Zoom in", "zoom_in", self._zoom_compact_widget, large=False)
+        self.btn_zoom_in_sm.setToolTip("Zoom in (+)")
+        self.btn_zoom_in_sm.clicked.connect(lambda: self.action_triggered.emit("zoom_in"))
+        self.btn_zoom_out_sm = self._make_btn("Zoom out", "zoom_out", self._zoom_compact_widget, large=False)
+        self.btn_zoom_out_sm.setToolTip("Zoom out (-)")
+        self.btn_zoom_out_sm.clicked.connect(lambda: self.action_triggered.emit("zoom_out"))
+        zc_lay.addWidget(self.btn_zoom_in_sm)
+        zc_lay.addWidget(self.btn_zoom_out_sm)
+        self._zoom_compact_widget.setVisible(False)
+        grp_zoom.content_layout.addWidget(self._zoom_compact_widget)
+
         self.btn_zoom_actual = self._make_btn("Actual\nsize", "actual_size", grp_zoom, large=True)
         self.btn_zoom_actual.setToolTip("Actual size (Ctrl+1)")
         self.btn_zoom_actual._tooltip_override = "Actual size (Ctrl+1)"
@@ -7720,6 +7802,23 @@ class RibbonToolbar(QWidget):
         # ---------------------------------------------------------------------
         grp_slideshow = _RibbonGroupBox("Views", page)
         self.grp_slideshow = grp_slideshow
+
+        self.btn_views_collapsed = self._make_tool_btn("Views", "layout_grid", grp_slideshow, large=True)
+        self.btn_views_collapsed.setToolTip("Switch between Gallery, Albums, People, World Map, or Compare")
+        vmenu = QMenu(self.btn_views_collapsed)
+        vmenu.setFont(QFont("Segoe UI", 9))
+        for lbl, ic, act_id in (
+            ("Gallery", "layout_grid", "show_thumbnails_view"),
+            ("Albums", "pictures_library", "toggle_albums_view"),
+            ("People", "people_tag", "toggle_people_directory"),
+            ("World Map", "globe", "toggle_map_view"),
+        ):
+            vmenu.addAction(make_wlpg_icon(ic, 16), lbl, lambda _c=False, a=act_id: self.action_triggered.emit(a))
+        vmenu.addSeparator()
+        vmenu.addAction(make_wlpg_icon("layout_grid", 16), "Compare", lambda: self.action_triggered.emit("open_compare_view"))
+        self.btn_views_collapsed.setMenu(vmenu)
+        self.btn_views_collapsed.setVisible(False)
+        grp_slideshow.content_layout.addWidget(self.btn_views_collapsed)
 
         self.btn_view_thumbnails = self._make_btn(
             "Gallery", "layout_grid", grp_slideshow, large=True, checkable=True
@@ -7763,6 +7862,17 @@ class RibbonToolbar(QWidget):
 
         split_view, self.btn_view_slideshow = self._make_slideshow_split_button(grp_slideshow)
         grp_slideshow.content_layout.addWidget(split_view)
+
+        self._mosaic_split_container, self.btn_layout_mosaic = (
+            self._make_split_mosaic_button(grp_slideshow)
+        )
+        self.btn_layout_grid = self.btn_layout_mosaic  # Compatibility alias
+        grp_slideshow.content_layout.addWidget(self._mosaic_split_container)
+
+        split_pg, self.btn_photo_grouping = self._make_split_photo_grouping_button(grp_slideshow)
+        self.btn_stacks = self.btn_photo_grouping  # Compatibility alias
+        self._photo_stacks_split_container = split_pg
+        grp_slideshow.content_layout.addWidget(split_pg)
         hbox.addWidget(grp_slideshow)
 
         # ---------------------------------------------------------------------
@@ -7804,33 +7914,6 @@ class RibbonToolbar(QWidget):
         grp_panes.adjust_to_content()
 
         hbox.addWidget(grp_panes)
-
-        # ---------------------------------------------------------------------
-        # Group 6: Photo layout (Grid mode only - keeping custom addition)
-        # ---------------------------------------------------------------------
-        grp_layout = _RibbonGroupBox("Photo layout", page)
-        self.grp_layout = grp_layout
-        self.btn_layout_grid = self._make_btn(
-            "Grid", "layout_grid", grp_layout, large=True, checkable=True
-        )
-        self.btn_layout_grid.setChecked(True)
-        self.btn_layout_grid.setToolTip("Classic Gallery Grid with details under photos")
-        self.btn_layout_grid.clicked.connect(
-            lambda: self.set_layout_mode("wlpg_grid")
-        )
-
-        self._mosaic_split_container, self.btn_layout_mosaic = (
-            self._make_split_mosaic_button(grp_layout)
-        )
-
-        l_hbox = QHBoxLayout()
-        l_hbox.setContentsMargins(0, 0, 0, 0)
-        l_hbox.setSpacing(3)
-        l_hbox.addWidget(self.btn_layout_grid)
-        l_hbox.addWidget(self._mosaic_split_container)
-        grp_layout.content_layout.addLayout(l_hbox)
-        grp_layout.adjust_to_content()
-        hbox.addWidget(grp_layout)
 
         hbox.addStretch(1)
         return page
@@ -7892,80 +7975,6 @@ class RibbonToolbar(QWidget):
             self.cmb_arrange.blockSignals(False)
         self.arrange_changed.emit(self._arrange_by, self._reverse_sort)
 
-    def _show_arrange_more_menu(self) -> None:
-        menu = QMenu(self)
-        menu.setFont(QFont("Segoe UI", 9))
-        menu.setStyleSheet(
-            """
-            QMenu {
-                background-color: #FFFFFF;
-                border: 1px solid #70A6E8;
-                border-radius: 3px;
-                padding: 4px;
-            }
-            QMenu::item {
-                padding: 3px 20px 3px 24px;
-                color: #1E395B;
-            }
-            QMenu::item:selected {
-                background-color: #EBF3FD;
-                color: #0F172A;
-            }
-            QMenu::separator {
-                height: 1px;
-                background-color: #DDE7F2;
-                margin: 4px 6px;
-            }
-            """
-        )
-        grp = QActionGroup(menu)
-        grp.setExclusive(True)
-
-        from src.db.repository import GROUP_BY_CRITERIA
-        group_criteria = list(GROUP_BY_CRITERIA)
-
-        curr = getattr(self, "_arrange_by", "date")
-
-        for label, mode_key in group_criteria:
-            act = menu.addAction(label)
-            act.setCheckable(True)
-            grp.addAction(act)
-            if mode_key == curr:
-                act.setChecked(True)
-            elif curr == "date" and mode_key == "date":
-                act.setChecked(True)
-
-            def _make_handler(m=mode_key):
-                return lambda: self._on_arrange_button_clicked(m)
-
-            act.triggered.connect(_make_handler(mode_key))
-
-        menu.addSeparator()
-
-        act_asc = menu.addAction("Ascending")
-        act_asc.setCheckable(True)
-        act_desc = menu.addAction("Descending")
-        act_desc.setCheckable(True)
-        dir_grp = QActionGroup(menu)
-        dir_grp.setExclusive(True)
-        dir_grp.addAction(act_asc)
-        dir_grp.addAction(act_desc)
-
-        is_rev = getattr(self, "_reverse_sort", False)
-        if is_rev:
-            act_desc.setChecked(True)
-        else:
-            act_asc.setChecked(True)
-
-        act_asc.triggered.connect(lambda: self._set_reverse_sort(False))
-        act_desc.triggered.connect(lambda: self._set_reverse_sort(True))
-
-        btn = getattr(self, "btn_arrange_more", None)
-        if btn is not None:
-            menu.exec(btn.mapToGlobal(QPoint(0, btn.height())))
-        else:
-            menu.exec(QCursor.pos())
-
     def _set_reverse_sort(self, reverse: bool) -> None:
         self._reverse_sort = bool(reverse)
         if hasattr(self, "btn_reverse_sort"):
@@ -8026,66 +8035,162 @@ class RibbonToolbar(QWidget):
             self.chk_all_details.blockSignals(False)
         self.details_overlay_changed.emit(set(active))
 
+    def _rebuild_view_group_sort_menus(self) -> None:
+        from src.db.repository import GROUP_BY_CRITERIA, SORT_BY_CRITERIA
+
+        grp_icons = {
+            "auto": "calendar", "trips": "map_light", "date": "calendar",
+            "month": "calendar", "year": "calendar", "time": "calendar",
+            "size": "detail_filesize", "image_size": "detail_dimensions",
+            "orientation": "orientation", "file_type": "media_type",
+            "media_type": "media_type", "rating": "star", "flag": "flag",
+            "favourites": "favourite", "folder": "folder", "tag": "tag",
+            "people": "person", "published": "published", "geotag": "geotag",
+            "camera": "camera", "iso": "camera", "aperture": "camera",
+            "focal_length": "camera", "colour": "color_adjust", "none": "layout_grid",
+        }
+        sort_icons = {
+            "date": "calendar", "name": "name", "rating": "star",
+            "size": "detail_filesize", "media_type": "media_type",
+        }
+
+        if hasattr(self, "btn_group_by"):
+            gmenu = QMenu(self.btn_group_by)
+            gmenu.setFont(QFont("Segoe UI", 9))
+            ggrp = QActionGroup(gmenu)
+            ggrp.setExclusive(True)
+            for lbl, key in GROUP_BY_CRITERIA:
+                act = gmenu.addAction(make_wlpg_icon(grp_icons.get(key, "calendar"), 16), lbl)
+                act.setCheckable(True)
+                act.setChecked(self._view_group_by == key)
+                ggrp.addAction(act)
+                act.triggered.connect(lambda _c=False, k=key: self.group_by_selected.emit(k, self._view_group_rev))
+            gmenu.addSeparator()
+            gdgrp = QActionGroup(gmenu)
+            gdgrp.setExclusive(True)
+            for lbl, rev in (("Ascending", False), ("Descending", True)):
+                a = gmenu.addAction(lbl)
+                a.setCheckable(True)
+                a.setChecked(self._view_group_rev is rev)
+                gdgrp.addAction(a)
+                a.triggered.connect(lambda _c=False, r=rev: self.group_by_selected.emit(self._view_group_by, r))
+            gmenu.addSeparator()
+            act_idx = gmenu.addAction("Show group index")
+            act_idx.setCheckable(True)
+            act_idx.setChecked(bool(getattr(self, "_show_group_index", True)))
+            act_idx.toggled.connect(self._on_ribbon_group_index_toggled)
+            self.btn_group_by.setMenu(gmenu)
+
+        if hasattr(self, "btn_sort_by"):
+            smenu = QMenu(self.btn_sort_by)
+            smenu.setFont(QFont("Segoe UI", 9))
+            sgrp = QActionGroup(smenu)
+            sgrp.setExclusive(True)
+            for lbl, key in SORT_BY_CRITERIA:
+                act = smenu.addAction(make_wlpg_icon(sort_icons.get(key, "calendar"), 16), lbl)
+                act.setCheckable(True)
+                act.setChecked(self._view_sort_by == key)
+                sgrp.addAction(act)
+                act.triggered.connect(lambda _c=False, k=key: self.sort_by_selected.emit(k, self._view_sort_rev))
+            smenu.addSeparator()
+            sdgrp = QActionGroup(smenu)
+            sdgrp.setExclusive(True)
+            for lbl, rev in (("Ascending", False), ("Descending", True)):
+                a = smenu.addAction(lbl)
+                a.setCheckable(True)
+                a.setChecked(self._view_sort_rev is rev)
+                sdgrp.addAction(a)
+                a.triggered.connect(lambda _c=False, r=rev: self.sort_by_selected.emit(self._view_sort_by, r))
+            self.btn_sort_by.setMenu(smenu)
+
+    def _set_zoom_compact(self, compact: bool, icon_only: bool = False) -> None:
+        if not hasattr(self, "_zoom_compact_widget"):
+            return
+        use_compact = bool(compact)
+        self.btn_zoom_in.setVisible(not use_compact)
+        self.btn_zoom_out.setVisible(not use_compact)
+        self._zoom_compact_widget.setVisible(use_compact)
+        if use_compact:
+            for b in (self.btn_zoom_in_sm, self.btn_zoom_out_sm):
+                self._set_button_compact(b, icon_only)
+
+    def _set_views_collapsed(self, collapsed: bool) -> None:
+        if not hasattr(self, "btn_views_collapsed"):
+            return
+        c = bool(collapsed)
+        self.btn_views_collapsed.setVisible(c)
+        for attr in ("btn_view_thumbnails", "btn_view_albums", "btn_view_people", "btn_view_map", "btn_view_compare"):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setVisible(not c)
+
+    def _on_ribbon_group_index_toggled(self, checked: bool) -> None:
+        self._show_group_index = bool(checked)
+        self.group_index_toggled.emit(self._show_group_index)
+
+    def set_show_group_index(self, enabled: bool) -> None:
+        val = bool(enabled)
+        if getattr(self, "_show_group_index", None) == val:
+            return
+        self._show_group_index = val
+        self._rebuild_view_group_sort_menus()
+
+    def sync_group_sort_state(
+        self, group_by: str, group_rev: bool, sort_by: str, sort_rev: bool
+    ) -> None:
+        self._view_group_by = str(group_by or "month").lower()
+        self._view_group_rev = bool(group_rev)
+        self._view_sort_by = str(sort_by or "date").lower()
+        self._view_sort_rev = bool(sort_rev)
+        self._rebuild_view_group_sort_menus()
+
     def set_layout_mode(
         self, mode: Literal["wlpg_grid", "tiles", "mosaic", "masonry"]
     ) -> None:
-        mosaic_meta: dict[str, tuple[str, str, str, QAction | None]] = {
+        layout_meta: dict[str, tuple[str, str, QAction | None]] = {
+            "wlpg_grid": (
+                "layout_grid",
+                "Grid layout — click to cycle Grid / Mosaic / Tiles / Masonry",
+                getattr(self, "act_layout_grid", None),
+            ),
             "mosaic": (
                 "layout_mosaic",
-                "View\nmosaic ▾",
-                "Mosaic (landscape rows) — click to cycle Mosaic / Tiles / Masonry",
+                "Mosaic (landscape rows) — click to cycle Grid / Mosaic / Tiles / Masonry",
                 getattr(self, "act_layout_mosaic", None),
             ),
             "tiles": (
                 "layout_tiles",
-                "View\ntiles ▾",
-                "Tiles (uniform square) — click to cycle Mosaic / Tiles / Masonry",
+                "Tiles (uniform square) — click to cycle Grid / Mosaic / Tiles / Masonry",
                 getattr(self, "act_layout_tiles", None),
             ),
             "masonry": (
                 "layout_masonry",
-                "View\nmasonry ▾",
-                "Masonry (portrait waterfall) — click to cycle Mosaic / Tiles / Masonry",
+                "Masonry (portrait waterfall) — click to cycle Grid / Mosaic / Tiles / Masonry",
                 getattr(self, "act_layout_masonry", None),
             ),
         }
-        if mode not in mosaic_meta:
+        if mode not in layout_meta:
             mode = "wlpg_grid"
         self._current_layout_mode = mode
-
-        self.btn_layout_grid.blockSignals(True)
-        self.btn_layout_grid.setChecked(mode == "wlpg_grid")
-        self.btn_layout_grid.blockSignals(False)
-
-        if mode in mosaic_meta:
+        if mode != "wlpg_grid":
             self._last_mosaic_mode = mode  # type: ignore[assignment]
-            icon_kind, bot_text, tip, active_act = mosaic_meta[mode]
+
+        icon_kind, tip, active_act = layout_meta[mode]
+        if hasattr(self, "btn_layout_mosaic"):
             self.btn_layout_mosaic.blockSignals(True)
-            self.btn_layout_mosaic.setChecked(True)
             self.btn_layout_mosaic._icon_kind = icon_kind
             self.btn_layout_mosaic.setIcon(make_wlpg_icon(icon_kind, 32))
             self.btn_layout_mosaic.setToolTip(tip)
             self.btn_layout_mosaic._tooltip_override = tip
             self.btn_layout_mosaic.blockSignals(False)
-
-            if hasattr(self, "btn_layout_mosaic_drop"):
-                self.btn_layout_mosaic_drop.blockSignals(True)
-                self.btn_layout_mosaic_drop.setChecked(True)
-                self.btn_layout_mosaic_drop.setText(bot_text)
-                self.btn_layout_mosaic_drop.blockSignals(False)
-
-            if active_act is not None:
-                active_act.blockSignals(True)
-                active_act.setChecked(True)
-                active_act.blockSignals(False)
-        else:
-            self.btn_layout_mosaic.blockSignals(True)
-            self.btn_layout_mosaic.setChecked(False)
-            self.btn_layout_mosaic.blockSignals(False)
-            if hasattr(self, "btn_layout_mosaic_drop"):
-                self.btn_layout_mosaic_drop.blockSignals(True)
-                self.btn_layout_mosaic_drop.setChecked(False)
-                self.btn_layout_mosaic_drop.blockSignals(False)
+        if hasattr(self, "btn_layout_mosaic_drop"):
+            self.btn_layout_mosaic_drop.blockSignals(True)
+            self.btn_layout_mosaic_drop.setText("Gallery\nLayout ▾")
+            self.btn_layout_mosaic_drop.blockSignals(False)
+        if active_act is not None:
+            active_act.blockSignals(True)
+            active_act.setChecked(True)
+            active_act.blockSignals(False)
 
         self.layout_mode_changed.emit(mode)
 
@@ -11723,6 +11828,9 @@ class RibbonToolbar(QWidget):
                 self.grp_panes.adjust_to_content()
             if hasattr(self, "grp_zoom"):
                 self.grp_zoom.adjust_to_content()
+            if hasattr(self, "_set_zoom_compact"):
+                self._set_zoom_compact(False)
+            self._apply_responsive_layout(self.width(), force=True)
             self.tab_widget.tabBar().adjustSize()
             self.tab_widget.tabBar().updateGeometry()
             self.tab_widget.updateGeometry()
@@ -11762,6 +11870,9 @@ class RibbonToolbar(QWidget):
                 self.btn_zoom_fit.setVisible(True)
             if hasattr(self, "grp_zoom"):
                 self.grp_zoom.adjust_to_content()
+            if hasattr(self, "_set_zoom_compact"):
+                self._set_zoom_compact(False)
+            self._apply_responsive_layout(self.width(), force=True)
             self.tab_widget.tabBar().adjustSize()
             self.tab_widget.tabBar().updateGeometry()
             self.tab_widget.updateGeometry()
@@ -11862,6 +11973,9 @@ class RibbonToolbar(QWidget):
                 self.btn_zoom_fit.setVisible(True)
             if hasattr(self, "grp_zoom"):
                 self.grp_zoom.adjust_to_content()
+            if hasattr(self, "_set_zoom_compact"):
+                self._set_zoom_compact(False)
+            self._apply_responsive_layout(self.width(), force=True)
             self.tab_widget.tabBar().adjustSize()
             self.tab_widget.tabBar().updateGeometry()
             self.tab_widget.updateGeometry()
@@ -11903,6 +12017,9 @@ class RibbonToolbar(QWidget):
                 self.btn_zoom_fit.setVisible(False)
             if hasattr(self, "grp_zoom"):
                 self.grp_zoom.adjust_to_content()
+            if hasattr(self, "_set_zoom_compact"):
+                self._set_zoom_compact(False)
+            self._apply_responsive_layout(self.width(), force=True)
             self.tab_widget.tabBar().adjustSize()
             self.tab_widget.tabBar().updateGeometry()
             self.tab_widget.updateGeometry()
@@ -12768,89 +12885,6 @@ class RibbonToolbar(QWidget):
     def _apply_arrange_box_theme(self, is_dark: bool) -> None:
         self._apply_corner_buttons_theme(is_dark)
         self._apply_exit_immersive_theme(is_dark, getattr(self, "_current_theme_mode", "wlpg_aero"))
-        arrange_box = getattr(self, "_arrange_box", None)
-        if arrange_box is not None:
-            if is_dark:
-                arrange_box.setStyleSheet(
-                    """
-                    QFrame#RibbonArrangeBox {
-                        background: #1B1E24;
-                        border: 1px solid #3E4756;
-                        border-radius: 2px;
-                    }
-                    """
-                )
-            else:
-                arrange_box.setStyleSheet(
-                    """
-                    QFrame#RibbonArrangeBox {
-                        background: #FFFFFF;
-                        border: 1px solid #ABBFD3;
-                        border-radius: 2px;
-                    }
-                    """
-                )
-        scroll_btns = getattr(self, "_arrange_scroll_btns", ())
-        if scroll_btns:
-            if is_dark:
-                btn_style = """
-                    QPushButton {
-                        border: 1px solid #3E4756;
-                        background: #252A33;
-                        color: #D8E0EA;
-                        font-size: 7pt;
-                        padding: 0;
-                    }
-                    QPushButton:hover {
-                        background: #323A46;
-                        border-color: #60A5FA;
-                    }
-                    QPushButton:disabled {
-                        color: #5A6577;
-                        background: #1E222A;
-                        border-color: #2E3440;
-                    }
-                """
-            else:
-                btn_style = """
-                    QPushButton {
-                        border: 1px solid #D2DFEE;
-                        background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F6F9FD, stop:1 #E2ECF7);
-                        color: #55687C;
-                        font-size: 7pt;
-                        padding: 0;
-                    }
-                    QPushButton:hover {
-                        background: #CCE4F7;
-                        border-color: #7BAEDB;
-                    }
-                    QPushButton:disabled {
-                        color: #B0C4DE;
-                        background: #F4F6F9;
-                        border-color: #DCE6F2;
-                    }
-                """
-            for b in scroll_btns:
-                b.setStyleSheet(btn_style)
-        self._update_arrange_more_icon(is_dark)
-
-    def _update_arrange_more_icon(self, is_dark: bool) -> None:
-        btn_more = getattr(self, "btn_arrange_more", None)
-        if btn_more is None:
-            return
-        more_pix = QPixmap(10, 10)
-        more_pix.fill(Qt.transparent)
-        mp = QPainter(more_pix)
-        mp.setRenderHint(QPainter.Antialiasing)
-        col = QColor("#94A3B8") if is_dark else QColor("#55687C")
-        mp.setPen(QPen(col, 1.2))
-        mp.drawLine(1, 2, 9, 2)
-        mp.setBrush(col)
-        tri = QPolygonF([QPointF(2, 4.5), QPointF(8, 4.5), QPointF(5, 7.5)])
-        mp.drawPolygon(tri)
-        mp.end()
-        btn_more.setIcon(QIcon(more_pix))
-        btn_more.setIconSize(QSize(10, 10))
 
     def _apply_crop_and_markup_theme(self, is_dark: bool) -> None:
         """Applies consistent Light/Dark styling to Crop Ribbon controls and the Markup Text Size pill."""

@@ -4,6 +4,48 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.23.0
+
+**Essentials Photo Gallery 0.23.0** introduces a **mode-aware Right-Edge Group Index Scrubber**, **Quick Filter / Sort / Group pills** in the Search bar, **streamlined Home & View ribbons** with zero-overlap responsive collapse, **35mm-equivalent focal length resolution & backfill**, **granular ISO / Aperture / Focal Length grouping**, and automatic **People thumbnail backfilling**.
+
+### What's New
+
+- **Mode-Aware Right-Edge Group Index Scrubber:** A slim, theme-native vertical jump rail beside the Gallery scrollbar that adapts across every **Group by** mode—displaying **Years & Months** for dates/trips, **A–Z** anchors for folders/people/tags/cameras, compact **5★ / Pick / V.Low / V.Wide / <24–>200** labels for optical & rating groups, and **8×8 colour swatches** for **Colour** grouping. Hover or drag along the rail for a live group & item-count callout pill, or toggle it anytime via **Show group index** in the right-click menu or **View → Group by ▾**.
+- **Search Bar Quick Filter, Sort & Group Pills:** Added compact dropdown pills directly beside the Pushpin button to swap between **All**, **Favourites**, **Flagged (Picked / Rejected)**, **Images Only**, **Videos Only**, and **RAW Only**, plus **Sort** and **Group by** menus synced with the right-click menu and ribbon.
+- **Streamlined Home & View Ribbons:**
+  - Merged **People tag** and **Batch people tag** on **Home** into a single **People tag ▾** split button (top click opens **Batch people tag**; menu offers **Single image face tagging** and **Open People view**).
+  - Replaced the 2-row **Arrange list** box on **View** with clean **Group by ▾** and **Sort by ▾** dropdown buttons paired with **Reverse sort**.
+  - Merged **Photo layout** into **Views** as a single **Gallery Layout ▾** split button (keeping its label fixed while cycling icons across Grid / Mosaic / Tiles / Masonry) and moved **Photo stacks ▾** onto **View → Views**.
+  - Improved narrow-window responsiveness on **View** and **Find** so groups never overlap: **Zoom in / Zoom out** stack into compact rows and **Gallery / Albums / People / World Map / Compare** collapse cleanly into a **Views ▾** menu.
+- **35mm-Equivalent Focal Length Resolution & Zero-Decode Backfill:** Resolved smartphone and compact-camera focal lengths accurately via a 3-tier pipeline—Exif Sub-IFD (`0x8769`) `FocalLengthIn35mmFilm` (including HEIC/JPEG), `FocalPlane` sensor-size math with crop-factor validation, and an expanded compact/phone lookup table plus `<8mm` small-sensor physics safeguard (protecting interchangeable-lens fisheyes)—displayed in the Info pane (`5.8 mm (35 mm eq.)`) and automatically backfilled in the background for existing libraries.
+- **Granular ISO, Aperture & Focal Length Grouping:** Expanded **ISO** (`Very Low ≤100` through `Very High >6400`) and **Aperture** (`Very Wide ≤f/1.8` through `Very Narrow >f/11`), with clean 5-bucket **Focal Length** grouping (`Super-wide <24mm`, `Wide 24–35mm`, `Standard 35–70mm`, `Telephoto 70–200mm`, `Super-telephoto >200mm`).
+
+### Improvements & Fixes
+
+- Updated Smart Album EXIF range sliders (`Focal Length (35mm eq.)`, `ISO`, `Aperture (f/)`) with open-ended edge stops (`≤10mm` / `600mm+`, `≤ISO 50` / `ISO 25600+`, `≤f/1.2` / `f/22+`), fixed range carryover when switching to `<=`/`>=`/`=` operators, synced Smart Album badge counts with collapsed stacks and Live Photo companions, and refreshed counts automatically after backfill.
+- Deduplicated camera manufacturer prefixes in both the Info pane and **Group by: Camera** headers (`Canon PowerShot A510`, `HTC One S`, `Jolla`).
+- Updated the blank-space Gallery right-click **View ▸** menu to switch between **Grid**, **All details**, **Tiles**, **Mosaic**, and **Masonry** layouts, added icons throughout the menu, replaced the legacy *Table of contents* toggle with checkable **Show group index**, and made right-clicking on the Group Index rail open the same menu.
+- Fixed inline dropdown arrow alignment on 2-line ribbon buttons (**Group by ▾**, **Sort by ▾**) and matched **Images Only** / **Videos Only** icons in the Search bar quick filter menu.
+- Fixed **Fresh Start** in **Options → Database** so it automatically launches the First-Run Setup Wizard after resetting the catalog.
+- Fixed missing People thumbnails on new/large libraries by backfilling avatar crops automatically after folder scans (including portrait-biased crops for whole-photo tags without face boxes).
+- Suppressed noisy FFmpeg/OpenCV H.264 reference-frame console warnings during video thumbnail extraction.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Right-Edge Group Index Scrubber (`src/ui/group_scrubber_rail.py`, `src/ui/grid_view.py`, `src/ui/ribbon_toolbar.py`, `src/ui/main_window.py`, `tests/test_group_scrubber_rail.py`):**
+  - Added standalone `GroupScrubberRail` + `_ScrubberCallout` + O(G) `compute_rail_markers()` collision-thinning engine across temporal, alphabetical, categorical/optical, and colour-swatch modes with 4-theme `ThemeTokens` styling, `"ui/show_group_index"` `QSettings` persistence, right-click menu forwarding, and bidirectional sync with `View → Group by`.
+- **SearchScopeBar Quick Pills & Responsive Ribbon (`src/ui/search_scope_bar.py`, `src/ui/ribbon_toolbar.py`, `src/ui/theme_tokens.py`):**
+  - Added `btn_quick_filter`, `btn_quick_sort`, `btn_quick_group` (`resolve_chevron_svg_url`), inline second-line menu-arrow layout in `_RibbonLargeToolButton.paintEvent()`, `_zoom_compact_widget`, `btn_views_collapsed`, fixed `Gallery\nLayout ▾` split button text across layout cycles, and progressive zero-overlap width cascades across **View** and **Find**.
+- **35mm Equivalent Resolver, EXIF Backfill & Smart Album Fixes (`src/utils/media_metadata.py`, `src/workers/focal35_backfill_worker.py`, `src/db/connection.py`, `src/db/repository.py`, `src/ui/smart_album_dialog.py`, `src/ui/right_tag_dock.py`, `tests/test_focal_length_35mm.py`):**
+  - Added `compute_focal_length_35mm()`, `extract_focal_length_35mm_from_file()` (with lazy `pillow_heif` opener and Sub-IFD `0x8769` merging), `format_camera_display_name()`, `media.focal_length_35mm` + `idx_media_focal35`, `recheck_focal35_sub10mm_v1` migration, `Focal35BackfillWorker` (with DB Tier 3 cloud-stub fallback and automatic Smart Album/grid refresh), open-ended `SteppedRangeSlider` / `_compile_numeric_expr_rule` bounds, `SmartRuleRowWidget` operator-switch coercion, `count_smart_album_matches()` alignment (`live_companion_for_id` & `stack_parent_id`), and `SORT_BY_CRITERIA` + granular EXIF/camera SQL grouping.
+- **Fresh Start, Avatars & Logging (`src/ui/main_window.py`, `main.py`):**
+  - Cleared `first_run_setup_completed` and queued `open_first_run_setup_wizard(force=True)` in Fresh Start, triggered `_start_async_avatar_backfill()` on `on_sync_finished()` with center-crop fallback in `backfill_missing_people_thumbnails()`, and set `OPENCV_FFMPEG_CAPTURE_OPTIONS="loglevel;quiet"` + `QT_LOGGING_RULES="qt.multimedia.ffmpeg*=false"`.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.22.0
 
 **Essentials Photo Gallery 0.22.0** adds **Automatic Trip & Event Clustering**, an **Axial Defringe** slider in Fine Tune, **Scheduled Automatic Catalog Backups**, a **Find similar** ribbon button, and major polish across editing, Markup, Collage, Options, and the filmstrip.

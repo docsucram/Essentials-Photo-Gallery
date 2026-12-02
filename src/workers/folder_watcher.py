@@ -104,6 +104,7 @@ def _enrich_and_upsert_media(
                     "exposure_time": meta.get("exposure_time") or "",
                     "f_number": meta.get("f_number"),
                     "focal_length": meta.get("focal_length"),
+                    "focal_length_35mm": meta.get("focal_length_35mm"),
                     "iso": meta.get("iso"),
                     "is_video": 1 if is_v else 0,
                     "duration_ms": meta.get("duration_ms"),

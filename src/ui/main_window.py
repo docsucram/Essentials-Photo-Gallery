@@ -1376,6 +1376,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._active_sig_backfill_worker: Any = None
         self._sig_backfill_cancel: Any = None
         self._sig_backfill_status_text: str = "Visual Signatures: Idle"
+        self._focal35_status_text: str = "Focal 35mm: Idle"
         self.nav_show_cameras: bool = False
         self.nav_show_subjects: bool = False
         self.auto_group_bursts: bool = False
@@ -1833,6 +1834,12 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         # Top Ribbon Toolbar
         self.ribbon.arrange_changed.connect(self.on_arrange_changed)
+        self.ribbon.group_by_selected.connect(self.set_group_by)
+        self.ribbon.sort_by_selected.connect(self.set_sort_by)
+        if hasattr(self.grid_view, "is_group_index_enabled"):
+            self.ribbon.set_show_group_index(self.grid_view.is_group_index_enabled())
+            self.ribbon.group_index_toggled.connect(self.grid_view.set_group_index_enabled)
+            self.grid_view.group_index_toggled.connect(self.ribbon.set_show_group_index)
         self.ribbon.details_overlay_changed.connect(self._on_details_overlay_changed)
         self.ribbon.person_quick_find_selected.connect(self.on_quick_find_person)
         self.ribbon.search_text_changed.connect(self._on_search_text_changed)
@@ -1992,6 +1999,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.scope_bar.similar_scan_stop_requested.connect(self._stop_similar_search)
         self.scope_bar.pin_toggled.connect(self._on_scope_bar_pin_toggled)
         self.scope_bar.close_requested.connect(self.hide_search_scope_bar)
+        self.scope_bar.quick_filter_selected.connect(self._on_scope_bar_quick_filter_selected)
+        self.scope_bar.quick_sort_selected.connect(self.set_sort_by)
+        self.scope_bar.quick_group_selected.connect(self.set_group_by)
         self.scope_bar.person_remove_requested.connect(self.left_nav_dock.unselect_person)
         self.scope_bar.special_people_clear_requested.connect(self._on_clear_special_people_filter)
         self.scope_bar.tag_remove_requested.connect(
@@ -3216,6 +3226,48 @@ class PhotoGalleryMainWindow(QMainWindow):
         )
         QThreadPool.globalInstance().start(worker)
 
+    def _start_focal35_backfill_worker(self) -> None:
+        """Start low-priority zero-decode EXIF backfill for `focal_length_35mm`."""
+        if getattr(self, "_workers_paused", False) or getattr(self, "_active_focal35_backfill_worker", None) is not None:
+            return
+        if not getattr(self, "engine", None):
+            return
+        import threading
+        from src.workers.focal35_backfill_worker import Focal35BackfillWorker
+
+        flag = threading.Event()
+        self._focal35_backfill_cancel = flag
+        self._focal35_status_text = "Focal 35mm: Starting..."
+        worker = Focal35BackfillWorker(self.engine, flag, lambda: bool(getattr(self, "_workers_paused", False)))
+
+        def _on_f35_prog(done: int, total: int, w=worker) -> None:
+            if getattr(self, "_active_focal35_backfill_worker", None) is w:
+                self._focal35_status_text = f"Focal 35mm: {done:,}/{total:,}" if total > 0 else "Focal 35mm: Idle"
+                self._update_worker_monitor()
+
+        def _on_f35_done(updated: int = 0, w=worker) -> None:
+            if getattr(self, "_active_focal35_backfill_worker", None) is w:
+                self._active_focal35_backfill_worker = None
+                self._focal35_status_text = "Focal 35mm: Idle"
+                self._update_worker_monitor()
+            self._release_pool_worker(w)
+            if updated > 0:
+                self._media_meta_lookup.clear()
+                if hasattr(self, "left_nav_dock"):
+                    self.left_nav_dock.refresh_albums_only(self.catalog_repo)
+                if getattr(self, "central_stack", None) is not None and self.central_stack.currentWidget() is getattr(self, "albums_view", None):
+                    self.albums_view.refresh()
+                st = self.left_nav_dock.current_filter_state() if hasattr(self, "left_nav_dock") else {}
+                if getattr(self, "_group_by", "") in ("focal_length", "focal") or st.get("focal_bucket") or st.get("smart_album_rules"):
+                    self.rebuild_and_run_query()
+
+        worker.signals.progress.connect(_on_f35_prog)
+        worker.signals.finished_stats.connect(_on_f35_done)
+        worker.signals.error.connect(lambda *_a, w=worker: _on_f35_done(0, w))
+        self._active_focal35_backfill_worker = worker
+        self._retain_pool_worker(worker)
+        QThreadPool.globalInstance().start(worker)
+
     def on_sync_progress(self, count: int, folder_name: str) -> None:
         self._scanner_status_text = f"Scanning: {count:,} files"
         self._update_worker_monitor()
@@ -3245,6 +3297,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                     pass
         self.refresh_navigation_and_autocomplete()
         self.rebuild_and_run_query()
+        if upserted_count > 0 or was_completed:
+            QTimer.singleShot(400, self._start_async_avatar_backfill)
         if hasattr(self, "folder_watcher"):
             self.folder_watcher.update_watched_paths()
         if was_completed and getattr(self, "_last_scanned_root", None) is not None:
@@ -3262,6 +3316,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._start_ocr_worker()
             self._start_semantic_worker()
             self._start_signature_backfill_worker()
+            self._start_focal35_backfill_worker()
 
     def _on_folder_watcher_delta(
         self, folder_path: str, added: int, modified: int, deleted: int, folders_changed: int = 0
@@ -3351,6 +3406,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._start_ocr_worker()
             self._start_semantic_worker()
             self._start_signature_backfill_worker()
+            self._start_focal35_backfill_worker()
 
     def _on_startup_reconciliation_completed(
         self, added: int, modified: int, deleted: int, folders_changed: int
@@ -3393,6 +3449,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         QTimer.singleShot(4500, self._start_semantic_worker)
         QTimer.singleShot(5000, self._maybe_start_startup_face_scan)
         QTimer.singleShot(10000, self._start_signature_backfill_worker)
+        QTimer.singleShot(14000, self._start_focal35_backfill_worker)
 
     def _on_missing_root_folders_detected(self, missing_roots: list[dict[str, object]]) -> None:
         """Prompts the user when a monitored root folder is missing on disk (moved or disconnected)."""
@@ -3863,6 +3920,17 @@ class PhotoGalleryMainWindow(QMainWindow):
             special_people_label=getattr(self, "_active_special_people_label", None),
             date_label=getattr(self, "_active_date_label", None),
         )
+        qf_key = (
+            "favourites" if bool(getattr(self, "_favourites_only", False))
+            else "flag_picked" if state.get("flag_filter") == 1
+            else "flag_rejected" if state.get("flag_filter") == -1
+            else str(state.get("media_type") or "all")
+            if str(state.get("media_type") or "all") in ("image", "video", "raw")
+            else "all"
+        )
+        self.scope_bar.sync_quick_filter_state(qf_key)
+        self.scope_bar.sync_quick_sort_state(getattr(self, "_sort_by", "date"), bool(getattr(self, "_sort_reverse", False)))
+        self.scope_bar.sync_quick_group_state(getattr(self, "_group_by", "month"), bool(getattr(self, "_group_reverse", False)))
         if (
             self.scope_bar.is_pinned()
             or self._has_active_filter_facets()
@@ -5032,21 +5100,45 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.ribbon._reverse_sort = self._group_reverse
                 if hasattr(self.ribbon, "btn_reverse_sort"):
                     self.ribbon.btn_reverse_sort.setChecked(self._group_reverse)
-            if hasattr(self.ribbon, "_arrange_buttons"):
-                if self._group_by in self.ribbon._arrange_buttons:
-                    self.ribbon._arrange_buttons[self._group_by].setChecked(True)
-                elif hasattr(self.ribbon, "_arrange_btn_group"):
-                    cb = self.ribbon._arrange_btn_group.checkedButton()
-                    if cb:
-                        self.ribbon._arrange_btn_group.setExclusive(False)
-                        cb.setChecked(False)
-                        self.ribbon._arrange_btn_group.setExclusive(True)
+            if hasattr(self.ribbon, "sync_group_sort_state"):
+                self.ribbon.sync_group_sort_state(
+                    self._group_by, self._group_reverse, self._sort_by, self._sort_reverse
+                )
+        if hasattr(self, "scope_bar"):
+            self.scope_bar.sync_quick_group_state(self._group_by, self._group_reverse)
         self.rebuild_and_run_query()
 
     def set_sort_by(self, mode: str, reverse: bool | None = None) -> None:
         self._sort_by = str(mode).lower()
         if reverse is not None:
             self._sort_reverse = bool(reverse)
+        if hasattr(self, "ribbon") and hasattr(self.ribbon, "sync_group_sort_state"):
+            self.ribbon.sync_group_sort_state(
+                self._group_by, self._group_reverse, self._sort_by, self._sort_reverse
+            )
+        if hasattr(self, "scope_bar"):
+            self.scope_bar.sync_quick_sort_state(self._sort_by, self._sort_reverse)
+        self.rebuild_and_run_query()
+
+    def _on_scope_bar_quick_filter_selected(self, filter_key: str) -> None:
+        key = str(filter_key or "all").lower()
+        # Swap cleanly between quick filters without leaving stale previous quick filter active
+        self._favourites_only = (key == "favourites")
+        if hasattr(self, "ribbon") and hasattr(self.ribbon, "btn_find_favourites"):
+            self.ribbon.btn_find_favourites.blockSignals(True)
+            self.ribbon.btn_find_favourites.setChecked(self._favourites_only)
+            self.ribbon.btn_find_favourites.blockSignals(False)
+        flag_val = 1 if key == "flag_picked" else (-1 if key == "flag_rejected" else None)
+        media_val = key if key in ("image", "video", "raw") else "all"
+        self.left_nav_dock.blockSignals(True)
+        try:
+            self.left_nav_dock.set_flag_filter(flag_val)
+            self.left_nav_dock.set_media_type(media_val)
+        finally:
+            self.left_nav_dock.blockSignals(False)
+        if hasattr(self, "scope_bar"):
+            self.scope_bar.sync_quick_filter_state(key)
+        self._update_scope_bar_visibility()
         self.rebuild_and_run_query()
 
     def _on_details_overlay_changed(self, details: set[str]) -> None:
@@ -5624,6 +5716,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.left_nav_dock.reload_people_tree()
                 people = self.catalog_repo.get_people_list()
                 self.ribbon.populate_face_carousel(people)
+                if hasattr(self, "people_directory_view") and self.people_directory_view is not None:
+                    self.people_directory_view.refresh_directory()
                 if hasattr(self, "person_header_bar") and self.person_header_bar.isVisible():
                     cur_pid = getattr(self.person_header_bar, "current_person_id", None)
                     if cur_pid is not None and int(cur_pid) > 0:
@@ -11973,6 +12067,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._start_ocr_worker()
         if getattr(dlg, "fresh_start_requested", False):
             self.perform_fresh_start_reset()
+            QTimer.singleShot(120, lambda: self.open_first_run_setup_wizard(force=True))
         elif getattr(dlg, "rerun_setup_requested", False):
             QTimer.singleShot(80, lambda: self.open_first_run_setup_wizard(force=True))
 
@@ -12128,6 +12223,10 @@ class PhotoGalleryMainWindow(QMainWindow):
                 pass
         self._active_sig_backfill_worker = None
         self._sig_backfill_status_text = "Visual Signatures: Idle"
+        if getattr(self, "_focal35_backfill_cancel", None) is not None:
+            self._focal35_backfill_cancel.set()
+        self._active_focal35_backfill_worker = None
+        self._focal35_status_text = "Focal 35mm: Idle"
         if hasattr(self, "xmp_daemon"):
             try:
                 self.xmp_daemon.set_paused(True)
@@ -12187,7 +12286,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 pass
 
         settings = QSettings("PhotoGallery64", "PhotoGallery64")
-        for key in ("last_selected_id", "ui/show_private_folders"):
+        for key in ("last_selected_id", "ui/show_private_folders", "first_run_setup_completed"):
             settings.remove(key)
 
         if hasattr(self, "left_nav_dock"):
@@ -12770,6 +12869,10 @@ class PhotoGalleryMainWindow(QMainWindow):
                     pass
             self._active_sig_backfill_worker = None
             self._sig_backfill_status_text = "Visual Signatures: Idle"
+            if getattr(self, "_focal35_backfill_cancel", None) is not None:
+                self._focal35_backfill_cancel.set()
+            self._active_focal35_backfill_worker = None
+            self._focal35_status_text = "Focal 35mm: Idle"
             self.xmp_daemon.set_paused(True)
             self.btn_pause_workers.setText("▶")
             self.btn_pause_workers.setToolTip("Resume background indexing, face detection, and file write-back")
@@ -12801,6 +12904,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._start_ocr_worker()
             self._start_semantic_worker()
             self._start_signature_backfill_worker()
+            self._start_focal35_backfill_worker()
             self.btn_pause_workers.setText("⏸")
             self.btn_pause_workers.setToolTip("Pause background indexing, face detection, and file write-back")
             self.btn_pause_workers.setStyleSheet(
@@ -12849,12 +12953,14 @@ class PhotoGalleryMainWindow(QMainWindow):
         ocr_summary = getattr(self, "_ocr_status_text", "OCR: Idle").removeprefix("OCR: ")
         sem_summary = getattr(self, "_semantic_status_text", "Semantic AI: Idle").removeprefix("Semantic AI: ")
         sig_summary = getattr(self, "_sig_backfill_status_text", "Visual Signatures: Idle").removeprefix("Visual Signatures: ")
+        f35_summary = getattr(self, "_focal35_status_text", "Focal 35mm: Idle").removeprefix("Focal 35mm: ")
         detailed_tooltip = (
             f"📁 Indexing: {scan_summary}\n"
             f"👤 Face Detection: {face_summary}\n"
             f"📝 OCR Indexing: {ocr_summary}\n"
             f"🧠 Semantic AI: {sem_summary}\n"
             f"🔎 Visual Signatures: {sig_summary}\n"
+            f"📷 Focal 35mm: {f35_summary}\n"
             f"{crop_detail}\n"
             f"{thumb_detail}\n"
             f"{sync_detail}\n\n"
@@ -12896,6 +13002,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             style = "color: #0066CC; font-size: 8.5pt;"
         elif not is_write_paused and dirty_count > 0:
             summary_text = f"Saving metadata: {dirty_count:,}"
+            style = "color: #0066CC; font-size: 8.5pt;"
+        elif (getattr(self, "_active_focal35_backfill_worker", None) is not None) and ("Idle" not in f35_summary):
+            summary_text = f"Focal 35mm: {f35_summary}"
             style = "color: #0066CC; font-size: 8.5pt;"
         else:
             summary_text = "No background tasks"

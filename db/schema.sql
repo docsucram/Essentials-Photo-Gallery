@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS media (
     exposure_time   TEXT,
     f_number        REAL,
     focal_length    REAL,
+    focal_length_35mm REAL,
     iso             INTEGER,
     published       INTEGER NOT NULL DEFAULT 0 CHECK (published IN (0, 1)),
     is_video        INTEGER NOT NULL DEFAULT 0 CHECK (is_video IN (0, 1)),
@@ -103,6 +104,9 @@ CREATE INDEX IF NOT EXISTS idx_media_places
 
 CREATE INDEX IF NOT EXISTS idx_media_camera
     ON media(camera_model, camera_make);
+
+CREATE INDEX IF NOT EXISTS idx_media_focal35
+    ON media(focal_length_35mm);
 
 CREATE INDEX IF NOT EXISTS idx_media_flag_partial
     ON media(flag, date_taken DESC) WHERE flag = 1;

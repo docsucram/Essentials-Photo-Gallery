@@ -449,16 +449,17 @@ QLabel[uiRole="subtitle"], QLabel[uiRole="muted"] {{
 """ + build_combobox_qss(tok.is_dark)
 
 
-def build_combobox_qss(is_dark: bool = False, *, compact: bool = False) -> str:
-    """Single source-of-truth QComboBox style across the entire app (Fine Tune frame + theme chevron)."""
+def resolve_chevron_svg_url(is_dark: bool = False) -> str:
+    """Returns POSIX file path to the light or dark dropdown chevron SVG."""
     from src.utils.paths import get_icons_dir
 
     icons_posix = get_icons_dir().as_posix()
-    chevron_svg = (
-        f"{icons_posix}/chevron_down_dark.svg"
-        if is_dark
-        else f"{icons_posix}/chevron_down_light.svg"
-    )
+    return f"{icons_posix}/chevron_down_dark.svg" if is_dark else f"{icons_posix}/chevron_down_light.svg"
+
+
+def build_combobox_qss(is_dark: bool = False, *, compact: bool = False) -> str:
+    """Single source-of-truth QComboBox style across the entire app (Fine Tune frame + theme chevron)."""
+    chevron_svg = resolve_chevron_svg_url(is_dark)
     pad = "1px 24px 1px 7px" if compact else "3px 26px 3px 8px"
     drop_w = 20 if compact else 22
     font_sz = "8.5pt" if compact else "9pt"

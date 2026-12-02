@@ -48,6 +48,182 @@ def _format_exposure_str(val: Any) -> str | None:
     return f"{r:.2f}s"
 
 
+_35MM_DIAG_MM = 43.2666  # hypot(36.0, 24.0)
+_FOCAL_PLANE_UNIT_MM = {2: 25.4, 3: 10.0, 4: 1.0}
+_HEIF_OPENER_REGISTERED = False
+
+
+def _ensure_heif_opener(file_path: Path | str) -> None:
+    """Lazily registers pillow_heif once when inspecting HEIC/HEIF headers."""
+    global _HEIF_OPENER_REGISTERED
+    if _HEIF_OPENER_REGISTERED or not str(file_path).lower().endswith((".heic", ".heif", ".hif")):
+        return
+    _HEIF_OPENER_REGISTERED = True
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+    except Exception:
+        pass
+
+
+def _extract_exif_maps(exif_raw: Any) -> tuple[dict[Any, Any], dict[Any, Any]]:
+    """Extracts top-level EXIF + Exif Sub-IFD (0x8769) under both tag names and numeric IDs."""
+    readable: dict[Any, Any] = {}
+    sub: dict[Any, Any] = {}
+    if not exif_raw:
+        return readable, sub
+    for k, v in exif_raw.items():
+        readable[k] = v
+        readable[ExifTags.TAGS.get(k, k)] = v
+    sub.update(readable)
+    try:
+        exif_ifd = exif_raw.get_ifd(0x8769)
+        if not exif_ifd:
+            exif_ifd = exif_raw.get_ifd(ExifTags.IFD.Exif)
+        if exif_ifd:
+            for k, v in exif_ifd.items():
+                sub[k] = v
+                sub[ExifTags.TAGS.get(k, k)] = v
+    except Exception:
+        pass
+    return readable, sub
+
+
+_INTERCHANGEABLE_LENS_RE = re.compile(
+    r"\b(?:eos|ilce|slt|nikon\s+[dz]\d|x-t\d|x-pro|x-e\d|x-h\d|x-s\d|gfx|dc-[sg]\d|om-\d|e-m\d|pen[-\s]|leica\s+(?:m|sl)|pentax\s+k)\b",
+    re.I,
+)
+_CROP_FALLBACK_RULES: tuple[tuple[re.Pattern[str], float], ...] = (
+    (re.compile(r"\bpowershot\s+(?:g\d*|s9[05]|s1[012]0)\b", re.I), 4.5),
+    (re.compile(r"\b(?:powershot\s+(?:a|sd|sx|elph)|ixus)", re.I), 5.6),
+    (re.compile(r"\bfinepix\s*(?:[fjzae]\d|xp|\d)", re.I), 5.6),
+    (re.compile(r"\bdsc-rx100", re.I), 2.7),
+    (re.compile(r"\bdsc-[wpnth]", re.I), 5.6),
+    (re.compile(r"\b(?:cyber-?shot|fdmavica|hdr-)", re.I), 6.0),
+    (re.compile(r"\bolympus\b.*\b(?:u|µ|sp|c)[-\s]?\d", re.I), 5.6),
+    (re.compile(r"\bcoolpix\b", re.I), 5.6),
+    (re.compile(r"\bnikon\s+e\d", re.I), 6.0),
+    (re.compile(r"\bdmc-(?:tz|zs|fx|fs|ft|lz|fh|fp|sz)\d", re.I), 5.6),
+    (re.compile(r"\bex-[a-z]?\d", re.I), 5.6),
+    (re.compile(r"\beasyshare\b|\bkodak\s+[zmc]\d|\b(?:sanyo|dc210)\b", re.I), 6.0),
+    (re.compile(r"\bxq-", re.I), 4.7),
+    (re.compile(r"\bsony\s*ericsson\b", re.I), 7.0),
+    (re.compile(r"\b(?:d58\d*|f83\d*|e58\d*|e66\d*|g8\d*|h8\d*|so-\d|xperia)", re.I), 5.7),
+    (re.compile(r"\bhtc\b", re.I), 7.5),
+    (re.compile(r"\b(?:nokia|hmd\s+global)\b", re.I), 5.6),
+    (re.compile(r"\b(?:nexus|tegra|jolla)\b", re.I), 6.5),
+    (re.compile(r"\bsamsung\b.*\b(?:sm-|gt-|galaxy|pl|dv|nv)|(?:^|\s)(?:sm-|gt-|galaxy)\s*[a-z0-9]", re.I), 5.6),
+    (re.compile(r"\biphone\s*1[4-9]\b", re.I), 3.6),
+    (re.compile(r"\biphone\b", re.I), 5.8),
+    (re.compile(r"\bpixel\s*(?:[6-9]|1\d)\b", re.I), 3.8),
+    (re.compile(r"\bpixel\s*[1-5]\b|\bpixel\b", re.I), 5.5),
+)
+
+
+def format_camera_display_name(make: str | None, model: str | None) -> str:
+    """Formats Make + Model cleanly without duplicating manufacturer prefixes."""
+    mk = str(make or "").strip("\x00 ")
+    md = str(model or "").strip("\x00 ")
+    if not mk:
+        return md
+    if not md:
+        return mk
+    mk_low = mk.lower()
+    md_low = md.lower()
+    if md_low.startswith(mk_low):
+        return md
+    first_tok = mk_low.split()[0]
+    if len(first_tok) >= 3 and md_low.startswith(first_tok + " "):
+        return md
+    return f"{mk} {md}"
+
+
+def compute_focal_length_35mm(
+    focal_length: Any,
+    focal_length_35mm_tag: Any = None,
+    exif_dict: dict[Any, Any] | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    camera_make: str = "",
+    camera_model: str = "",
+) -> float | None:
+    """Resolves 35mm-equivalent focal length via Direct EXIF -> FocalPlane math -> Camera lookup."""
+    ex = exif_dict if isinstance(exif_dict, dict) else {}
+
+    # Tier 1: Direct EXIF FocalLengthIn35mmFilm (0xA405)
+    t1_raw = focal_length_35mm_tag
+    if t1_raw is None:
+        t1_raw = ex.get("FocalLengthIn35mmFilm")
+    if t1_raw is None:
+        t1_raw = ex.get(0xA405)
+    t1_val = _format_rational(t1_raw) if t1_raw is not None else None
+    if t1_val is not None and 1.0 <= t1_val <= 3000.0:
+        return round(float(t1_val), 1)
+
+    fl = _format_rational(focal_length) if focal_length is not None else None
+    if fl is None or fl <= 0.0:
+        return None
+
+    # Tier 2: EXIF FocalPlane sensor-size math (0xA20E, 0xA20F, 0xA210)
+    w_i = int(width or 0)
+    h_i = int(height or 0)
+    x_res = _format_rational(ex.get("FocalPlaneXResolution") if ex.get("FocalPlaneXResolution") is not None else ex.get(0xA20E))
+    y_res = _format_rational(ex.get("FocalPlaneYResolution") if ex.get("FocalPlaneYResolution") is not None else ex.get(0xA20F))
+    unit_raw = ex.get("FocalPlaneResolutionUnit") if ex.get("FocalPlaneResolutionUnit") is not None else ex.get(0xA210)
+    unit_i = int(_format_rational(unit_raw) or 0) if unit_raw is not None else 0
+    unit_mm = _FOCAL_PLANE_UNIT_MM.get(unit_i)
+    if w_i > 0 and h_i > 0 and x_res and y_res and x_res > 0 and y_res > 0 and unit_mm:
+        sensor_w = (float(w_i) / float(x_res)) * unit_mm
+        sensor_h = (float(h_i) / float(y_res)) * unit_mm
+        diag = math.hypot(sensor_w, sensor_h)
+        if diag > 0.0:
+            crop = _35MM_DIAG_MM / diag
+            if 0.5 <= crop <= 10.0:
+                return round(float(fl) * crop, 1)
+
+    # Tier 3: Small-sensor compact / smartphone crop-factor lookup
+    cam = f"{camera_make or ''} {camera_model or ''}".strip()
+    if cam:
+        for pat, crop in _CROP_FALLBACK_RULES:
+            if pat.search(cam):
+                return round(float(fl) * crop, 1)
+
+    # Tier 3b: Small-sensor physics safeguard (< 8mm physical focal length on non-ILC cameras)
+    if 0.0 < fl < 8.0 and (not cam or not _INTERCHANGEABLE_LENS_RE.search(cam)):
+        return round(float(fl) * 6.0, 1)
+    return None
+
+
+def extract_focal_length_35mm_from_file(
+    file_path: Path | str,
+    *,
+    width: int | None = None,
+    height: int | None = None,
+    focal_length: float | None = None,
+    camera_make: str = "",
+    camera_model: str = "",
+) -> float | None:
+    """Zero-decode EXIF header reader returning 35mm-equivalent focal length (or None)."""
+    try:
+        _ensure_heif_opener(file_path)
+        with Image.open(file_path) as img:
+            raw_w = int(img.width or width or 0) or None
+            raw_h = int(img.height or height or 0) or None
+            readable, sub = _extract_exif_maps(img.getexif())
+            mk = str(camera_make or readable.get("Make") or "").strip("\x00 ")
+            md = str(camera_model or readable.get("Model") or "").strip("\x00 ")
+            fl = focal_length
+            if fl is None:
+                fl_raw = sub.get("FocalLength") if sub.get("FocalLength") is not None else sub.get(0x920A)
+                if fl_raw is not None:
+                    fl = _format_rational(fl_raw)
+            fl35_tag = sub.get("FocalLengthIn35mmFilm") if sub.get("FocalLengthIn35mmFilm") is not None else sub.get(0xA405)
+            return compute_focal_length_35mm(fl, fl35_tag, sub, raw_w, raw_h, mk, md)
+    except Exception:
+        return compute_focal_length_35mm(focal_length, None, None, width, height, camera_make, camera_model)
+
+
 _MAC_EPOCH_OFFSET = 2082844800  # seconds between 1904-01-01 (HFS+) and 1970-01-01 (Unix)
 _MIN_VALID_CAMERA_EPOCH = 315532800   # 1980-01-01 00:00:00 UTC
 _MAX_VALID_CAMERA_EPOCH = 2208988800  # 2040-01-01 00:00:00 UTC
@@ -304,6 +480,7 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
         "exposure_time": None,
         "f_number": None,
         "focal_length": None,
+        "focal_length_35mm": None,
         "iso": None,
         "lat": None,
         "lon": None,
@@ -319,30 +496,18 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
         raw_w: int | None = None
         raw_h: int | None = None
         try:
+            _ensure_heif_opener(file_path)
             with Image.open(file_path) as img:
                 raw_w, raw_h = img.width, img.height
                 meta["width"], meta["height"] = img.width, img.height
                 exif_raw = img.getexif()
                 if exif_raw:
-                    readable = {
-                        ExifTags.TAGS.get(k, k): v for k, v in exif_raw.items()
-                    }
+                    readable, sub = _extract_exif_maps(exif_raw)
                     orient = readable.get("Orientation")
                     if isinstance(orient, int) and 1 <= orient <= 8:
                         meta["orientation"] = orient
                         if orient in (5, 6, 7, 8):
                             meta["width"], meta["height"] = img.height, img.width
-
-                    # First, check Exif SubIFD (where cameras store DateTimeOriginal and DateTimeDigitized)
-                    sub = {}
-                    try:
-                        exif_ifd = exif_raw.get_ifd(ExifTags.IFD.Exif)
-                        if exif_ifd:
-                            sub = {
-                                ExifTags.TAGS.get(k, k): v for k, v in exif_ifd.items()
-                            }
-                    except Exception:
-                        pass
 
                     # DateTimeOriginal is the true Date Taken. Fall back to DateTimeDigitized.
                     # Never fall back to Tag 306 (DateTime) because Tag 306 is the file modification
@@ -369,8 +534,19 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
                             meta["exposure_time"] = _format_exposure_str(sub["ExposureTime"])
                         if "FNumber" in sub:
                             meta["f_number"] = _format_rational(sub["FNumber"])
-                        if "FocalLength" in sub:
-                            meta["focal_length"] = _format_rational(sub["FocalLength"])
+                        if "FocalLength" in sub or 0x920A in sub:
+                            fl_raw = sub.get("FocalLength") if sub.get("FocalLength") is not None else sub.get(0x920A)
+                            meta["focal_length"] = _format_rational(fl_raw)
+                        fl35_tag = sub.get("FocalLengthIn35mmFilm") if sub.get("FocalLengthIn35mmFilm") is not None else sub.get(0xA405)
+                        meta["focal_length_35mm"] = compute_focal_length_35mm(
+                            meta["focal_length"],
+                            fl35_tag,
+                            sub,
+                            raw_w,
+                            raw_h,
+                            meta.get("camera_make") or "",
+                            meta.get("camera_model") or "",
+                        )
                         if "ISOSpeedRatings" in sub:
                             try:
                                 iso_val = sub["ISOSpeedRatings"]

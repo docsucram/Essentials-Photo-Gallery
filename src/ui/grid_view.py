@@ -27,12 +27,15 @@ from PySide6.QtCore import (
     QPointF,
     QRect,
     QRectF,
+    QSettings,
     QSize,
     Qt,
     QTimer,
     QUrl,
     Signal,
 )
+
+from src.ui.group_scrubber_rail import RAIL_WIDTH, GroupScrubberRail, ScrubberGroup
 
 if TYPE_CHECKING:
     from src.ui.search_scope_bar import SearchScopeBar
@@ -2161,6 +2164,7 @@ class ThumbnailGridView(QListView):
     try_search_all_requested = Signal()
     add_folder_requested = Signal()           # user clicked 'Try searching all photos and videos'
     thumbnail_size_changed = Signal(int)          # emitted when thumbnail size changes (e.g. Ctrl+wheel)
+    group_index_toggled = Signal(bool)            # emitted when Show group index is toggled
     _active_drag_button: Qt.MouseButton = Qt.LeftButton
 
     def __init__(
@@ -2192,6 +2196,15 @@ class ThumbnailGridView(QListView):
         self._scroll_indicator_timer.setSingleShot(True)
         self._scroll_indicator_timer.setInterval(1200)
         self._scroll_indicator_timer.timeout.connect(self._scroll_indicator.hide)
+
+        self._group_index_enabled: bool = bool(
+            QSettings("PhotoGallery64", "PhotoGallery64").value("ui/show_group_index", True, type=bool)
+        )
+        self._scrubber_rail = GroupScrubberRail(self)
+        self._scrubber_rail.hide()
+        self._scrubber_rail.jump_to_group_requested.connect(self._on_scrubber_jump_requested)
+        self._scrubber_rail.scrub_state_changed.connect(self._on_scrubber_state_changed)
+        self._scrubber_rail.context_menu_requested.connect(self._show_background_context_menu)
 
         self.setMouseTracking(True)
         self.viewport().setMouseTracking(True)
@@ -2389,6 +2402,7 @@ class ThumbnailGridView(QListView):
             uniform_row_heights=uniform_rows,
         )
         self._update_scrollbar_range()
+        self._sync_scrubber_rail()
         self.viewport().update()
 
     def _update_scrollbar_range(self) -> None:
@@ -2444,9 +2458,10 @@ class ThumbnailGridView(QListView):
     def _update_top_bars_geometry_impl(self) -> None:
         sb = self.verticalScrollBar()
         sb_w = sb.width() if (sb and sb.isVisible()) else 0
+        rail_w = RAIL_WIDTH if (getattr(self, "_scrubber_rail", None) is not None and self._scrubber_rail.isVisible()) else 0
         pad_left = 12
         pad_top = 8
-        pad_right = 16 + sb_w
+        pad_right = 16 + sb_w + rail_w
         avail_w = max(200, self.width() - pad_left - pad_right)
 
         current_y = pad_top
@@ -2465,9 +2480,9 @@ class ThumbnailGridView(QListView):
             current_y += card_h + 8
 
         total_h = current_y if (header_visible or scope_visible) else 0
-        if total_h != getattr(self, "_last_top_margin", None):
-            self._last_top_margin = total_h
-            self.setViewportMargins(0, total_h, 0, 0)
+        if (total_h, rail_w) != getattr(self, "_last_margins_state", None):
+            self._last_margins_state = (total_h, rail_w)
+            self.setViewportMargins(0, total_h, rail_w, 0)
 
     _update_scope_bar_geometry = _update_top_bars_geometry
 
@@ -2499,15 +2514,78 @@ class ThumbnailGridView(QListView):
             else:
                 sb.setGeometry(self.width() - sb_w, top_y, sb_w, avail_h)
             sb.raise_()
+        self._sync_scrubber_rail()
 
-    def _on_scroll_value_changed(self, _val: int) -> None:
+    def is_group_index_enabled(self) -> bool:
+        return bool(getattr(self, "_group_index_enabled", True))
+
+    def set_group_index_enabled(self, enabled: bool) -> None:
+        val = bool(enabled)
+        changed = val != getattr(self, "_group_index_enabled", True)
+        self._group_index_enabled = val
+        QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/show_group_index", val)
+        self._sync_scrubber_rail()
+        self._sync_metrics_and_scrollbar()
+        if changed:
+            self.group_index_toggled.emit(val)
+
+    def _sync_scrubber_rail(self) -> None:
+        rail = getattr(self, "_scrubber_rail", None)
+        if rail is None:
+            return
+        if self.catalog_model is None:
+            rail.set_groups([], 0, 0, "none", self._group_index_enabled)
+            self._update_top_bars_geometry()
+            return
+        sb = self.verticalScrollBar()
+        sb_w = (sb.sizeHint().width() or sb.width() or 12) if (sb and sb.isVisible()) else 0
+        max_scroll = max(0, sb.maximum() - sb.minimum()) if sb is not None else 0
+        top_y = self.viewportMargins().top()
+        avail_h = max(0, self.height() - top_y)
+        rail.setGeometry(max(0, self.width() - sb_w - RAIL_WIDTH), top_y, RAIL_WIDTH, avail_h)
+
+        raw_groups = getattr(self.catalog_model, "_groups", None) or []
+        sc_groups = [
+            ScrubberGroup(i, str(g.group_key or ""), int(g.y_header), int(g.y_end), int(g.record_count))
+            for i, g in enumerate(raw_groups)
+        ]
+        group_mode = str(getattr(self.window(), "_group_by", "month") or "month")
+        vis = rail.set_groups(
+            sc_groups,
+            int(getattr(self.catalog_model, "total_content_height", 0) or 0),
+            max_scroll,
+            group_mode,
+            self._group_index_enabled,
+        )
+        if vis:
+            rail.raise_()
+            if sb is not None:
+                rail.set_scroll_y(sb.value())
+        self._update_top_bars_geometry()
+
+    def _on_scrubber_jump_requested(self, _group_index: int, y_offset: int) -> None:
+        sb = self.verticalScrollBar()
+        if sb is not None:
+            sb.setValue(max(sb.minimum(), min(sb.maximum(), int(y_offset))))
+
+    def _on_scrubber_state_changed(self, active: bool) -> None:
+        if active and hasattr(self, "_scroll_indicator") and self._scroll_indicator.isVisible():
+            self._scroll_indicator.hide()
+
+    def _on_scroll_value_changed(self, val: int) -> None:
         if hasattr(self, "hover_preview_controller"):
             self.hover_preview_controller.clear()
+        if getattr(self, "_scrubber_rail", None) is not None and self._scrubber_rail.isVisible():
+            self._scrubber_rail.set_scroll_y(val)
         self.viewport().update()
         self._scroll_debounce.start()
         self._update_scroll_indicator()
 
     def _update_scroll_indicator(self) -> None:
+        if getattr(self, "_scrubber_rail", None) is not None and self._scrubber_rail.is_scrubbing_or_hovering():
+            if hasattr(self, "_scroll_indicator") and self._scroll_indicator.isVisible():
+                self._scroll_indicator.hide()
+            return
         if self.catalog_model is None or self.catalog_model.rowCount() == 0:
             if hasattr(self, "_scroll_indicator") and self._scroll_indicator.isVisible():
                 self._scroll_indicator.hide()
@@ -2719,6 +2797,9 @@ class ThumbnailGridView(QListView):
             self._scroll_indicator.set_dark_mode(self._dark_mode)
         if hasattr(self, "empty_state_overlay") and self.empty_state_overlay is not None:
             self.empty_state_overlay.set_dark_mode(self._dark_mode)
+        if hasattr(self, "_scrubber_rail") and self._scrubber_rail is not None:
+            theme_name = str(getattr(self.window(), "current_theme", "") or ("dark" if self._dark_mode else "wlpg_aero"))
+            self._scrubber_rail.set_theme_name(theme_name)
         self.viewport().update()
 
     def paintEvent(self, event: QPaintEvent) -> None:
@@ -4168,13 +4249,18 @@ class ThumbnailGridView(QListView):
         self, global_pos: QPoint, group_key: str | None = None
     ) -> QMenu:
         """Authentic WLPG Grid Background & Group Header context menu (media_1792184659466_75e45dcd.png)."""
+        from src.ui.icon_provider import make_wlpg_icon
+
         menu = QMenu(self)
         menu.setFont(QFont("Segoe UI", 9))
 
         # Group-specific actions on top when right-clicked on a group header
         if group_key and self.catalog_model is not None:
             is_collapsed = self.catalog_model.is_group_collapsed(group_key)
-            act_toggle = menu.addAction("Expand Group" if is_collapsed else "Collapse Group")
+            act_toggle = menu.addAction(
+                make_wlpg_icon("layout_grid", 16),
+                "Expand Group" if is_collapsed else "Collapse Group",
+            )
             act_toggle.triggered.connect(lambda: self._on_toggle_group_action(group_key))
 
             all_collapsed = (
@@ -4183,18 +4269,19 @@ class ThumbnailGridView(QListView):
                 else False
             )
             act_collapse_all = menu.addAction(
-                "Expand all groups" if all_collapsed else "Collapse all groups"
+                make_wlpg_icon("photo_grouping", 16),
+                "Expand all groups" if all_collapsed else "Collapse all groups",
             )
             act_collapse_all.triggered.connect(lambda: self.collapse_all_groups(not all_collapsed))
 
-            act_select_group = menu.addAction("Select All Group Items")
+            act_select_group = menu.addAction(make_wlpg_icon("select_all", 16), "Select All Group Items")
             act_select_group.triggered.connect(lambda: self.select_group_items(group_key))
 
             mw_ref = self.window()
             if hasattr(mw_ref, "save_group_as_album"):
                 is_trip_grp = str(getattr(mw_ref, "current_arrange_by", "") or "").lower() in ("trips", "events") or str(group_key).startswith("Trip")
                 save_lbl = "Save Trip / Event as Album..." if is_trip_grp else "Save Group as Album..."
-                act_save_album = menu.addAction(save_lbl)
+                act_save_album = menu.addAction(make_wlpg_icon("pictures_library", 16), save_lbl)
                 act_save_album.triggered.connect(
                     lambda: mw_ref.save_group_as_album(
                         group_key,
@@ -4209,42 +4296,69 @@ class ThumbnailGridView(QListView):
         main_win = self.window()
         is_mw = hasattr(main_win, "rebuild_and_run_query")
 
-        # 1. View ▸
-        view_menu = menu.addMenu("View")
+        # 1. View ▸ (Layout modes: Grid, All details, Tiles, Mosaic, Masonry)
+        view_menu = menu.addMenu(make_wlpg_icon("layout_grid", 16), "View")
         view_menu.setFont(QFont("Segoe UI", 9))
         view_grp = QActionGroup(view_menu)
         view_grp.setExclusive(True)
 
-        sizes = [
-            ("Extra large icons", 320),
-            ("Large icons", 220),
-            ("Medium icons", 150),
-            ("Small icons", 96),
+        curr_layout = str(getattr(self, "_layout_mode", "wlpg_grid") or "wlpg_grid")
+        ribbon_ref = getattr(main_win, "ribbon", None) if is_mw else None
+        all_details_on = bool(
+            ribbon_ref is not None
+            and hasattr(ribbon_ref, "chk_all_details")
+            and ribbon_ref.chk_all_details.isChecked()
+        )
+        layouts = [
+            ("Grid", "wlpg_grid", False, "layout_grid"),
+            ("All details", "wlpg_grid", True, "detail_all"),
+            ("Tiles", "tiles", False, "layout_tiles"),
+            ("Mosaic", "mosaic", False, "layout_mosaic"),
+            ("Masonry", "masonry", False, "layout_masonry"),
         ]
-        for label, sz in sizes:
-            act = view_menu.addAction(label)
+        for label, l_mode, want_all_details, ic_name in layouts:
+            act = view_menu.addAction(make_wlpg_icon(ic_name, 16), label)
             act.setCheckable(True)
             view_grp.addAction(act)
-            if abs(self._thumb_size - sz) < 30:
-                act.setChecked(True)
+            if l_mode == "wlpg_grid":
+                act.setChecked(curr_layout == "wlpg_grid" and (all_details_on == want_all_details))
+            else:
+                act.setChecked(curr_layout == l_mode)
 
-            def _make_size_handler(size_val: int):
-                return lambda: (
-                    main_win._on_ribbon_zoom_changed(size_val)
-                    if is_mw and hasattr(main_win, "_on_ribbon_zoom_changed")
-                    else self.set_thumbnail_size(size_val)
-                )
+            def _make_layout_handler(mode_val: str, all_det: bool):
+                def _apply() -> None:
+                    if ribbon_ref is not None and hasattr(ribbon_ref, "set_layout_mode"):
+                        ribbon_ref.set_layout_mode(mode_val)
+                    elif is_mw and hasattr(main_win, "_on_layout_mode_changed"):
+                        main_win._on_layout_mode_changed(mode_val)
+                    else:
+                        self.set_layout_mode(mode_val)
+                    if mode_val == "wlpg_grid" and ribbon_ref is not None and hasattr(ribbon_ref, "chk_all_details"):
+                        if ribbon_ref.chk_all_details.isChecked() != all_det:
+                            ribbon_ref.chk_all_details.setChecked(all_det)
+                return _apply
 
-            act.triggered.connect(_make_size_handler(sz))
+            act.triggered.connect(_make_layout_handler(l_mode, want_all_details))
 
         # 2. Group by ▸
-        group_menu = menu.addMenu("Group by")
+        group_menu = menu.addMenu(make_wlpg_icon("calendar", 16), "Group by")
         group_menu.setFont(QFont("Segoe UI", 9))
         grp_group = QActionGroup(group_menu)
         grp_group.setExclusive(True)
 
         from src.db.repository import GROUP_BY_CRITERIA
         group_criteria = list(GROUP_BY_CRITERIA)
+        grp_icons = {
+            "auto": "calendar", "trips": "map_light", "date": "calendar",
+            "month": "calendar", "year": "calendar", "time": "calendar",
+            "size": "detail_filesize", "image_size": "detail_dimensions",
+            "orientation": "orientation", "file_type": "media_type",
+            "media_type": "media_type", "rating": "star", "flag": "flag",
+            "favourites": "favourite", "folder": "folder", "tag": "tag",
+            "people": "person", "published": "published", "geotag": "geotag",
+            "camera": "camera", "iso": "camera", "aperture": "camera",
+            "focal_length": "camera", "colour": "color_adjust", "none": "layout_grid",
+        }
 
         curr_group = getattr(main_win, "_group_by", "month") if is_mw else "month"
         curr_grp_rev = getattr(main_win, "_group_reverse", False) if is_mw else False
@@ -4253,7 +4367,7 @@ class ThumbnailGridView(QListView):
 
         checked_any = False
         for label, mode_key in group_criteria:
-            act = group_menu.addAction(label)
+            act = group_menu.addAction(make_wlpg_icon(grp_icons.get(mode_key, "calendar"), 16), label)
             act.setCheckable(True)
             grp_group.addAction(act)
             if mode_key == curr_group:
@@ -4296,22 +4410,20 @@ class ThumbnailGridView(QListView):
             act_desc.triggered.connect(lambda: main_win.set_group_by(getattr(main_win, "_group_by", "month"), True))
 
         # 3. Sort by ▸
-        sort_menu = menu.addMenu("Sort by")
+        sort_menu = menu.addMenu(make_wlpg_icon("reverse_sort", 16), "Sort by")
         sort_menu.setFont(QFont("Segoe UI", 9))
         sort_grp = QActionGroup(sort_menu)
         sort_grp.setExclusive(True)
 
         menu._submenus = [view_menu, group_menu, sort_menu]
 
-        sort_criteria = [
-            ("Date taken", "date"),
-            ("Name", "name"),
-            ("Rating", "rating"),
-            ("File size", "size"),
-            ("Media type", "media_type"),
-        ]
-        for label, mode_key in sort_criteria:
-            act = sort_menu.addAction(label)
+        from src.db.repository import SORT_BY_CRITERIA
+        sort_icons = {
+            "date": "calendar", "name": "name", "rating": "star",
+            "size": "detail_filesize", "media_type": "media_type",
+        }
+        for label, mode_key in SORT_BY_CRITERIA:
+            act = sort_menu.addAction(make_wlpg_icon(sort_icons.get(mode_key, "calendar"), 16), label)
             act.setCheckable(True)
             sort_grp.addAction(act)
             if mode_key == curr_sort:
@@ -4346,25 +4458,16 @@ class ThumbnailGridView(QListView):
 
         menu.addSeparator()
 
-        # 4. Table of contents (Checkable toggle)
-        act_toc = menu.addAction("Table of contents")
-        act_toc.setCheckable(True)
-        toc_checked = True
-        if self.catalog_model is not None:
-            toc_checked = self.catalog_model.group_headers_enabled
-        act_toc.setChecked(toc_checked)
-
-        def _toggle_toc(checked: bool):
-            if self.catalog_model is not None:
-                self.catalog_model.group_headers_enabled = checked
-                self._sync_metrics_and_scrollbar()
-
-        act_toc.toggled.connect(_toggle_toc)
+        # 4. Show group index (Plain checkable toggle — replaces legacy Table of contents)
+        act_scrubber = menu.addAction("Show group index")
+        act_scrubber.setCheckable(True)
+        act_scrubber.setChecked(self.is_group_index_enabled())
+        act_scrubber.toggled.connect(self.set_group_index_enabled)
 
         menu.addSeparator()
 
         # 5. Refresh
-        act_refresh = menu.addAction("Refresh")
+        act_refresh = menu.addAction(make_wlpg_icon("rotate_cw", 16), "Refresh")
         if is_mw:
             def _do_refresh():
                 main_win.refresh_navigation_and_autocomplete()
@@ -4372,7 +4475,7 @@ class ThumbnailGridView(QListView):
             act_refresh.triggered.connect(_do_refresh)
 
         # 6. Select all
-        act_select_all = menu.addAction("Select all")
+        act_select_all = menu.addAction(make_wlpg_icon("select_all", 16), "Select all")
         act_select_all.setShortcut("Ctrl+A")
         if is_mw and hasattr(main_win, "select_all_items"):
             act_select_all.triggered.connect(main_win.select_all_items)

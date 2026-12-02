@@ -7348,10 +7348,11 @@ class TagAndCaptionDock(QDockWidget):
                 self.lbl_dimensions.setText(f"{w} × {h}" if (w and h) else "-")
                 self.lbl_published.setText("No")
 
+                from src.utils.media_metadata import format_camera_display_name
+
                 make = str(summary.get("camera_make") or "").strip()
                 model = str(summary.get("camera_model") or "").strip()
-                cam_str = f"{make} {model}".strip() or "-"
-                self.lbl_camera.setText(cam_str)
+                self.lbl_camera.setText(format_camera_display_name(make, model) or "-")
 
                 author_val = str(summary.get("author") or "").strip()
                 self.txt_author.setText(author_val)
@@ -7364,7 +7365,19 @@ class TagAndCaptionDock(QDockWidget):
                 f_num = summary.get("f_number")
                 self.lbl_aperture.setText(f"f/{f_num:.1f}" if f_num else "-")
                 fl = summary.get("focal_length")
-                self.lbl_focal_length.setText(f"{fl:.0f} mm" if fl else "-")
+                fl35 = summary.get("focal_length_35mm")
+                if fl:
+                    fl_txt = f"{fl:g}" if abs(fl - round(fl)) >= 0.05 else f"{int(round(fl))}"
+                    if fl35 and abs(float(fl35) - float(fl)) >= 0.5:
+                        eq_txt = f"{fl35:g}" if abs(fl35 - round(fl35)) >= 0.05 else f"{int(round(fl35))}"
+                        self.lbl_focal_length.setText(f"{fl_txt} mm ({eq_txt} mm eq.)")
+                    else:
+                        self.lbl_focal_length.setText(f"{fl_txt} mm")
+                elif fl35:
+                    eq_txt = f"{fl35:g}" if abs(fl35 - round(fl35)) >= 0.05 else f"{int(round(fl35))}"
+                    self.lbl_focal_length.setText(f"{eq_txt} mm eq.")
+                else:
+                    self.lbl_focal_length.setText("-")
                 self.lbl_iso.setText(str(summary.get("iso") or "-"))
                 self._apply_video_info_rows(summary)
 

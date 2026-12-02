@@ -12,7 +12,7 @@
 ## 0. Executive System Goals & Scale Requirements
 
 - **Library Scale:** Manage **500,000+ photos and videos** with sub-10ms catalog query/filtering and sustained **60 FPS** scrolling via `QListView` (`IconMode`) virtualization (`CatalogListModel` lightweight tuple store + asynchronous `QPixmap` LRU cache).
-- **Zero Cloud / 100% Local Privacy:** Local SCRFD + ArcFace ONNX face recognition, local offline gazetteer (3,500+ settlements), and local WAL-mode SQLite databases.
+- **Zero Cloud / 100% Local Privacy:** Local SCRFD + ArcFace ONNX face recognition, local offline gazetteer (12,800+ settlements), and local WAL-mode SQLite databases.
 - **Non-Destructive Lifecycle:** Originals stashed into `<folder>/.OriginalFiles/` before on-disk writes; proprietary camera RAW containers remain untouched with `.xmp` sidecar sync.
 - **Zero Main-Thread Blocking I/O:** Background worker pools handle directory scanning, thumbnail generation, live folder watching, face clustering, and XMP write-back.
 
@@ -51,12 +51,14 @@ Gallery/
 │   │   ├── duplicate_finder.py                  # Exact hashing, pHash/dHash, 10-colour bitmask, progressive + semantic Find Similar, Preferred Folder keep rules
 │   │   ├── face_engine.py                       # InsightFace SCRFD + ArcFace ONNX wrapper (session-cached, detection+recognition) & OpenCV fallback
 │   │   ├── face_matcher.py                      # NumPy N×512 BLAS cosine similarity & incremental cluster centroids
-│   │   ├── gazetteer_data.py                    # Built-in offline gazetteer (3,500+ world cities & UK settlements)
+│   │   ├── gazetteer_data.py                    # Built-in offline gazetteer (12,800+ world cities & UK settlements)
 │   │   ├── geotag_resolver.py                   # Offline reverse geocoding, KD-tree nearest search & Nominatim SQLite cache
 │   │   ├── gps_matcher.py                       # Companion phone/GPX timestamp-to-GPS correlation & Δt clock-drift calibration
 │   │   ├── ocr_engine.py                        # Multi-backend offline OCR (Tesseract, RapidOCR, Windows OCR)
 │   │   ├── picasa_importer.py                   # Auto-detecting .picasa.ini album, star, face & caption importer
-│   │   └── semantic_engine.py                   # Optional MobileCLIP-S1 INT8 ONNX + CLIP BPE tokenizer, Subject presets & RRF fusion
+│   │   ├── scheduled_backup.py                  # Optional scheduled catalog DB backups with automatic rotation
+│   │   ├── semantic_engine.py                   # Optional MobileCLIP-S1 INT8 ONNX + CLIP BPE tokenizer, Subject presets & RRF fusion
+│   │   └── trip_clustering.py                   # O(N) temporal & geographic trip/event clustering engine
 │   ├── db/
 │   │   ├── __init__.py
 │   │   ├── connection.py                        # DualDatabaseEngine: WAL connections, schema migrations, relocatable DBs & PRAGMA quick_check
@@ -85,6 +87,7 @@ Gallery/
 │   │   ├── gps_match_dialog.py                  # Companion Phone & GPX Track GPS Matching dialog
 │   │   ├── grid_model.py                        # CatalogListModel (O(log G) binary-searched collapsible section headers)
 │   │   ├── grid_view.py                         # ThumbnailGridView (QListView IconMode), MediaCardDelegate (WLPG chevrons, Flags, Favourites, optional monochrome badges, stacks)
+│   │   ├── group_scrubber_rail.py               # Standalone mode-aware Right-Edge Group Index Scrubber (Years/Months, A–Z, Optical labels, Colour swatches)
 │   │   ├── hover_preview_controller.py          # Single-controller hover preview animating GIF, animated WebP & Video cards cleanly on hover
 │   │   ├── icon_provider.py                     # Multi-theme vector/raster icon provider (Aero, Fluent, Minimalist)
 │   │   ├── import_dialog.py                     # MTP/PTP WPD device + drive/DCIM scanning, folder presets, progress monitor
@@ -99,9 +102,9 @@ Gallery/
 │   │   ├── picasa_import_dialog.py              # Interactive .picasa.ini import preview & confirmation dialog
 │   │   ├── print_dialog.py                      # Photo print layout & contact sheet dialog
 │   │   ├── quick_preview_dialog.py              # Spacebar QuickLook preview popover for rapid Grid View culling
-│   │   ├── ribbon_toolbar.py                    # RibbonToolbar: Integrated Title Bar, QAT, Home/Edit/Find/Create/View & contextual Crop/Markup/Map/Compare/Duplicates tabs
-│   │   ├── right_tag_dock.py                    # TagAndCaptionDock: Info (Ctrl+I), Fine Tune (Ctrl+F), Depth & Light 2.0
-│   │   ├── search_scope_bar.py                  # Breadcrumb path/album/map/EXIF/Colour chip bar, Find Similar threshold slider + inline progress/Stop, search box
+│   │   ├── ribbon_toolbar.py                    # RibbonToolbar: Integrated Title Bar, QAT, streamlined Home/Edit/Find/Create/View (Group/Sort, Views ▾, Zoom) & contextual tabs
+│   │   ├── right_tag_dock.py                    # TagAndCaptionDock: Info (Ctrl+I), Fine Tune (Ctrl+F, incl. Axial Defringe), Depth & Light 2.0
+│   │   ├── search_scope_bar.py                  # Quick Filter/Sort/Group pills, breadcrumb chips, Find Similar threshold slider + inline progress/Stop, search box
 │   │   ├── shortcuts_dialog.py                  # KeyboardShortcutsDialog: searchable F1 shortcut sheet & type-to-filter Alt+1..9 Quick-Tag configurator
 │   │   ├── slideshow_view.py                    # FullscreenSlideshowDialog: Ken Burns Pan/Zoom, Cross-fade & HUD
 │   │   ├── smart_album_dialog.py                # SmartAlbumDialog: Interactive Boolean rule builder with EXIF SteppedRangeSlider & live match preview

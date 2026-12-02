@@ -871,12 +871,23 @@ class DualDatabaseEngine:
                     cur.execute("ALTER TABLE media ADD COLUMN camera_model TEXT DEFAULT '';")
                 if "lens_model" not in media_cols:
                     cur.execute("ALTER TABLE media ADD COLUMN lens_model TEXT DEFAULT '';")
+                if "focal_length_35mm" not in media_cols:
+                    cur.execute("ALTER TABLE media ADD COLUMN focal_length_35mm REAL;")
                 cur.execute(
                     "CREATE INDEX IF NOT EXISTS idx_media_camera ON media(camera_model, camera_make);"
                 )
                 cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_media_focal35 ON media(focal_length_35mm);"
+                )
+                cur.execute(
                     "CREATE INDEX IF NOT EXISTS idx_media_exif_filter ON media(iso, focal_length, f_number);"
                 )
+                cur.execute("CREATE TABLE IF NOT EXISTS schema_flags (name TEXT PRIMARY KEY);")
+                if cur.execute("SELECT 1 FROM schema_flags WHERE name = 'recheck_focal35_sub10mm_v1';").fetchone() is None:
+                    cur.execute(
+                        "UPDATE media SET focal_length_35mm = NULL WHERE is_video = 0 AND focal_length IS NOT NULL AND focal_length > 0 AND focal_length_35mm IS NOT NULL AND focal_length_35mm < 10.0;"
+                    )
+                    cur.execute("INSERT OR IGNORE INTO schema_flags(name) VALUES ('recheck_focal35_sub10mm_v1');")
 
             cur.execute(
                 """

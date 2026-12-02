@@ -21,7 +21,7 @@ from typing import Any, Literal
 from PIL import Image, ImageOps
 
 from src.db.connection import DualDatabaseEngine
-
+from src.utils.media_metadata import format_camera_display_name
 
 def _iter_id_chunks(media_ids: Sequence[int], chunk_size: int = 900) -> Iterator[Sequence[int]]:
     """Yields consecutive slices of media_ids to avoid SQLite parameter limit (32,766)."""
@@ -86,6 +86,15 @@ GROUP_BY_CRITERIA: tuple[tuple[str, str], ...] = (
     ("Focal length", "focal_length"),
     ("Colour", "colour"),
     ("None", "none"),
+)
+
+# Single source of truth for View -> Sort by, SearchScopeBar Sort, and Grid right-click -> Sort by
+SORT_BY_CRITERIA: tuple[tuple[str, str], ...] = (
+    ("Date taken", "date"),
+    ("Name", "name"),
+    ("Rating", "rating"),
+    ("File size", "size"),
+    ("Media type", "media_type"),
 )
 
 # EXIF Orientation rotation lookup tables
@@ -1115,14 +1124,14 @@ class CatalogRepository:
                         rating, flag, width, height, orientation,
                         lat, lon, location_name, location_country, location_state, location_city,
                         caption, camera_make, camera_model, lens_model, author, exposure_time,
-                        f_number, focal_length, iso, published,
+                        f_number, focal_length, focal_length_35mm, iso, published,
                         is_video, duration_ms, video_codec, video_fps, metadata_dirty
                     ) VALUES (
                         :folder_id, :filename, :ext, :size, :mtime, :date_taken,
                         :rating, :flag, :width, :height, :orientation,
                         :lat, :lon, :location_name, :location_country, :location_state, :location_city,
                         :caption, :camera_make, :camera_model, :lens_model, :author, :exposure_time,
-                        :f_number, :focal_length, :iso, :published,
+                        :f_number, :focal_length, :focal_length_35mm, :iso, :published,
                         :is_video, :duration_ms, :video_codec, :video_fps, :metadata_dirty
                     )
                     ON CONFLICT(folder_id, filename) DO UPDATE SET
@@ -1162,6 +1171,7 @@ class CatalogRepository:
                         exposure_time = COALESCE(excluded.exposure_time, media.exposure_time),
                         f_number = COALESCE(excluded.f_number, media.f_number),
                         focal_length = COALESCE(excluded.focal_length, media.focal_length),
+                        focal_length_35mm = COALESCE(excluded.focal_length_35mm, media.focal_length_35mm),
                         iso = COALESCE(excluded.iso, media.iso),
                         duration_ms = COALESCE(excluded.duration_ms, media.duration_ms),
                         video_codec = COALESCE(excluded.video_codec, media.video_codec),
@@ -1194,6 +1204,7 @@ class CatalogRepository:
                         "exposure_time": r.get("exposure_time"),
                         "f_number": r.get("f_number"),
                         "focal_length": r.get("focal_length"),
+                        "focal_length_35mm": r.get("focal_length_35mm"),
                         "iso": r.get("iso"),
                         "published": r.get("published", 0),
                         "is_video": r.get("is_video", 0),
@@ -1515,14 +1526,15 @@ class CatalogRepository:
             where_clauses.append("(m.iso IS NOT NULL AND m.iso > 1600)")
 
         focal_b = str(getattr(spec, "focal_bucket", None) or "").strip().lower()
+        fl_eff = "COALESCE(m.focal_length_35mm, m.focal_length)"
         if focal_b == "ultrawide":
-            where_clauses.append("(m.focal_length IS NOT NULL AND m.focal_length > 0 AND m.focal_length < 24.0)")
+            where_clauses.append(f"({fl_eff} IS NOT NULL AND {fl_eff} > 0 AND {fl_eff} < 24.0)")
         elif focal_b == "wide":
-            where_clauses.append("(m.focal_length IS NOT NULL AND m.focal_length >= 24.0 AND m.focal_length <= 35.0)")
+            where_clauses.append(f"({fl_eff} IS NOT NULL AND {fl_eff} >= 24.0 AND {fl_eff} <= 35.0)")
         elif focal_b == "standard":
-            where_clauses.append("(m.focal_length IS NOT NULL AND m.focal_length > 35.0 AND m.focal_length <= 70.0)")
+            where_clauses.append(f"({fl_eff} IS NOT NULL AND {fl_eff} > 35.0 AND {fl_eff} <= 70.0)")
         elif focal_b == "telephoto":
-            where_clauses.append("(m.focal_length IS NOT NULL AND m.focal_length > 70.0)")
+            where_clauses.append(f"({fl_eff} IS NOT NULL AND {fl_eff} > 70.0)")
 
         ap_b = str(getattr(spec, "aperture_bucket", None) or "").strip().lower()
         if ap_b == "wide":
@@ -1686,20 +1698,22 @@ class CatalogRepository:
             grp_expr = "CASE WHEN m.location_name IS NOT NULL AND m.location_name != '' THEN 1 WHEN m.lat IS NOT NULL THEN 2 ELSE 3 END, COALESCE(m.location_name, '') COLLATE NOCASE"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
         elif group_mode in ("camera",):
-            grp_expr = "CASE WHEN (m.camera_make IS NULL OR m.camera_make = '') AND (m.camera_model IS NULL OR m.camera_model = '') THEN 1 ELSE 0 END, COALESCE(NULLIF(TRIM(COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, '')), ''), NULLIF(m.camera_model, ''), NULLIF(m.camera_make, ''), 'Unknown Camera') COLLATE NOCASE"
+            grp_expr = "CASE WHEN (m.camera_make IS NULL OR m.camera_make = '') AND (m.camera_model IS NULL OR m.camera_model = '') THEN 1 ELSE 0 END, COALESCE(NULLIF(CASE WHEN TRIM(COALESCE(m.camera_make, '')) != '' AND (LOWER(TRIM(COALESCE(m.camera_model, ''))) LIKE LOWER(TRIM(m.camera_make)) || '%' OR LOWER(TRIM(COALESCE(m.camera_model, ''))) LIKE LOWER(SUBSTR(TRIM(m.camera_make), 1, CASE WHEN INSTR(TRIM(m.camera_make), ' ') > 0 THEN INSTR(TRIM(m.camera_make), ' ') - 1 ELSE LENGTH(TRIM(m.camera_make)) END)) || ' %') THEN TRIM(m.camera_model) ELSE TRIM(COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, '')) END, ''), NULLIF(m.camera_model, ''), NULLIF(m.camera_make, ''), 'Unknown Camera') COLLATE NOCASE"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            extra_col = "COALESCE(m.camera_make, '') || char(31) || COALESCE(m.camera_model, '') AS group_name"
         elif group_mode in ("iso",):
-            grp_expr = "CASE WHEN m.iso IS NULL OR m.iso <= 0 THEN 4 WHEN m.iso <= 400 THEN 1 WHEN m.iso <= 1600 THEN 2 ELSE 3 END"
+            grp_expr = "CASE WHEN m.iso IS NULL OR m.iso <= 0 THEN 6 WHEN m.iso <= 100 THEN 1 WHEN m.iso <= 400 THEN 2 WHEN m.iso <= 1600 THEN 3 WHEN m.iso <= 6400 THEN 4 ELSE 5 END"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
-            extra_col = "CASE WHEN m.iso IS NULL OR m.iso <= 0 THEN 'Unknown ISO' WHEN m.iso <= 400 THEN 'Low ISO (≤400)' WHEN m.iso <= 1600 THEN 'Medium ISO (400–1600)' ELSE 'High ISO (>1600)' END AS group_name"
+            extra_col = "CASE WHEN m.iso IS NULL OR m.iso <= 0 THEN 'Unknown ISO' WHEN m.iso <= 100 THEN 'Very Low ISO (≤100)' WHEN m.iso <= 400 THEN 'Low ISO (101–400)' WHEN m.iso <= 1600 THEN 'Medium ISO (401–1600)' WHEN m.iso <= 6400 THEN 'High ISO (1601–6400)' ELSE 'Very High ISO (>6400)' END AS group_name"
         elif group_mode in ("aperture", "f_number"):
-            grp_expr = "CASE WHEN m.f_number IS NULL OR m.f_number <= 0 THEN 4 WHEN m.f_number <= 2.8 THEN 1 WHEN m.f_number <= 8.0 THEN 2 ELSE 3 END"
+            grp_expr = "CASE WHEN m.f_number IS NULL OR m.f_number <= 0 THEN 6 WHEN m.f_number <= 1.8 THEN 1 WHEN m.f_number <= 2.8 THEN 2 WHEN m.f_number <= 5.6 THEN 3 WHEN m.f_number <= 11.0 THEN 4 ELSE 5 END"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
-            extra_col = "CASE WHEN m.f_number IS NULL OR m.f_number <= 0 THEN 'Unknown Aperture' WHEN m.f_number <= 2.8 THEN 'Wide (≤f/2.8)' WHEN m.f_number <= 8.0 THEN 'Mid (f/2.8–f/8)' ELSE 'Narrow (>f/8)' END AS group_name"
+            extra_col = "CASE WHEN m.f_number IS NULL OR m.f_number <= 0 THEN 'Unknown Aperture' WHEN m.f_number <= 1.8 THEN 'Very Wide (≤f/1.8)' WHEN m.f_number <= 2.8 THEN 'Wide (f/1.8–f/2.8)' WHEN m.f_number <= 5.6 THEN 'Medium (f/2.8–f/5.6)' WHEN m.f_number <= 11.0 THEN 'Narrow (f/5.6–f/11)' ELSE 'Very Narrow (>f/11)' END AS group_name"
         elif group_mode in ("focal_length", "focal"):
-            grp_expr = "CASE WHEN m.focal_length IS NULL OR m.focal_length <= 0 THEN 5 WHEN m.focal_length < 24.0 THEN 1 WHEN m.focal_length <= 35.0 THEN 2 WHEN m.focal_length <= 70.0 THEN 3 ELSE 4 END"
+            fl_g = "COALESCE(m.focal_length_35mm, m.focal_length)"
+            grp_expr = f"CASE WHEN {fl_g} IS NULL OR {fl_g} <= 0 THEN 6 WHEN {fl_g} < 24.0 THEN 1 WHEN {fl_g} <= 35.0 THEN 2 WHEN {fl_g} <= 70.0 THEN 3 WHEN {fl_g} <= 200.0 THEN 4 ELSE 5 END"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
-            extra_col = "CASE WHEN m.focal_length IS NULL OR m.focal_length <= 0 THEN 'Unknown Focal Length' WHEN m.focal_length < 24.0 THEN 'Ultra-wide (<24mm)' WHEN m.focal_length <= 35.0 THEN 'Wide (24–35mm)' WHEN m.focal_length <= 70.0 THEN 'Standard (35–70mm)' ELSE 'Telephoto (>70mm)' END AS group_name"
+            extra_col = f"CASE WHEN {fl_g} IS NULL OR {fl_g} <= 0 THEN 'Unknown Focal Length' WHEN {fl_g} < 24.0 THEN 'Super-wide (<24mm)' WHEN {fl_g} <= 35.0 THEN 'Wide (24–35mm)' WHEN {fl_g} <= 70.0 THEN 'Standard (35–70mm)' WHEN {fl_g} <= 200.0 THEN 'Telephoto (70–200mm)' ELSE 'Super-telephoto (>200mm)' END AS group_name"
         elif group_mode in ("colour", "color"):
             grp_expr = None
         elif group_mode in ("person", "people"):
@@ -2108,7 +2122,7 @@ class CatalogRepository:
                 else:
                     gkey = "No Geotag"
             elif group_mode in ("camera",):
-                gkey = camera_name or "Unknown Camera"
+                gkey = (format_camera_display_name(*g_extra.split("\x1f", 1)) if (g_extra and "\x1f" in g_extra) else camera_name) or "Unknown Camera"
             elif group_mode in ("iso", "aperture", "f_number", "focal_length", "focal"):
                 gkey = g_extra or "Unknown"
             elif group_mode in ("colour", "color"):
@@ -4512,7 +4526,7 @@ class CatalogRepository:
         conn = self.engine.catalog_conn()
         missing = conn.execute(
             """
-            SELECT p.id, p.name
+            SELECT p.id, p.name, p.thumbnail_blob
             FROM people p
             LEFT JOIN media_people amp ON amp.id = p.avatar_media_people_id
             WHERE p.thumbnail_blob IS NULL
@@ -4529,30 +4543,23 @@ class CatalogRepository:
         for p_row in missing:
             pid = int(p_row["id"])
             best_mp = conn.execute(
-                """
-                SELECT mp.id AS face_id, mp.rect_x, mp.rect_y, mp.rect_w, mp.rect_h,
-                       m.filename, f.path AS folder_path
-                FROM media_people mp
-                JOIN media m ON m.id = mp.media_id
-                JOIN folders f ON f.id = m.folder_id
-                WHERE mp.person_id = ? AND mp.state = 1
-                  AND m.is_video = 0 AND mp.rect_w > 0.005 AND mp.rect_h > 0.005
-                ORDER BY mp.is_manual DESC, (mp.rect_w * mp.rect_h) DESC, m.date_taken DESC
-                LIMIT 1;
-                """,
+                "SELECT mp.id AS face_id, mp.rect_x, mp.rect_y, mp.rect_w, mp.rect_h, m.filename, f.path AS folder_path "
+                "FROM media_people mp JOIN media m ON m.id = mp.media_id JOIN folders f ON f.id = m.folder_id "
+                "WHERE mp.person_id = ? AND mp.state = 1 AND m.is_video = 0 "
+                "ORDER BY (mp.rect_w > 0.005 AND mp.rect_h > 0.005) DESC, mp.is_manual DESC, (mp.rect_w * mp.rect_h) DESC, m.date_taken DESC LIMIT 1;",
                 (pid,),
             ).fetchone()
             if best_mp is None:
                 continue
-            best_fid = int(best_mp["face_id"])
-            full_path = os.path.join(
-                str(best_mp["folder_path"]), str(best_mp["filename"])
-            )
+            has_box = float(best_mp["rect_w"] or 0.0) > 0.005 and float(best_mp["rect_h"] or 0.0) > 0.005
+            if not has_box and p_row["thumbnail_blob"] is not None:
+                continue
+            best_fid = int(best_mp["face_id"]) if has_box else None
+            full_path = os.path.join(str(best_mp["folder_path"]), str(best_mp["filename"]))
             rect = (
-                float(best_mp["rect_x"] or 0.0),
-                float(best_mp["rect_y"] or 0.0),
-                float(best_mp["rect_w"] or 0.0),
-                float(best_mp["rect_h"] or 0.0),
+                (float(best_mp["rect_x"] or 0.0), float(best_mp["rect_y"] or 0.0), float(best_mp["rect_w"] or 0.0), float(best_mp["rect_h"] or 0.0))
+                if has_box
+                else (0.15, 0.10, 0.70, 0.70)
             )
             blob = self.extract_face_crop_blob(full_path, rect)
             if blob:
@@ -7575,7 +7582,7 @@ class CatalogRepository:
             f"""
             SELECT COUNT(*) FROM media m
             JOIN folders f ON f.id = m.folder_id
-            WHERE COALESCE(m.is_missing, 0) = 0 AND {priv_clause} AND ({where_sql});
+            WHERE COALESCE(m.is_missing, 0) = 0 AND m.live_companion_for_id IS NULL AND (m.stack_parent_id IS NULL OR m.stack_parent_id = m.id) AND {priv_clause} AND ({where_sql});
             """,
             params,
         ).fetchone()
@@ -8261,9 +8268,13 @@ def _compile_numeric_expr_rule(
 ) -> tuple[str, list[Any]] | None:
     """Shared compiler for numeric range dimensions (file_size_mb, megapixels)."""
     if op == "between":
-        pair = _parse_numeric_pair(val)
+        s_val = str(val or "").strip()
+        o_lo, o_hi = s_val.startswith("<="), s_val.endswith("+")
+        pair = _parse_numeric_pair(s_val.removeprefix("<=").rstrip("+") if (o_lo or o_hi) else val)
         if not pair:
             return None
+        if o_lo or o_hi:
+            return ("(1=1)", []) if (o_lo and o_hi) else ((f"({expr} <= ?)", [pair[1] * scale]) if o_lo else (f"({expr} >= ?)", [pair[0] * scale]))
         return f"({expr} BETWEEN ? AND ?)", [pair[0] * scale, pair[1] * scale]
     try:
         num = float(val) * scale
@@ -8548,10 +8559,11 @@ def _compile_single_smart_rule(
         return f"({alias}.iso IS NOT NULL AND {alias}.iso > 0 AND {res[0]})", res[1]
 
     if raw_field == "focal_length":
-        res = _compile_numeric_expr_rule(f"CAST({alias}.focal_length AS REAL)", op, val, scale=1.0)
+        fl_sa = f"COALESCE({alias}.focal_length_35mm, {alias}.focal_length)"
+        res = _compile_numeric_expr_rule(f"CAST({fl_sa} AS REAL)", op, val, scale=1.0)
         if res is None:
             return None
-        return f"({alias}.focal_length IS NOT NULL AND {alias}.focal_length > 0 AND {res[0]})", res[1]
+        return f"({fl_sa} IS NOT NULL AND {fl_sa} > 0 AND {res[0]})", res[1]
 
     if raw_field in ("aperture", "f_number"):
         res = _compile_numeric_expr_rule(f"CAST({alias}.f_number AS REAL)", op, val, scale=1.0)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import calendar
+import re
 from typing import Any
 
 from PySide6.QtCore import QRectF, Qt, Signal
@@ -204,7 +205,7 @@ SMART_FIELD_SPECS: list[tuple[str, str, list[tuple[str, str]], str, Any]] = [
     ),
     (
         "focal_length",
-        "Focal Length (mm)",
+        "Focal Length (35mm eq.)",
         [
             ("between", "is between"),
             ("lte", "is at most (<=)"),
@@ -543,7 +544,7 @@ class SteppedRangeSlider(QWidget):
         lay.addWidget(self.track, 1)
 
         self.lbl_readout = QLabel(self)
-        self.lbl_readout.setMinimumWidth(98)
+        self.lbl_readout.setMinimumWidth(114)
         self.lbl_readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         tok = get_theme_tokens(is_dark=is_dark)
         self.lbl_readout.setStyleSheet(
@@ -556,25 +557,32 @@ class SteppedRangeSlider(QWidget):
         return f"{int(val)}" if float(val).is_integer() else f"{val:g}"
 
     def _refresh_readout(self) -> None:
-        lo_v = self._stops[self.track._low]
-        hi_v = self._stops[self.track._high]
-        self.lbl_readout.setText(
-            f"{self._prefix}{self._fmt_stop(lo_v)}{self._suffix} – {self._prefix}{self._fmt_stop(hi_v)}{self._suffix}"
-        )
+        lo_i, hi_i = self.track._low, self.track._high
+        lo_v, hi_v = self._stops[lo_i], self._stops[hi_i]
+        at_min = lo_i == 0
+        at_max = hi_i == len(self._stops) - 1
+        lo_s = f"{'≤' if at_min else ''}{self._prefix}{self._fmt_stop(lo_v)}{self._suffix}"
+        hi_s = f"{self._prefix}{self._fmt_stop(hi_v)}{self._suffix}{'+' if at_max else ''}"
+        if lo_i == hi_i:
+            txt = lo_s if at_min else (hi_s if at_max else f"{self._prefix}{self._fmt_stop(lo_v)}{self._suffix}")
+        else:
+            txt = f"{lo_s} – {hi_s}"
+        self.lbl_readout.setText(txt)
 
     def _on_indices_changed(self, _lo: int, _hi: int) -> None:
         self._refresh_readout()
         self.range_changed.emit(self.range_text())
 
     def range_text(self) -> str:
-        lo_v = self._stops[self.track._low]
-        hi_v = self._stops[self.track._high]
-        return f"{self._fmt_stop(lo_v)}-{self._fmt_stop(hi_v)}"
+        lo_i, hi_i = self.track._low, self.track._high
+        prefix = "<=" if lo_i == 0 else ""
+        suffix = "+" if hi_i == len(self._stops) - 1 else ""
+        return f"{prefix}{self._fmt_stop(self._stops[lo_i])}-{self._fmt_stop(self._stops[hi_i])}{suffix}"
 
     def set_range_from_value(self, raw_val: Any) -> None:
         if raw_val is None:
             return
-        s = str(raw_val).strip()
+        s = str(raw_val).strip().removeprefix("<=").rstrip("+").strip()
         parts = s.split("..") if ".." in s else (s.split("-") if "-" in s else [])
         if len(parts) < 2:
             return
@@ -689,7 +697,18 @@ class SmartRuleRowWidget(QWidget):
     def _on_op_changed(self) -> None:
         if self._building:
             return
-        self._rebuild_value_editor(preserve_value=self._read_raw_value())
+        fkey = self._current_field_key()
+        op = self._current_op_key()
+        raw = self._read_raw_value()
+        if fkey in {"focal_length", "iso", "aperture", "face_count", "year", "file_size_mb", "megapixels"} and op != "between":
+            if isinstance(raw, (list, tuple)) and len(raw) >= 2:
+                raw = str(raw[1] if op == "lte" else raw[0])
+            elif isinstance(raw, str):
+                s = raw.strip().removeprefix("<=").rstrip("+").strip()
+                m = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*(?:-|to|\.\.|,)\s*(-?\d+(?:\.\d+)?)\s*$", s, re.I)
+                if m:
+                    raw = m.group(2) if op == "lte" else m.group(1)
+        self._rebuild_value_editor(preserve_value=raw)
         self.changed.emit()
 
     def _rebuild_operators_and_editor(
