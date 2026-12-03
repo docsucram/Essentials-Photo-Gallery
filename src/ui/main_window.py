@@ -5092,6 +5092,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def set_group_by(self, mode: str, reverse: bool | None = None) -> None:
         self._group_by = str(mode).lower()
+        self._arrange_by = "date" if self._group_by in ("month", "auto") else self._group_by  # type: ignore[assignment]
         if reverse is not None:
             self._group_reverse = bool(reverse)
         if hasattr(self, "ribbon"):
@@ -5176,7 +5177,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         prev_ids = list(self._selected_ids)
         headers_enabled = (self._group_by != "none")
         spec: FilterQuerySpec = self.left_nav_dock.build_filter_spec(
-            arrange_by=self._arrange_by,
+            arrange_by="date",
             reverse_sort=self._reverse_sort,
             search_text=self._search_text,
             bbox=self._active_bbox,
@@ -14353,7 +14354,8 @@ class PhotoGalleryMainWindow(QMainWindow):
 
             grp_by = settings.value("group_by", type=str)
             if grp_by:
-                self._group_by = grp_by
+                self._group_by = str(grp_by).lower()
+                self._arrange_by = "date" if self._group_by in ("month", "auto") else self._group_by  # type: ignore[assignment]
             srt_by = settings.value("sort_by", type=str)
             if srt_by:
                 self._sort_by = srt_by

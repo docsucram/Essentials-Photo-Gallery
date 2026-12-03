@@ -17,7 +17,6 @@ from PySide6.QtGui import (
     QFontMetrics,
     QMouseEvent,
     QPainter,
-    QPainterPath,
     QPaintEvent,
     QPen,
 )
@@ -697,21 +696,17 @@ class GroupScrubberRail(QWidget):
         event.accept()
 
     def paintEvent(self, _event: QPaintEvent) -> None:
-        if not self._markers:
-            return
         tok = get_theme_tokens(self._theme_name)
         p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#181A1F") if tok.is_dark else QColor("#FFFFFF"))
+        if not self._markers:
+            p.end()
+            return
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setOpacity(1.0 if self.is_scrubbing_or_hovering() else 0.72)
 
         w = float(self.width())
         h = float(self.height())
-        if self.is_scrubbing_or_hovering():
-            rail_bg = QColor(tok.bg_surface)
-            rail_bg.setAlpha(210)
-            path = QPainterPath()
-            path.addRoundedRect(QRectF(2.0, 2.0, w - 4.0, max(1.0, h - 4.0)), 6.0, 6.0)
-            p.fillPath(path, rail_bg)
 
         # Active group subtle indicator bar on right edge of rail
         if 0 <= self._active_group_index < len(self._groups):

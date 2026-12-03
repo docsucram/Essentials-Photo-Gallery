@@ -4458,8 +4458,8 @@ class ThumbnailGridView(QListView):
 
         menu.addSeparator()
 
-        # 4. Show group index (Plain checkable toggle — replaces legacy Table of contents)
-        act_scrubber = menu.addAction("Show group index")
+        # 4. Show Index (Plain checkable toggle — replaces legacy Table of contents)
+        act_scrubber = menu.addAction("Show Index")
         act_scrubber.setCheckable(True)
         act_scrubber.setChecked(self.is_group_index_enabled())
         act_scrubber.toggled.connect(self.set_group_index_enabled)

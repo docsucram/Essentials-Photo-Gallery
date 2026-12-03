@@ -8075,7 +8075,7 @@ class RibbonToolbar(QWidget):
                 gdgrp.addAction(a)
                 a.triggered.connect(lambda _c=False, r=rev: self.group_by_selected.emit(self._view_group_by, r))
             gmenu.addSeparator()
-            act_idx = gmenu.addAction("Show group index")
+            act_idx = gmenu.addAction("Show Index")
             act_idx.setCheckable(True)
             act_idx.setChecked(bool(getattr(self, "_show_group_index", True)))
             act_idx.toggled.connect(self._on_ribbon_group_index_toggled)

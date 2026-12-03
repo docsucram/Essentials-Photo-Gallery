@@ -6,25 +6,28 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ## Essentials Photo Gallery v0.23.0
 
-**Essentials Photo Gallery 0.23.0** introduces a **mode-aware Right-Edge Group Index Scrubber**, **Quick Filter / Sort / Group pills** in the Search bar, **streamlined Home & View ribbons** with zero-overlap responsive collapse, **35mm-equivalent focal length resolution & backfill**, **granular ISO / Aperture / Focal Length grouping**, and automatic **People thumbnail backfilling**.
+**Essentials Photo Gallery 0.23.0** introduces a host of UI changes including a new **Index Scrubber** to visually navigate groups, **Quick Filter / Sort / Group dropdowns** in the Search bar and **streamlined Home & View ribbons**. It also makes some updates to the EXIF ISO / Aperture / Focal Length grouping introduced in v0.20.0 including calculating **35mm-equivalent focal length**. 
 
 ### What's New
 
-- **Mode-Aware Right-Edge Group Index Scrubber:** A slim, theme-native vertical jump rail beside the Gallery scrollbar that adapts across every **Group by** mode—displaying **Years & Months** for dates/trips, **A–Z** anchors for folders/people/tags/cameras, compact **5★ / Pick / V.Low / V.Wide / <24–>200** labels for optical & rating groups, and **8×8 colour swatches** for **Colour** grouping. Hover or drag along the rail for a live group & item-count callout pill, or toggle it anytime via **Show group index** in the right-click menu or **View → Group by ▾**.
-- **Search Bar Quick Filter, Sort & Group Pills:** Added compact dropdown pills directly beside the Pushpin button to swap between **All**, **Favourites**, **Flagged (Picked / Rejected)**, **Images Only**, **Videos Only**, and **RAW Only**, plus **Sort** and **Group by** menus synced with the right-click menu and ribbon.
+- **Index Scrubber:** Navigate large libraries quickly using the new slim Index bar beside the Gallery scrollbar. It replaces the old WLPG Table of Contents, adapts to every **Group by** mode (Years & Months, A–Z anchors, rating/optical labels, and colour swatches), and shows a live group & count callout as you hover or drag. Toggle it anytime via **Show Index** in the right-click menu or **View → Group by ▾**.
+- **Search Bar Quick Filter, Sort & Group Dropdowns:** Added compact **Filter**, **Sort**, and **Group by** dropdowns directly to the Search bar (*Search by* bar) so common views are faster to reach and easier to discover. Quick Filter swaps cleanly between **All**, **Favourites**, **Flagged (Picked / Rejected)**, **Images Only**, **Videos Only**, and **RAW Only**, while **Sort** and **Group by** mirror the right-click menu and ribbon.
 - **Streamlined Home & View Ribbons:**
+  Several ribbon updates simplify the layout, reduce redundant buttons, and make common tools easier to find:
   - Merged **People tag** and **Batch people tag** on **Home** into a single **People tag ▾** split button (top click opens **Batch people tag**; menu offers **Single image face tagging** and **Open People view**).
-  - Replaced the 2-row **Arrange list** box on **View** with clean **Group by ▾** and **Sort by ▾** dropdown buttons paired with **Reverse sort**.
+  - Replaced the wide 2-row **Arrange list** box on **View** with compact **Group by ▾** and **Sort by ▾** dropdown buttons paired with **Reverse sort**.
   - Merged **Photo layout** into **Views** as a single **Gallery Layout ▾** split button (keeping its label fixed while cycling icons across Grid / Mosaic / Tiles / Masonry) and moved **Photo stacks ▾** onto **View → Views**.
-  - Improved narrow-window responsiveness on **View** and **Find** so groups never overlap: **Zoom in / Zoom out** stack into compact rows and **Gallery / Albums / People / World Map / Compare** collapse cleanly into a **Views ▾** menu.
-- **35mm-Equivalent Focal Length Resolution & Zero-Decode Backfill:** Resolved smartphone and compact-camera focal lengths accurately via a 3-tier pipeline—Exif Sub-IFD (`0x8769`) `FocalLengthIn35mmFilm` (including HEIC/JPEG), `FocalPlane` sensor-size math with crop-factor validation, and an expanded compact/phone lookup table plus `<8mm` small-sensor physics safeguard (protecting interchangeable-lens fisheyes)—displayed in the Info pane (`5.8 mm (35 mm eq.)`) and automatically backfilled in the background for existing libraries.
+  - Improved narrow-window responsiveness on **View**, **Home**, **Edit**, and **Find** so groups never overlap: **Zoom in / Zoom out** stack into compact rows and **Gallery / Albums / People / World Map / Compare** collapse cleanly into a **Views ▾** menu.
+- **35mm-Equivalent Focal Length:** The app now calculates 35mm-equivalent focal lengths where possible, making focal length info and grouping much more meaningful across phones and compact cameras. Previously based on raw physical focal lengths, the app now resolves 35mm equivalents automatically (while protecting interchangeable-lens fisheyes), displays them in the Info pane (`5.8 mm (35 mm eq.)`), and quietly backfills existing libraries in the background.
 - **Granular ISO, Aperture & Focal Length Grouping:** Expanded **ISO** (`Very Low ≤100` through `Very High >6400`) and **Aperture** (`Very Wide ≤f/1.8` through `Very Narrow >f/11`), with clean 5-bucket **Focal Length** grouping (`Super-wide <24mm`, `Wide 24–35mm`, `Standard 35–70mm`, `Telephoto 70–200mm`, `Super-telephoto >200mm`).
 
 ### Improvements & Fixes
 
-- Updated Smart Album EXIF range sliders (`Focal Length (35mm eq.)`, `ISO`, `Aperture (f/)`) with open-ended edge stops (`≤10mm` / `600mm+`, `≤ISO 50` / `ISO 25600+`, `≤f/1.2` / `f/22+`), fixed range carryover when switching to `<=`/`>=`/`=` operators, synced Smart Album badge counts with collapsed stacks and Live Photo companions, and refreshed counts automatically after backfill.
+- Upgraded Smart Album EXIF range sliders (`Focal Length (35mm eq.)`, `ISO`, `Aperture (f/)`) with open-ended edge stops (`≤10mm` / `600mm+`, `≤ISO 50` / `ISO 25600+`, `≤f/1.2` / `f/22+`) and fixed range carryover when switching to `<=`, `>=`, or `=`.
+- Aligned Smart Album item counts with the visible grid (excluding collapsed stack children and Live Photo companions) and refreshed counts automatically after background focal-length backfill.
+- Fixed **Group by: Month** being overridden by a previous grouping mode, and matched the Index Scrubber background seamlessly to the gallery canvas.
 - Deduplicated camera manufacturer prefixes in both the Info pane and **Group by: Camera** headers (`Canon PowerShot A510`, `HTC One S`, `Jolla`).
-- Updated the blank-space Gallery right-click **View ▸** menu to switch between **Grid**, **All details**, **Tiles**, **Mosaic**, and **Masonry** layouts, added icons throughout the menu, replaced the legacy *Table of contents* toggle with checkable **Show group index**, and made right-clicking on the Group Index rail open the same menu.
+- Updated the blank-space Gallery right-click **View ▸** menu to switch between **Grid**, **All details**, **Tiles**, **Mosaic**, and **Masonry** layouts, added icons throughout the menu, replaced *Table of contents* with checkable **Show Index**, and made right-clicking on the Index rail open the same menu.
 - Fixed inline dropdown arrow alignment on 2-line ribbon buttons (**Group by ▾**, **Sort by ▾**) and matched **Images Only** / **Videos Only** icons in the Search bar quick filter menu.
 - Fixed **Fresh Start** in **Options → Database** so it automatically launches the First-Run Setup Wizard after resetting the catalog.
 - Fixed missing People thumbnails on new/large libraries by backfilling avatar crops automatically after folder scans (including portrait-biased crops for whole-photo tags without face boxes).
@@ -64,8 +67,8 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 - **Save as Copy & Duplicate Folder Fix:** Saving an edited or marked-up photo as a copy now refreshes and highlights the new copy in the filmstrip, clears unsaved state so closing no longer prompts *Save Changes*, and prevents duplicate folder entries in the Navigation Pane (existing slash-variant duplicates are automatically merged on startup).
 - **Create Collage — Then & Now:** Borders now scale proportionally when zooming, and portrait canvases stack images vertically instead of side by side.
 - **Markup Tools:** Removed the redundant dropdown arrow on the text size stepper and fixed foreground/background colour swapping (`⇄`) on reselected text and shapes.
-- **Options & Theme Polish:** Fixed the brief blank/white screen on first Options open, unified dropdown arrows and section frames across the app, removed the extra chevron on the Quick Access Toolbar customize button, matched the **View → Arrange list** bottom arrow to **Quick find**, moved **People & File Metadata** above **Navigation Pane**, and kept automatic icon-style pairing strictly in the First-Run Setup Wizard.
-- **Ribbon, Window & Navigation:** Consistently greyed out **Edit** ribbon tools in Grid View when no photo is selected, restored smooth 4-edge window resizing without the black border lag, improved **Esc** in Single Image View and double-clicking thumbnails in Grid View, renamed Home **Geotag** to **Map**, and brightened the **Select all** icon.
+- **Options & Theme Polish:** Eliminated the brief blank flash when opening Options, unified dropdown arrows and section borders across all themes, and kept automatic icon-style pairing inside the First-Run Setup Wizard.
+- **Ribbon, Window & Navigation:** Disabled **Edit** ribbon tools in Grid View when no photo is selected, restored smooth 4-edge window resizing, improved **Esc** and double-click navigation between Grid and Single Image views, and renamed Home **Geotag** to **Map**.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -91,13 +94,13 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ## Essentials Photo Gallery v0.21.0
 
-**Essentials Photo Gallery 0.21.0** introduces a 4th visual theme (**Dark Modern**), smooth **Hover Previews** for GIFs and videos in Grid View, an instant startup shell, and major under-the-hood cleanup.
+**Essentials Photo Gallery 0.21.0** introduces a 4th visual theme (**Dark Modern**), smooth **Hover Previews** for GIFs and videos in Grid View, faster flicker-free startup, and major under-the-hood cleanup.
 
 ### What's New
 
 - **Dark Modern Theme & Live Setup Preview:** A new Windows 11-style dark theme with flat borderless tabs, subtle blue active underlines, and automatic Microsoft Fluent icons. The First-Run Setup Wizard now offers all 4 themes (*Light Aero*, *Light Modern*, *Dark Studio*, *Dark Modern*) with instant live preview.
-- **Hover Preview for GIFs & Videos:** Hovering over an animated GIF, animated WebP, or video in Grid View smoothly previews it in place without creating extra widgets or triggering OneDrive cloud downloads.
-- **Instant Startup Shell:** Launches straight into the themed Ribbon and a clean `"Loading..."` view at your saved window size before populating your library in one flicker-free frame.
+- **Hover Preview for GIFs & Videos:** Hovering over an animated GIF, animated WebP, or video in Grid View smoothly previews it in place without triggering OneDrive cloud downloads.
+- **Faster, Flicker-Free Startup:** Launches straight into the themed Ribbon and a clean `"Loading..."` view at your saved window size before populating your library in one smooth frame.
 
 ### Improvements & Fixes
 
@@ -133,7 +136,7 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 ### Improvements & Fixes
 
 - Automatically detects OneDrive-redirected `Pictures` folders during first-run setup, folder management, and imports instead of defaulting to an empty local folder.
-- Improved View ribbon compaction at 1080p @ 150% DPI scaling (`1280px` logical width) and narrower screens so `Arrange list`, `Show details`, and `Compare` never overlap.
+- Improved View ribbon compaction on 1080p screens at 150% Windows DPI scaling and narrower windows so `Arrange list`, `Show details`, and `Compare` never overlap.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -158,13 +161,13 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 - **First-Run Setup Wizard:** New installs launch a clean 3-step wizard to choose your theme, watched folders, metadata write-back safety, and optional Face Recognition. Revisit anytime from **Options → General**.
 - **Camera, EXIF & Dominant Colour Filters:** Filter your library from **Find → File details** by Camera, ISO, Aperture, Focal length, 10 dominant colour swatches, or Favourites, and group by **ISO**, **Aperture**, **Focal length**, or **Colour**.
-- **Smart Albums EXIF Rules & Range Sliders:** Build Smart Albums using Lens, ISO, Aperture, and Focal Length with dual-handle photographer-stop sliders for range queries.
+- **Smart Albums EXIF Rules & Range Sliders:** Build Smart Albums using Lens, ISO, Aperture, and Focal Length with dual-handle range sliders.
 - **Copy & Paste Edit Adjustments (`Ctrl+Shift+C` / `Ctrl+Shift+V`):** Copy Fine Tune and geometry adjustments from one photo and paste selected groups onto another photo or a batch selection in Grid View (with automatic backups and undo).
 
 ### Improvements & Fixes
 
 - Replaced the unsaved-edits prompt with a themed **Save Changes** dialog that clearly separates **Don't Save**, **Keep Editing**, **Save as Copy**, and **Save**.
-- Upgraded group header arrows in Grid View to crisp geometric chevrons.
+- Upgraded group header arrows in Grid View to cleaner, sharper chevrons.
 
 <details>
 <summary>Full Technical Changelog</summary>
