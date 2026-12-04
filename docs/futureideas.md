@@ -6,11 +6,17 @@ This document tracks **genuinely unbuilt future enhancements** for **Essentials 
 
 ---
 
+## Planned for v0.25.0
+
+* **Hybrid Natural Language Search (`MobileCLIP-S1` + Structured Query Parser):** Upgrade the search bar's existing semantic fusion (currently fixed at `threshold=0.22` over the raw text) with a lightweight local intent parser that extracts recognized People, Places, Dates/Relative dates, Ratings/Favourites, Tags, and Media types into live filter chips while passing the remaining visual phrase to calibrated `MobileCLIP-S1` (`~0.145` + inline sensitivity slider, off-thread text encoding, and relevance sorting).
+
+* **Docs & Screenshots Classifier v2 (Thumbnail Pixel Heuristics + Optional CLIP Boost):**
+  * **Layer 2 (Zero-AI Thumbnail Pixel Score, `~0.2 ms`/image):** Compute a compact `doc_screen_score` inside `media_signatures` from flat-region/dominant-bin coverage, bright low-chroma paper ratio, and axis-aligned horizontal/vertical UI edge bias so EXIF-stripped screenshots and receipts shared over messaging apps are caught reliably without picking up normal family photos.
+  * **Layer 3 (Optional `MobileCLIP-S1` Boost):** Optionally union high-confidence `documents`, `screenshots`, and `receipts` CLIP matches when installed so even camera photos of paper receipts/documents with full EXIF are included.
+
+---
+
 ## Longer-Term / Unscheduled Ideas
-
-* **Natural Language Search (`MobileCLIP-S1`):** Free-form natural-language semantic search directly from the main search bar (blended with keyword, OCR, and EXIF filters via RRF or toggled inline) so users can query arbitrary scenes without pinning a Subject first.
-
-* **Docs & Screenshots Classifier Refinement:** Refine the zero-AI `Docs & Screenshots` heuristic to cut false positives on photos received via messaging/social apps (where camera EXIF is stripped and resolution is downscaled), e.g., stricter format/aspect/OCR thresholds or optional lightweight verification.
 
 * **Cold-Start Follow-Up (Lazy Secondary Views):** Lazy-instantiate `SingleMediaViewer` alongside `AlbumsView`, `PeopleDirectoryView`, `BatchPeopleView`, `DuplicateFinderView`, and `CompareView` (matching `_ensure_map_view()`), keeping `src/ui/media_viewer.py` and `src/imaging/opencv_engine.py` completely out of initial boot until a photo is opened or edited — an especially strong cold-disk win on older laptops.
 

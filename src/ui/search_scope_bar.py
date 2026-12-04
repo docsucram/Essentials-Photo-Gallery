@@ -1459,8 +1459,8 @@ class SearchScopeBar(QFrame):
             "image": "Images",
             "video": "Videos",
             "raw": "RAW",
-            "screenshots": "Docs & Screenshots",
-            "hide_screenshots": "Hide Docs & Screenshots",
+            "screenshots": "Docs && Screenshots",
+            "hide_screenshots": "Hide Docs && Screenshots",
         }
         self._quick_filter_key = key if key in labels else "all"
         if hasattr(self, "btn_quick_filter"):

@@ -23,19 +23,15 @@ SCREENSHOT_STRONG_FILENAME_TOKENS: tuple[str, ...] = (
     "_snip",
     "receipt",
     "invoice",
-    "whatsapp image",
 )
 
-# Filename tokens counted only when camera EXIF is completely empty (avoid false positives on DSLRs)
+# Filename tokens counted only when camera EXIF, GPS, and detected faces are absent
 NO_EXIF_SCAN_FILENAME_TOKENS: tuple[str, ...] = (
-    "capture",
     "scan_",
     "_scan",
     "doc_",
-    "_doc",
     "document",
     "scrn",
-    "signal-",
 )
 
 SCREEN_IMAGE_EXTS: tuple[str, ...] = ("png", "bmp", "webp")
@@ -85,6 +81,12 @@ def screenshot_doc_sql_clause(alias: str = "m", *, include: bool = True) -> str:
         f"AND {a}.iso IS NULL "
         f"AND {a}.focal_length IS NULL)"
     )
+    no_gps = f"({a}.lat IS NULL AND {a}.lon IS NULL)"
+    no_faces = (
+        f"NOT EXISTS (SELECT 1 FROM media_people _mp "
+        f"WHERE _mp.media_id = {a}.id AND COALESCE(_mp.state, 0) IN (0, 1))"
+    )
+    clean_non_photo = f"({no_cam_exif} AND {no_gps} AND {no_faces})"
 
     fn_col = f"LOWER(COALESCE({a}.filename, ''))"
     strong_fn = " OR ".join(f"{fn_col} LIKE '%{tok}%'" for tok in SCREENSHOT_STRONG_FILENAME_TOKENS)
@@ -100,13 +102,14 @@ def screenshot_doc_sql_clause(alias: str = "m", *, include: bool = True) -> str:
         f"AND COALESCE({a}.height, 0) >= 640 "
         f"AND CAST({a}.height AS REAL) >= CAST({a}.width AS REAL) * 1.95)"
     )
-    screen_fmt = f"({no_cam_exif} AND {ext_col} IN ({ext_list}) AND (({dim_pairs}) OR {tall_scroll}))"
-    ocr_heavy = f"({no_cam_exif} AND LENGTH(TRIM(COALESCE({a}.ocr_text, ''))) >= 60)"
+    screen_fmt = f"({clean_non_photo} AND {ext_col} IN ({ext_list}) AND (({dim_pairs}) OR {tall_scroll}))"
+    ocr_len = f"LENGTH(TRIM(COALESCE({a}.ocr_text, '')))"
+    ocr_heavy = f"({no_cam_exif} AND {ocr_len} >= 100 AND ({no_faces} OR {ocr_len} >= 180))"
 
     clause = (
         f"(COALESCE({a}.is_video, 0) = 0 AND ("
         f"({strong_fn}) "
-        f"OR ({no_cam_exif} AND ({scan_fn})) "
+        f"OR ({clean_non_photo} AND ({scan_fn})) "
         f"OR {screen_fmt} "
         f"OR {ocr_heavy}"
         f"))"
@@ -140,20 +143,25 @@ def is_screenshot_or_document(rec: Any) -> bool:
     if has_cam_exif:
         return False
 
-    if any(tok in fname for tok in NO_EXIF_SCAN_FILENAME_TOKENS):
-        return True
+    has_gps = _read_field(rec, "lat", None) is not None or _read_field(rec, "lon", None) is not None
+    has_faces = bool(_read_field(rec, "has_faces", False)) or int(_read_field(rec, "face_count", 0) or 0) > 0
 
-    ext = str(_read_field(rec, "ext", "") or "").lower().lstrip(".")
-    width = int(_read_field(rec, "width", 0) or 0)
-    height = int(_read_field(rec, "height", 0) or 0)
-    if ext in SCREEN_IMAGE_EXTS:
-        if (width, height) in SCREEN_DIMENSIONS:
+    if not has_gps and not has_faces:
+        if any(tok in fname for tok in NO_EXIF_SCAN_FILENAME_TOKENS):
             return True
-        if 320 <= width <= 1600 and height >= 640 and float(height) >= float(width) * 1.95:
-            return True
+
+        ext = str(_read_field(rec, "ext", "") or "").lower().lstrip(".")
+        width = int(_read_field(rec, "width", 0) or 0)
+        height = int(_read_field(rec, "height", 0) or 0)
+        if ext in SCREEN_IMAGE_EXTS:
+            if (width, height) in SCREEN_DIMENSIONS:
+                return True
+            if 320 <= width <= 1600 and height >= 640 and float(height) >= float(width) * 1.95:
+                return True
 
     ocr_text = str(_read_field(rec, "ocr_text", "") or "").strip()
-    if len(ocr_text) >= 60:
+    min_ocr_len = 180 if has_faces else 100
+    if len(ocr_text) >= min_ocr_len:
         return True
 
     return False
