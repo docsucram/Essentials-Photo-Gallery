@@ -204,7 +204,9 @@ QCheckBox {
     font-size: 9pt;
 }
 
-QCheckBox::indicator {
+QCheckBox::indicator,
+QTreeWidget::indicator,
+QTreeView::indicator {
     width: 13px;
     height: 13px;
     border: 1px solid #8E9CAE;
@@ -212,18 +214,31 @@ QCheckBox::indicator {
     background-color: #FFFFFF;
 }
 
-QCheckBox::indicator:hover {
+QCheckBox::indicator:hover,
+QTreeWidget::indicator:hover,
+QTreeView::indicator:hover {
     border-color: #3399FF;
     background-color: #F0F7FE;
 }
 
-QCheckBox::indicator:checked {
+QCheckBox::indicator:checked,
+QTreeWidget::indicator:checked,
+QTreeView::indicator:checked {
     border: 1px solid #2468A8;
     background-color: #E5F1FB;
     image: url({ICONS_PATH}/check_dark.svg);
 }
 
-QCheckBox::indicator:disabled {
+QCheckBox::indicator:checked:hover,
+QTreeWidget::indicator:checked:hover,
+QTreeView::indicator:checked:hover {
+    border-color: #1D4ED8;
+    background-color: #DCEDFC;
+}
+
+QCheckBox::indicator:disabled,
+QTreeWidget::indicator:disabled,
+QTreeView::indicator:disabled {
     border-color: #BDC3C7;
     background-color: #F2F2F2;
 }

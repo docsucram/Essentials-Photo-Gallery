@@ -11351,7 +11351,14 @@ class SingleMediaViewer(QWidget):
                 fid = int(row["id"])
 
         people_rows = mw.catalog_repo.get_people_list()
-        new_name, new_pid = TagSomeoneDialog.prompt(people_rows, self, pos=screen_pos, title="Tag someone")
+        tagged_rows = mw.catalog_repo.engine.catalog_conn().execute(
+            "SELECT DISTINCT person_id FROM media_people WHERE media_id = ? AND state = 1 AND person_id IS NOT NULL;",
+            (int(self.current_media_id),),
+        ).fetchall()
+        already_tagged = {int(r["person_id"]) for r in tagged_rows if int(r["person_id"]) != int(person_id or 0)}
+        new_name, new_pid = TagSomeoneDialog.prompt(
+            people_rows, self, pos=screen_pos, title="Tag someone", already_tagged_ids=already_tagged
+        )
         if not new_name or not new_name.strip():
             return
         new_name_clean = new_name.strip()

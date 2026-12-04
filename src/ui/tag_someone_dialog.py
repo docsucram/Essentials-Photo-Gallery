@@ -48,12 +48,14 @@ class TagSomeoneDialog(QDialog):
         people: Sequence[dict[str, Any]],
         parent: QWidget | None = None,
         title: str = "Tag someone",
+        already_tagged_ids: set[int] | None = None,
     ) -> None:
         super().__init__(parent, Qt.Dialog | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setFixedSize(270, 340)
 
         self._all_people = list(people)
+        self._already_tagged_ids: set[int] = {int(pid) for pid in (already_tagged_ids or ())}
         self._selected_name: str | None = None
         self._selected_id: int | None = None
 
@@ -185,9 +187,13 @@ class TagSomeoneDialog(QDialog):
             blob = p.get("thumbnail_blob")
             pix = make_person_avatar_pixmap(pname, blob, size=28, circular=False)
 
-            item = QListWidgetItem(QIcon(pix), pname)
+            already = pid in self._already_tagged_ids
+            disp_name = f"{pname}  ✓ Already in photo" if already else pname
+            item = QListWidgetItem(QIcon(pix), disp_name)
             item.setData(Qt.UserRole, pid)
             item.setData(Qt.UserRole + 1, pname)
+            if already:
+                item.setToolTip(f"{pname} is already tagged in this photo")
             item.setSizeHint(QSize(220, 34))
             self.list_widget.addItem(item)
 
@@ -270,12 +276,13 @@ class TagSomeoneDialog(QDialog):
         parent: QWidget | None = None,
         pos: QPoint | None = None,
         title: str = "Tag someone",
+        already_tagged_ids: set[int] | None = None,
     ) -> tuple[str | None, int | None]:
         """
         Displays the Tag someone dialog and returns (person_name, person_id) or (None, None).
         If person_id is -1, it represents a brand-new person name to be created.
         """
-        dlg = cls(people, parent, title=title)
+        dlg = cls(people, parent, title=title, already_tagged_ids=already_tagged_ids)
         if pos is not None:
             # Clamp to screen bounds
             scr = QApplication.primaryScreen().geometry()

@@ -1324,16 +1324,22 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawEllipse(QPointF(s * 0.50, s * 0.55), s * 0.10, s * 0.10)
 
     elif kind == "subjects":
-        p.setPen(QPen(QColor("#2563EB"), 1.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        def _sparkle(cx: float, cy: float, r: float, ir: float) -> QPolygonF:
+            pts: list[QPointF] = []
+            for idx in range(8):
+                ang = math.radians(-90.0 + idx * 45.0)
+                rad = r if idx % 2 == 0 else ir
+                pts.append(QPointF(cx + rad * math.cos(ang), cy + rad * math.sin(ang)))
+            return QPolygonF(pts)
+
+        # Primary Aero sapphire sparkle + two warm gold companion sparkles (AI visual topics)
+        p.setPen(QPen(QColor("#1D4ED8"), 1.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.setBrush(QColor("#60A5FA"))
-        p.drawPolygon(QPolygonF([
-            QPointF(s * 0.55, s * 0.12),
-            QPointF(s * 0.24, s * 0.54),
-            QPointF(s * 0.48, s * 0.54),
-            QPointF(s * 0.40, s * 0.88),
-            QPointF(s * 0.76, s * 0.44),
-            QPointF(s * 0.50, s * 0.44),
-        ]))
+        p.drawPolygon(_sparkle(s * 0.42, s * 0.56, s * 0.30, s * 0.09))
+        p.setPen(QPen(QColor("#B45309"), 0.9, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(QColor("#FBBF24"))
+        p.drawPolygon(_sparkle(s * 0.74, s * 0.28, s * 0.16, s * 0.05))
+        p.drawPolygon(_sparkle(s * 0.76, s * 0.72, s * 0.11, s * 0.035))
 
     elif kind in ("all_media", "all_photos_videos"):
         p.setPen(QPen(QColor("#356B9E"), 1.0))
@@ -1505,6 +1511,50 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.setPen(QPen(QColor("#404040"), 1.0))
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(QPointF(cx, cy), r, r)
+
+    elif kind == "theme":
+        # Paired Aero application windows matching pane_left / tag_caption_pane chrome
+        # Back window (dark slate window representing Dark themes)
+        back_rect = QRectF(s * 0.28, s * 0.12, s * 0.62, s * 0.54)
+        p.setPen(QPen(QColor("#2B4C73"), 1.0))
+        p.setBrush(QColor("#2B3E54"))
+        p.drawRoundedRect(back_rect, 2.0, 2.0)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#1D4B7A"))
+        p.drawRoundedRect(QRectF(back_rect.left(), back_rect.top(), back_rect.width(), s * 0.14), 2.0, 2.0)
+        p.drawRect(QRectF(back_rect.left(), back_rect.top() + s * 0.08, back_rect.width(), s * 0.06))
+        p.setBrush(QColor("#475E78"))
+        p.drawRoundedRect(QRectF(back_rect.left() + s * 0.08, back_rect.top() + s * 0.22, s * 0.44, s * 0.08), 1.0, 1.0)
+        p.drawRoundedRect(QRectF(back_rect.left() + s * 0.08, back_rect.top() + s * 0.35, s * 0.32, s * 0.08), 1.0, 1.0)
+
+        # Front window (classic Aero light window representing Light Aero / Modern themes)
+        front_rect = QRectF(s * 0.10, s * 0.32, s * 0.64, s * 0.56)
+        body_grad = QLinearGradient(0, front_rect.top(), 0, front_rect.bottom())
+        body_grad.setColorAt(0.0, QColor("#FFFFFF"))
+        body_grad.setColorAt(1.0, QColor("#E8F3FD"))
+        p.setPen(QPen(QColor("#3A6A9C"), 1.1))
+        p.setBrush(body_grad)
+        p.drawRoundedRect(front_rect, 2.0, 2.0)
+        p.setPen(Qt.NoPen)
+        title_grad = QLinearGradient(0, front_rect.top(), 0, front_rect.top() + s * 0.15)
+        title_grad.setColorAt(0.0, QColor("#4489C8"))
+        title_grad.setColorAt(1.0, QColor("#2468A8"))
+        p.setBrush(title_grad)
+        p.drawRoundedRect(QRectF(front_rect.left(), front_rect.top(), front_rect.width(), s * 0.15), 2.0, 2.0)
+        p.drawRect(QRectF(front_rect.left(), front_rect.top() + s * 0.09, front_rect.width(), s * 0.06))
+        # Soft Aero pane strip & tiny harmonious theme swatch accent bars inside front window
+        p.setBrush(QColor("#E1EFFC"))
+        p.drawRect(QRectF(front_rect.left() + 1.0, front_rect.top() + s * 0.15, s * 0.19, front_rect.height() - s * 0.16))
+        p.setPen(QPen(QColor("#8FBEE8"), 0.9))
+        p.drawLine(QPointF(front_rect.left() + s * 0.20, front_rect.top() + s * 0.15), QPointF(front_rect.left() + s * 0.20, front_rect.bottom() - 1.0))
+        p.setPen(Qt.NoPen)
+        for idx_c, col_hex in enumerate(("#3B82F6", "#F59E0B", "#10B981")):
+            p.setBrush(QColor(col_hex))
+            p.drawRoundedRect(
+                QRectF(front_rect.left() + s * (0.26 + idx_c * 0.11), front_rect.top() + s * 0.25, s * 0.08, s * 0.18),
+                1.0,
+                1.0,
+            )
 
     elif kind in ("color_spectrum", "rainbow_spectrum"):
         grad = QLinearGradient(s * 0.12, 0, s * 0.88, 0)

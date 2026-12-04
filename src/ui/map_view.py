@@ -16,7 +16,6 @@ import math
 import os
 import threading
 import urllib.parse
-import urllib.request
 from collections.abc import Sequence
 from typing import Any
 
@@ -72,16 +71,30 @@ from PySide6.QtWidgets import (
 
 from src.db.repository import CatalogRepository
 
-# Detect QtWebEngine and QtWebChannel availability with environment override
+# Lazy-load QtWebEngine and QtWebChannel on first map open (avoids Chromium DLL startup cost)
 HAS_WEBENGINE = False
-if os.environ.get("GALLERY_NO_WEBENGINE") != "1" and os.environ.get("QT_QPA_PLATFORM") != "offscreen":
+_WEBENGINE_CACHE: tuple[bool, Any, Any] | None = None
+
+
+def _load_webengine() -> tuple[bool, Any, Any]:
+    global HAS_WEBENGINE, _WEBENGINE_CACHE
+    if _WEBENGINE_CACHE is not None:
+        return _WEBENGINE_CACHE
+    if os.environ.get("GALLERY_NO_WEBENGINE") == "1" or os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+        HAS_WEBENGINE = False
+        _WEBENGINE_CACHE = (False, None, None)
+        return _WEBENGINE_CACHE
     try:
         import PySide6.QtWebChannel  # noqa: F401
         from PySide6.QtWebChannel import QWebChannel
         from PySide6.QtWebEngineWidgets import QWebEngineView
+
         HAS_WEBENGINE = True
+        _WEBENGINE_CACHE = (True, QWebEngineView, QWebChannel)
     except Exception:
         HAS_WEBENGINE = False
+        _WEBENGINE_CACHE = (False, None, None)
+    return _WEBENGINE_CACHE
 
 GALLERY_MAP_SCHEME = b"gallerythumb"
 _SCHEME_REGISTERED = False
@@ -1017,6 +1030,8 @@ def geocode_place_nominatim(
             }
         )
     )
+    import urllib.request
+
     req = urllib.request.Request(
         url,
         headers={
@@ -1551,7 +1566,8 @@ class WorldMapView(QWidget):
         self.channel: Any = None
         self.bridge: Any = None
 
-        if HAS_WEBENGINE:
+        has_webengine, QWebEngineView, QWebChannel = _load_webengine()
+        if has_webengine:
             try:
                 # Configure persistent tile cache so tiles work offline
                 from PySide6.QtWebEngineCore import QWebEngineProfile
@@ -2703,7 +2719,8 @@ class AdjustLocationDialog(QDialog):
         self.web_view: Any = None
         self._bridge: _AdjustPinBridge | None = None
         self._channel: Any = None
-        use_web = HAS_WEBENGINE and "PYTEST_CURRENT_TEST" not in os.environ
+        has_webengine, QWebEngineView, QWebChannel = _load_webengine()
+        use_web = has_webengine and "PYTEST_CURRENT_TEST" not in os.environ
         if use_web:
             self.map_stack = QStackedWidget(self)
             self.web_view = QWebEngineView(self)

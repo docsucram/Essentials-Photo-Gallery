@@ -58,6 +58,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QCompleter,
     QDialog,
@@ -69,6 +70,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListView,
     QMenu,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -98,6 +100,26 @@ TILE_HEIGHT = 118
 THUMB_SIZE = 96
 
 
+def _box_iou(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> float:
+    """Return Intersection-over-Union (0..1) for two (x, y, w, h) normalized face boxes."""
+    ax1, ay1, aw, ah = a
+    bx1, by1, bw, bh = b
+    if aw <= 0.0 or ah <= 0.0 or bw <= 0.0 or bh <= 0.0:
+        return 0.0
+    ax2, ay2 = ax1 + aw, ay1 + ah
+    bx2, by2 = bx1 + bw, by1 + bh
+    ix = max(0.0, min(ax2, bx2) - max(ax1, bx1))
+    iy = max(0.0, min(ay2, by2) - max(ay1, by1))
+    inter = ix * iy
+    if inter <= 0.0:
+        return 0.0
+    union = (aw * ah) + (bw * bh) - inter
+    return inter / union if union > 0.0 else 0.0
+
+
 @dataclass(slots=True)
 class FaceCardRecord:
     """Lightweight in-memory record for a single detected/suggested face."""
@@ -119,6 +141,10 @@ class FaceCardRecord:
     is_boxless_match: bool = False
     swap_person_id: int | None = None
     swap_person_name: str | None = None
+    double_tag_overlap_iou: float = 0.0
+    sibling_face_ids: tuple[int, ...] = ()
+    sibling_rects: tuple[tuple[float, float, float, float], ...] = ()
+    has_embedding: bool = False
 
 
 class _FaceCardModel(QAbstractListModel):
@@ -287,6 +313,10 @@ class _FaceCardDelegate(QStyledItemDelegate):
             elif "No face" in full_reason:
                 badge_text = "No Face"
                 badge_bg = QColor("#B91C1C")
+            elif "Double" in full_reason:
+                pct_ov = int(round(getattr(rec, "double_tag_overlap_iou", 0.0) * 100))
+                badge_text = f"Dup ({pct_ov}%)" if pct_ov >= 70 else "Double-tagged"
+                badge_bg = QColor("#9333EA")
             else:
                 pct = int(round(rec.confidence * 100)) if rec.confidence else 0
                 badge_text = f"Low match ({pct}%)" if pct > 0 else "Low match"
@@ -531,6 +561,24 @@ class _FaceQuickPreviewDialog(QDialog):
             painter.setPen(pen)
             painter.setBrush(QBrush(QColor(0, 229, 255, 30)))
             painter.drawRoundedRect(face_box, 4, 4)
+
+            # Draw any sibling duplicate box(es) for the same person on this photo in purple
+            sib_pen = QPen(QColor("#A855F7"), max(2, int(w / 350.0)), Qt.PenStyle.DashLine)
+            badge_font_sib = QFont("Segoe UI", max(9, int(w / 85.0)), QFont.Bold)
+            for srx, sry, srw, srh in getattr(record, "sibling_rects", ()) or ():
+                if srw <= 0.0 or srh <= 0.0:
+                    continue
+                sbox = QRect(int(round(srx * w)), int(round(sry * h)), int(round(srw * w)), int(round(srh * h)))
+                painter.setPen(sib_pen)
+                painter.setBrush(QBrush(QColor(168, 85, 247, 26)))
+                painter.drawRoundedRect(sbox, 4, 4)
+                painter.setFont(badge_font_sib)
+                sfm = painter.fontMetrics()
+                slbl = "Other duplicate"
+                srect = QRect(sbox.x(), max(0, sbox.y() - sfm.height() - 4), sfm.horizontalAdvance(slbl) + 10, sfm.height() + 4)
+                painter.fillRect(srect, QColor(147, 51, 234, 210))
+                painter.setPen(QColor("#FFFFFF"))
+                painter.drawText(srect, Qt.AlignCenter, slbl)
 
             # Name badge
             tag_text = record.suggested_name or "Face"
@@ -1028,7 +1076,13 @@ class _PersonGroupSectionWidget(QWidget):
         act_tag_as = None
         act_ignore = None
 
+        act_keep_drop_dup = None
         if is_outlier:
+            if len(sel) == 1 and getattr(sel[0], "sibling_face_ids", ()):
+                act_keep_drop_dup = menu.addAction("✓ Keep this box (remove duplicate on photo)")
+                bold_f = QFont()
+                bold_f.setBold(True)
+                act_keep_drop_dup.setFont(bold_f)
             # Check for swap suggestion
             for r in sel:
                 s_name = getattr(r, "swap_person_name", None)
@@ -1076,7 +1130,20 @@ class _PersonGroupSectionWidget(QWidget):
         parent_view = self.parent()
         repo = getattr(parent_view, "repo", None)
 
-        if chosen is not None and chosen == act_switch and swap_target_name and repo:
+        if chosen is not None and chosen == act_keep_drop_dup and sel and repo:
+            keeper = sel[0]
+            try:
+                repo.verify_face_tag(keeper.face_id)
+                dropped = list(getattr(keeper, "sibling_face_ids", ()) or ())
+                for sib_id in dropped:
+                    repo.unassign_face_person(int(sib_id), self.person_id)
+                if hasattr(parent_view, "faces_rejected") and dropped:
+                    parent_view.faces_rejected.emit(dropped)
+            except Exception as exc:
+                logger.warning("Failed to resolve double-tagged outlier: %s", exc)
+            if hasattr(parent_view, "refresh_suggestions"):
+                parent_view.refresh_suggestions()
+        elif chosen is not None and chosen == act_switch and swap_target_name and repo:
             for r in sel:
                 dest = getattr(r, "swap_person_id", None) or getattr(r, "swap_person_name", None) or swap_target_pid or swap_target_name
                 if dest:
@@ -1481,6 +1548,8 @@ class BatchPeopleView(QWidget):
         self._all_records: list[FaceCardRecord] = []
         self._filter_person_id: int | None = None
         self._current_view_mode: str = "suggestions"
+        self._active_outlier_filter: str = "all"
+        self._all_outliers_unfiltered: list[FaceCardRecord] = []
         self._scan_current: int = 0
         self._scan_total: int = 0
         self._last_render_signature: Any = None
@@ -1599,6 +1668,59 @@ class BatchPeopleView(QWidget):
         h_banner.addWidget(self.btn_dismiss_banner)
 
         main_layout.addWidget(self.banner)
+
+        # Inline Review Outliers Sub-Filter Strip + Auto-Clean Overlapping Duplicates
+        self.outlier_filter_bar = QFrame(self)
+        self.outlier_filter_bar.setObjectName("OutlierFilterBar")
+        self.outlier_filter_bar.setStyleSheet(
+            "QFrame#OutlierFilterBar { background-color: #F8FAFC; border-bottom: 1px solid #E2E8F0; }"
+        )
+        h_ofilt = QHBoxLayout(self.outlier_filter_bar)
+        h_ofilt.setContentsMargins(14, 5, 14, 5)
+        h_ofilt.setSpacing(6)
+        self._outlier_filter_grp = QButtonGroup(self.outlier_filter_bar)
+        self._outlier_filter_grp.setExclusive(True)
+        self._outlier_filter_buttons: dict[str, QPushButton] = {}
+        pill_css = (
+            "QPushButton { background: #FFFFFF; color: #334155; border: 1px solid #CBD5E1; "
+            "border-radius: 11px; padding: 2px 10px; font-size: 11px; }"
+            "QPushButton:hover { background: #EFF6FF; border-color: #93C5FD; }"
+            "QPushButton:checked { background: #1D4ED8; color: #FFFFFF; border-color: #1D4ED8; font-weight: 600; }"
+        )
+        for fkey, flabel in (
+            ("all", "All"),
+            ("swap", "Wrong person ⇄"),
+            ("low_match", "Low match"),
+            ("double_tagged", "Double-tagged"),
+            ("no_face", "No face"),
+        ):
+            btn_f = QPushButton(flabel, self.outlier_filter_bar)
+            btn_f.setCheckable(True)
+            btn_f.setChecked(fkey == "all")
+            btn_f.setFixedHeight(22)
+            btn_f.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_f.setStyleSheet(pill_css)
+            btn_f.clicked.connect(lambda _c=False, k=fkey: self._set_outlier_filter(k))
+            self._outlier_filter_grp.addButton(btn_f)
+            self._outlier_filter_buttons[fkey] = btn_f
+            h_ofilt.addWidget(btn_f)
+
+        h_ofilt.addStretch(1)
+        self.btn_auto_clean_double = QPushButton(
+            "✨ Auto-Clean Overlapping Duplicates...", self.outlier_filter_bar
+        )
+        self.btn_auto_clean_double.setFixedHeight(24)
+        self.btn_auto_clean_double.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_auto_clean_double.setStyleSheet(
+            "QPushButton { background: #F3E8FF; color: #6B21A8; border: 1px solid #C084FC; "
+            "border-radius: 12px; padding: 2px 12px; font-size: 11px; font-weight: 600; }"
+            "QPushButton:hover { background: #E9D5FF; border-color: #9333EA; }"
+        )
+        self.btn_auto_clean_double.clicked.connect(self._auto_clean_overlapping_double_tags)
+        self.btn_auto_clean_double.setVisible(False)
+        h_ofilt.addWidget(self.btn_auto_clean_double)
+        self.outlier_filter_bar.setVisible(False)
+        main_layout.addWidget(self.outlier_filter_bar)
 
         # ---------------------------------------------------------------------
         # 3. People Avatar Picker Strip ('SPEC.md' Section 5.1)
@@ -1862,7 +1984,7 @@ class BatchPeopleView(QWidget):
         if hasattr(self, "lbl_banner_text") and self.lbl_banner_text is not None:
             if mode == "outliers":
                 self.lbl_banner_text.setText(
-                    "⚠  Review Potential Outliers: These faces were tagged with a person but have low visual similarity to that person's other photos or closely resemble someone else. Confirm to keep or reject to unassign."
+                    "⚠  Review Potential Outliers: These faces were tagged with a person but have low visual similarity to that person's other photos, closely resemble someone else, or appear more than once on the same photo (double-tagged). Confirm to keep or reject to unassign."
                 )
             elif mode == "boxless":
                 self.lbl_banner_text.setText(
@@ -1874,6 +1996,10 @@ class BatchPeopleView(QWidget):
                 )
         if hasattr(self, "chk_include_no_face") and self.chk_include_no_face is not None:
             self.chk_include_no_face.setVisible(mode == "outliers")
+        if hasattr(self, "outlier_filter_bar") and self.outlier_filter_bar is not None:
+            self.outlier_filter_bar.setVisible(mode == "outliers")
+            if mode != "outliers":
+                self._active_outlier_filter = "all"
         if hasattr(self, "btn_confirm"):
             if mode == "outliers":
                 self.btn_confirm.setText("✓ Keep (Enter)")
@@ -1933,6 +2059,214 @@ class BatchPeopleView(QWidget):
             self._refresh_timer.stop()
             self._do_refresh_suggestions()
 
+    @staticmethod
+    def _outlier_category(rec: FaceCardRecord | dict[str, Any]) -> str:
+        reason = str(rec.get("outlier_reason", "") if isinstance(rec, dict) else (getattr(rec, "outlier_reason", "") or ""))
+        if "Looks like" in reason:
+            return "swap"
+        if "No face" in reason:
+            return "no_face"
+        if "Double" in reason:
+            return "double_tagged"
+        return "low_match"
+
+    def _set_outlier_filter(self, filter_key: str) -> None:
+        if filter_key not in ("all", "swap", "low_match", "double_tagged", "no_face"):
+            filter_key = "all"
+        if self._active_outlier_filter == filter_key:
+            return
+        self._active_outlier_filter = filter_key
+        btn = self._outlier_filter_buttons.get(filter_key)
+        if btn is not None and not btn.isChecked():
+            btn.setChecked(True)
+        self._do_refresh_suggestions()
+
+    def _query_double_tagged_outliers(
+        self,
+        person_id: int | None = None,
+        existing_face_ids: set[int] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return confirmed face tags where the same person is tagged >1 time in the same photo, with IoU."""
+        try:
+            conn = self.repo.engine.catalog_conn()
+        except Exception:
+            return []
+        priv_clause = (
+            self.repo._private_folder_clause("f")
+            if hasattr(self.repo, "_private_folder_clause")
+            else "1=1"
+        )
+        params: list[Any] = []
+        person_clause = ""
+        if person_id is not None:
+            person_clause = "AND mp.person_id = ?"
+            params.append(int(person_id))
+        sql = f"""
+            SELECT mp.id AS id, mp.id AS face_id, mp.media_id, mp.person_id,
+                   p.name AS person_name, mp.rect_x, mp.rect_y, mp.rect_w, mp.rect_h,
+                   COALESCE(mp.similarity_score, 0.0) AS confidence,
+                   CASE WHEN mp.embedding IS NOT NULL THEN 1 ELSE 0 END AS has_emb,
+                   m.filename, f.path AS folder_path
+            FROM media_people mp
+            JOIN people p ON p.id = mp.person_id
+            JOIN media m ON m.id = mp.media_id
+            JOIN folders f ON f.id = m.folder_id
+            WHERE mp.state = 1
+              AND COALESCE(m.is_missing, 0) = 0
+              AND {priv_clause}
+              {person_clause}
+              AND (mp.media_id, mp.person_id) IN (
+                  SELECT media_id, person_id
+                  FROM media_people
+                  WHERE state = 1
+                  GROUP BY media_id, person_id
+                  HAVING COUNT(*) > 1
+              )
+            ORDER BY mp.person_id, mp.media_id DESC, confidence DESC, mp.id ASC
+            LIMIT 2000;
+        """
+        grouped: dict[tuple[int, int], list[dict[str, Any]]] = {}
+        for fr in conn.execute(sql, tuple(params)).fetchall():
+            key = (int(fr["media_id"]), int(fr["person_id"]))
+            grouped.setdefault(key, []).append(
+                {
+                    "id": int(fr["face_id"]),
+                    "face_id": int(fr["face_id"]),
+                    "media_id": key[0],
+                    "person_id": key[1],
+                    "person_name": str(fr["person_name"]),
+                    "rect_x": float(fr["rect_x"] or 0.0),
+                    "rect_y": float(fr["rect_y"] or 0.0),
+                    "rect_w": float(fr["rect_w"] or 0.0),
+                    "rect_h": float(fr["rect_h"] or 0.0),
+                    "confidence": float(fr["confidence"] or 0.0),
+                    "has_embedding": bool(fr["has_emb"]),
+                    "filename": str(fr["filename"]),
+                    "folder_path": str(fr["folder_path"]),
+                }
+            )
+
+        skip = existing_face_ids or set()
+        out: list[dict[str, Any]] = []
+        for grp in grouped.values():
+            # Only surface duplicate pair/cluster while at least one tag is unverified (< 0.99)
+            if not any(r["confidence"] < 0.99 for r in grp):
+                continue
+            for row in grp:
+                if row["face_id"] in skip:
+                    continue
+                if row["confidence"] >= 0.99 and sum(1 for x in grp if x["confidence"] < 0.99) == 1:
+                    # Only include unverified duplicate unless multiple unverified exist
+                    continue
+                my_rect = (row["rect_x"], row["rect_y"], row["rect_w"], row["rect_h"])
+                siblings = [o for o in grp if o["face_id"] != row["face_id"]]
+                sib_rects = tuple(
+                    (o["rect_x"], o["rect_y"], o["rect_w"], o["rect_h"]) for o in siblings
+                )
+                sib_ids = tuple(int(o["face_id"]) for o in siblings)
+                max_iou = max((_box_iou(my_rect, sr) for sr in sib_rects), default=0.0)
+                reason = (
+                    f"Double-tagged (Overlap {int(round(max_iou * 100))}%)"
+                    if max_iou >= 0.70
+                    else "Double-tagged in photo"
+                )
+                row["outlier_reason"] = reason
+                row["double_tag_overlap_iou"] = float(max_iou)
+                row["sibling_face_ids"] = sib_ids
+                row["sibling_rects"] = sib_rects
+                out.append(row)
+        return out
+
+    def _find_overlapping_duplicate_pairs(
+        self, records: Sequence[FaceCardRecord]
+    ) -> list[tuple[FaceCardRecord, list[FaceCardRecord]]]:
+        """Group overlapping (IoU >= 0.70) double-tagged records into (keeper, duplicates_to_drop)."""
+        by_photo_person: dict[tuple[int, int], list[FaceCardRecord]] = {}
+        for r in records:
+            if r.suggested_person_id is None or "Double" not in str(r.outlier_reason or ""):
+                continue
+            by_photo_person.setdefault((r.media_id, int(r.suggested_person_id)), []).append(r)
+
+        plan: list[tuple[FaceCardRecord, list[FaceCardRecord]]] = []
+        for grp in by_photo_person.values():
+            if len(grp) < 2:
+                continue
+            ranked = sorted(
+                grp,
+                key=lambda x: (int(x.has_embedding), float(x.confidence), x.rect_w * x.rect_h, -x.face_id),
+                reverse=True,
+            )
+            dropped_ids: set[int] = set()
+            for idx, keeper in enumerate(ranked):
+                if keeper.face_id in dropped_ids:
+                    continue
+                k_rect = (keeper.rect_x, keeper.rect_y, keeper.rect_w, keeper.rect_h)
+                dups: list[FaceCardRecord] = []
+                for other in ranked[idx + 1 :]:
+                    if other.face_id in dropped_ids:
+                        continue
+                    o_rect = (other.rect_x, other.rect_y, other.rect_w, other.rect_h)
+                    if _box_iou(k_rect, o_rect) >= 0.70:
+                        dups.append(other)
+                        dropped_ids.add(other.face_id)
+                if dups:
+                    plan.append((keeper, dups))
+        return plan
+
+    def _auto_clean_overlapping_double_tags(self) -> int:
+        """Auto-remove overlapping (IoU >= 0.70) double-tagged boxes, keeping best confidence."""
+        source = getattr(self, "_all_outliers_unfiltered", None) or self._all_records
+        plan = self._find_overlapping_duplicate_pairs(source)
+        if not plan:
+            return 0
+        drop_cnt = sum(len(dups) for _, dups in plan)
+        if "PYTEST_CURRENT_TEST" not in os.environ and not getattr(self, "_auto_confirm_clean", False):
+            resp = QMessageBox.question(
+                self,
+                "Auto-Clean Overlapping Duplicates",
+                f"Remove {drop_cnt} redundant overlapping face box(es) (IoU >= 70%), keeping the "
+                "highest-confidence tag on each photo?\n\nNon-overlapping boxes will be kept for manual review.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if resp != QMessageBox.StandardButton.Yes:
+                return 0
+
+        dropped_fids: list[int] = []
+        for keeper, dups in plan:
+            try:
+                self.repo.verify_face_tag(keeper.face_id)
+                for dup in dups:
+                    self.repo.unassign_face_person(dup.face_id, dup.suggested_person_id)
+                    dropped_fids.append(dup.face_id)
+            except Exception as exc:
+                logger.warning("Failed auto-cleaning double tag on media %d: %s", keeper.media_id, exc)
+        if dropped_fids:
+            self.faces_rejected.emit(dropped_fids)
+            self.refresh_suggestions(debounce=False)
+        return len(dropped_fids)
+
+    def _sync_outlier_filter_bar(self, records: Sequence[FaceCardRecord], inc_no_face: bool) -> None:
+        if not hasattr(self, "outlier_filter_bar"):
+            return
+        counts = {"swap": 0, "low_match": 0, "double_tagged": 0, "no_face": 0}
+        for r in records:
+            counts[self._outlier_category(r)] += 1
+        total = len(records)
+        labels = {
+            "all": f"All ({total})",
+            "swap": f"Wrong person ⇄ ({counts['swap']})",
+            "low_match": f"Low match ({counts['low_match']})",
+            "double_tagged": f"Double-tagged ({counts['double_tagged']})",
+            "no_face": f"No face ({counts['no_face']})",
+        }
+        for k, btn in self._outlier_filter_buttons.items():
+            btn.setText(labels[k])
+            if k == "no_face":
+                btn.setVisible(inc_no_face or counts["no_face"] > 0)
+        has_overlap_dups = bool(self._find_overlapping_duplicate_pairs(records))
+        self.btn_auto_clean_double.setVisible(has_overlap_dups)
+
     def _do_refresh_suggestions(self) -> None:
         """Internal execution of suggestion reload."""
         mode = getattr(self, "_current_view_mode", "suggestions")
@@ -1946,7 +2280,9 @@ class BatchPeopleView(QWidget):
             )
             if target_pid is not None:
                 raw_rows = [r for r in raw_rows if r.get("person_id") == target_pid]
-            self._all_records = [
+            seen_fids = {int(r["id"]) for r in raw_rows}
+            raw_rows.extend(self._query_double_tagged_outliers(target_pid, seen_fids))
+            unfiltered = [
                 FaceCardRecord(
                     face_id=int(r["id"]),
                     media_id=int(r["media_id"]),
@@ -1963,9 +2299,26 @@ class BatchPeopleView(QWidget):
                     outlier_reason=str(r.get("outlier_reason") or "Outlier"),
                     swap_person_id=int(r["swap_person_id"]) if r.get("swap_person_id") else None,
                     swap_person_name=str(r["swap_person_name"]) if r.get("swap_person_name") else None,
+                    double_tag_overlap_iou=float(r.get("double_tag_overlap_iou") or 0.0),
+                    sibling_face_ids=tuple(r.get("sibling_face_ids") or ()),
+                    sibling_rects=tuple(r.get("sibling_rects") or ()),
+                    has_embedding=bool(r.get("has_embedding", False)),
                 )
                 for r in raw_rows
             ]
+            self._all_outliers_unfiltered = unfiltered
+            self._sync_outlier_filter_bar(unfiltered, inc_no_face)
+            active_f = getattr(self, "_active_outlier_filter", "all")
+            filtered = (
+                [r for r in unfiltered if self._outlier_category(r) == active_f]
+                if active_f != "all"
+                else list(unfiltered)
+            )
+            if active_f == "double_tagged":
+                filtered.sort(
+                    key=lambda r: (r.suggested_person_id or 0, -r.media_id, -r.confidence, r.face_id)
+                )
+            self._all_records = filtered
         elif mode == "boxless":
             raw_rows = self.repo.get_boxless_people_matches(limit=1000)
             if self._filter_person_id is not None and self._filter_person_id != -1:
@@ -2088,6 +2441,7 @@ class BatchPeopleView(QWidget):
         section_sig = (
             mode,
             self._filter_person_id,
+            getattr(self, "_active_outlier_filter", "all"),
             bool(getattr(self, "_show_tagged_faces", False)),
             bool(inc_no_face),
             tuple(

@@ -208,8 +208,10 @@ _THEME_MAP: dict[str, ThemeTokens] = {
     "aero": AERO_TOKENS,
     "classic": AERO_TOKENS,
     "modern": MODERN_TOKENS,
+    "light_modern": MODERN_TOKENS,
     "fluent": MODERN_TOKENS,
     "dark": DARK_TOKENS,
+    "dark_studio": DARK_TOKENS,
     "dark_modern": DARK_MODERN_TOKENS,
     "dark_fluent": DARK_MODERN_TOKENS,
 }
@@ -692,6 +694,8 @@ def install_universal_tooltip_filter(app: object = None) -> object:
 
     class _ToolTipFilter(QObject):
         def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+            if event.type() != QEvent.Type.Show:
+                return False
             if getattr(obj, "objectName", lambda: "")() == "qtooltip_label" or (
                 isinstance(obj, QWidget) and obj.windowType() == Qt.WindowType.ToolTip
             ):

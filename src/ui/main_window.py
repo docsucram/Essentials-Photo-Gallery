@@ -95,7 +95,6 @@ from src.ui.dialogs import AppSettingsDialog, ChangeTimeTakenDialog, ResizePhoto
 from src.ui.grid_model import CatalogListModel
 from src.ui.grid_view import MediaCardDelegate, ThumbnailGridView
 from src.ui.left_nav_dock import LeftNavigationDock
-from src.ui.map_view import WorldMapView
 from src.ui.smart_album_dialog import SmartAlbumDialog
 from src.ui.win32_frame import (
     apply_win32_frameless_styles,
@@ -1193,7 +1192,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 pass
 
         # 1. Top Ribbon Toolbar spanning the full top width of the window
-        self.ribbon = RibbonToolbar(self)
+        self.ribbon = RibbonToolbar(self, defer_stylesheet=True)
         self.setMenuWidget(self.ribbon)
         self.undo_stack.canUndoChanged.connect(self.ribbon.set_undo_enabled)
         self.undo_stack.canRedoChanged.connect(self.ribbon.set_redo_enabled)
@@ -1357,7 +1356,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.addDockWidget(Qt.LeftDockWidgetArea, self.left_nav_dock)
         self.resizeDocks([self.left_nav_dock], [230], Qt.Horizontal)
 
-        self.right_tag_dock = TagAndCaptionDock(self)
+        self.right_tag_dock = TagAndCaptionDock(self, defer_stylesheet=True)
         self.addDockWidget(Qt.RightDockWidgetArea, self.right_tag_dock)
 
         self.bottom_dock = BottomFilmstripDock(self)
@@ -1424,8 +1423,15 @@ class PhotoGalleryMainWindow(QMainWindow):
                     self.current_icon_theme = _it
                     icon_provider.set_icon_theme(_it)
             except Exception:
-                pass
+                _it = None
+        else:
+            _it = None
         self.apply_theme(initial_theme)
+        if _it in ("wlpg_aero", "fluent", "minimal") and getattr(self, "current_icon_theme", None) != _it:
+            self.current_icon_theme = _it
+            icon_provider.set_icon_theme(_it)
+            if hasattr(self, "ribbon"):
+                self.ribbon.refresh_icons()
 
         self._nav_history = []
         self._nav_index = 0
@@ -1884,10 +1890,14 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.ribbon.people_special_filter_selected.connect(
             self._on_people_special_filter
         )
-        self.ribbon.text_search_toggle_requested.connect(
-            lambda: self.toggle_search_scope_bar(force_visible=True)
-        )
+        self.ribbon.text_search_toggle_requested.connect(lambda: self.toggle_search_scope_bar(force_visible=True))
         self.ribbon.find_duplicates_requested.connect(self.open_duplicate_finder)
+        self.ribbon.find_subject_selected.connect(self._on_subject_selected)
+        self.ribbon.find_subject_clear_requested.connect(lambda: self.left_nav_dock.set_active_subject(None) or setattr(self, "_active_subject_ids", None) or setattr(self, "_active_subject_label", "") or self._update_scope_bar_visibility() or self.rebuild_and_run_query())
+        self.ribbon.customize_subjects_requested.connect(self.open_customize_subjects_dialog)
+        self.ribbon.install_semantic_requested.connect(self._ensure_semantic_addon_with_prompt)
+        self.left_nav_dock.customize_subjects_requested.connect(self.open_customize_subjects_dialog)
+        self.left_nav_dock.hide_subject_requested.connect(lambda _k: self._sync_subjects_menus())
 
         # Contextual Markup Ribbon <-> SingleMediaViewer 2-Way Connections
         self._syncing_markup_ribbon: bool = False
@@ -2000,6 +2010,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.scope_bar.pin_toggled.connect(self._on_scope_bar_pin_toggled)
         self.scope_bar.close_requested.connect(self.hide_search_scope_bar)
         self.scope_bar.quick_filter_selected.connect(self._on_scope_bar_quick_filter_selected)
+        self.scope_bar.quick_subject_selected.connect(self._on_subject_selected)
+        self.scope_bar.customize_subjects_requested.connect(self.open_customize_subjects_dialog)
         self.scope_bar.quick_sort_selected.connect(self.set_sort_by)
         self.scope_bar.quick_group_selected.connect(self.set_group_by)
         self.scope_bar.person_remove_requested.connect(self.left_nav_dock.unselect_person)
@@ -3925,7 +3937,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             else "flag_picked" if state.get("flag_filter") == 1
             else "flag_rejected" if state.get("flag_filter") == -1
             else str(state.get("media_type") or "all")
-            if str(state.get("media_type") or "all") in ("image", "video", "raw")
+            if str(state.get("media_type") or "all") in ("image", "video", "raw", "screenshots", "hide_screenshots")
             else "all"
         )
         self.scope_bar.sync_quick_filter_state(qf_key)
@@ -5130,7 +5142,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.ribbon.btn_find_favourites.setChecked(self._favourites_only)
             self.ribbon.btn_find_favourites.blockSignals(False)
         flag_val = 1 if key == "flag_picked" else (-1 if key == "flag_rejected" else None)
-        media_val = key if key in ("image", "video", "raw") else "all"
+        media_val = key if key in ("image", "video", "raw", "screenshots", "hide_screenshots") else "all"
         self.left_nav_dock.blockSignals(True)
         try:
             self.left_nav_dock.set_flag_filter(flag_val)
@@ -5836,7 +5848,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         total = self.catalog_model.total_media_count
         self.right_tag_dock.set_total_view_count(total)
-        sel = len(self._selected_ids)
+        sel = self.catalog_model.selected_photo_count(self._selected_ids)
         item_word = "item" if total == 1 else "items"
         if sel > 0:
             self.lbl_status_counts.setText(f"{total} {item_word}, {sel} selected")
@@ -8356,6 +8368,8 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def _ensure_map_view(self) -> WorldMapView:
         if self._map_view is None:
+            from src.ui.map_view import WorldMapView
+
             self._map_view = WorldMapView(self.central_stack)
             self._map_view.bind_repository(self.catalog_repo, self.thumb_repo)
             self._map_view.bind_thumbnail_pool(
@@ -10231,6 +10245,21 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.collapse_all_stacks()
         elif action_id in ("toggle_stacks_only:1", "toggle_stacks_only:0"):
             self.set_stacks_only_filter(action_id.endswith(":1"))
+        elif action_id.startswith(("set_theme:", "set_icon_theme:")):
+            if action_id.startswith("set_theme:"):
+                self.apply_theme(action_id.split(":", 1)[1])
+            else:
+                self.current_icon_theme = action_id.split(":", 1)[1]
+                icon_provider.set_icon_theme(self.current_icon_theme)
+            _s = QSettings("PhotoGallery64", "PhotoGallery64")
+            _s.setValue("theme", self.current_theme)
+            _s.setValue("icon_theme", getattr(self, "current_icon_theme", "wlpg_aero"))
+            self._on_icon_theme_changed(self.current_icon_theme)
+            if hasattr(self, "left_nav_dock") and self.left_nav_dock is not None:
+                self.left_nav_dock.refresh_icons()
+            if hasattr(self, "ribbon"):
+                self.ribbon.refresh_icons()
+                self.ribbon._sync_view_theme_actions(self.current_theme, self.current_icon_theme)
         elif action_id == "toggle_all_badges":
             self.toggle_all_badges()
         elif action_id in ("toggle_badge_flags:1", "toggle_badge_flags:0"):
@@ -10974,8 +11003,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             show_subj = bool(
                 getattr(self, "nav_show_subjects", False)
                 or getattr(self.left_nav_dock, "_show_subjects", False)
+                or self.semantic_repo.count_indexed() > 0
             )
             if not show_subj:
+                self._sync_subjects_menus()
                 return
             if getattr(self, "_active_semantic_worker", None) is not None:
                 now_ts = time.monotonic()
@@ -11018,6 +11049,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                     try:
                         if hasattr(self, "left_nav_dock"):
                             self.left_nav_dock.refresh_subjects(counts)
+                        self._sync_subjects_menus(counts)
                     except Exception:
                         pass
 
@@ -11050,6 +11082,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.semantic_repo, subj_vecs, scope_ids=scope_ids
             )
             self.left_nav_dock.refresh_subjects(counts)
+            self._sync_subjects_menus(counts)
         except Exception:
             pass
 
@@ -11087,23 +11120,21 @@ class PhotoGalleryMainWindow(QMainWindow):
         subj_list = [(str(k), str(l)) for k, l in subjects if k]
         if not subj_list:
             return
-        if len(subj_list) == 1:
-            self._on_subject_selected(subj_list[0][0], subj_list[0][1])
-            return
         if getattr(self, "semantic_repo", None) is None or getattr(self, "semantic_engine", None) is None:
             return
-        from src.core.semantic_engine import SUBJECT_PRESETS
+        from src.core.subject_catalog import get_preset_by_key
 
+        joined_label = " + ".join(l for _, l in subj_list)
+        single = len(subj_list) == 1
+        nouns = "Subject" if single else "Subjects"
         if not self.semantic_engine.is_available():
             if self._ensure_semantic_addon_with_prompt():
-                joined = " + ".join(l for _, l in subj_list)
                 self.show_status_message(
-                    f"✓ MobileCLIP-S1 installed — indexing photos for '{joined}'...",
+                    f"✓ MobileCLIP-S1 installed — indexing photos for '{joined_label}'...",
                     4500,
                 )
             return
 
-        joined_label = " + ".join(l for _, l in subj_list)
         if self.semantic_repo.count_indexed() == 0:
             self._start_semantic_worker(force=True)
             self._active_subject_ids = []
@@ -11111,7 +11142,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._update_scope_bar_visibility()
             self.rebuild_and_run_query()
             self.show_status_message(
-                f"Indexing photos for Subjects '{joined_label}' in the background...",
+                f"Indexing photos for AI {nouns} '{joined_label}' in the background...",
                 4500,
             )
             return
@@ -11120,19 +11151,17 @@ class PhotoGalleryMainWindow(QMainWindow):
         scope_ids = self._visible_non_private_media_ids()
         best_scores: dict[int, float] = {}
         for subject_key, _lbl in subj_list:
+            preset = get_preset_by_key(subject_key)
             qvec = subj_vecs.get(subject_key)
-            if qvec is None:
-                for key, _plbl, prompts, _thr in SUBJECT_PRESETS:
-                    if key == subject_key and self.semantic_engine.is_available():
-                        vecs = [self.semantic_engine.encode_text(p) for p in prompts]
-                        valid_v = [v for v in vecs if v is not None]
-                        if valid_v:
-                            qvec = sum(valid_v) / float(len(valid_v))
-                            self.semantic_repo.put_subject_vectors({subject_key: qvec})
-                        break
+            if qvec is None and preset is not None and self.semantic_engine.is_available():
+                vecs = [self.semantic_engine.encode_text(p) for p in preset.prompts]
+                valid_v = [v for v in vecs if v is not None]
+                if valid_v:
+                    qvec = sum(valid_v) / float(len(valid_v))
+                    self.semantic_repo.put_subject_vectors({subject_key: qvec})
             if qvec is None:
                 continue
-            thr = next((t for k, _l, _p, t in SUBJECT_PRESETS if k == subject_key), 0.24)
+            thr = preset.threshold if preset is not None else 0.24
             hits = self.semantic_engine.query_by_vector(
                 self.semantic_repo, qvec, threshold=thr, limit=2000, scope_ids=scope_ids
             )
@@ -11148,65 +11177,48 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.show_grid_view()
         self._update_scope_bar_visibility()
         self.rebuild_and_run_query()
-        if ordered and not getattr(self.left_nav_dock, "_subject_counts", None):
+        if ordered and (not getattr(self.left_nav_dock, "_subject_counts", None) or (
+            single and int(self.left_nav_dock._subject_counts.get(subj_list[0][0], 0)) == 0
+        )):
             self._refresh_subjects_nav_counts()
-        self.show_status_message(f"✓ Subjects '{joined_label}': {len(ordered):,} match(es)", 3500)
+        self.show_status_message(f"✓ {nouns} '{joined_label}': {len(ordered):,} match(es)", 3500)
 
     def _on_subject_selected(self, subject_key: str, label: str) -> None:
-        if getattr(self, "semantic_repo", None) is None or getattr(self, "semantic_engine", None) is None:
-            return
-        from src.core.semantic_engine import SUBJECT_PRESETS
+        """Filters gallery by a single AI Subject preset."""
+        self._on_subjects_selected([(subject_key, label)])
 
-        if not self.semantic_engine.is_available():
-            if self._ensure_semantic_addon_with_prompt():
-                self.show_status_message(
-                    f"✓ MobileCLIP-S1 installed — indexing photos for '{label}'...",
-                    4500,
-                )
-            return
+    def _sync_subjects_menus(self, counts: dict[str, int] | None = None) -> None:
+        """Keeps Find -> Subjects and SearchScopeBar Quick Filter Subjects in sync with pinned/custom presets."""
+        from src.core.subject_catalog import get_visible_subject_presets
+        presets = get_visible_subject_presets()
+        if counts is None:
+            counts = getattr(self.left_nav_dock, "_subject_counts", {}) or {}
+        is_installed = getattr(self, "semantic_engine", None) is not None and self.semantic_engine.is_available()
+        active_key = getattr(self.left_nav_dock, "_active_subject_key", None)
+        if hasattr(self, "ribbon") and hasattr(self.ribbon, "rebuild_find_subjects"):
+            self.ribbon.rebuild_find_subjects(presets, counts=counts, active_key=active_key, is_installed=is_installed)
+        if hasattr(self, "scope_bar") and hasattr(self.scope_bar, "set_quick_subjects"):
+            has_data = is_installed or (getattr(self, "semantic_repo", None) is not None and self.semantic_repo.count_indexed() > 0)
+            self.scope_bar.set_quick_subjects(presets if has_data else [], counts=counts)
 
-        if self.semantic_repo.count_indexed() == 0:
-            self._start_semantic_worker(force=True)
-            self._active_subject_ids = []
-            self._active_subject_label = label
-            self._update_scope_bar_visibility()
-            self.rebuild_and_run_query()
-            self.show_status_message(
-                f"Indexing photos for AI Subject '{label}' in the background...",
-                4500,
-            )
-            return
-
-        subj_vecs = self.semantic_repo.get_subject_vectors()
-        qvec = subj_vecs.get(subject_key)
-        if qvec is None:
-            for key, _lbl, prompts, _thr in SUBJECT_PRESETS:
-                if key == subject_key and self.semantic_engine.is_available():
-                    vecs = [self.semantic_engine.encode_text(p) for p in prompts]
-                    valid_v = [v for v in vecs if v is not None]
-                    if valid_v:
-                        qvec = sum(valid_v) / float(len(valid_v))
-                        self.semantic_repo.put_subject_vectors({subject_key: qvec})
-                    break
-        if qvec is None:
-            self.show_status_message(f"Subject preset '{label}' vector unavailable.", 3500)
-            return
-        thr = next((t for k, _l, _p, t in SUBJECT_PRESETS if k == subject_key), 0.24)
-        scope_ids = self._visible_non_private_media_ids()
-        hits = self.semantic_engine.query_by_vector(
-            self.semantic_repo, qvec, threshold=thr, limit=2000, scope_ids=scope_ids
+    def open_customize_subjects_dialog(self) -> None:
+        """Opens Customize Subjects dialog to pin/hide built-in topics or add custom AI subject queries."""
+        from src.core.subject_catalog import get_all_subject_presets, load_pinned_subject_keys, save_custom_subjects, save_pinned_subject_keys
+        from src.ui.customize_subjects_dialog import CustomizeSubjectsDialog
+        dlg = CustomizeSubjectsDialog(
+            get_all_subject_presets(), load_pinned_subject_keys(), counts=getattr(self.left_nav_dock, "_subject_counts", {}) or {}, parent=self
         )
-        self._active_subject_ids = [mid for mid, _sc in hits]
-        self._active_subject_label = label
-        if self.central_stack.currentWidget() != self.grid_view:
-            self.show_grid_view()
-        self._update_scope_bar_visibility()
-        self.rebuild_and_run_query()
-        if self._active_subject_ids and int(
-            getattr(self.left_nav_dock, "_subject_counts", {}).get(subject_key, 0)
-        ) == 0:
-            self._refresh_subjects_nav_counts()
-        self.show_status_message(f"✓ Subject '{label}': {len(self._active_subject_ids):,} match(es)", 3500)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        new_custom, new_pinned = dlg.custom_subjects(), dlg.selected_pinned_keys()
+        save_custom_subjects(new_custom)
+        save_pinned_subject_keys(new_pinned)
+        if getattr(self, "semantic_engine", None) is not None and getattr(self, "semantic_repo", None) is not None and self.semantic_engine.is_available():
+            self.semantic_engine.ensure_subject_vectors(self.semantic_repo, keys=new_pinned)
+        self.left_nav_dock.refresh_subjects()
+        self._refresh_subjects_nav_counts()
+        self._sync_subjects_menus()
+        self.show_status_message(f"✓ Subjects updated ({len(new_pinned)} pinned topic(s))", 3000)
 
     def open_print_dialog(self) -> None:
         """Opens the fully-featured Print Pictures dialog for active/selected photos."""
@@ -14412,6 +14424,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.find_people_enabled = _to_bool(_get_val("find_people_enabled", True), True)
             self.auto_group_bursts = _to_bool(_get_val("auto_group_bursts", False), False)
             self.auto_group_raw_jpeg = _to_bool(_get_val("auto_group_raw_jpeg", True), True)
+            if not self.auto_group_bursts:
+                self.catalog_repo.unstack_by_source("burst")
+            if not self.auto_group_raw_jpeg:
+                self.catalog_repo.unstack_by_source("raw_jpeg")
             if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_photo_grouping_state"):
                 self.ribbon.set_photo_grouping_state(
                     auto_bursts=self.auto_group_bursts,
@@ -14462,15 +14478,19 @@ class PhotoGalleryMainWindow(QMainWindow):
             )
 
             saved_theme = _get_val("theme", "wlpg_aero")
-            if saved_theme and saved_theme in ("wlpg_aero", "modern", "dark"):
+            if saved_theme and saved_theme in ("wlpg_aero", "modern", "dark", "dark_modern"):
                 if getattr(self, "current_theme", None) != saved_theme:
                     self.apply_theme(saved_theme)
-
             saved_icon_theme = _get_val("icon_theme", "wlpg_aero")
             if saved_icon_theme and saved_icon_theme in ("wlpg_aero", "fluent", "minimal"):
                 if getattr(self, "current_icon_theme", None) != saved_icon_theme:
                     self.current_icon_theme = saved_icon_theme
                     icon_provider.set_icon_theme(saved_icon_theme)
+                    self._on_icon_theme_changed(saved_icon_theme)
+                    if hasattr(self, "left_nav_dock") and self.left_nav_dock is not None:
+                        self.left_nav_dock.refresh_icons()
+                if hasattr(self, "ribbon"):
+                    self.ribbon.refresh_icons()
 
             # Defer phantom/duplicate person-tag cleanup so it never blocks app launch
             QTimer.singleShot(

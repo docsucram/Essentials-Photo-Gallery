@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from PySide6.QtCore import (
     QByteArray,
+    QEvent,
     QItemSelectionModel,
     QMimeData,
     QPoint,
@@ -42,12 +43,14 @@ from PySide6.QtGui import (
     QFontMetrics,
     QGuiApplication,
     QIcon,
+    QKeyEvent,
     QMouseEvent,
     QPainter,
     QPen,
     QPixmap,
 )
 from PySide6.QtWidgets import (
+    QAbstractItemDelegate,
     QAbstractItemView,
     QApplication,
     QCheckBox,
@@ -87,6 +90,9 @@ class _LeftNavTree(QTreeWidget):
 
     files_dropped = Signal(int, str, list, bool)  # target_folder_id, target_folder_path, [file_path_str], is_copy
     tag_dropped = Signal(int, object)  # source_tag_id, target_tag_id (int | None)
+    media_dropped_on_album = Signal(int, str, list, list)  # album_id, album_name, media_ids, file_paths
+    media_dropped_on_tag = Signal(int, str, list, list)    # tag_id, tag_name, media_ids, file_paths
+    f2_rename_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -100,8 +106,18 @@ class _LeftNavTree(QTreeWidget):
         self._drag_start_item: QTreeWidgetItem | None = None
 
         # Non-interfering child badge inside viewport (never steals WindowFromPoint during Windows OLE DoDragDrop)
-        self._drag_badge = QLabel(self.viewport())
+        self._drag_badge = QFrame(self.viewport())
+        self._drag_badge.setObjectName("NavDragBadge")
         self._drag_badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        badge_lay = QHBoxLayout(self._drag_badge)
+        badge_lay.setContentsMargins(7, 2, 8, 2)
+        badge_lay.setSpacing(5)
+        self._drag_badge_icon = QLabel(self._drag_badge)
+        self._drag_badge_icon.setFixedSize(14, 14)
+        self._drag_badge_icon.hide()
+        self._drag_badge_text = QLabel(self._drag_badge)
+        badge_lay.addWidget(self._drag_badge_icon)
+        badge_lay.addWidget(self._drag_badge_text)
         self._apply_drag_badge_style(False)
         self._drag_badge.hide()
 
@@ -114,35 +130,78 @@ class _LeftNavTree(QTreeWidget):
         if is_dark:
             self._drag_badge.setStyleSheet(
                 """
-                QLabel {
+                QFrame#NavDragBadge {
                     background-color: #1E293B;
                     border: 1px solid #3B82F6;
                     border-radius: 3px;
+                }
+                QFrame#NavDragBadge QLabel {
+                    background: transparent;
                     color: #F8FAFC;
                     font-family: 'Segoe UI';
                     font-size: 8.5pt;
                     font-weight: 600;
-                    padding: 2px 8px;
                 }
                 """
             )
         else:
             self._drag_badge.setStyleSheet(
                 """
-                QLabel {
+                QFrame#NavDragBadge {
                     background-color: #FFFFFF;
                     border: 1px solid #0078D7;
                     border-radius: 3px;
+                }
+                QFrame#NavDragBadge QLabel {
+                    background: transparent;
                     color: #003399;
                     font-family: 'Segoe UI';
                     font-size: 8.5pt;
                     font-weight: 600;
-                    padding: 2px 8px;
                 }
                 """
             )
 
+    def _set_drag_badge(self, text: str, icon_kind: str | None = None) -> None:
+        self._drag_badge_text.setText(text)
+        if icon_kind:
+            pix = make_wlpg_icon(icon_kind, 14).pixmap(14, 14)
+            if not pix.isNull():
+                self._drag_badge_icon.setPixmap(pix)
+                self._drag_badge_icon.show()
+            else:
+                self._drag_badge_icon.hide()
+        else:
+            self._drag_badge_icon.hide()
+        self._drag_badge.adjustSize()
+
+    def event(self, ev: QEvent) -> bool:
+        if ev.type() == QEvent.Type.ShortcutOverride and isinstance(ev, QKeyEvent):
+            if ev.key() == Qt.Key.Key_F2 and ev.modifiers() == Qt.KeyboardModifier.NoModifier:
+                cur = self.currentItem()
+                if cur is not None and cur.data(0, _NODE_TYPE_ROLE) in ("folder", "tag", "album"):
+                    ev.accept()
+                    return True
+        return super().event(ev)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if (
+            event.key() == Qt.Key.Key_F2
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and self.state() != QAbstractItemView.State.EditingState
+        ):
+            cur = self.currentItem()
+            if cur is not None and cur.data(0, _NODE_TYPE_ROLE) in ("folder", "tag", "album"):
+                self.f2_rename_requested.emit()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.RightButton:
+            # Do not mutate tree selection or currentItem on right-click (prevents jumping to top)
+            event.accept()
+            return
         if event.button() == Qt.LeftButton:
             pos = event.position().toPoint()
             item = self.itemAt(pos)
@@ -241,13 +300,25 @@ class _LeftNavTree(QTreeWidget):
         ):
             self._drop_hover_item.setExpanded(True)
 
-    def _folder_item_at(self, pos: QPoint) -> QTreeWidgetItem | None:
+    def _media_drop_target_at(self, pos: QPoint) -> QTreeWidgetItem | None:
         item = self.itemAt(pos)
         if item is None:
             item = self.itemAt(QPoint(max(24, self.viewport().width() // 2), pos.y()))
-        if item is not None and item.data(0, _NODE_TYPE_ROLE) == "folder":
+        if item is not None and item.data(0, _NODE_TYPE_ROLE) in ("folder", "album", "tag"):
             return item
         return None
+
+    def _position_drag_badge(self, pos: QPoint, *, y_above_offset: int = 22) -> None:
+        bx = min(
+            max(6, pos.x() + 10),
+            max(6, self.viewport().width() - self._drag_badge.width() - 4),
+        )
+        by = max(2, pos.y() + 18)
+        if by + self._drag_badge.height() > self.viewport().height() - 2:
+            by = max(2, pos.y() - self._drag_badge.height() - y_above_offset)
+        self._drag_badge.move(bx, by)
+        self._drag_badge.show()
+        self._drag_badge.raise_()
 
     def _clear_drag_hover(self) -> None:
         self._drag_expand_timer.stop()
@@ -273,11 +344,12 @@ class _LeftNavTree(QTreeWidget):
                 self._drop_hover_item = None
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if event.mimeData().hasFormat("application/x-photogallery-tag-id"):
+        md = event.mimeData()
+        if md.hasFormat("application/x-photogallery-tag-id"):
             event.setDropAction(Qt.MoveAction)
             event.acceptProposedAction()
             return
-        if event.mimeData().hasUrls():
+        if md.hasUrls() or md.hasFormat("application/x-photogallery64-media-ids"):
             if event.buttons() != Qt.NoButton:
                 self._last_drag_buttons = event.buttons()
             is_copy = bool(event.modifiers() & Qt.ControlModifier)
@@ -291,13 +363,14 @@ class _LeftNavTree(QTreeWidget):
         event.ignore()
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:
-        if event.mimeData().hasFormat("application/x-photogallery-tag-id"):
+        md = event.mimeData()
+        if md.hasFormat("application/x-photogallery-tag-id"):
             pos = event.position().toPoint()
             target_item = self.itemAt(pos)
             if target_item is None:
                 target_item = self.itemAt(QPoint(max(24, self.viewport().width() // 2), pos.y()))
 
-            source_id_bytes = event.mimeData().data("application/x-photogallery-tag-id")
+            source_id_bytes = md.data("application/x-photogallery-tag-id")
             source_tag_id = int(source_id_bytes.data().decode()) if source_id_bytes else -1
 
             if target_item is not None and self._is_valid_tag_drop_target(target_item, source_tag_id):
@@ -315,32 +388,21 @@ class _LeftNavTree(QTreeWidget):
                 else:
                     target_name = target_item.data(0, _OLD_NAME_ROLE) or target_item.text(0).split(" (")[0]
 
-                self._drag_badge.setText(f"➔ Move to {target_name}")
-                self._drag_badge.adjustSize()
-                bx = min(
-                    max(6, pos.x() + 10),
-                    max(6, self.viewport().width() - self._drag_badge.width() - 4),
-                )
-                by = max(2, pos.y() + 18)
-                if by + self._drag_badge.height() > self.viewport().height() - 2:
-                    by = max(2, pos.y() - self._drag_badge.height() - 22)
-                self._drag_badge.move(bx, by)
-                self._drag_badge.show()
-                self._drag_badge.raise_()
+                self._set_drag_badge(f"➔ Move to {target_name}", None)
+                self._position_drag_badge(pos, y_above_offset=22)
 
                 event.setDropAction(Qt.MoveAction)
                 event.acceptProposedAction()
                 return
-            else:
-                self._clear_drag_hover()
-                event.ignore()
-                return
+            self._clear_drag_hover()
+            event.ignore()
+            return
 
-        if event.mimeData().hasUrls():
+        if md.hasUrls() or md.hasFormat("application/x-photogallery64-media-ids"):
             if event.buttons() != Qt.NoButton:
                 self._last_drag_buttons = event.buttons()
             pos = event.position().toPoint()
-            item = self._folder_item_at(pos)
+            item = self._media_drop_target_at(pos)
             if item is not None:
                 if self._drop_hover_item is not item:
                     self._drop_hover_item = item
@@ -350,38 +412,55 @@ class _LeftNavTree(QTreeWidget):
                     else:
                         self._drag_expand_timer.stop()
 
-                folder_name = item.text(0)
-                is_copy = bool(event.modifiers() & Qt.ControlModifier)
-                verb = "Copy" if is_copy else "Move"
-                self._drag_badge.setText(f"➔ {verb} to {folder_name}")
-                self._drag_badge.adjustSize()
-                bx = min(
-                    max(6, pos.x() + 10),
-                    max(6, self.viewport().width() - self._drag_badge.width() - 4),
-                )
-                by = max(2, pos.y() + 18)
-                if by + self._drag_badge.height() > self.viewport().height() - 2:
-                    by = max(2, pos.y() - self._drag_badge.height() - 80)
-                self._drag_badge.move(bx, by)
-                self._drag_badge.show()
-                self._drag_badge.raise_()
+                ntype = item.data(0, _NODE_TYPE_ROLE)
+                if ntype == "folder":
+                    folder_name = item.text(0)
+                    is_copy = bool(event.modifiers() & Qt.ControlModifier)
+                    verb = "Copy" if is_copy else "Move"
+                    self._set_drag_badge(f"➔ {verb} to {folder_name}", None)
+                    self._position_drag_badge(pos, y_above_offset=80)
+                    action = Qt.CopyAction if is_copy else Qt.MoveAction
+                elif ntype == "album":
+                    payload = item.data(0, _NODE_PAYLOAD_ROLE)
+                    alb_name = str(
+                        item.data(0, _OLD_NAME_ROLE)
+                        or (payload[1] if isinstance(payload, tuple) and len(payload) > 1 else item.text(0).rsplit(" (", 1)[0])
+                    )
+                    self._set_drag_badge(f"Add to {alb_name}", "pictures_library")
+                    self._position_drag_badge(pos, y_above_offset=24)
+                    action = Qt.CopyAction
+                else:
+                    tag_name = str(item.data(0, _OLD_NAME_ROLE) or item.text(0).rsplit(" (", 1)[0])
+                    self._set_drag_badge(f"Apply {tag_name}", "tag")
+                    self._position_drag_badge(pos, y_above_offset=24)
+                    action = Qt.CopyAction
 
-                action = Qt.CopyAction if is_copy else Qt.MoveAction
                 if action in event.possibleActions():
                     event.setDropAction(action)
                     event.accept()
                 else:
                     event.acceptProposedAction()
                 return
-            else:
-                self._clear_drag_hover()
-                event.ignore()
-                return
+            self._clear_drag_hover()
+            event.ignore()
+            return
         event.ignore()
 
     def dragLeaveEvent(self, event) -> None:
         self._clear_drag_hover()
         super().dragLeaveEvent(event)
+
+    @staticmethod
+    def _parse_dropped_media_ids(md: QMimeData) -> list[int]:
+        if not md.hasFormat("application/x-photogallery64-media-ids"):
+            return []
+        raw = bytes(md.data("application/x-photogallery64-media-ids").data()).decode("ascii", errors="ignore")
+        out: list[int] = []
+        for tok in raw.split(","):
+            tok = tok.strip()
+            if tok.isdigit():
+                out.append(int(tok))
+        return out
 
     def dropEvent(self, event: QDropEvent) -> None:
         pos = event.position().toPoint()
@@ -391,8 +470,9 @@ class _LeftNavTree(QTreeWidget):
         target_item = item or self._drop_hover_item
         self._clear_drag_hover()
 
-        if event.mimeData().hasFormat("application/x-photogallery-tag-id") and target_item is not None:
-            source_id_bytes = event.mimeData().data("application/x-photogallery-tag-id")
+        md = event.mimeData()
+        if md.hasFormat("application/x-photogallery-tag-id") and target_item is not None:
+            source_id_bytes = md.data("application/x-photogallery-tag-id")
             source_tag_id = int(source_id_bytes.data().decode()) if source_id_bytes else -1
             if self._is_valid_tag_drop_target(target_item, source_tag_id):
                 ntype = target_item.data(0, _NODE_TYPE_ROLE)
@@ -406,54 +486,74 @@ class _LeftNavTree(QTreeWidget):
                 event.acceptProposedAction()
                 return
 
-        if event.mimeData().hasUrls() and target_item is not None and target_item.data(0, _NODE_TYPE_ROLE) == "folder":
-            fid = target_item.data(0, _NODE_PAYLOAD_ROLE)
-            fpath = target_item.data(0, _OLD_PATH_ROLE) or target_item.toolTip(0)
-            file_paths = [
-                url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()
-            ]
-            if fid is not None and file_paths:
-                from src.ui.grid_view import ThumbnailGridView
-                is_right = (
-                    event.mimeData().data("application/x-photogallery64-drag-button") == b"right"
-                    or getattr(ThumbnailGridView, "_active_drag_button", Qt.LeftButton) == Qt.RightButton
-                    or bool(self._last_drag_buttons & Qt.RightButton)
-                    or bool(event.buttons() & Qt.RightButton)
-                )
-                self._last_drag_buttons = Qt.NoButton
+        if (md.hasUrls() or md.hasFormat("application/x-photogallery64-media-ids")) and target_item is not None:
+            ntype = target_item.data(0, _NODE_TYPE_ROLE)
+            file_paths = [url.toLocalFile() for url in md.urls() if url.isLocalFile()]
+            media_ids = self._parse_dropped_media_ids(md)
 
-                if is_right:
-                    menu = QMenu(self)
-                    self._apply_context_menu_style(menu)
-                    act_move = menu.addAction("Move here")
-                    f = act_move.font()
-                    f.setBold(True)
-                    act_move.setFont(f)
-                    act_copy = menu.addAction("Copy here")
-                    menu.addSeparator()
-                    act_cancel = menu.addAction("Cancel")
-
-                    if self._auto_right_drop_action == "move":
-                        chosen = act_move
-                    elif self._auto_right_drop_action == "copy":
-                        chosen = act_copy
-                    elif self._auto_right_drop_action == "cancel":
-                        chosen = act_cancel
-                    else:
-                        chosen = menu.exec(QCursor.pos())
-
-                    if chosen == act_move:
-                        event.setDropAction(Qt.MoveAction)
-                        event.accept()
-                        self.files_dropped.emit(int(fid), str(fpath), file_paths, False)
-                    elif chosen == act_copy:
-                        event.setDropAction(Qt.CopyAction)
-                        event.accept()
-                        self.files_dropped.emit(int(fid), str(fpath), file_paths, True)
-                    else:
-                        event.ignore()
+            if ntype == "album":
+                payload = target_item.data(0, _NODE_PAYLOAD_ROLE)
+                if isinstance(payload, tuple) and (media_ids or file_paths):
+                    aid = int(payload[0])
+                    aname = str(target_item.data(0, _OLD_NAME_ROLE) or payload[1])
+                    event.setDropAction(Qt.CopyAction)
+                    event.accept()
+                    self.media_dropped_on_album.emit(aid, aname, media_ids, file_paths)
                     return
-                else:
+
+            if ntype == "tag":
+                tid = target_item.data(0, _NODE_PAYLOAD_ROLE)
+                if tid is not None and (media_ids or file_paths):
+                    tname = str(target_item.data(0, _OLD_NAME_ROLE) or target_item.text(0).rsplit(" (", 1)[0])
+                    event.setDropAction(Qt.CopyAction)
+                    event.accept()
+                    self.media_dropped_on_tag.emit(int(tid), tname, media_ids, file_paths)
+                    return
+
+            if ntype == "folder":
+                fid = target_item.data(0, _NODE_PAYLOAD_ROLE)
+                fpath = target_item.data(0, _OLD_PATH_ROLE) or target_item.toolTip(0)
+                if fid is not None and file_paths:
+                    from src.ui.grid_view import ThumbnailGridView
+                    is_right = (
+                        event.mimeData().data("application/x-photogallery64-drag-button") == b"right"
+                        or getattr(ThumbnailGridView, "_active_drag_button", Qt.LeftButton) == Qt.RightButton
+                        or bool(self._last_drag_buttons & Qt.RightButton)
+                        or bool(event.buttons() & Qt.RightButton)
+                    )
+                    self._last_drag_buttons = Qt.NoButton
+
+                    if is_right:
+                        menu = QMenu(self)
+                        self._apply_context_menu_style(menu)
+                        act_move = menu.addAction("Move here")
+                        f = act_move.font()
+                        f.setBold(True)
+                        act_move.setFont(f)
+                        act_copy = menu.addAction("Copy here")
+                        menu.addSeparator()
+                        act_cancel = menu.addAction("Cancel")
+
+                        if self._auto_right_drop_action == "move":
+                            chosen = act_move
+                        elif self._auto_right_drop_action == "copy":
+                            chosen = act_copy
+                        elif self._auto_right_drop_action == "cancel":
+                            chosen = act_cancel
+                        else:
+                            chosen = menu.exec(QCursor.pos())
+
+                        if chosen == act_move:
+                            event.setDropAction(Qt.MoveAction)
+                            event.accept()
+                            self.files_dropped.emit(int(fid), str(fpath), file_paths, False)
+                        elif chosen == act_copy:
+                            event.setDropAction(Qt.CopyAction)
+                            event.accept()
+                            self.files_dropped.emit(int(fid), str(fpath), file_paths, True)
+                        else:
+                            event.ignore()
+                        return
                     is_copy = bool(event.modifiers() & Qt.ControlModifier)
                     event.setDropAction(Qt.CopyAction if is_copy else Qt.MoveAction)
                     event.accept()
@@ -502,6 +602,8 @@ class LeftNavigationDock(QDockWidget):
     flag_filter_requested = Signal(object)  # int | None (1=picked, -1=rejected, 0=unflagged, None=all)
     builtin_smart_albums_changed = Signal()
     manage_tags_requested = Signal()
+    customize_subjects_requested = Signal()
+    hide_subject_requested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("Navigation", parent)
@@ -636,6 +738,20 @@ class LeftNavigationDock(QDockWidget):
         self.tree.customContextMenuRequested.connect(self._on_context_menu)
         self.tree.files_dropped.connect(self.files_dropped_on_folder)
         self.tree.tag_dropped.connect(self._on_tag_dropped)
+        self.tree.media_dropped_on_album.connect(self._on_media_dropped_on_album)
+        self.tree.media_dropped_on_tag.connect(self._on_media_dropped_on_tag)
+        self.tree.f2_rename_requested.connect(self._on_f2_rename_current_item)
+        self._creating_tag_item: QTreeWidgetItem | None = None
+        self._creating_tag_parent_id: int | None = None
+        self._renaming_item: QTreeWidgetItem | None = None
+        self._renaming_kind: str = ""
+        self._renaming_id: int = 0
+        self._renaming_old_name: str = ""
+        self._renaming_display_text: str = ""
+        self._context_menu_keep_scroll: bool = False
+        delegate = self.tree.itemDelegate()
+        if delegate is not None:
+            delegate.closeEditor.connect(self._on_tree_close_editor)
         layout.addWidget(self.tree, 1)
 
         # Clean bottom footer with only the Subfolders toggle (matching WLPG style)
@@ -1748,7 +1864,7 @@ class LeftNavigationDock(QDockWidget):
     def _populate_subjects_children(self, counts: dict[str, int] | None = None) -> None:
         if not hasattr(self, "root_subjects") or self.root_subjects is None:
             return
-        from src.core.semantic_engine import SUBJECT_PRESETS
+        from src.core.subject_catalog import get_visible_subject_presets, load_subjects_grouped
 
         self.root_subjects.takeChildren()
         self._subject_items.clear()
@@ -1757,7 +1873,27 @@ class LeftNavigationDock(QDockWidget):
         active_keys = set(self._active_subject_keys) if self._active_subject_keys else (
             {self._active_subject_key} if self._active_subject_key else set()
         )
-        for key, label, _prompts, _thr in SUBJECT_PRESETS:
+        visible_presets = get_visible_subject_presets()
+        grouped = load_subjects_grouped()
+        cat_nodes: dict[str, QTreeWidgetItem] = {}
+        if grouped:
+            by_cat: dict[str, list[tuple[str, str]]] = {}
+            for p in visible_presets:
+                by_cat.setdefault(p.category or "Other", []).append((p.key, p.label))
+            for cat_name, child_pairs in by_cat.items():
+                c_item = QTreeWidgetItem([f"{cat_name}"])
+                c_item.setData(0, _NODE_TYPE_ROLE, "subject_category")
+                c_item.setData(0, _NODE_PAYLOAD_ROLE, (cat_name, list(child_pairs)))
+                c_item.setIcon(0, subj_icon)
+                f_cat = c_item.font(0)
+                f_cat.setWeight(QFont.Weight.DemiBold)
+                c_item.setFont(0, f_cat)
+                self.root_subjects.addChild(c_item)
+                c_item.setExpanded(True)
+                cat_nodes[cat_name] = c_item
+
+        for preset in visible_presets:
+            key, label = preset.key, preset.label
             cnt = int(cnt_map.get(key, 0))
             s_item = QTreeWidgetItem([f"{label} ({cnt})"])
             s_item.setData(0, _NODE_TYPE_ROLE, "subject_item")
@@ -1765,8 +1901,23 @@ class LeftNavigationDock(QDockWidget):
             s_item.setIcon(0, subj_icon)
             if key in active_keys:
                 s_item.setSelected(True)
-            self.root_subjects.addChild(s_item)
+            parent_node = cat_nodes.get(preset.category or "Other") if grouped else self.root_subjects
+            (parent_node or self.root_subjects).addChild(s_item)
             self._subject_items[key] = s_item
+
+    def _toggle_subjects_grouped(self, enabled: bool) -> None:
+        from src.core.subject_catalog import save_subjects_grouped
+
+        save_subjects_grouped(enabled)
+        self.refresh_subjects()
+
+    def _hide_subject_item(self, subject_key: str) -> None:
+        from src.core.subject_catalog import load_pinned_subject_keys, save_pinned_subject_keys
+
+        pinned = [k for k in load_pinned_subject_keys() if k != str(subject_key)]
+        save_pinned_subject_keys(pinned)
+        self.refresh_subjects()
+        self.hide_subject_requested.emit(str(subject_key))
 
     def refresh_subjects(self, counts: dict[str, int] | None = None) -> None:
         """Update the optional AI Subjects tree items with real calibrated counts."""
@@ -1964,6 +2115,7 @@ class LeftNavigationDock(QDockWidget):
             item = QTreeWidgetItem([f"{name} ({cnt})"])
             item.setData(0, _NODE_TYPE_ROLE, "album")
             item.setData(0, _NODE_PAYLOAD_ROLE, (aid, name))
+            item.setData(0, _OLD_NAME_ROLE, name)
             item.setIcon(0, album_icon)
             if alb.get("description"):
                 item.setToolTip(0, str(alb["description"]))
@@ -2385,6 +2537,11 @@ class LeftNavigationDock(QDockWidget):
                 tup = (str(payload[0]), str(payload[1]))
                 if tup not in subject_tuples:
                     subject_tuples.append(tup)
+            elif ntype == "subject_category" and isinstance(payload, tuple) and len(payload) >= 2:
+                for ck, cl in payload[1]:
+                    tup = (str(ck), str(cl))
+                    if tup not in subject_tuples:
+                        subject_tuples.append(tup)
             elif ntype == "favourites":
                 self.flag_filter_requested.emit(None)
                 self.favourite_filter_requested.emit(True)
@@ -2767,7 +2924,7 @@ class LeftNavigationDock(QDockWidget):
             self._update_summary_label()
             self.filter_changed.emit()
             return
-        if ntype in ("tag", "untagged", "person", "camera_item", "subject_item"):
+        if ntype in ("tag", "untagged", "person", "camera_item", "subject_item", "subject_category"):
             # Handled reactively by itemSelectionChanged
             return
         if ntype == "rating":
@@ -3035,6 +3192,12 @@ class LeftNavigationDock(QDockWidget):
         if ntype == "section_tags":
             if not menu.isEmpty():
                 menu.addSeparator()
+            act_add_tag = QAction(make_wlpg_icon("tag", 16), "Add new tag", menu)
+            act_add_tag.triggered.connect(
+                lambda _c=False, it=item: self._create_new_tag_action(it, parent_tag_id=None)
+            )
+            menu.addAction(act_add_tag)
+
             act_manage = QAction(make_wlpg_icon("tag_hierarchy", 16), "Manage Tags...", menu)
             act_manage.triggered.connect(self.manage_tags_requested.emit)
             menu.addAction(act_manage)
@@ -3055,6 +3218,17 @@ class LeftNavigationDock(QDockWidget):
             menu.addAction(act_exc)
             menu.addAction(act_clr)
             menu.addSeparator()
+
+            act_add_subtag = QAction(make_wlpg_icon("tag", 16), "Add new tag", menu)
+            act_add_subtag.triggered.connect(
+                lambda _c=False, it=item, p_tid=tid: self._create_new_tag_action(it, parent_tag_id=p_tid)
+            )
+            menu.addAction(act_add_subtag)
+
+            act_rename_tag = QAction(make_wlpg_icon("rename", 16), "Rename", menu)
+            act_rename_tag.setShortcut("F2")
+            act_rename_tag.triggered.connect(lambda _c=False, it=item: self._start_tag_inline_rename(it))
+            menu.addAction(act_rename_tag)
 
             from src.ui.shortcuts_dialog import populate_quick_tag_shortcut_submenu
 
@@ -3207,10 +3381,29 @@ class LeftNavigationDock(QDockWidget):
                 lambda checked: self.set_builtin_smart_albums_visibility(unflagged=checked)
             )
             menu.addAction(act_show_unf)
+        if ntype in ("section_subjects", "subject_category", "subject_item"):
+            from src.core.subject_catalog import load_subjects_grouped
+
+            if ntype == "subject_item" and isinstance(payload, tuple):
+                skey, slabel = str(payload[0]), str(payload[1])
+                act_hide = QAction(f"Hide '{slabel}' from Subjects", menu)
+                act_hide.triggered.connect(lambda _c=False, k=skey: self._hide_subject_item(k))
+                menu.addAction(act_hide)
+            if not menu.isEmpty():
+                menu.addSeparator()
+            act_grp = QAction("Group by category", menu)
+            act_grp.setCheckable(True)
+            act_grp.setChecked(load_subjects_grouped())
+            act_grp.toggled.connect(self._toggle_subjects_grouped)
+            menu.addAction(act_grp)
+            act_cust_subj = QAction(make_wlpg_icon("subjects", 16), "Customize Subjects...", menu)
+            act_cust_subj.triggered.connect(self.customize_subjects_requested.emit)
+            menu.addAction(act_cust_subj)
         elif ntype == "album" and isinstance(payload, tuple):
             aid, aname = int(payload[0]), str(payload[1])
-            act_ren = QAction("Rename Album...", menu)
-            act_ren.triggered.connect(lambda _c=False, i=aid, n=aname: self.rename_album_requested.emit(i, n))
+            act_ren = QAction(make_wlpg_icon("rename", 16), "Rename", menu)
+            act_ren.setShortcut("F2")
+            act_ren.triggered.connect(lambda _c=False, it=item: self._start_album_inline_rename(it))
             menu.addAction(act_ren)
             act_del = QAction("Delete Album", menu)
             act_del.triggered.connect(lambda _c=False, i=aid, n=aname: self.delete_album_requested.emit(i, n))
@@ -3252,10 +3445,360 @@ class LeftNavigationDock(QDockWidget):
     def _on_context_menu(self, pos) -> None:
         item = self.tree.itemAt(pos)
         if item is None:
+            item = self.tree.itemAt(QPoint(max(24, self.tree.viewport().width() // 2), pos.y()))
+        if item is None:
             return
+        sb = self.tree.verticalScrollBar()
+        saved_scroll = sb.value() if sb is not None else 0
+        self._context_menu_keep_scroll = True
         menu = self._build_context_menu(item)
         if not menu.isEmpty():
             menu.exec(self.tree.viewport().mapToGlobal(pos))
+        if (
+            self._context_menu_keep_scroll
+            and self._creating_tag_item is None
+            and getattr(self, "_editing_folder_item", None) is None
+            and sb is not None
+        ):
+            sb.setValue(saved_scroll)
+            QTimer.singleShot(
+                0,
+                lambda v=saved_scroll: (
+                    self.tree.verticalScrollBar().setValue(v)
+                    if self.tree.verticalScrollBar() is not None
+                    and self._creating_tag_item is None
+                    and getattr(self, "_editing_folder_item", None) is None
+                    else None
+                ),
+            )
+
+    def _create_new_tag_action(self, parent_item: QTreeWidgetItem, parent_tag_id: int | None) -> None:
+        """Insert a draft 'New tag' child node and open inline rename (matching Windows Explorer/WLPG)."""
+        if not hasattr(self, "_repo") or self._repo is None:
+            return
+        self._context_menu_keep_scroll = False
+        if self._creating_tag_item is not None:
+            self._finalize_new_tag_edit(committed=False)
+
+        child = QTreeWidgetItem()
+        child.setText(0, "New tag")
+        child.setIcon(0, make_wlpg_icon("tag", 16))
+        child.setData(0, _NODE_TYPE_ROLE, "new_tag_draft")
+        child.setData(0, _NODE_PAYLOAD_ROLE, parent_tag_id)
+
+        self._creating_tag_item = child
+        self._creating_tag_parent_id = parent_tag_id
+        self._updating_tree = True
+        try:
+            parent_item.insertChild(0, child)
+            parent_item.setExpanded(True)
+            child.setFlags(child.flags() | Qt.ItemIsEditable)
+            self.tree.setCurrentItem(child)
+        finally:
+            self._updating_tree = False
+        self.tree.scrollToItem(child, QAbstractItemView.ScrollHint.EnsureVisible)
+        self.tree.editItem(child, 0)
+
+    def _on_tree_close_editor(
+        self, _editor: QWidget, hint: QAbstractItemDelegate.EndEditHint
+    ) -> None:
+        committed = hint != QAbstractItemDelegate.EndEditHint.RevertModelCache
+        if self._creating_tag_item is not None:
+            self._finalize_new_tag_edit(committed=committed)
+            return
+        if self._renaming_item is not None:
+            self._finalize_inline_entity_rename(committed=committed)
+
+    def _on_f2_rename_current_item(self) -> None:
+        item = self.tree.currentItem()
+        if item is None:
+            return
+        ntype = item.data(0, _NODE_TYPE_ROLE)
+        if ntype == "folder":
+            self._start_inline_rename(item)
+        elif ntype == "tag":
+            self._start_tag_inline_rename(item)
+        elif ntype == "album":
+            self._start_album_inline_rename(item)
+
+    def _start_tag_inline_rename(self, item: QTreeWidgetItem) -> None:
+        tid = item.data(0, _NODE_PAYLOAD_ROLE)
+        if tid is None:
+            return
+        old_name = str(item.data(0, _OLD_NAME_ROLE) or item.text(0).rsplit(" (", 1)[0]).strip()
+        self._begin_inline_entity_rename(item, "tag", int(tid), old_name)
+
+    def _start_album_inline_rename(self, item: QTreeWidgetItem) -> None:
+        payload = item.data(0, _NODE_PAYLOAD_ROLE)
+        if not isinstance(payload, tuple):
+            return
+        old_name = str(item.data(0, _OLD_NAME_ROLE) or payload[1]).strip()
+        self._begin_inline_entity_rename(item, "album", int(payload[0]), old_name)
+
+    def _begin_inline_entity_rename(
+        self, item: QTreeWidgetItem, kind: str, entity_id: int, old_name: str
+    ) -> None:
+        if not hasattr(self, "_repo") or self._repo is None:
+            return
+        if self._renaming_item is not None:
+            self._finalize_inline_entity_rename(committed=False)
+        self._context_menu_keep_scroll = False
+        self._renaming_display_text = item.text(0)
+        self._renaming_item = item
+        self._renaming_kind = kind
+        self._renaming_id = int(entity_id)
+        self._renaming_old_name = old_name
+        self._updating_tree = True
+        try:
+            item.setText(0, old_name)
+            item.setFlags(item.flags() | Qt.ItemIsEditable)
+            self.tree.setCurrentItem(item)
+        finally:
+            self._updating_tree = False
+        self.tree.editItem(item, 0)
+
+    def _rename_tag_in_db(self, tag_id: int, new_name: str) -> None:
+        assert self._repo is not None
+        with self._repo.engine.write_lock:
+            conn = self._repo.engine.catalog_conn()
+            row = conn.execute(
+                "SELECT id, parent_id, full_path FROM tags WHERE id = ?;", (int(tag_id),)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Tag {tag_id} not found")
+            parent_id = row["parent_id"]
+            existing = self._repo.find_child_tag_by_name(parent_id, new_name)
+            if existing is not None and int(existing["id"]) != int(tag_id):
+                raise ValueError(f"A tag named '{new_name}' already exists here.")
+            old_prefix = str(row["full_path"])
+            if "/" in old_prefix:
+                parent_prefix = old_prefix.rsplit("/", 1)[0]
+                new_prefix = f"{parent_prefix}/{new_name}"
+            else:
+                new_prefix = new_name
+            conn.execute(
+                "UPDATE tags SET name = ?, full_path = ? WHERE id = ?;",
+                (new_name, new_prefix, int(tag_id)),
+            )
+            descendants = conn.execute(
+                "SELECT t.id, t.full_path FROM tags t JOIN tag_closure tc ON t.id = tc.descendant_id "
+                "WHERE tc.ancestor_id = ? AND tc.depth > 0;",
+                (int(tag_id),),
+            ).fetchall()
+            for d in descendants:
+                suffix = str(d["full_path"])[len(old_prefix) :]
+                conn.execute("UPDATE tags SET full_path = ? WHERE id = ?;", (f"{new_prefix}{suffix}", int(d["id"])))
+            conn.execute(
+                "UPDATE media SET metadata_dirty = 1 WHERE id IN "
+                "(SELECT mt.media_id FROM media_tags mt JOIN tag_closure tc ON mt.tag_id = tc.descendant_id WHERE tc.ancestor_id = ?);",
+                (int(tag_id),),
+            )
+            conn.commit()
+
+    def _finalize_inline_entity_rename(self, *, committed: bool) -> None:
+        item = getattr(self, "_renaming_item", None)
+        kind = getattr(self, "_renaming_kind", "")
+        entity_id = getattr(self, "_renaming_id", 0)
+        old_name = getattr(self, "_renaming_old_name", "")
+        display_text = getattr(self, "_renaming_display_text", "")
+        self._renaming_item = None
+        self._renaming_kind = ""
+        self._renaming_id = 0
+        self._renaming_old_name = ""
+        self._renaming_display_text = ""
+        if item is None:
+            return
+
+        new_name = item.text(0).strip()
+        self._updating_tree = True
+        try:
+            item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+        finally:
+            self._updating_tree = False
+
+        def _restore() -> None:
+            self._updating_tree = True
+            try:
+                item.setText(0, display_text)
+            finally:
+                self._updating_tree = False
+
+        if not committed or not new_name or new_name == old_name or not hasattr(self, "_repo") or self._repo is None:
+            _restore()
+            return
+
+        sb = self.tree.verticalScrollBar()
+        prev_scroll = sb.value() if sb is not None else 0
+
+        if kind == "tag":
+            if "/" in new_name or "|" in new_name:
+                _restore()
+                QToolTip.showText(QCursor.pos(), "Tag names cannot contain '/' or '|'.", self.tree)
+                return
+            try:
+                self._rename_tag_in_db(entity_id, new_name)
+            except Exception as exc:
+                _restore()
+                QToolTip.showText(QCursor.pos(), f"Could not rename tag: {exc}", self.tree)
+                return
+            self.refresh_trees(self._repo, sections={"tags"})
+            if sb is not None:
+                sb.setValue(prev_scroll)
+            self._refresh_window_right_dock_selection()
+            self.tag_hierarchy_changed.emit()
+        elif kind == "album":
+            try:
+                self._repo.rename_album(entity_id, new_name)
+            except Exception as exc:
+                _restore()
+                QToolTip.showText(QCursor.pos(), f"Could not rename album: {exc}", self.tree)
+                return
+            if self._album_id == entity_id:
+                self._album_name = new_name
+            mw = self.window()
+            if hasattr(mw, "_update_scope_bar_visibility") and self._album_id == entity_id:
+                mw._update_scope_bar_visibility()
+            if hasattr(mw, "_refresh_albums_ui"):
+                mw._refresh_albums_ui()
+            else:
+                self.refresh_albums_only(self._repo)
+            if sb is not None:
+                sb.setValue(prev_scroll)
+
+    def _resolve_dropped_media_ids(
+        self, media_ids: list[int], file_paths: list[str]
+    ) -> list[int]:
+        resolved = [int(m) for m in media_ids if int(m) > 0]
+        if resolved or not file_paths or not hasattr(self, "_repo") or self._repo is None:
+            return resolved
+        conn = self._repo.engine.catalog_conn()
+        seen: set[int] = set()
+        for fp in file_paths:
+            norm = os.path.normpath(fp)
+            parent_dir = os.path.dirname(norm)
+            fname = os.path.basename(norm)
+            row = conn.execute(
+                "SELECT m.id FROM media m JOIN folders f ON f.id = m.folder_id "
+                "WHERE LOWER(f.path) = LOWER(?) AND LOWER(m.filename) = LOWER(?) LIMIT 1;",
+                (parent_dir, fname),
+            ).fetchone()
+            if row is not None and int(row["id"]) not in seen:
+                seen.add(int(row["id"]))
+                resolved.append(int(row["id"]))
+        return resolved
+
+    def _on_media_dropped_on_album(
+        self, album_id: int, album_name: str, media_ids: list[int], file_paths: list[str]
+    ) -> None:
+        if not hasattr(self, "_repo") or self._repo is None:
+            return
+        mids = self._resolve_dropped_media_ids(media_ids, file_paths)
+        if not mids:
+            return
+        sb = self.tree.verticalScrollBar()
+        prev_scroll = sb.value() if sb is not None else 0
+        mw = self.window()
+        if hasattr(mw, "add_media_to_album"):
+            mw.add_media_to_album(int(album_id), mids)
+        else:
+            self._repo.add_media_to_album(int(album_id), mids)
+            self.refresh_albums_only(self._repo)
+        if sb is not None:
+            sb.setValue(prev_scroll)
+        if hasattr(mw, "show_status_message"):
+            mw.show_status_message(f"✓ Added {len(mids)} item(s) to '{album_name}'", 3000)
+
+    def _refresh_window_right_dock_selection(
+        self, affected_media_ids: Sequence[int] | None = None
+    ) -> None:
+        """Re-bind the right Info pane & grid badge metadata immediately when tags change."""
+        if not hasattr(self, "_repo") or self._repo is None:
+            return
+        mw = self.window()
+        if affected_media_ids:
+            cm = getattr(mw, "catalog_model", None)
+            if cm is not None and hasattr(cm, "update_items_metadata"):
+                cm.update_items_metadata(list(affected_media_ids), has_desc_tags=1)
+        dock = getattr(mw, "right_tag_dock", None)
+        if dock is None:
+            return
+        active_ids = [
+            int(m)
+            for m in (getattr(mw, "_selected_ids", None) or getattr(dock, "_selected_ids", None) or [])
+        ]
+        if not active_ids:
+            return
+        if affected_media_ids is not None:
+            affected_set = {int(m) for m in affected_media_ids}
+            if not affected_set.intersection(active_ids):
+                return
+        summary = self._repo.get_selection_summary(active_ids)
+        dock.bind_selection(active_ids, summary)
+
+    def _on_media_dropped_on_tag(
+        self, tag_id: int, tag_name: str, media_ids: list[int], file_paths: list[str]
+    ) -> None:
+        if not hasattr(self, "_repo") or self._repo is None:
+            return
+        mids = self._resolve_dropped_media_ids(media_ids, file_paths)
+        if not mids:
+            return
+        sb = self.tree.verticalScrollBar()
+        prev_scroll = sb.value() if sb is not None else 0
+        self._repo.assign_tag(mids, int(tag_id))
+        self.refresh_trees(self._repo, sections={"tags"})
+        if sb is not None:
+            sb.setValue(prev_scroll)
+        self._refresh_window_right_dock_selection(mids)
+        self.tag_hierarchy_changed.emit()
+        mw = self.window()
+        if hasattr(mw, "show_status_message"):
+            mw.show_status_message(f"✓ Applied '{tag_name}' to {len(mids)} item(s)", 3000)
+
+    def _finalize_new_tag_edit(self, *, committed: bool) -> None:
+        item = getattr(self, "_creating_tag_item", None)
+        parent_tid = getattr(self, "_creating_tag_parent_id", None)
+        self._creating_tag_item = None
+        self._creating_tag_parent_id = None
+        if item is None:
+            return
+
+        new_name = item.text(0).strip().replace("|", " ").replace("/", " ").strip()
+        p_item = item.parent()
+        self._updating_tree = True
+        try:
+            if p_item is not None:
+                p_item.removeChild(item)
+        finally:
+            self._updating_tree = False
+
+        if not committed or not new_name or not hasattr(self, "_repo") or self._repo is None:
+            return
+
+        full_path = new_name
+        if parent_tid is not None:
+            conn = self._repo.engine.catalog_conn()
+            prow = conn.execute("SELECT full_path FROM tags WHERE id = ?;", (int(parent_tid),)).fetchone()
+            if prow is not None and prow["full_path"]:
+                full_path = f"{prow['full_path']}/{new_name}"
+
+        sb = self.tree.verticalScrollBar()
+        prev_scroll = sb.value() if sb is not None else 0
+        new_tid = self._repo.create_tag(full_path)
+        self.refresh_trees(self._repo)
+
+        if hasattr(self, "root_tags") and self.root_tags is not None:
+            self.root_tags.setExpanded(True)
+        if parent_tid is not None and int(parent_tid) in self._tag_items:
+            anc: QTreeWidgetItem | None = self._tag_items[int(parent_tid)]
+            while anc is not None:
+                anc.setExpanded(True)
+                anc = anc.parent()
+        if sb is not None:
+            sb.setValue(prev_scroll)
+        if new_tid in self._tag_items:
+            self.tree.scrollToItem(self._tag_items[new_tid], QAbstractItemView.ScrollHint.EnsureVisible)
+        self.tag_hierarchy_changed.emit()
 
     def _on_private_btn_toggled(self, checked: bool) -> None:
         self.btn_private_mode.setText("🔓 Private: Shown" if checked else "🔒 Private: Locked")

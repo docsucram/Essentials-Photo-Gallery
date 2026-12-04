@@ -18,7 +18,6 @@ import struct
 from pathlib import Path
 from typing import Any
 
-import cv2
 from PIL import ExifTags, Image, IptcImagePlugin
 
 from legacy_reference.imgBrowserv13 import _to_degrees_from_exif_gps
@@ -712,6 +711,8 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
     else:
         # Video stream metadata via OpenCV
         try:
+            import cv2
+
             cap = cv2.VideoCapture(str(file_path))
             if cap.isOpened():
                 w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))

@@ -4,6 +4,44 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.24.0
+
+**Essentials Photo Gallery 0.24.0** streamlines initial window loading and responsiveness, fixes **View → Theme ▾** switching (with a new **Icons** style picker), introduces **Auto-Clean Double-Tagged Outliers**, expands **AI Subjects** with 64 customizable concepts and custom topics, and adds zero-AI **Docs & Screenshots** detection.
+
+### What's New
+
+- **Faster Responsive Shell & Deferred Heavy Imports:** Eliminated duplicate startup stylesheet passes, deferred next-gen codec registration and tooltip filter installation until after the main window paints, lazy-loaded `QtWebEngine` / World Map and OpenCV video imports, and cached ribbon font metrics to trim main-window construction overhead.
+- **View Ribbon `Theme ▾` & Icon Pack Switcher:** Moved **Photo stacks ▾** right next to **Badges** in **Show details** for faster access while browsing, added a paired Aero light/dark windows **Theme** icon, fixed **Light Modern** and **Dark Studio** theme switching, added an **Icons** section (*Classic Aero*, *Fluent*, *Minimalist*) inside **Theme ▾** with startup checkmark sync, and fixed missing Fluent icons for **Albums** and **Camera**.
+- **Gallery Stacks Context Menus:** Added a **Stacks ▸** submenu (matching the ribbon's *Auto-stack bursts*, *Auto-stack RAW + JPEG*, *Expand all stacks*, *Collapse all stacks*, and *View stacks only*) to both photo right-click menus and blank-background right-click menus.
+- **Navigation Pane Inline Tag Creation, F2 Rename & Drag-to-Organize:** Right-clicking **Descriptive tags** or any existing tag now offers **Add new tag** to create top-level tags or nested subtags inline; pressing **F2** (or choosing **Rename**) edits **Tags**, **My Albums**, and **Folders** directly inline; and dragging photos from the gallery onto an album or tag now shows **`Add to <album>`** / **`Apply <tag>`** floating badges and assigns them on drop.
+- **Stack-Aware Photo Counts:** Bottom-left item and selection counts, group headers, Index Scrubber tooltips, and the Info pane summary now count every photo inside collapsed stacks rather than counting a multi-photo stack as `1`.
+- **Double-Tagged Detection & Auto-Clean in Batch People Tag:** **Review Outliers** now surfaces **Double-tagged** faces alongside a category filter strip (**All**, **Wrong person ⇄**, **Low match**, **Double-tagged**, **No face**), pairs duplicate faces side-by-side on the same photo, marks same-photo overlaps with **`Dup (XX%)`**, offers one-click **✨ Auto-Clean Overlapping Duplicates** (resolving boxes with `IoU ≥ 0.70` automatically while keeping distant distinct faces manual), shows a purple sibling frame in Spacebar preview, and marks existing people with **`✓ Already in photo`** in single-photo face tagging.
+- **Expanded & Customizable AI Subjects (64 Concepts + Custom Topics):** Expanded **MobileCLIP-S1** subjects from 12 to 64 categorized built-in concepts (keeping 12 defaults pinned) plus user-defined custom topics (right-click to delete), updated the **Subjects** icon to a sparkle motif, placed **Find → Subjects ▾** before **Find similar** (with a clear prompt when `MobileCLIP-S1` is not installed and 9 visible Quick Find faces at full width), and added Navigation Pane right-click **Group by category** hierarchy, **Customize Subjects...**, and **Hide from Subjects** options.
+- **Zero-AI Docs & Screenshots Filter:** Detects screenshots, receipts, and text-heavy scanned documents purely from indexed catalog metadata (filename tokens, missing camera EXIF + screen display formats/dimensions, and indexed OCR length `≥ 60` chars) — available in **Quick Filter** (*Docs & Screenshots* / *Hide Docs & Screenshots*), **Find → Media type ▾**, and **Smart Albums**.
+
+### Improvements & Fixes
+
+- **Navigation Pane Right-Click Scroll & Spacing Fix:** Fixed an issue where right-clicking a tag could jump the pane to the top, and tightened horizontal padding around Home ribbon **People tag ▾** / **Descriptive tag ▾** and tree rows; dragging onto a tag now refreshes the Info pane tags immediately.
+- **Burst Stack State Sync & UI Polish Fixes:** Reconciled stale automatic burst/RAW+JPEG stacks on startup when **Auto-stack bursts** is disabled (while preserving manual stacks), fixed missing checkmarks in checkable trees (`Customize Subjects`) across all four themes, and fixed `&` mnemonic rendering on **Find → Camera & EXIF**.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Startup Latency Optimizations (`main.py`, `src/ui/main_window.py`, `src/ui/ribbon_toolbar.py`, `src/ui/right_tag_dock.py`, `src/ui/theme_tokens.py`, `src/ui/map_view.py`, `src/utils/media_metadata.py`):**
+  - Added `defer_startup_hooks=True` in `create_app()` and post-show scheduling for `register_nextgen_codecs()` and `install_universal_tooltip_filter()`, added fast-path `eventFilter()` check in `_ToolTipFilter`, eliminated duplicate startup `apply_theme` stylesheet passes via `defer_stylesheet=True` on `RibbonToolbar` and `TagAndCaptionDock`, cached `_large_btn_fm` font metrics in `RibbonToolbar`, lazy-loaded `WorldMapView` / `PySide6.QtWebEngineWidgets` / `QtWebChannel`, and deferred `import cv2` into video metadata extraction paths only.
+- **Theme & Icon Style Switcher (`src/ui/theme_tokens.py`, `src/ui/wlpg_icons.py`, `src/ui/icon_provider.py`, `src/ui/ribbon_menus_helper.py`, `src/ui/ribbon_toolbar.py`, `src/ui/main_window.py`):**
+  - Added `"light_modern"` and `"dark_studio"` aliases to `_THEME_MAP` in `theme_tokens.py`; added crisp `"theme"` icon in `wlpg_icons.py` and `icon_provider.py`; extracted `build_view_theme_menu()` with exclusive **Theme** and **Icons** radio actions (`set_icon_theme:` dispatch); added `_photo_stacks_split_container` next to Badges in `grp_details`.
+- **Double-Tagged Outlier Filter Strip & Auto-Clean (`src/ui/batch_people_view.py`, `src/ui/tag_someone_dialog.py`, `src/ui/media_viewer.py`):**
+  - Added `_box_iou()`, overlap/sibling detection in `_query_double_tagged_outliers()`, `outlier_filter_bar` pill strip (`all`, `swap`, `low_match`, `double_tagged`, `non_face`), `btn_auto_clean_double` (`IoU >= 0.70`, ranking by `(has_embedding, confidence, area)`), `"✓ Keep this box (remove duplicate on photo)"` context menu action, purple sibling rectangle in `_FaceContextPreviewDialog`, and `already_tagged_ids` indicator in `TagSomeoneDialog`.
+- **Expanded Subjects & Zero-AI Screenshot Detection (`src/core/subject_catalog.py`, `src/core/semantic_engine.py`, `src/ui/customize_subjects_dialog.py`, `src/ui/ribbon_menus_helper.py`, `src/core/screenshot_detector.py`, `src/db/repository.py`, `src/ui/search_scope_bar.py`, `src/ui/smart_album_dialog.py`, `src/ui/left_nav_dock.py`):**
+  - Added `SubjectPreset` catalog (64 curated concepts + `subjects_prefs.json` pinned/custom persistence), `CustomizeSubjectsDialog`, Find `Subjects ▾`, Quick Filter `Subjects ▸`, and Nav right-click `Hide`/`Customize`; added `screenshot_doc_sql_clause()` + `is_screenshot_or_document()` wired into `FilterQuerySpec.media_type` and `compile_smart_album_where` (`screenshot_doc`).
+- **Gallery, Stack Counts & Navigation Pane UX (`src/ui/grid_model.py`, `src/ui/grid_view.py`, `src/ui/left_nav_dock.py`):**
+  - Stack-aware `_record_photo_count()`, `selected_photo_count()`, **Stacks ▸** context menus, `_LeftNavTree` right-click scroll fix, inline **Add new tag** / `F2` rename for tags & albums, `Add to <album>` / `Apply <tag>` drag-drop badges, and immediate Info pane tag refresh on drop.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.23.0
 
 **Essentials Photo Gallery 0.23.0** introduces a host of UI changes including a new **Index Scrubber** to visually navigate groups, **Quick Filter / Sort / Group dropdowns** in the Search bar and **streamlined Home & View ribbons**. It also makes some updates to the EXIF ISO / Aperture / Focal Length grouping introduced in v0.20.0 including calculating **35mm-equivalent focal length**. 

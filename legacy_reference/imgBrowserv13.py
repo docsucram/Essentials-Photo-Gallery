@@ -15,7 +15,6 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-import cv2
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QAction,
@@ -340,6 +339,8 @@ def is_frame_too_dark(frame, threshold: float = 10.0) -> bool:
     """Checks if a video BGR frame is predominantly black/dark."""
     if frame is None:
         return True
+    import cv2
+
     gray_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     average_brightness = cv2.mean(gray_frame)[0]
     return average_brightness < threshold

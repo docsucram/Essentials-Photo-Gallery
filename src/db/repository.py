@@ -272,7 +272,7 @@ class FilterQuerySpec:
     flag_filter: int | None = None  # 1 = flagged only, 0 = unflagged only, None = all
     edited_only: bool = False
     edited_filter: int | None = None  # 1 = edited only, 0 = unedited only, None = all
-    media_type: Literal["all", "image", "video", "raw", "motion"] = "all"
+    media_type: Literal["all", "image", "video", "raw", "motion", "screenshots", "hide_screenshots"] = "all"
     orientation_filter: Literal["all", "landscape", "portrait"] = "all"
     search_text: str = ""
     bbox: tuple[float, float, float, float] | None = None  # (min_lat, max_lat, min_lon, max_lon)
@@ -1417,6 +1417,9 @@ class CatalogRepository:
             where_clauses.append(f"(m.is_video = 0 AND ({raw_clauses}))")
         elif spec.media_type == "motion":
             where_clauses.append("(m.is_video = 0 AND COALESCE(m.is_live_photo, 0) = 1)")
+        elif spec.media_type in ("screenshots", "hide_screenshots"):
+            from src.core.screenshot_detector import screenshot_doc_sql_clause
+            where_clauses.append(screenshot_doc_sql_clause("m", include=(spec.media_type == "screenshots")))
 
         # 6b. Orientation filter (landscape vs portrait)
         # media.width and media.height are already stored in upright display dimensions.
@@ -2466,7 +2469,7 @@ class CatalogRepository:
         chosen_head = int(head_id) if head_id is not None and int(head_id) in ids else ids[0]
         with self.engine.catalog_transaction() as conn:
             conn.executemany(
-                "UPDATE media SET stack_parent_id = ? WHERE id = ?;",
+                "UPDATE media SET stack_parent_id = ?, stack_source = 'manual' WHERE id = ?;",
                 [(chosen_head, mid) for mid in ids],
             )
         return chosen_head
@@ -2480,7 +2483,7 @@ class CatalogRepository:
             placeholders = ",".join("?" for _ in ids)
             # Clear both selected items and any children whose stack_parent_id is in ids
             cur.execute(
-                f"UPDATE media SET stack_parent_id = NULL WHERE id IN ({placeholders}) OR stack_parent_id IN ({placeholders});",
+                f"UPDATE media SET stack_parent_id = NULL, stack_source = NULL WHERE id IN ({placeholders}) OR stack_parent_id IN ({placeholders});",
                 ids + ids,
             )
             changed = int(cur.rowcount or 0)
@@ -2532,7 +2535,7 @@ class CatalogRepository:
             return
         with self.engine.catalog_transaction() as tx_conn:
             tx_conn.executemany(
-                "UPDATE media SET stack_parent_id = ? WHERE id = ?;",
+                "UPDATE media SET stack_parent_id = ?, stack_source = 'manual' WHERE id = ?;",
                 [(int(sp) if sp is not None else None, int(mid)) for mid, sp in mapping.items()],
             )
 
@@ -2592,7 +2595,7 @@ class CatalogRepository:
         new_head = int(best_row[0])
         with self.engine.catalog_transaction() as tx_conn:
             tx_conn.executemany(
-                "UPDATE media SET stack_parent_id = ? WHERE id = ?;",
+                "UPDATE media SET stack_parent_id = ?, stack_source = 'manual' WHERE id = ?;",
                 [(new_head, int(r[0])) for r in rows],
             )
 
@@ -2604,7 +2607,7 @@ class CatalogRepository:
         new_head = int(media_id)
         with self.engine.catalog_transaction() as tx_conn:
             tx_conn.executemany(
-                "UPDATE media SET stack_parent_id = ? WHERE id = ?;",
+                "UPDATE media SET stack_parent_id = ?, stack_source = 'manual' WHERE id = ?;",
                 [(new_head, int(mid)) for mid in members],
             )
         return new_head
@@ -8498,10 +8501,20 @@ def _compile_single_smart_rule(
             return f"(COALESCE({alias}.flag, 0) = 0 AND COALESCE({alias}.is_rejected, 0) = 0)", []
         return f"COALESCE({alias}.flag, 0) = 1", []
 
-    # 12. Media Type
+    # 12. Media Type / Screenshots & Docs
+    if raw_field in ("screenshot_doc", "screenshots", "is_screenshot"):
+        from src.core.screenshot_detector import screenshot_doc_sql_clause
+        neg = op in ("is_not", "neq", "!=") or val_str.lower() in ("0", "false", "no", "hide")
+        return screenshot_doc_sql_clause(alias, include=not neg), []
     if raw_field == "media_type":
         mt = val_str.lower()
         neg = op in ("is_not", "neq", "!=")
+        if mt in ("screenshots", "screenshot", "screenshot_doc"):
+            from src.core.screenshot_detector import screenshot_doc_sql_clause
+            return screenshot_doc_sql_clause(alias, include=not neg), []
+        if mt == "hide_screenshots":
+            from src.core.screenshot_detector import screenshot_doc_sql_clause
+            return screenshot_doc_sql_clause(alias, include=neg), []
         if mt in ("video", "videos"):
             return (f"{alias}.is_video = 0" if neg else f"{alias}.is_video = 1"), []
         if mt == "raw":
@@ -8540,37 +8553,24 @@ def _compile_single_smart_rule(
 
     # 15. File Size (MB)
     if raw_field in ("file_size_mb", "file_size", "size_mb"):
-        return _compile_numeric_expr_rule(
-            f"COALESCE({alias}.size, 0)", op, val, scale=1024.0 * 1024.0
-        )
+        return _compile_numeric_expr_rule(f"COALESCE({alias}.size, 0)", op, val, scale=1024.0 * 1024.0)
 
     # 16. Megapixels
     if raw_field == "megapixels":
-        mp_expr = (
-            f"((CAST(COALESCE({alias}.width, 0) AS REAL) * CAST(COALESCE({alias}.height, 0) AS REAL)) / 1000000.0)"
-        )
+        mp_expr = f"((CAST(COALESCE({alias}.width, 0) AS REAL) * CAST(COALESCE({alias}.height, 0) AS REAL)) / 1000000.0)"
         return _compile_numeric_expr_rule(mp_expr, op, val, scale=1.0)
 
     # 16b. EXIF ISO / Focal Length / Aperture / Lens
     if raw_field == "iso":
         res = _compile_numeric_expr_rule(f"CAST({alias}.iso AS REAL)", op, val, scale=1.0)
-        if res is None:
-            return None
-        return f"({alias}.iso IS NOT NULL AND {alias}.iso > 0 AND {res[0]})", res[1]
-
+        return (f"({alias}.iso IS NOT NULL AND {alias}.iso > 0 AND {res[0]})", res[1]) if res else None
     if raw_field == "focal_length":
         fl_sa = f"COALESCE({alias}.focal_length_35mm, {alias}.focal_length)"
         res = _compile_numeric_expr_rule(f"CAST({fl_sa} AS REAL)", op, val, scale=1.0)
-        if res is None:
-            return None
-        return f"({fl_sa} IS NOT NULL AND {fl_sa} > 0 AND {res[0]})", res[1]
-
+        return (f"({fl_sa} IS NOT NULL AND {fl_sa} > 0 AND {res[0]})", res[1]) if res else None
     if raw_field in ("aperture", "f_number"):
         res = _compile_numeric_expr_rule(f"CAST({alias}.f_number AS REAL)", op, val, scale=1.0)
-        if res is None:
-            return None
-        return f"({alias}.f_number IS NOT NULL AND {alias}.f_number > 0 AND {res[0]})", res[1]
-
+        return (f"({alias}.f_number IS NOT NULL AND {alias}.f_number > 0 AND {res[0]})", res[1]) if res else None
     if raw_field in ("lens", "lens_model"):
         if op == "is_empty":
             return f"COALESCE(TRIM({alias}.lens_model), '') = ''", []

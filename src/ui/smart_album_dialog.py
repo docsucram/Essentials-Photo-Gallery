@@ -289,7 +289,18 @@ SMART_FIELD_SPECS: list[tuple[str, str, list[tuple[str, str]], str, Any]] = [
             ("photo", "Photo"),
             ("video", "Video"),
             ("raw", "RAW Photo"),
+            ("screenshots", "Docs & Screenshots"),
         ],
+    ),
+    (
+        "screenshot_doc",
+        "Screenshot / Document",
+        [
+            ("is", "is detected as screenshot or doc"),
+            ("is_not", "is not screenshot or doc"),
+        ],
+        "unary",
+        "",
     ),
     (
         "file_ext",

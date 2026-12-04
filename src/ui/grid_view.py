@@ -2546,7 +2546,7 @@ class ThumbnailGridView(QListView):
 
         raw_groups = getattr(self.catalog_model, "_groups", None) or []
         sc_groups = [
-            ScrubberGroup(i, str(g.group_key or ""), int(g.y_header), int(g.y_end), int(g.record_count))
+            ScrubberGroup(i, str(g.group_key or ""), int(g.y_header), int(g.y_end), int(g.photo_count or g.record_count))
             for i, g in enumerate(raw_groups)
         ]
         group_mode = str(getattr(self.window(), "_group_by", "month") or "month")
@@ -3215,6 +3215,11 @@ class ThumbnailGridView(QListView):
             "application/x-photogallery64-drag-button",
             b"right" if drag_button == Qt.RightButton else b"left",
         )
+        if dragged_id_paths:
+            mime_data.setData(
+                "application/x-photogallery64-media-ids",
+                ",".join(str(mid) for mid, _ in dragged_id_paths).encode("ascii"),
+            )
 
         drag = QDrag(self)
         drag.setMimeData(mime_data)
@@ -4127,6 +4132,7 @@ class ThumbnailGridView(QListView):
                     act_unf.triggered.connect(lambda: main_win.apply_flag_to_selection(0))
 
             self._append_album_menu_actions(menu, media_id, main_win)
+            self._add_stacks_submenu(menu, main_win)
 
             create_menu = menu.addMenu(make_wlpg_icon("collage", 16), "Create")
             menu._create_menu = create_menu
@@ -4222,6 +4228,58 @@ class ThumbnailGridView(QListView):
                 _mw_ref.ribbon._apply_menu_polish(menu)
             menu.exec(global_pos)
         return menu
+
+    def _add_stacks_submenu(self, menu: QMenu, main_win: Any) -> QMenu:
+        """Add the ribbon-synced 'Stacks' submenu to photo or background context menus."""
+        from src.ui.icon_provider import make_wlpg_icon
+
+        stacks_menu = menu.addMenu(make_wlpg_icon("photo_grouping", 16), "Stacks")
+        stacks_menu.setFont(QFont("Segoe UI", 9))
+        menu._stacks_menu = stacks_menu
+
+        ribbon = getattr(main_win, "ribbon", None)
+
+        def _dispatch(action_id: str) -> None:
+            if ribbon is not None and hasattr(ribbon, "action_triggered"):
+                ribbon.action_triggered.emit(action_id)
+            elif hasattr(main_win, "on_ribbon_action"):
+                main_win.on_ribbon_action(action_id)
+
+        act_bursts = stacks_menu.addAction("Auto-stack bursts")
+        act_bursts.setCheckable(True)
+        bursts_on = (
+            bool(ribbon.act_auto_group_bursts.isChecked())
+            if ribbon is not None and hasattr(ribbon, "act_auto_group_bursts")
+            else bool(getattr(main_win, "auto_group_bursts", False))
+        )
+        act_bursts.setChecked(bursts_on)
+        act_bursts.toggled.connect(lambda chk: _dispatch(f"toggle_auto_group_bursts:{1 if chk else 0}"))
+
+        act_raw = stacks_menu.addAction("Auto-stack RAW + JPEG")
+        act_raw.setCheckable(True)
+        raw_on = (
+            bool(ribbon.act_auto_group_raw_jpeg.isChecked())
+            if ribbon is not None and hasattr(ribbon, "act_auto_group_raw_jpeg")
+            else bool(getattr(main_win, "auto_group_raw_jpeg", False))
+        )
+        act_raw.setChecked(raw_on)
+        act_raw.toggled.connect(lambda chk: _dispatch(f"toggle_auto_group_raw_jpeg:{1 if chk else 0}"))
+
+        stacks_menu.addSeparator()
+        stacks_menu.addAction("Expand all stacks", lambda: _dispatch("expand_all_stacks"))
+        stacks_menu.addAction("Collapse all stacks", lambda: _dispatch("collapse_all_stacks"))
+        stacks_menu.addSeparator()
+
+        act_only = stacks_menu.addAction("View stacks only")
+        act_only.setCheckable(True)
+        only_on = (
+            bool(ribbon.act_view_stacks_only.isChecked())
+            if ribbon is not None and hasattr(ribbon, "act_view_stacks_only")
+            else bool(getattr(main_win, "_stacks_only", False))
+        )
+        act_only.setChecked(only_on)
+        act_only.toggled.connect(lambda chk: _dispatch(f"toggle_stacks_only:{1 if chk else 0}"))
+        return stacks_menu
 
     def _on_toggle_group_action(self, group_key: str) -> None:
         if self.catalog_model is not None:
@@ -4415,8 +4473,6 @@ class ThumbnailGridView(QListView):
         sort_grp = QActionGroup(sort_menu)
         sort_grp.setExclusive(True)
 
-        menu._submenus = [view_menu, group_menu, sort_menu]
-
         from src.db.repository import SORT_BY_CRITERIA
         sort_icons = {
             "date": "calendar", "name": "name", "rating": "star",
@@ -4455,6 +4511,9 @@ class ThumbnailGridView(QListView):
         if is_mw and hasattr(main_win, "set_sort_by"):
             act_sort_asc.triggered.connect(lambda: main_win.set_sort_by(getattr(main_win, "_sort_by", "date"), False))
             act_sort_desc.triggered.connect(lambda: main_win.set_sort_by(getattr(main_win, "_sort_by", "date"), True))
+
+        stacks_menu = self._add_stacks_submenu(menu, main_win)
+        menu._submenus = [view_menu, group_menu, sort_menu, stacks_menu]
 
         menu.addSeparator()
 

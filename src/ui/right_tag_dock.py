@@ -2897,7 +2897,7 @@ class TagAndCaptionDock(QDockWidget):
     ocr_rescan_requested = Signal(str)                       # preferred backend key
     ocr_text_edited = Signal(str)                            # edited or cleared OCR text
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, defer_stylesheet: bool = False) -> None:
         super().__init__("Tag and caption", parent)
         self.setObjectName("TagAndCaptionDock")
         self.setFeatures(
@@ -3036,8 +3036,9 @@ class TagAndCaptionDock(QDockWidget):
         outer_vbox.addWidget(self.mode_stack, 1)
 
         self.setWidget(self.container)
-        self._apply_stylesheet()
-        self.set_dark_mode(False)
+        if not defer_stylesheet:
+            self._apply_stylesheet()
+            self.set_dark_mode(False)
         self.container.installEventFilter(self)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:

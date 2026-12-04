@@ -56,6 +56,13 @@ class CatalogRoles(IntEnum):
     DateModifiedRole = Qt.UserRole + 19
 
 
+def _record_photo_count(rec: Any) -> int:
+    """Return logical photo count represented by one grid record (collapsed stacks count as N)."""
+    sc = int(getattr(rec, "stack_count", 1) or 1)
+    sp = int(getattr(rec, "stack_pos", 0) or 0)
+    return sc if (sc > 1 and sp == 0) else 1
+
+
 @dataclass(slots=True)
 class _GroupSpan:
     """Represents a contiguous group of MediaItemRecords and its virtual row & Y-pixel range."""
@@ -63,6 +70,7 @@ class _GroupSpan:
     group_key: str
     record_start: int
     record_count: int
+    photo_count: int = 0
     collapsed: bool = False
     vrow_header: int = 0
     vrow_items_start: int = 0
@@ -161,6 +169,7 @@ class CatalogListModel(QAbstractListModel):
         self._selected_ids: set[int] = set()
         self._group_record_starts: list[int] = []
         self._group_selected_counts: dict[int, int] = {}
+        self._total_photo_count: int = 0
         self._mosaic_raw: dict[int, tuple[int, int, int, int]] = {}
         self._mosaic_rects: _LazyMosaicRectMap = _LazyMosaicRectMap(self._mosaic_raw)
         self._mosaic_total_height: int = 0
@@ -175,7 +184,18 @@ class CatalogListModel(QAbstractListModel):
 
     @property
     def total_media_count(self) -> int:
-        return len(self._records)
+        return self._total_photo_count
+
+    def selected_photo_count(self, media_ids: Sequence[int] | set[int]) -> int:
+        """Sum stack-aware photo counts for the given selected record IDs."""
+        if not media_ids:
+            return 0
+        self._ensure_id_index()
+        total = 0
+        for mid in media_ids:
+            rec_idx = self._id_to_rec_idx.get(int(mid))
+            total += _record_photo_count(self._records[rec_idx]) if rec_idx is not None else 1
+        return total
 
     @property
     def total_content_height(self) -> int:
@@ -211,31 +231,41 @@ class CatalogListModel(QAbstractListModel):
 
         prev_collapsed = {g.group_key: g.collapsed for g in self._groups}
         self._groups.clear()
+        total_photos = 0
 
         if records:
             if group_headers_enabled:
                 idx = 0
                 for gkey, group_iter in itertools.groupby(records, key=_GET_GROUP_KEY):
-                    cnt = sum(1 for _ in group_iter)
+                    cnt = 0
+                    p_cnt = 0
+                    for rec in group_iter:
+                        cnt += 1
+                        p_cnt += _record_photo_count(rec)
+                    total_photos += p_cnt
                     self._groups.append(
                         _GroupSpan(
                             group_key=gkey,
                             record_start=idx,
                             record_count=cnt,
+                            photo_count=p_cnt,
                             collapsed=prev_collapsed.get(gkey, False),
                         )
                     )
                     idx += cnt
             else:
+                total_photos = sum(_record_photo_count(r) for r in records)
                 self._groups.append(
                     _GroupSpan(
                         group_key="All Items",
                         record_start=0,
                         record_count=len(records),
+                        photo_count=total_photos,
                         collapsed=False,
                     )
                 )
 
+        self._total_photo_count = total_photos
         self._group_record_starts = [g.record_start for g in self._groups]
         self._group_selected_counts.clear()
         self._rebuild_virtual_row_offsets()
@@ -578,7 +608,7 @@ class CatalogListModel(QAbstractListModel):
             return
         if len(self._selected_ids) == len(self._records):
             for g_idx, g in enumerate(self._groups):
-                self._group_selected_counts[g_idx] = g.record_count
+                self._group_selected_counts[g_idx] = g.photo_count or g.record_count
             return
         if not self._group_record_starts:
             self._group_record_starts = [g.record_start for g in self._groups]
@@ -589,7 +619,8 @@ class CatalogListModel(QAbstractListModel):
                 g_idx = bisect.bisect_right(self._group_record_starts, rec_idx) - 1
                 if 0 <= g_idx < len(self._groups):
                     self._group_selected_counts[g_idx] = (
-                        self._group_selected_counts.get(g_idx, 0) + 1
+                        self._group_selected_counts.get(g_idx, 0)
+                        + _record_photo_count(self._records[rec_idx])
                     )
 
     def get_media_ids_for_vrow_range(self, top_vrow: int, bottom_vrow: int) -> list[int]:
@@ -1122,7 +1153,7 @@ class CatalogListModel(QAbstractListModel):
         if role == CatalogRoles.GroupKeyRole:
             return g.group_key
         if role == CatalogRoles.GroupCountRole:
-            return g.record_count
+            return g.photo_count or g.record_count
         if role == CatalogRoles.GroupCollapsedRole:
             return g.collapsed
         if role == CatalogRoles.MosaicRectRole:
@@ -1130,7 +1161,7 @@ class CatalogListModel(QAbstractListModel):
 
         if is_header:
             if role == Qt.DisplayRole:
-                return f"{g.group_key} ({g.record_count} items)"
+                return f"{g.group_key} ({g.photo_count or g.record_count} items)"
             if role == CatalogRoles.GroupSelectedCountRole:
                 g_idx = bisect.bisect_right(self._group_starts, vrow) - 1
                 return self._group_selected_counts.get(g_idx, 0)

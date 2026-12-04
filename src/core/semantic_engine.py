@@ -219,19 +219,17 @@ def _select_embedding_output(
 
 # 12 curated built-in Subject presets: (key, label, prompts, calibrated_threshold)
 # Thresholds calibrated to MobileCLIP-S1 FP16 image / INT8 text cosine scale (~0.13-0.26).
-SUBJECT_PRESETS: tuple[tuple[str, str, tuple[str, ...], float], ...] = (
-    ("family", "Family", ("a family photo together", "relatives gathered together"), 0.135),
-    ("kids", "Kids", ("a photo of children playing or smiling", "toddlers and kids"), 0.135),
-    ("pets", "Pets", ("a pet dog or cat animal photo", "cute dog or cat indoors or outdoors"), 0.13),
-    ("portraits", "Portraits", ("a close-up portrait photograph of a person", "headshot portrait"), 0.15),
-    ("food", "Food", ("a photograph of plated food, meal or dessert", "restaurant dish"), 0.135),
-    ("sports", "Sports", ("people playing sports or athletic action", "running cycling soccer"), 0.14),
-    ("landscape", "Landscape", ("scenic landscape mountains hills countryside view", "panoramic nature scenery"), 0.145),
-    ("night", "Night", ("nighttime photograph city lights stars evening dark sky", "night scene"), 0.145),
-    ("architecture", "Architecture", ("building architecture cityscape bridge facade", "historic or modern building"), 0.135),
-    ("beach", "Beach & Coast", ("beach ocean coastline sea waves sand", "seaside vacation photo"), 0.13),
-    ("nature", "Nature & Flowers", ("flowers plants trees wildlife nature closeup", "botanical garden"), 0.13),
-    ("documents", "Documents & Notes", ("document page receipt text screenshot", "printed paper or whiteboards"), 0.165),
+from src.core.subject_catalog import (
+    DEFAULT_PINNED_SUBJECT_KEYS,
+    EXPANDED_SUBJECT_PRESETS,
+    get_all_subject_presets,
+    get_preset_by_key,
+)
+
+SUBJECT_PRESETS: tuple[tuple[str, str, tuple[str, ...], float], ...] = tuple(
+    (p.key, p.label, p.prompts, p.threshold)
+    for p in EXPANDED_SUBJECT_PRESETS
+    if p.key in set(DEFAULT_PINNED_SUBJECT_KEYS)
 )
 
 
@@ -763,26 +761,28 @@ class SemanticEngine:
         self,
         repo: SemanticVectorRepository,
         *,
+        keys: list[str] | tuple[str, ...] | None = None,
         model_ver: str = MODEL_VERSION_ID,
     ) -> dict[str, np.ndarray]:
         """
-        Ensure all 12 SUBJECT_PRESETS text vectors are persisted in `semantic_vectors.db`.
-        Safe to run on a background worker thread so the 64 MB text encoder is never loaded
-        synchronously on the main GUI thread during navigation refresh.
+        Ensure requested subject concept text vectors (default: all built-in + custom presets)
+        are persisted in `semantic_vectors.db`. Safe to run off the main GUI thread.
         """
+        presets = (
+            [p for k in keys if (p := get_preset_by_key(str(k))) is not None]
+            if keys is not None
+            else get_all_subject_presets()
+        )
         existing = repo.get_subject_vectors(model_ver=model_ver)
-        if existing and len(existing) >= len(SUBJECT_PRESETS):
-            return existing
-        if not self.is_available():
+        needed = [p for p in presets if p.key not in existing]
+        if not needed or not self.is_available():
             return existing
         computed: dict[str, np.ndarray] = {}
-        for key, _lbl, prompts, _thr in SUBJECT_PRESETS:
-            if key in existing:
-                continue
-            vecs = [self.encode_text(p) for p in prompts]
+        for p in needed:
+            vecs = [self.encode_text(prompt) for prompt in p.prompts]
             valid_v = [v for v in vecs if v is not None]
             if valid_v:
-                computed[key] = sum(valid_v) / float(len(valid_v))
+                computed[p.key] = sum(valid_v) / float(len(valid_v))
         if computed:
             repo.put_subject_vectors(computed, model_ver=model_ver)
             return repo.get_subject_vectors(model_ver=model_ver)
@@ -850,7 +850,7 @@ class SemanticEngine:
         subj_mat = np.vstack([_l2_normalize_1d(subject_vectors[k]) for k in keys])
         # sims: (N_photos, N_subjects)
         sims = mat @ subj_mat.T
-        thr_map = thresholds or {k: t for k, _lbl, _pr, t in SUBJECT_PRESETS}
+        thr_map = thresholds or {p.key: p.threshold for p in get_all_subject_presets()}
         for j, k in enumerate(keys):
             thr = float(thr_map.get(k, default_threshold))
             counts[k] = int(np.count_nonzero(sims[:, j] >= thr))

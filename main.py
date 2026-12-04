@@ -41,7 +41,27 @@ from src.utils.paths import (
 from src.utils.scan_logger import install_global_crash_logger
 
 
-def create_app(argv: list[str] | None = None) -> QApplication:
+def _register_gallery_map_scheme_fast() -> None:
+    """Registers `gallerythumb://` without importing QtWebEngineWidgets/urllib at startup."""
+    if os.environ.get("GALLERY_NO_WEBENGINE") == "1" or os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+        return
+    try:
+        from PySide6.QtWebEngineCore import QWebEngineUrlScheme
+
+        scheme = QWebEngineUrlScheme(b"gallerythumb")
+        scheme.setSyntax(QWebEngineUrlScheme.Syntax.Host)
+        scheme.setFlags(
+            QWebEngineUrlScheme.Flag.SecureScheme
+            | QWebEngineUrlScheme.Flag.LocalAccessAllowed
+            | QWebEngineUrlScheme.Flag.CorsEnabled
+            | QWebEngineUrlScheme.Flag.FetchApiAllowed
+        )
+        QWebEngineUrlScheme.registerScheme(scheme)
+    except Exception:
+        pass
+
+
+def create_app(argv: list[str] | None = None, *, defer_startup_hooks: bool = False) -> QApplication:
     existing = QApplication.instance()
     if existing is not None and isinstance(existing, QApplication):
         return existing
@@ -55,12 +75,9 @@ def create_app(argv: list[str] | None = None) -> QApplication:
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
-    try:
-        from src.ui.map_view import register_gallery_map_scheme
-        register_gallery_map_scheme()
-    except Exception:
-        pass
-    register_nextgen_codecs()
+    _register_gallery_map_scheme_fast()
+    if not defer_startup_hooks:
+        register_nextgen_codecs()
     app = QApplication(argv if argv is not None else sys.argv)
     from src.version import APP_MUTEX_NAME, APP_NAME, APP_VERSION
 
@@ -95,7 +112,8 @@ def create_app(argv: list[str] | None = None) -> QApplication:
         "font-size: 9pt; "
         "}"
     )
-    install_universal_tooltip_filter(app)
+    if not defer_startup_hooks:
+        install_universal_tooltip_filter(app)
     return app
 
 
@@ -132,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    app = create_app(argv)
+    app = create_app(argv, defer_startup_hooks=True)
     if args.db_dir is not None:
         db_dir = args.db_dir
     else:
@@ -186,6 +204,8 @@ def main(argv: list[str] | None = None) -> int:
         window.apply_theme(args.theme)
     window.show()
     app.processEvents()
+    register_nextgen_codecs()
+    install_universal_tooltip_filter(app)
 
     # If a file was passed via Explorer 'Open with...' or CLI positional argument
     if args.file_path is not None and args.file_path.exists():

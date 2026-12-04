@@ -323,9 +323,11 @@ class SearchScopeBar(QFrame):
     color_clear_requested = Signal(str)
     similarity_threshold_changed = Signal(int)  # 70..98 %
     similar_scan_stop_requested = Signal()
-    quick_filter_selected = Signal(str)         # "all", "favourites", "flag_picked", "flag_rejected", "image", "video", "raw"
+    quick_filter_selected = Signal(str)         # "all", "favourites", "flag_picked", "flag_rejected", "image", "video", "raw", "screenshots", "hide_screenshots"
     quick_sort_selected = Signal(str, bool)     # (sort_by, reverse)
     quick_group_selected = Signal(str, bool)    # (group_by, reverse)
+    quick_subject_selected = Signal(str, str)   # (subject_key, label)
+    customize_subjects_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -333,6 +335,8 @@ class SearchScopeBar(QFrame):
         self._is_pinned = False
         self._dark_mode = False
         self._is_dark = False
+        self._quick_subjects: list[tuple[str, str]] = []
+        self._quick_subject_counts: dict[str, int] = {}
 
         self._debounce_timer = QTimer(self)
         self._debounce_timer.setSingleShot(True)
@@ -1088,6 +1092,10 @@ class SearchScopeBar(QFrame):
                 m_label = "RAW"
             elif m_val in ("motion", "live"):
                 m_label = "Motion photos"
+            elif m_val == "screenshots":
+                m_label = "Docs & Screenshots"
+            elif m_val == "hide_screenshots":
+                m_label = "Hide Docs & Screenshots"
             else:
                 m_label = str(media_type).capitalize()
 
@@ -1335,6 +1343,18 @@ class SearchScopeBar(QFrame):
                     btn.setIcon(_make_scope_pill_icon(kind, is_dark, 14))
                 self._apply_single_pill_style(btn, is_dark)
 
+    def set_quick_subjects(
+        self, presets: Sequence[Any], counts: dict[str, int] | None = None
+    ) -> None:
+        """Supply pinned Subjects for the Quick Filter -> Subjects submenu (empty hides submenu)."""
+        self._quick_subjects = [
+            (str(getattr(p, "key", p[0] if isinstance(p, tuple) else "")), str(getattr(p, "label", p[1] if isinstance(p, tuple) else "")))
+            for p in (presets or ())
+        ]
+        self._quick_subject_counts = dict(counts or {})
+        if hasattr(self, "btn_quick_filter"):
+            self._rebuild_quick_filter_menu()
+
     def _rebuild_quick_filter_menu(self) -> None:
         menu = QMenu(self.btn_quick_filter)
         menu.setFont(QFont("Segoe UI", 9))
@@ -1361,7 +1381,28 @@ class SearchScopeBar(QFrame):
         _add(menu, "Images Only", "image", "pictures_library")
         _add(menu, "Videos Only", "video", "videos_library")
         _add(menu, "RAW Only", "raw", "camera")
-        menu._submenus = [flagged_sub]
+        menu.addSeparator()
+        _add(menu, "Docs && Screenshots", "screenshots", "text_search")
+        _add(menu, "Hide Docs && Screenshots", "hide_screenshots", "pictures_library")
+
+        submenus = [flagged_sub]
+        if getattr(self, "_quick_subjects", None):
+            menu.addSeparator()
+            subj_sub = menu.addMenu(make_wlpg_icon("subjects", 16), "Subjects")
+            subj_sub.setFont(QFont("Segoe UI", 9))
+            s_ico = make_wlpg_icon("subjects", 16)
+            for skey, slabel in self._quick_subjects:
+                cnt = self._quick_subject_counts.get(skey)
+                txt = f"{slabel} ({cnt:,})" if cnt is not None else slabel
+                act_s = subj_sub.addAction(s_ico, txt)
+                act_s.triggered.connect(
+                    lambda _c=False, k=skey, lbl=slabel: self.quick_subject_selected.emit(k, lbl)
+                )
+            subj_sub.addSeparator()
+            act_cust = subj_sub.addAction(make_wlpg_icon("options", 16), "Customize Subjects...")
+            act_cust.triggered.connect(self.customize_subjects_requested.emit)
+            submenus.append(subj_sub)
+        menu._submenus = submenus
         self.btn_quick_filter.setMenu(menu)
 
     def _rebuild_quick_sort_menu(self) -> None:
@@ -1418,6 +1459,8 @@ class SearchScopeBar(QFrame):
             "image": "Images",
             "video": "Videos",
             "raw": "RAW",
+            "screenshots": "Docs & Screenshots",
+            "hide_screenshots": "Hide Docs & Screenshots",
         }
         self._quick_filter_key = key if key in labels else "all"
         if hasattr(self, "btn_quick_filter"):

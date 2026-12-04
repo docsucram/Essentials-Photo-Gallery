@@ -3441,6 +3441,10 @@ class RibbonToolbar(QWidget):
     find_exif_filter_changed = Signal(str, object)   # (kind: "iso"|"aperture"|"focal"|"clear", value)
     find_color_filter_toggled = Signal(str)          # dominant color swatch ID
     find_favourites_toggled = Signal(bool)           # Find -> Favourites toggle
+    find_subject_selected = Signal(str, str)         # (subject_key, label)
+    find_subject_clear_requested = Signal()
+    customize_subjects_requested = Signal()
+    install_semantic_requested = Signal()
 
     # Quick Access Toolbar & Navigation Signals
     back_requested = Signal()
@@ -3532,9 +3536,10 @@ class RibbonToolbar(QWidget):
     crop_cancel_requested = Signal()
     auto_adjust_options_changed = Signal(dict)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, defer_stylesheet: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName("RibbonToolbar")
+        self._defer_stylesheet = bool(defer_stylesheet)
 
         self._arrange_by: ArrangeMode = "date"
         self._reverse_sort: bool = False
@@ -3545,6 +3550,7 @@ class RibbonToolbar(QWidget):
         self._responsive_large_buttons: list[QToolButton] = []
         self._responsive_secondary_buttons: list[QToolButton] = []
         self._all_themed_buttons: list[QToolButton] = []
+        self._large_btn_fm = QFontMetrics(QFont("Segoe UI", 9))
         self.current_slideshow_theme: str = "static"
         self._slideshow_theme_actions: list[QAction] = []
         icon_provider.signals.theme_changed.connect(self.refresh_icons)
@@ -4096,7 +4102,8 @@ class RibbonToolbar(QWidget):
         self._source_to_custom_key: dict[QAbstractButton, str] = {}
         self._index_custom_qat_sources()
         self._load_qat_settings()
-        self._apply_aero_stylesheet()
+        if not self._defer_stylesheet:
+            self._apply_aero_stylesheet()
         self._apply_exit_immersive_theme(False, "wlpg_aero")
 
     def remove_embedded_scope_bar(self) -> None:
@@ -4219,7 +4226,7 @@ class RibbonToolbar(QWidget):
             btn.setText(text)
             btn._has_menu = True
             btn._is_dark = getattr(self, "_dark_mode", False)
-            fm = btn.fontMetrics()
+            fm = getattr(self, "_large_btn_fm", None) or btn.fontMetrics()
             lines = text.split("\n")
             max_w = max((fm.horizontalAdvance(line) for line in lines), default=36)
             btn._orig_min_w = max(46, min(76, max_w + 10))
@@ -4429,8 +4436,8 @@ class RibbonToolbar(QWidget):
         """
         container = QWidget(parent)
         container.setObjectName("TagDescSplitContainer")
-        container.setFixedSize(68, 73)
-        container._orig_w = 68
+        container.setFixedSize(60, 73)
+        container._orig_w = 60
         vbox = QVBoxLayout(container)
         vbox.setContentsMargins(0, 0, 0, 0)
         vbox.setSpacing(0)
@@ -4438,7 +4445,7 @@ class RibbonToolbar(QWidget):
         # 1. Top button (icon only)
         btn_top = QToolButton(container)
         btn_top.setObjectName("TagDescTopBtn")
-        btn_top.setFixedSize(68, 38)
+        btn_top.setFixedSize(60, 38)
         btn_top.setCursor(Qt.PointingHandCursor)
         btn_top.setIcon(make_wlpg_icon("tag", 32))
         btn_top.setIconSize(QSize(28, 28))
@@ -4452,7 +4459,7 @@ class RibbonToolbar(QWidget):
         # 2. Bottom button (text: Descriptive\ntag ▾)
         btn_bot = QToolButton(container)
         btn_bot.setObjectName("TagDescBottomBtn")
-        btn_bot.setFixedSize(68, 35)
+        btn_bot.setFixedSize(60, 35)
         btn_bot.setCursor(Qt.PointingHandCursor)
         btn_bot.setText("Descriptive\ntag ▾")
         btn_bot.setToolTip("Descriptive tag (Ctrl+T)")
@@ -4871,15 +4878,15 @@ class RibbonToolbar(QWidget):
         """Split 'People tag ▾' button: top click opens Batch People Tag; bottom menu offers Single Image & People View."""
         container = QWidget(parent)
         container.setObjectName("TagDescSplitContainer")
-        container.setFixedSize(72, 73)
-        container._orig_w = 72
+        container.setFixedSize(48, 73)
+        container._orig_w = 48
         vbox = QVBoxLayout(container)
         vbox.setContentsMargins(0, 0, 0, 0)
         vbox.setSpacing(0)
 
         btn_top = QToolButton(container)
         btn_top.setObjectName("TagDescTopBtn")
-        btn_top.setFixedSize(72, 38)
+        btn_top.setFixedSize(48, 38)
         btn_top.setCursor(Qt.PointingHandCursor)
         btn_top.setIcon(make_wlpg_icon("batch_people", 32))
         btn_top.setIconSize(QSize(28, 28))
@@ -4890,7 +4897,7 @@ class RibbonToolbar(QWidget):
 
         btn_bot = QToolButton(container)
         btn_bot.setObjectName("TagDescBottomBtn")
-        btn_bot.setFixedSize(72, 35)
+        btn_bot.setFixedSize(48, 35)
         btn_bot.setCursor(Qt.PointingHandCursor)
         btn_bot.setText("People\ntag ▾")
         btn_bot.setToolTip("People tagging options")
@@ -5117,7 +5124,7 @@ class RibbonToolbar(QWidget):
             btn.setIconSize(QSize(32, 32))
             btn.setText(text)
             btn._is_dark = getattr(self, "_dark_mode", False)
-            fm = btn.fontMetrics()
+            fm = getattr(self, "_large_btn_fm", None) or btn.fontMetrics()
             lines = text.split("\n")
             max_w = max((fm.horizontalAdvance(line) for line in lines), default=36)
             btn._orig_min_w = max(46, min(76, max_w + 10))
@@ -5190,6 +5197,8 @@ class RibbonToolbar(QWidget):
                 self.btn_qat_slideshow.setIcon(make_wlpg_icon("slideshow", 18))
             if hasattr(self, "lbl_app_icon"):
                 self.lbl_app_icon.setPixmap(make_wlpg_icon("app_logo", 20).pixmap(20, 20))
+            from src.ui import icon_provider as _ip
+            self._sync_view_theme_actions(getattr(self, "_current_theme_mode", "wlpg_aero"), _ip.get_icon_theme())
         finally:
             self.setUpdatesEnabled(True)
 
@@ -5356,9 +5365,7 @@ class RibbonToolbar(QWidget):
 
         # --- 4. Find Tab Priority Collapse ---
         if hasattr(self, "find_face_carousel"):
-            if width >= 1550:
-                self.find_face_carousel.set_visible_faces(10)
-            elif width >= 1450:
+            if width >= 1450:
                 self.find_face_carousel.set_visible_faces(9)
             elif width >= 1370:
                 self.find_face_carousel.set_visible_faces(8)
@@ -5391,6 +5398,7 @@ class RibbonToolbar(QWidget):
                 getattr(self, "btn_reverse_sort", None),
                 getattr(self, "btn_toggle_nav_pane", None),
                 getattr(self, "btn_toggle_tag_pane", None),
+                getattr(self, "btn_view_theme", None),
             )
             if b is not None
         ]
@@ -7027,9 +7035,7 @@ class RibbonToolbar(QWidget):
         hbox.setContentsMargins(4, 2, 4, 2)
         hbox.setSpacing(4)
 
-        # ---------------------------------------------------------------------
         # 1. Date taken Group (Dates, Months, Years)
-        # ---------------------------------------------------------------------
         grp_dates = _RibbonGroupBox("Date taken", page)
         d_hbox = QHBoxLayout()
         d_hbox.setContentsMargins(0, 0, 0, 0)
@@ -7049,13 +7055,10 @@ class RibbonToolbar(QWidget):
         self.btn_find_years.setToolTip("Filter by year")
         self._build_years_menu(self.btn_find_years)
         d_hbox.addWidget(self.btn_find_years)
-
         grp_dates.content_layout.addLayout(d_hbox)
         hbox.addWidget(grp_dates)
 
-        # ---------------------------------------------------------------------
         # 2. People Group (Face Carousel + [+ and / / or])
-        # ---------------------------------------------------------------------
         grp_people = _RibbonGroupBox("People", page)
         p_hbox = QHBoxLayout()
         p_hbox.setContentsMargins(0, 0, 0, 0)
@@ -7063,15 +7066,9 @@ class RibbonToolbar(QWidget):
 
         self.find_face_carousel = _FaceCarouselWidget(grp_people)
         self.find_face_carousel.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        self.find_face_carousel.person_clicked.connect(
-            self.person_quick_find_selected.emit
-        )
-        self.find_face_carousel.boolean_mode_selected.connect(
-            self._on_carousel_boolean_mode
-        )
-        self.find_face_carousel.special_filter_selected.connect(
-            self.people_special_filter_selected.emit
-        )
+        self.find_face_carousel.person_clicked.connect(self.person_quick_find_selected.emit)
+        self.find_face_carousel.boolean_mode_selected.connect(self._on_carousel_boolean_mode)
+        self.find_face_carousel.special_filter_selected.connect(self.people_special_filter_selected.emit)
         p_hbox.addWidget(self.find_face_carousel)
 
         p_mode_col = QVBoxLayout()
@@ -7082,24 +7079,18 @@ class RibbonToolbar(QWidget):
         self.btn_people_or = self._make_mode_toggle_btn("or", grp_people, height=22, icon_kind="boolean_or")
         self.btn_people_or.setToolTip("Match any selected person (OR)")
         self.btn_people_or.setChecked(True)
-
         self._people_btn_group = QButtonGroup(self)
         self._people_btn_group.setExclusive(True)
         self._people_btn_group.addButton(self.btn_people_and)
         self._people_btn_group.addButton(self.btn_people_or)
-        self.btn_people_and.toggled.connect(
-            lambda checked: self.person_boolean_mode_changed.emit("AND" if checked else "OR")
-        )
+        self.btn_people_and.toggled.connect(lambda checked: self.person_boolean_mode_changed.emit("AND" if checked else "OR"))
         p_mode_col.addWidget(self.btn_people_and)
         p_mode_col.addWidget(self.btn_people_or)
         p_hbox.addLayout(p_mode_col)
-
         grp_people.content_layout.addLayout(p_hbox)
         hbox.addWidget(grp_people)
 
-        # ---------------------------------------------------------------------
         # 3. Rated Group (Rated tool button + [↑ and higher / ↓ and lower / = only])
-        # ---------------------------------------------------------------------
         grp_rated = _RibbonGroupBox("Rated", page)
         r_hbox = QHBoxLayout()
         r_hbox.setContentsMargins(0, 0, 0, 0)
@@ -7113,7 +7104,6 @@ class RibbonToolbar(QWidget):
         r_mode_col = QVBoxLayout()
         r_mode_col.setContentsMargins(0, 0, 0, 0)
         r_mode_col.setSpacing(1)
-
         self.btn_rated_higher = self._make_mode_toggle_btn("and higher", grp_rated, height=21, icon_kind="rated_higher")
         self.btn_rated_higher.setToolTip("Rated this or higher")
         self.btn_rated_lower = self._make_mode_toggle_btn("and lower", grp_rated, height=21, icon_kind="rated_lower")
@@ -7121,28 +7111,22 @@ class RibbonToolbar(QWidget):
         self.btn_rated_only = self._make_mode_toggle_btn("only", grp_rated, height=21, icon_kind="rated_only")
         self.btn_rated_only.setToolTip("Rated this only")
         self.btn_rated_higher.setChecked(True)
-
         self._rated_btn_group = QButtonGroup(self)
         self._rated_btn_group.setExclusive(True)
         self._rated_btn_group.addButton(self.btn_rated_higher)
         self._rated_btn_group.addButton(self.btn_rated_lower)
         self._rated_btn_group.addButton(self.btn_rated_only)
-
         self.btn_rated_higher.toggled.connect(self._on_rating_mode_changed)
         self.btn_rated_lower.toggled.connect(self._on_rating_mode_changed)
         self.btn_rated_only.toggled.connect(self._on_rating_mode_changed)
-
         r_mode_col.addWidget(self.btn_rated_higher)
         r_mode_col.addWidget(self.btn_rated_lower)
         r_mode_col.addWidget(self.btn_rated_only)
         r_hbox.addLayout(r_mode_col)
-
         grp_rated.content_layout.addLayout(r_hbox)
         hbox.addWidget(grp_rated)
 
-        # ---------------------------------------------------------------------
         # 4. File details Group (Tags, Flagged, Edited, Media type)
-        # ---------------------------------------------------------------------
         grp_file = _RibbonGroupBox("File details", page)
         f_hbox = QHBoxLayout()
         f_hbox.setContentsMargins(0, 0, 0, 0)
@@ -7158,6 +7142,10 @@ class RibbonToolbar(QWidget):
         self.btn_find_flagged.setToolTip("Filter by flagged items")
         self._build_flagged_menu(self.btn_find_flagged)
         f_hbox.addWidget(self.btn_find_flagged)
+
+        self.btn_find_subjects = self._make_tool_btn("Subjects", "subjects", grp_file, large=True)
+        self.btn_find_subjects.setToolTip("Filter photos by visual AI Subject (and customize topics)")
+        f_hbox.addWidget(self.btn_find_subjects)
 
         self.btn_find_similar = self._make_btn("Find\nsimilar", "compare", grp_file, large=True)
         self.btn_find_similar.setToolTip("Find visually similar photos to the selected photo")
@@ -7199,7 +7187,7 @@ class RibbonToolbar(QWidget):
         f_col2.setContentsMargins(2, 0, 0, 0)
         f_col2.setSpacing(2)
 
-        self.btn_find_exif = self._make_tool_btn("Camera & EXIF", "camera", grp_file, large=False)
+        self.btn_find_exif = self._make_tool_btn("Camera && EXIF", "camera", grp_file, large=False)
         self.btn_find_exif.setToolTip("Filter by Camera, ISO, Aperture, or Focal length")
         self.btn_find_exif.setFixedHeight(22)
         self.btn_find_exif.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
@@ -7234,19 +7222,17 @@ class RibbonToolbar(QWidget):
             self.btn_find_favourites,
         ]
 
-        # ---------------------------------------------------------------------
-        # 5. Text search Group (Binoculars button, Ctrl+F)
-        # ---------------------------------------------------------------------
-        grp_search = _RibbonGroupBox("Text search", page)
+        # 5. Search Group (Text search Ctrl+F)
+        grp_search = _RibbonGroupBox("Search", page)
         self.btn_find_text_search = self._make_btn("Text search", "text_search", grp_search, large=True)
         self.btn_find_text_search.setToolTip("Find text (Ctrl+F)")
         self.btn_find_text_search.clicked.connect(self.text_search_toggle_requested.emit)
         grp_search.content_layout.addWidget(self.btn_find_text_search)
+        self.find_file_edited_media.append(self.btn_find_subjects)
+        self.rebuild_find_subjects()
         hbox.addWidget(grp_search)
 
-        # ---------------------------------------------------------------------
         # 6. Clean up Group (Find Duplicates & Bursts)
-        # ---------------------------------------------------------------------
         grp_cleanup = _RibbonGroupBox("Clean up", page)
         self.btn_find_duplicates = self._make_btn("Find\nduplicates", "duplicates", grp_cleanup, large=True)
         self.btn_find_duplicates.setToolTip("Find identical, similar, and burst photos to compare and recover disk space")
@@ -7527,17 +7513,45 @@ class RibbonToolbar(QWidget):
             else:
                 self.btn_find_orientation.setToolTip("Filter by landscape or portrait orientation")
 
+    def rebuild_find_subjects(
+        self,
+        presets: Sequence[Any] | None = None,
+        counts: dict[str, int] | None = None,
+        active_key: str | None = None,
+        *,
+        is_installed: bool = True,
+    ) -> None:
+        if not hasattr(self, "btn_find_subjects"):
+            return
+        from src.core.subject_catalog import get_visible_subject_presets
+        from src.ui.ribbon_menus_helper import rebuild_find_subjects_menu
+
+        items = list(presets) if presets is not None else get_visible_subject_presets()
+        rebuild_find_subjects_menu(
+            self.btn_find_subjects,
+            items,
+            counts,
+            active_key,
+            is_installed=is_installed,
+            on_select=self.find_subject_selected.emit,
+            on_clear=self.find_subject_clear_requested.emit,
+            on_customize=self.customize_subjects_requested.emit,
+            on_install=self.install_semantic_requested.emit,
+        )
+
     def _build_media_type_menu(self, btn: QToolButton) -> None:
         menu = QMenu(btn)
         menu.setFont(QFont("Segoe UI", 9))
-        act_photos = menu.addAction(make_wlpg_icon("pictures_library", 16), "Photos")
-        act_raw = menu.addAction(make_wlpg_icon("camera", 16), "RAW")
-        act_motion = menu.addAction(make_wlpg_icon("media_type", 16), "Motion photos")
-        act_videos = menu.addAction(make_wlpg_icon("videos_library", 16), "Video")
-        act_photos.triggered.connect(lambda: self.media_type_filter_selected.emit("image"))
-        act_raw.triggered.connect(lambda: self.media_type_filter_selected.emit("raw"))
-        act_motion.triggered.connect(lambda: self.media_type_filter_selected.emit("motion"))
-        act_videos.triggered.connect(lambda: self.media_type_filter_selected.emit("video"))
+        for ico, lbl, key in (
+            ("pictures_library", "Photos", "image"),
+            ("camera", "RAW", "raw"),
+            ("media_type", "Motion photos", "motion"),
+            ("videos_library", "Video", "video"),
+        ):
+            menu.addAction(make_wlpg_icon(ico, 16), lbl, lambda _c=False, k=key: self.media_type_filter_selected.emit(k))
+        menu.addSeparator()
+        menu.addAction(make_wlpg_icon("text_search", 16), "Docs && Screenshots", lambda: self.media_type_filter_selected.emit("screenshots"))
+        menu.addAction(make_wlpg_icon("pictures_library", 16), "Hide Docs && Screenshots", lambda: self.media_type_filter_selected.emit("hide_screenshots"))
         btn.setMenu(menu)
 
     def populate_tags_menu(self, tag_tree: Sequence[dict[str, Any]]) -> None:
@@ -7582,31 +7596,26 @@ class RibbonToolbar(QWidget):
         btn_pano.clicked.connect(lambda: self.action_triggered.emit("panorama"))
         self.btn_panorama = btn_pano
         grp_tools.content_layout.addWidget(btn_pano)
-
         btn_fuse = self._make_btn("Photo\nFuse", "photo_fuse", grp_tools, large=True)
         btn_fuse.setToolTip("Combine the best expressions and faces from 2–6 burst group shots into a single perfect photo.")
         btn_fuse.clicked.connect(lambda: self.action_triggered.emit("photo_fuse"))
         self.btn_photo_fuse = btn_fuse
         grp_tools.content_layout.addWidget(btn_fuse)
-
         btn_collage = self._make_btn("Collage", "collage", grp_tools, large=True)
         btn_collage.setToolTip("Generate an interactive grid, vintage Polaroid scatter, or 'Then & Now' comparison card from selected photos.")
         btn_collage.clicked.connect(lambda: self.action_triggered.emit("collage"))
         self.btn_collage = btn_collage
         grp_tools.content_layout.addWidget(btn_collage)
-
         btn_pop = self._make_btn("Colour\nPop", "color_spectrum", grp_tools, large=True)
         btn_pop.setToolTip("Google Photos-Style Colour Pop: keep subject in vibrant colour while making background B&W.")
         btn_pop.clicked.connect(lambda: self.action_triggered.emit("color_pop"))
         self.btn_color_pop = btn_pop
         grp_tools.content_layout.addWidget(btn_pop)
-
         btn_cinematic = self._make_btn("3D\nCinematic", "slideshow", grp_tools, large=True)
         btn_cinematic.setToolTip("Generate a 3D Cinematic Motion .mp4 virtual camera parallax video from a single photo.")
         btn_cinematic.clicked.connect(lambda: self.action_triggered.emit("cinematic_motion"))
         self.btn_cinematic_motion = btn_cinematic
         grp_tools.content_layout.addWidget(btn_cinematic)
-
         hbox.addWidget(grp_tools)
         hbox.addStretch(1)
         return page
@@ -7709,6 +7718,11 @@ class RibbonToolbar(QWidget):
         split_badges, self.btn_detail_badges = self._make_split_badges_button(grp_details)
         self.btn_detail_flags = self.btn_detail_badges  # Compatibility alias
         det_hbox.addWidget(split_badges)
+
+        split_pg, self.btn_photo_grouping = self._make_split_photo_grouping_button(grp_details)
+        self.btn_stacks = self.btn_photo_grouping  # Compatibility alias
+        self._photo_stacks_split_container = split_pg
+        det_hbox.addWidget(split_pg)
 
         self._detail_checkboxes = {
             "rating": self.btn_detail_rating,
@@ -7820,32 +7834,20 @@ class RibbonToolbar(QWidget):
         self.btn_views_collapsed.setVisible(False)
         grp_slideshow.content_layout.addWidget(self.btn_views_collapsed)
 
-        self.btn_view_thumbnails = self._make_btn(
-            "Gallery", "layout_grid", grp_slideshow, large=True, checkable=True
-        )
+        self.btn_view_thumbnails = self._make_btn("Gallery", "layout_grid", grp_slideshow, large=True, checkable=True)
         self.btn_view_thumbnails.setToolTip("View gallery photo and video thumbnails (Ctrl+0)")
         self.btn_view_thumbnails.setChecked(True)
-        self.btn_view_thumbnails.clicked.connect(
-            lambda: self.action_triggered.emit("show_thumbnails_view")
-        )
+        self.btn_view_thumbnails.clicked.connect(lambda: self.action_triggered.emit("show_thumbnails_view"))
         grp_slideshow.content_layout.addWidget(self.btn_view_thumbnails)
 
-        self.btn_view_albums = self._make_btn(
-            "Albums", "pictures_library", grp_slideshow, large=True, checkable=True
-        )
+        self.btn_view_albums = self._make_btn("Albums", "pictures_library", grp_slideshow, large=True, checkable=True)
         self.btn_view_albums.setToolTip("Open the Albums Directory to browse Static and Smart Albums")
-        self.btn_view_albums.clicked.connect(
-            lambda: self.action_triggered.emit("toggle_albums_view")
-        )
+        self.btn_view_albums.clicked.connect(lambda: self.action_triggered.emit("toggle_albums_view"))
         grp_slideshow.content_layout.addWidget(self.btn_view_albums)
 
-        self.btn_view_people = self._make_btn(
-            "People", "people_tag", grp_slideshow, large=True, checkable=True
-        )
+        self.btn_view_people = self._make_btn("People", "people_tag", grp_slideshow, large=True, checkable=True)
         self.btn_view_people.setToolTip("Open the People Directory to browse and name faces")
-        self.btn_view_people.clicked.connect(
-            lambda: self.action_triggered.emit("toggle_people_directory")
-        )
+        self.btn_view_people.clicked.connect(lambda: self.action_triggered.emit("toggle_people_directory"))
         grp_slideshow.content_layout.addWidget(self.btn_view_people)
 
         self.btn_view_map = self._make_btn("World\nMap", "globe", grp_slideshow, large=True, checkable=True)
@@ -7863,57 +7865,55 @@ class RibbonToolbar(QWidget):
         split_view, self.btn_view_slideshow = self._make_slideshow_split_button(grp_slideshow)
         grp_slideshow.content_layout.addWidget(split_view)
 
-        self._mosaic_split_container, self.btn_layout_mosaic = (
-            self._make_split_mosaic_button(grp_slideshow)
-        )
+        self._mosaic_split_container, self.btn_layout_mosaic = self._make_split_mosaic_button(grp_slideshow)
         self.btn_layout_grid = self.btn_layout_mosaic  # Compatibility alias
         grp_slideshow.content_layout.addWidget(self._mosaic_split_container)
-
-        split_pg, self.btn_photo_grouping = self._make_split_photo_grouping_button(grp_slideshow)
-        self.btn_stacks = self.btn_photo_grouping  # Compatibility alias
-        self._photo_stacks_split_container = split_pg
-        grp_slideshow.content_layout.addWidget(split_pg)
         hbox.addWidget(grp_slideshow)
 
-        # ---------------------------------------------------------------------
         # Group 5: Panes Group (Tag & Caption pane matching WLPG)
-        # ---------------------------------------------------------------------
         grp_panes = _RibbonGroupBox("Panes", page)
         self.grp_panes = grp_panes
 
-        self.btn_toggle_nav_pane = self._make_btn(
-            "Navigation\npane", "pane_left", grp_panes, large=True, checkable=True
-        )
+        self.btn_toggle_nav_pane = self._make_btn("Navigation\npane", "pane_left", grp_panes, large=True, checkable=True)
         self.btn_toggle_nav_pane.setToolTip("Navigation pane (Ctrl+N)")
         self.btn_toggle_nav_pane._tooltip_override = "Navigation pane (Ctrl+N)"
         self.btn_toggle_nav_pane.setChecked(True)
-        self.btn_toggle_nav_pane.clicked.connect(
-            lambda: self.action_triggered.emit("toggle_nav_pane")
-        )
+        self.btn_toggle_nav_pane.clicked.connect(lambda: self.action_triggered.emit("toggle_nav_pane"))
         grp_panes.content_layout.addWidget(self.btn_toggle_nav_pane)
 
-        self.btn_toggle_tag_pane = self._make_btn(
-            "Tag and\ncaption pane", "pane_right", grp_panes, large=True, checkable=True
-        )
+        self.btn_toggle_tag_pane = self._make_btn("Tag and\ncaption pane", "pane_right", grp_panes, large=True, checkable=True)
         self.btn_toggle_tag_pane.setToolTip("Tag and caption pane (Ctrl+I)")
         self.btn_toggle_tag_pane._tooltip_override = "Tag and caption pane (Ctrl+I)"
-        self.btn_toggle_tag_pane.clicked.connect(
-            lambda: self.action_triggered.emit("toggle_tag_pane")
-        )
+        self.btn_toggle_tag_pane.clicked.connect(lambda: self.action_triggered.emit("toggle_tag_pane"))
         grp_panes.content_layout.addWidget(self.btn_toggle_tag_pane)
 
-        self.btn_toggle_filmstrip = self._make_btn(
-            "Filmstrip\npane", "filmstrip", grp_panes, large=True, checkable=True
-        )
+        self.btn_toggle_filmstrip = self._make_btn("Filmstrip\npane", "filmstrip", grp_panes, large=True, checkable=True)
         self.btn_toggle_filmstrip.setToolTip("Show / hide bottom Filmstrip in Single Image View")
         self.btn_toggle_filmstrip.setVisible(False)
-        self.btn_toggle_filmstrip.clicked.connect(
-            lambda: self.action_triggered.emit("toggle_filmstrip_pane")
-        )
+        self.btn_toggle_filmstrip.clicked.connect(lambda: self.action_triggered.emit("toggle_filmstrip_pane"))
         grp_panes.content_layout.addWidget(self.btn_toggle_filmstrip)
         grp_panes.adjust_to_content()
-
         hbox.addWidget(grp_panes)
+
+        # Group 6: Theme Group (Quick Theme & Icon Switcher at end of View ribbon)
+        from src.ui.ribbon_menus_helper import build_view_theme_menu
+
+        grp_theme = _RibbonGroupBox("Theme", page)
+        self.grp_theme = grp_theme
+        self.btn_view_theme = self._make_tool_btn("Theme", "theme", grp_theme, large=True)
+        theme_tip = "Switch application theme and icon style"
+        self.btn_view_theme.setToolTip(theme_tip)
+        self.btn_view_theme._tooltip_override = theme_tip
+        self.theme_view_menu, self._view_theme_actions, self._view_icon_theme_actions = build_view_theme_menu(
+            self.btn_view_theme,
+            lambda k: self.action_triggered.emit(f"set_theme:{k}"),
+            lambda k: self.action_triggered.emit(f"set_icon_theme:{k}"),
+        )
+        self._sync_view_theme_actions(getattr(self, "_current_theme_mode", "wlpg_aero"))
+        self.btn_view_theme.setMenu(self.theme_view_menu)
+        grp_theme.content_layout.addWidget(self.btn_view_theme)
+        grp_theme.adjust_to_content()
+        hbox.addWidget(grp_theme)
 
         hbox.addStretch(1)
         return page
@@ -10850,7 +10850,8 @@ class RibbonToolbar(QWidget):
         hbox.addWidget(self.grp_mk_close)
 
         hbox.addStretch(1)
-        self._apply_markup_tab_theme(getattr(self, "_dark_mode", False))
+        if not getattr(self, "_defer_stylesheet", False):
+            self._apply_markup_tab_theme(getattr(self, "_dark_mode", False))
         return page
 
     def _switch_mk_option_card(self, cat_id: str) -> None:
@@ -13408,10 +13409,28 @@ class RibbonToolbar(QWidget):
         self._apply_markup_tab_theme(True)
         self._apply_file_menu_stylesheet(True)
 
+    def _sync_view_theme_actions(
+        self, theme_name: str, icon_theme: str | None = None
+    ) -> None:
+        from src.ui.icon_provider import get_icon_theme
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok_name = get_theme_tokens(theme_name).name
+        for key, act in getattr(self, "_view_theme_actions", {}).items():
+            act.blockSignals(True)
+            act.setChecked(key == tok_name)
+            act.blockSignals(False)
+        cur_icon = str(icon_theme or get_icon_theme())
+        for key, act in getattr(self, "_view_icon_theme_actions", {}).items():
+            act.blockSignals(True)
+            act.setChecked(key == cur_icon)
+            act.blockSignals(False)
+
     def apply_theme_mode(self, theme_name: str) -> None:
         from src.ui.theme_tokens import get_theme_tokens
 
         tok = get_theme_tokens(theme_name)
+        self._sync_view_theme_actions(tok.name)
         if getattr(self, "_applied_theme_mode", None) == tok.name:
             return
         self._applied_theme_mode = tok.name
