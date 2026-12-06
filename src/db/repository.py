@@ -274,6 +274,7 @@ class FilterQuerySpec:
     edited_only: bool = False
     edited_filter: int | None = None  # 1 = edited only, 0 = unedited only, None = all
     media_type: Literal["all", "image", "video", "raw", "motion", "screenshots", "hide_screenshots"] = "all"
+    screenshot_boost_ids: tuple[int, ...] = ()
     orientation_filter: Literal["all", "landscape", "portrait", "panorama"] = "all"
     search_text: str = ""
     bbox: tuple[float, float, float, float] | None = None  # (min_lat, max_lat, min_lon, max_lon)
@@ -1398,7 +1399,13 @@ class CatalogRepository:
             where_clauses.append("(m.is_video = 0 AND COALESCE(m.is_live_photo, 0) = 1)")
         elif spec.media_type in ("screenshots", "hide_screenshots"):
             from src.core.screenshot_detector import screenshot_doc_sql_clause
-            where_clauses.append(screenshot_doc_sql_clause("m", include=(spec.media_type == "screenshots")))
+            where_clauses.append(
+                screenshot_doc_sql_clause(
+                    "m",
+                    include=(spec.media_type == "screenshots"),
+                    extra_media_ids=spec.screenshot_boost_ids,
+                )
+            )
 
         # 6b. Orientation filter (landscape, portrait, panorama)
         orient_val = getattr(spec, "orientation_filter", "all")

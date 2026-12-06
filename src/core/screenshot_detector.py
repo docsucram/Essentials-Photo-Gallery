@@ -9,7 +9,7 @@ neural model or image decoding overhead.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 # Filenames strongly indicating a screen capture, receipt, or document even if EXIF is quirky
@@ -70,7 +70,87 @@ SCREEN_DIMENSIONS: tuple[tuple[int, int], ...] = (
 )
 
 
-def screenshot_doc_sql_clause(alias: str = "m", *, include: bool = True) -> str:
+# Layer 3 (Optional MobileCLIP2-S2 Boost): semantic subject keys & calibrated high-precision cutoffs
+CLIP_DOC_SCREENSHOT_SUBJECT_KEYS: tuple[str, ...] = ("documents", "screenshots", "receipts")
+CLIP_DOC_SCREENSHOT_THRESHOLDS: dict[str, float] = {
+    "mobileclip2_s2": 0.265,
+    "mobileclip_s1": 0.195,
+}
+_SEMANTIC_DOC_CACHE: dict[tuple[int, int, str], tuple[int, ...]] = {}
+
+
+def get_semantic_doc_screenshot_ids(
+    sem_engine: Any,
+    sem_repo: Any,
+    *,
+    limit: int = 5000,
+) -> tuple[int, ...]:
+    """
+    Layer 3 optional CLIP boost: union high-confidence semantic matches for
+    `documents`, `screenshots`, and `receipts` when a semantic add-on is installed.
+    Returns `()` safely whenever the semantic engine or vector DB is unavailable.
+    """
+    if sem_engine is None or sem_repo is None:
+        return ()
+    is_avail = getattr(sem_engine, "is_available", None)
+    if callable(is_avail) and not bool(is_avail()):
+        return ()
+
+    try:
+        mid_fn = getattr(sem_engine, "active_model_id", None)
+        model_id = str((mid_fn() if callable(mid_fn) else None) or "mobileclip2_s2")
+    except Exception:
+        model_id = "mobileclip2_s2"
+    thr = float(CLIP_DOC_SCREENSHOT_THRESHOLDS.get(model_id, 0.265))
+
+    try:
+        indexed_cnt = int(sem_repo.count_indexed())
+    except Exception:
+        indexed_cnt = -1
+
+    cache_key = (id(sem_repo), indexed_cnt, model_id)
+    if indexed_cnt >= 0 and cache_key in _SEMANTIC_DOC_CACHE:
+        return _SEMANTIC_DOC_CACHE[cache_key]
+
+    try:
+        subj_vecs = dict(sem_repo.get_subject_vectors() or {})
+        missing_keys = [k for k in CLIP_DOC_SCREENSHOT_SUBJECT_KEYS if k not in subj_vecs]
+        if missing_keys and hasattr(sem_engine, "ensure_subject_vectors"):
+            built = sem_engine.ensure_subject_vectors(sem_repo, keys=missing_keys) or {}
+            subj_vecs.update(built)
+
+        hit_ids: set[int] = set()
+        for key in CLIP_DOC_SCREENSHOT_SUBJECT_KEYS:
+            q_vec = subj_vecs.get(key)
+            if q_vec is None:
+                continue
+            rows = sem_engine.query_by_vector(
+                sem_repo,
+                q_vec,
+                threshold=thr,
+                limit=int(limit),
+            ) or ()
+            for mid, _sc in rows:
+                imid = int(mid)
+                if imid > 0:
+                    hit_ids.add(imid)
+        out = tuple(sorted(hit_ids))
+    except Exception:
+        return ()
+
+    if indexed_cnt >= 0:
+        if len(_SEMANTIC_DOC_CACHE) >= 8:
+            _SEMANTIC_DOC_CACHE.clear()
+        _SEMANTIC_DOC_CACHE[cache_key] = out
+    return out
+
+
+def screenshot_doc_sql_clause(
+    alias: str = "m",
+    *,
+    include: bool = True,
+    extra_media_ids: Sequence[int] | None = None,
+) -> str:
     """Returns a pure SQLite boolean expression matching screenshots, scans, and documents."""
     a = str(alias or "m").strip() or "m"
     no_cam_exif = (
@@ -106,12 +186,21 @@ def screenshot_doc_sql_clause(alias: str = "m", *, include: bool = True) -> str:
     ocr_len = f"LENGTH(TRIM(COALESCE({a}.ocr_text, '')))"
     ocr_heavy = f"({no_cam_exif} AND {ocr_len} >= 100 AND ({no_faces} OR {ocr_len} >= 180))"
 
+    extra_clause = ""
+    if extra_media_ids:
+        clean_ids = sorted({int(mid) for mid in extra_media_ids if mid is not None and int(mid) > 0})
+        if clean_ids:
+            chunks = [clean_ids[i : i + 900] for i in range(0, len(clean_ids), 900)]
+            id_parts = [f"{a}.id IN ({','.join(str(x) for x in ch)})" for ch in chunks]
+            extra_clause = f" OR ({' OR '.join(id_parts)})"
+
     clause = (
         f"(COALESCE({a}.is_video, 0) = 0 AND ("
         f"({strong_fn}) "
         f"OR ({clean_non_photo} AND ({scan_fn})) "
         f"OR {screen_fmt} "
         f"OR {ocr_heavy}"
+        f"{extra_clause}"
         f"))"
     )
     return clause if include else f"NOT {clause}"

@@ -1,39 +1,40 @@
-# Essentials Photo Gallery — Releases
+# Essentials Photo Gallery - Releases
 
 Release history matching the published GitHub Releases (`EssentialsPhotoGallery_Setup_x64.exe`).
 
 ---
 
-## Essentials Photo Gallery v0.25.0 (Pre-release)
+## Essentials Photo Gallery v0.25.0
 
-**Essentials Photo Gallery 0.25.0** overhauls Search with the new **✨ Smart Search** engine, upgrades the optional Semantic Search engine to **MobileCLIP2-S2**, adds Navigation Pane folder drag-and-drop and context-menu **Paste**, adds 5-second video playback skip shortcuts (`Ctrl+Left` / `Ctrl+Right`), and unifies tooltip styling across all four themes.
+**Essentials Photo Gallery 0.25.0** overhauls search with the new **Smart Search** engine, upgrades the optional Semantic Search engine to **MobileCLIP2-S2**, adds optional AI-boosted **Docs & Screenshots** detection, brings folder drag-and-drop and context-menu **Paste** to the Navigation Pane, adds 5-second video playback skip shortcuts (`Ctrl+Left` / `Ctrl+Right`), and unifies tooltips across all themes.
 
-### ✨ Smart Search
+### Smart Search
 
-Search has received a major overhaul so you can type natural, everyday queries instead of juggling multiple menus:
+Search brings a major revamp that understands what you mean so you can type everyday queries instead of building filters by hand:
 
-- **Understands Your Query Automatically:** Keep **`✨ Smart`** toggled on right next to the Search box (enabled by default) to combine structured catalog awareness with full-text search across **People** (including unambiguous first names), **Places**, **Dates & relative ranges** (years, months, seasons, day names, `last weekend` / `this weekend`), **Ratings** (`5 stars`, `4+ stars`, `unrated`), **Flags & Favourites** (`picked`, `flagged`, `rejected`, `favourites`), and **Media Types / Orientation** (`videos`, `RAW`, `screenshots`, `documents`, `portrait`, `landscape`, `panoramas`) — while still matching **captions, filenames, descriptive tags, and OCR text** so nothing is missed.
-  - Try queries like **`"evening photos rated 5 stars"`**, **`"May in Dover 5 stars"`**, **`"Marcus last weekend videos"`**, or **`"portrait photos from summer 2024"`**.
-- **Interactive Query Strip & Disambiguation:** Recognized filters appear cleanly below the search box as clickable pills inside the compact 2-row Search bar. If a word could mean two things (for example **`May`** as a person vs. the month of May, or a word that matches a Descriptive Tag), click its `▾` pill to switch between **Person**, **Date**, **`🏷 Tag only`**, or **`Aa Literal text only`** in one click — or uncheck **`✨ Smart`** anytime for plain literal text search.
-- **Even Better with Optional Semantic Search:** Enable the 100% local Semantic Search add-on and **✨ Smart** pairs structured filtering with instant visual AI understanding, letting you search your library for almost anything — even on completely untagged photos (for example **`"butterflies"`**, **`"sunset at the beach"`**, **`"children playing"`**, **`"castle in Dover"`**, or **`"birthday cake"`**).
-  - **Live Strictness Slider (`Broader ↔ Stricter`) & `AI: N` Counter:** Fine-tune visual recall on the fly with zero re-query delay, see exact scoped hit counts (**`AI: 142`** / **`AI: 2,000+`**), and automatically sort ungrouped views by **`✨ Relevance (AI)`** (while preserving your active **Group by** when grouped).
+- **Understands Your Query Automatically:** Keep **Smart** toggled on right next to the Search box (enabled by default) and Essentials Photo Gallery intelligently searches across **People** (including unambiguous first names), **Places**, **Dates and relative ranges** (years, months, seasons, days of the week, `last weekend`, `this weekend`), **Ratings** (`5 stars`, `4+ stars`, `unrated`), **Flags and Favourites** (`picked`, `flagged`, `rejected`, `favourites`), and **Media Types / Orientation** (`videos`, `RAW`, `screenshots`, `documents`, `portrait`, `landscape`, `panoramas`), while still matching **captions, filenames, descriptive tags, and OCR text** so nothing is missed.
+  - For example, type **`evening photos rated 5 stars`**, **`May in Dover 5 stars`**, **`Marcus last weekend videos`**, or **`portrait photos from summer 2024`** to get right to the exact shots you want.
+- **Interactive Query Strip and Disambiguation:** Recognized filters appear cleanly below the search box as clickable pills inside the compact 2-row Search bar. When a word has more than one possible meaning (such as `May` the person vs. the month of May, or a phrase matching a Descriptive Tag), click its dropdown arrow to pick **Person**, **Date**, **Tag only**, or **Literal text only** in one click, or uncheck **Smart** anytime for plain literal text search.
+- **Even Better with Optional Semantic Search:** Turn on the 100% local Semantic Search add-on and **Smart** goes even further, letting you search visually for almost anything across your library, even on completely untagged photos (for example **`butterflies`**, **`sunset at the beach`**, **`children playing`**, **`castle in Dover`**, or **`birthday cake`**).
+  - Fine-tune recall live with zero lag using the inline strictness slider (**Broader** to **Stricter**), see scoped hit counts (**`AI: 142`** or **`AI: 2,000+`**), and automatically sort ungrouped results by **Relevance (AI)** (while preserving your active **Group by** when grouped).
 
 ### Semantic Search Engine (`MobileCLIP2-S2`)
 
-- **Upgraded from MobileCLIP-S1 to MobileCLIP2-S2:** The optional local ONNX semantic search engine has been upgraded to **MobileCLIP2-S2** (FP16 vision + INT8 text ONNX), delivering stronger visual recognition across tricky scenes, animals, landmarks, and everyday objects while staying responsive on CPU and 100% offline.
-- **Calibrated Scoring & Ranked Fusion:** Added model-calibrated cosine bounds with `"a photo of …"` prompt templating and boosted text + AI Reciprocal Rank Fusion so exact captions, filenames, and tags always stay ranked near the top.
-- **Non-Breaking Upgrade for Existing Users:** Existing **MobileCLIP-S1** catalogs continue working immediately until you click **Upgrade to MobileCLIP2-S2** in **Options → Add-ons**, which downloads S2 and cleanly re-indexes `semantic_vectors.db` with `model_id` isolation.
-- Learn more about Apple's MobileCLIP & MobileCLIP2 architecture on GitHub: [apple/ml-mobileclip](https://github.com/apple/ml-mobileclip).
+- **Upgraded from MobileCLIP-S1 to MobileCLIP2-S2:** The underlying local ONNX semantic search engine has been upgraded to **MobileCLIP2-S2** (FP16 vision + INT8 text ONNX), delivering stronger visual understanding and finer scene, object, and subject recognition while staying fast and 100% offline on CPU.
+- **Calibrated Scoring and Ranked Fusion:** Added model-calibrated cosine bounds with automatic `"a photo of ..."` prompt templating and boosted text + AI Reciprocal Rank Fusion so exact captions, filenames, and tags always rank near the top alongside visual AI hits.
+- **Seamless Upgrade for Existing Users:** Existing **MobileCLIP-S1** catalogs keep working immediately until you click **Upgrade to MobileCLIP2-S2** in **Options -> Add-ons**, which downloads S2 and cleanly re-indexes `semantic_vectors.db` with `model_id` isolation.
+- Learn more about Apple's MobileCLIP and MobileCLIP2 research models on GitHub: [apple/ml-mobileclip](https://github.com/apple/ml-mobileclip).
 
 ### More New Features
 
-- **Navigation Pane Folder Drag-and-Drop & Context Paste:** Drag folders directly onto other folders in the Navigation Pane (showing **`➔ Move to <folder>`**, or **`➔ Copy to <folder>`** with `Ctrl`), or right-click drag either folders or photos onto a folder to choose **Move here**, **Copy here**, or **Cancel**. Right-clicking a folder also now includes **Paste** (`Ctrl+V`) when a folder or photo has been cut or copied.
+- **Docs & Screenshots Layer 3 (Optional MobileCLIP2-S2 Boost):** When Semantic Search is installed, filtering by **Docs & Screenshots** (or **Hide Docs & Screenshots**) unions high-confidence `documents`, `screenshots`, and `receipts` AI matches with existing zero-AI metadata heuristics so even camera photos of paper receipts and printed documents with full EXIF are caught accurately.
+- **Navigation Pane Folder Drag-and-Drop & Context Paste:** Drag folders directly onto other folders in the Navigation Pane (showing **`Move to <folder>`**, or **`Copy to <folder>`** with `Ctrl`), or right-click drag either folders or photos onto a folder to choose **Move here**, **Copy here**, or **Cancel**. Right-clicking a folder also now includes **Paste** (`Ctrl+V`) when a folder or photo has been cut or copied.
 - **Video Playback 5-Second Skip (`Ctrl+Left` / `Ctrl+Right`):** Press **Ctrl+Left** or **Ctrl+Right** during video playback in the Single Media Viewer to skip backward or forward 5 seconds (also listed in the **F1** Keyboard Shortcuts dialog).
 
 ### Improvements & Fixes
 
-- **Smooth Typing & 2-Row Search Bar Polish:** Moved Stage 1 SQL/FTS execution onto a single-thread background worker with generation cancellation so typing and backspacing never stutter, stopped cursor/text sync from eating trailing spaces while typing, enlarged the search box, and consolidated filters + query pills into a tidy 2-row Search bar.
-- **Unified Global Tooltips & Menus:** Installed a global tooltip filter (`QEvent.Show` + `QEvent.Polish` + `adjustSize()`) and stripped remaining per-widget `QToolTip` / `QMenu` stylesheet overrides across the ribbon, person bar, and Find Duplicates, fixing intermittent black-on-black light-theme tooltips and bottom-clipped tooltip labels.
+- **Smooth Typing and 2-Row Search Bar Polish:** Moved Stage 1 SQL/FTS execution onto a single-thread background worker with generation cancellation so typing and backspacing never stutter, stopped cursor/text sync from eating trailing spaces while typing, enlarged the search box, and consolidated filters and query pills into a compact 2-row Search bar.
+- **Unified Global Tooltips and Menus:** Installed a universal tooltip filter (`QEvent.Show` + `QEvent.Polish` + `adjustSize()`) and stripped remaining per-widget `QToolTip` / `QMenu` stylesheet overrides across the ribbon, person bar, and Find Duplicates, fixing intermittent black-on-black light-theme tooltips and bottom-clipped tooltip labels.
 - **Navigation Pane Right-Click Drag Fix:** Fixed a crash when right-click dragging photos onto a folder.
 - **Quick Preview 100% Zoom Cap & Shortcut Hint:** Quick Preview no longer upscales small images past 100% actual size by default, and its bottom shortcut bar now shows **`Shift + Key: Auto-advance`** alongside `Z: Pick`.
 - **Find Duplicates Folder Label Polish:** Increased folder label and section header heights in Find Duplicates so descenders are no longer clipped at the bottom.
@@ -42,13 +43,13 @@ Search has received a major overhaul so you can type natural, everyday queries i
 <summary>Full Technical Changelog</summary>
 
 - **Smart Hybrid Natural-Language Search (`src/core/query_parser.py`, `src/ui/query_interpretation_bar.py`, `src/ui/search_scope_bar.py`, `src/db/repository.py`, `src/ui/main_window.py`):**
-  - Added pure-Python `CatalogEntityIndex`, `ParsedSearchQuery`, and `parse_hybrid_query()` supporting People (including unambiguous first names), Places, Dates / Seasons / Weekend / Day-of-Week, Ratings, Flags/Favourites, Media Types / Orientation, and on-demand Descriptive Tag alternatives (`visual_tag_matches` without auto-peeling tags); added 2-row `SearchScopeBar` + `QueryInterpretationBar` + async `HybridSearchController` (`_Stage1QueryRunnable`, cached floor vector scrubbing, `format_match_count()` `AI: N` / `AI: 2,000+`, ungrouped auto-`✨ Relevance (AI)` with prior-sort restoration).
-- **MobileCLIP2-S2 Semantic Engine Upgrade (`src/core/semantic_engine.py`, `src/workers/semantic_worker.py`, `src/ui/dialogs.py`):**
-  - Added `SEMANTIC_MODEL_SPECS` for `mobileclip2_s2` (256×256 input, `[0, 1]` normalization, zero-padded BPE, `model_id` metadata isolation & clean upgrade reset), calibrated `get_model_threshold_bounds()`, `format_clip_visual_prompt()`, boosted `fuse_semantic_and_fts_scores()`, and one-click upgrade UX in Options → Add-ons.
+  - Added pure-Python `CatalogEntityIndex`, `ParsedSearchQuery`, and `parse_hybrid_query()` supporting People (including unambiguous first names), Places, Dates / Seasons / Weekend / Day-of-Week, Ratings, Flags/Favourites, Media Types / Orientation, and on-demand Descriptive Tag alternatives (`visual_tag_matches` without auto-peeling tags); added 2-row `SearchScopeBar` + `QueryInterpretationBar` + async `HybridSearchController` (`_Stage1QueryRunnable`, cached floor vector scrubbing, `format_match_count()` `AI: N` / `AI: 2,000+`, ungrouped auto Relevance sorting with prior-sort restoration).
+- **MobileCLIP2-S2 Semantic Engine & Docs/Screenshots Layer 3 (`src/core/semantic_engine.py`, `src/workers/semantic_worker.py`, `src/core/screenshot_detector.py`, `src/ui/dialogs.py`):**
+  - Added `SEMANTIC_MODEL_SPECS` for `mobileclip2_s2` (256x256 input, `[0, 1]` normalization, zero-padded BPE, `model_id` metadata isolation and clean upgrade reset), calibrated `get_model_threshold_bounds()`, `format_clip_visual_prompt()`, boosted `fuse_semantic_and_fts_scores()`, one-click S1 -> S2 upgrade UX in Options -> Add-ons, and `get_semantic_doc_screenshot_ids()` unioned into `screenshot_doc_sql_clause()` via `FilterQuerySpec.screenshot_boost_ids`.
 - **Global Theme Chrome & Navigation Pane Operations (`src/ui/theme_tokens.py`, `src/ui/person_header_bar.py`, `src/ui/ribbon_toolbar.py`, `src/ui/duplicate_finder_dialog.py`, `src/ui/left_nav_dock.py`, `src/db/folder_tree_ops.py`, `src/ui/folder_clipboard_ops.py`):**
-  - Wired `install_universal_tooltip_filter(app)` in `MainWindow.apply_theme()`, removed redundant inline `QToolTip`/`QMenu` QSS overrides, and modularized folder drag-and-drop / clipboard operations (`folder_tree_ops.py`, `folder_clipboard_ops.py`).
+  - Wired `install_universal_tooltip_filter(app)` in `MainWindow.apply_theme()`, removed redundant inline `QToolTip` / `QMenu` QSS overrides, and modularized folder drag-and-drop / clipboard operations (`folder_tree_ops.py`, `folder_clipboard_ops.py`).
 - **Quick Preview & Video Seek (`src/ui/quick_preview_dialog.py`, `src/ui/media_viewer.py`, `src/ui/shortcuts_dialog.py`):**
-  - Capped `QuickPreviewDialog._update_scaled_pixmap()` at 100% native size for small images, added `Shift + Key: Auto-advance` hint, added `SingleMediaViewer.seek_video_relative()` (`Ctrl+Left` / `Ctrl+Right` ±5s), and documented it in `SHORTCUT_CATALOG`.
+  - Capped `QuickPreviewDialog._update_scaled_pixmap()` at 100% native size for small images, added `Shift + Key: Auto-advance` hint, added `SingleMediaViewer.seek_video_relative()` (`Ctrl+Left` / `Ctrl+Right` +/-5s), and documented it in `SHORTCUT_CATALOG`.
 
 </details>
 

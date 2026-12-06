@@ -5119,6 +5119,16 @@ class PhotoGalleryMainWindow(QMainWindow):
             from dataclasses import replace as _dc_replace
 
             spec = _dc_replace(spec, expanded_stack_ids=exp_stack, favourites_only=fav_only)
+        if spec.media_type in ("screenshots", "hide_screenshots"):
+            sem_eng = getattr(self, "semantic_engine", None)
+            sem_rep = getattr(self, "semantic_repo", None)
+            if sem_eng is not None and sem_rep is not None:
+                from dataclasses import replace as _dc_replace
+                from src.core.screenshot_detector import get_semantic_doc_screenshot_ids
+
+                boost_ids = get_semantic_doc_screenshot_ids(sem_eng, sem_rep)
+                if boost_ids:
+                    spec = _dc_replace(spec, screenshot_boost_ids=boost_ids)
         visual_ranked = False
         if not sim_order and subj_order is None and self._search_text.strip() and hasattr(self, "_hybrid_search"):
             if self._hybrid_search.can_run_async_stage1(spec):

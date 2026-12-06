@@ -34,6 +34,7 @@ from src.core.query_parser import (
     merge_parsed_query_into_spec,
     parse_hybrid_query,
 )
+from src.core.screenshot_detector import get_semantic_doc_screenshot_ids
 from src.core.semantic_engine import (
     DEFAULT_HYBRID_VISUAL_THRESHOLD,
     fuse_semantic_and_fts_scores,
@@ -1036,6 +1037,20 @@ class HybridSearchController(QObject):
             _dc_replace(base_spec, search_text=""),
         )
 
+    def _attach_screenshot_boost(self, base_spec: FilterQuerySpec) -> FilterQuerySpec:
+        """Attach Layer 3 CLIP boost IDs when Docs & Screenshots filtering is active."""
+        mt = base_spec.media_type
+        if mt not in ("screenshots", "hide_screenshots") and self._parsed is not None:
+            if self._parsed.media_type in ("screenshots", "hide_screenshots"):
+                mt = self._parsed.media_type
+        if mt not in ("screenshots", "hide_screenshots") or base_spec.screenshot_boost_ids:
+            return base_spec
+        boost = get_semantic_doc_screenshot_ids(
+            self._get_semantic_engine(),
+            self._get_semantic_repo(),
+        )
+        return _dc_replace(base_spec, screenshot_boost_ids=boost) if boost else base_spec
+
     def start_async_stage1(
         self,
         base_spec: FilterQuerySpec,
@@ -1044,6 +1059,7 @@ class HybridSearchController(QObject):
         prev_ids: list[int] | None = None,
     ) -> int:
         """Launch single-thread WAL Stage 1 query guarded by monotonic generation counter."""
+        base_spec = self._attach_screenshot_boost(base_spec)
         self._stage1_gen += 1
         gen = self._stage1_gen
         self._stage1_busy = True
@@ -1110,6 +1126,7 @@ class HybridSearchController(QObject):
         without ever dropping Stage 1 matches or re-running SQL on slider scrubs.
         Returns `(records, best_match_active)`.
         """
+        base_spec = self._attach_screenshot_boost(base_spec)
         if not self._raw_text.strip() or self._parsed is None:
             return self._catalog_repo.query_media_records(base_spec), False
 
