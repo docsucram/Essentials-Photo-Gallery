@@ -1770,6 +1770,8 @@ class SingleMediaViewer(QWidget):
     markup_mode_changed = Signal(bool)                           # emitted when markup mode enters/exits
     crop_mode_changed = Signal(bool)                             # emitted when crop mode enters/exits
     crop_ui_state_changed = Signal()                             # emitted when crop ribbon controls need sync
+    split_compare_changed = Signal(bool)                         # emitted when split-curtain compare toggles
+    doc_override_requested = Signal(list, object)                # (media_ids, override: None | 0 | 1 | 2)
     markup_saved = Signal()                                      # emitted after markup save succeeds
     markup_rotation_changed = Signal(float)                      # emitted when active markup element rotation changes
     markup_selection_changed = Signal(bool, bool)                # (has_selection, is_text_element)
@@ -1893,26 +1895,13 @@ class SingleMediaViewer(QWidget):
         self.graphics_view.zoomChanged.connect(lambda _: self._position_adjust_toolbar())
         self.graphics_view.zoomChanged.connect(lambda _: self._update_zoom_minimap())
         self.graphics_view.zoomModeSetToCustom.connect(self._on_custom_zoom_set)
-        if self.graphics_view.horizontalScrollBar():
-            self.graphics_view.horizontalScrollBar().valueChanged.connect(
-                lambda _: self._position_tag_someone_popup()
-            )
-            self.graphics_view.horizontalScrollBar().valueChanged.connect(
-                lambda _: self._position_adjust_toolbar()
-            )
-            self.graphics_view.horizontalScrollBar().valueChanged.connect(
-                lambda _: self._update_zoom_minimap()
-            )
-        if self.graphics_view.verticalScrollBar():
-            self.graphics_view.verticalScrollBar().valueChanged.connect(
-                lambda _: self._position_tag_someone_popup()
-            )
-            self.graphics_view.verticalScrollBar().valueChanged.connect(
-                lambda _: self._position_adjust_toolbar()
-            )
-            self.graphics_view.verticalScrollBar().valueChanged.connect(
-                lambda _: self._update_zoom_minimap()
-            )
+        from src.ui.split_curtain import SplitCurtainGraphicsOverlay
+
+        self._split_curtain_overlay = SplitCurtainGraphicsOverlay(self.graphics_view, self)
+        self.graphics_view.zoomChanged.connect(lambda _: self._split_curtain_overlay.sync_geometry_and_update())
+        for _sb in (self.graphics_view.horizontalScrollBar(), self.graphics_view.verticalScrollBar()):
+            if _sb is not None:
+                _sb.valueChanged.connect(lambda _: (self._position_tag_someone_popup(), self._position_adjust_toolbar(), self._update_zoom_minimap(), self._split_curtain_overlay.sync_geometry_and_update()))
 
         from src.ui.zoom_minimap import ZoomMinimapOverlay
 
@@ -2507,11 +2496,18 @@ class SingleMediaViewer(QWidget):
         )
         self.btn_crop_ai_expand.toggled.connect(self._on_crop_ai_expand_toggled)
 
+        self.btn_crop_split_compare = QPushButton("Split (Y)", self.crop_toolbar)
+        self.btn_crop_split_compare.setCheckable(True)
+        self.btn_crop_split_compare.setFixedHeight(24)
+        self.btn_crop_split_compare.setToolTip("Toggle interactive before/after split curtain on canvas (Y)")
+        self.btn_crop_split_compare.toggled.connect(self.set_split_compare_mode)
+
         ct_layout.addWidget(self.combo_crop_ratio)
         ct_layout.addWidget(self.btn_crop_delete_ratio)
         ct_layout.addWidget(self.crop_custom_ratio_widget)
         ct_layout.addWidget(self.btn_crop_swap)
         ct_layout.addWidget(self.btn_crop_grid)
+        ct_layout.addWidget(self.btn_crop_split_compare)
         ct_layout.addWidget(sep_str)
         ct_layout.addWidget(self.btn_crop_straighten_line)
         ct_layout.addWidget(self.btn_crop_auto_straighten)
@@ -3569,6 +3565,8 @@ class SingleMediaViewer(QWidget):
         self.current_media_id = int(media_id)
         self.current_file_path = Path(file_path)
         self.current_is_video = bool(is_video)
+        if self.current_is_video:
+            self.set_split_compare_mode(False)
         self.current_orientation = int(orientation or 1)
         self._stop_animated_image()
         self._update_alpha_backdrop(0, 0, False)
@@ -3791,6 +3789,8 @@ class SingleMediaViewer(QWidget):
         self._update_alpha_backdrop(pix.width(), pix.height(), proxy_alpha is not None)
         self._refit_viewport_after_pixmap_resize(prev_sz, pix.size())
         self._sync_animation_playback()
+        if hasattr(self, "_split_curtain_overlay"):
+            self._split_curtain_overlay.sync_geometry_and_update()
 
     def _refit_viewport_after_pixmap_resize(self, prev_size: QSize, new_size: QSize) -> None:
         """Keeps straightened/cropped images centered and fitted when rendered dimensions change."""
@@ -3893,6 +3893,8 @@ class SingleMediaViewer(QWidget):
             self._original_pixmap = self._build_pixmap_from_rgb_and_alpha(orig_np, orig_alpha)
 
         self._sync_animation_playback()
+        if hasattr(self, "_split_curtain_overlay"):
+            self._split_curtain_overlay.sync_geometry_and_update()
 
     def update_image_display(self) -> None:
         """Legacy helper for test compatibility."""
@@ -3904,6 +3906,8 @@ class SingleMediaViewer(QWidget):
         bg_col = "#14171C" if is_dark else "#FFFFFF"
         self.graphics_view.setStyleSheet(f"background-color: {bg_col}; border: none;")
         self.scene.setBackgroundBrush(QBrush(QColor(bg_col)))
+        if hasattr(self, "_split_curtain_overlay"):
+            self._split_curtain_overlay.set_dark_mode(is_dark)
         if hasattr(self, "_alpha_backdrop_item") and self._alpha_backdrop_item is not None:
             self._alpha_backdrop_item.setBrush(self._make_checkerboard_brush(is_dark))
         self.video_container.setStyleSheet(f"background-color: {bg_col}; border: none;")
@@ -5451,6 +5455,12 @@ class SingleMediaViewer(QWidget):
             return
         if self._lama_dl_thread is not None and self._lama_dl_thread.isRunning():
             return
+        owner = self.window()
+        if owner is not None and hasattr(owner, "get_active_addon_download"):
+            active_dl = owner.get_active_addon_download("lama")
+            if active_dl is not None:
+                self._attach_lama_dl_thread(active_dl)
+                return
         from src.imaging.creative_effects import get_lama_model_status, is_lama_enabled
 
         status = get_lama_model_status()
@@ -5473,16 +5483,39 @@ class SingleMediaViewer(QWidget):
             )
             self.btn_lama_model.setEnabled(True)
 
+    def _attach_lama_dl_thread(self, worker: Any) -> None:
+        self._lama_dl_thread = worker
+        self.btn_lama_model.setEnabled(True)
+        self.btn_lama_model.setText("Downloading 0% (Cancel)")
+        self.btn_lama_model.setToolTip("Downloading LaMa neural model — click to cancel")
+
+        def _on_prog(done: int, total: int) -> None:
+            pct = f"{int(min(99, (done * 100) // total))}%" if total > 0 else f"{done // (1024 * 1024)} MB"
+            self.btn_lama_model.setText(f"Downloading {pct} (Cancel)")
+
+        def _on_done(ok: bool, cancelled: bool, _err_msg: str) -> None:
+            self._lama_dl_thread = None
+            self._refresh_lama_model_button()
+            if ok:
+                self._show_status("AI Object Eraser (LaMa) downloaded and enabled.", 5000)
+            elif cancelled:
+                self._show_status("AI model download paused (partial file kept to resume later).", 4500)
+            else:
+                self._show_status("AI model download failed. Using built-in synthesizer.", 5000)
+
+        worker.progress.connect(_on_prog)
+        worker.finished_result.connect(_on_done)
+
     def _on_lama_model_clicked(self) -> None:
-        from PySide6.QtCore import QThread, Signal
         from src.imaging.creative_effects import (
-            download_lama_model,
             get_lama_model_status,
             is_lama_enabled,
             set_lama_enabled,
         )
+        from src.workers.addon_download_worker import AddonDownloadThread
 
         if self._lama_dl_thread is not None and self._lama_dl_thread.isRunning():
+            self._lama_dl_thread.cancel()
             return
 
         status = get_lama_model_status()
@@ -5512,43 +5545,18 @@ class SingleMediaViewer(QWidget):
         if reply != QMessageBox.Yes:
             return
 
-        class _LamaDownloadThread(QThread):
-            progress = Signal(int, int)
-            finished_ok = Signal(bool)
-
-            def run(self) -> None:
-                res = download_lama_model(
-                    progress_cb=lambda done, total: self.progress.emit(done, total)
-                )
-                self.finished_ok.emit(res is not None)
-
-        self.btn_lama_model.setEnabled(False)
-        self.btn_lama_model.setText("Downloading 0%...")
-        worker = _LamaDownloadThread(self)
-
-        def _on_prog(done: int, total: int) -> None:
-            if total > 0:
-                pct = int(min(99, (done * 100) // total))
-                self.btn_lama_model.setText(f"Downloading {pct}%...")
-            else:
-                self.btn_lama_model.setText(f"Downloading {done // (1024 * 1024)} MB...")
-
-        def _on_done(ok: bool) -> None:
-            self._lama_dl_thread = None
-            self._refresh_lama_model_button()
-            if ok:
-                self._show_status("AI Object Eraser (LaMa) downloaded and enabled.", 5000)
-            else:
-                self._show_status("AI model download failed or cancelled. Using built-in synthesizer.", 5000)
-
-        worker.progress.connect(_on_prog)
-        worker.finished_ok.connect(_on_done)
-        self._lama_dl_thread = worker
-        worker.start()
+        owner = self.window()
+        if owner is not None and hasattr(owner, "start_background_addon_download"):
+            worker = owner.start_background_addon_download("lama")
+        else:
+            worker = AddonDownloadThread("lama", self)
+            worker.start()
+        self._attach_lama_dl_thread(worker)
 
     def set_retouch_mode(self, enabled: bool) -> None:
         self.is_retouch_mode = bool(enabled)
         if self.is_retouch_mode:
+            self.set_split_compare_mode(False)
             self._dismiss_depth_light_pane_if_active()
             self.stop_face_tagging_mode()
             self.set_crop_mode(False)
@@ -6011,6 +6019,7 @@ class SingleMediaViewer(QWidget):
     def set_red_eye_mode(self, enabled: bool) -> None:
         self.is_red_eye_mode = bool(enabled)
         if self.is_red_eye_mode:
+            self.set_split_compare_mode(False)
             self._dismiss_depth_light_pane_if_active()
             self.stop_face_tagging_mode()
             self.set_crop_mode(False)
@@ -6231,6 +6240,7 @@ class SingleMediaViewer(QWidget):
     def set_markup_mode(self, enabled: bool) -> None:
         self.is_markup_mode = bool(enabled)
         if self.is_markup_mode:
+            self.set_split_compare_mode(False)
             self._is_sliding = False
             self._dismiss_depth_light_pane_if_active()
             self._markup_alt_select_active = False
@@ -8545,6 +8555,7 @@ class SingleMediaViewer(QWidget):
             getattr(self.scene, "crop_rect_item", None),
             getattr(self, "_face_target_item", None),
             getattr(self, "_face_adjust_box_item", None),
+            getattr(getattr(self, "_split_curtain_overlay", None), "_orig_item", None),
         }
         if hasattr(self, "_face_overlay_items"):
             protected.update(self._face_overlay_items)
@@ -9378,8 +9389,20 @@ class SingleMediaViewer(QWidget):
         self.current_recipe = new_rec
         self._render_current_recipe()
         self.recipe_changed.emit(self.current_recipe)
+    def set_split_compare_mode(self, active: bool) -> None:
+        """Toggle the draggable before/after split curtain overlay on the canvas."""
+        if hasattr(self, "_split_curtain_overlay"):
+            want = self._split_curtain_overlay.apply_viewer_mode(self, active)
+            self.split_compare_changed.emit(want)
+
+    def toggle_split_compare_mode(self) -> None:
+        if hasattr(self, "_split_curtain_overlay"):
+            self.set_split_compare_mode(not self._split_curtain_overlay.is_active())
+
     def set_compare_mode(self, active: bool) -> None:
         """Temporarily toggles between adjusted view and unedited original view."""
+        if active and hasattr(self, "_split_curtain_overlay") and self._split_curtain_overlay.is_active():
+            self.set_split_compare_mode(False)
         self._is_comparing = active
         if active:
             if getattr(self, "_original_pixmap", None) is not None:
@@ -11788,6 +11811,19 @@ class SingleMediaViewer(QWidget):
                 self._update_zoom_minimap()
                 self._update_live_badge()
                 self._update_filmstrip_toggle()
+                if hasattr(self, "_split_curtain_overlay"):
+                    self._split_curtain_overlay.sync_geometry_and_update()
+            if (
+                watched is self.graphics_view.viewport()
+                and hasattr(self, "_split_curtain_overlay")
+                and self._split_curtain_overlay.is_active()
+                and not getattr(self, "is_retouch_mode", False)
+                and not getattr(self, "is_red_eye_mode", False)
+                and not getattr(self, "is_markup_mode", False)
+                and not getattr(self, "is_face_tag_mode", False)
+                and self._split_curtain_overlay.handle_viewport_event(event)
+            ):
+                return True
             if event.type() == QEvent.Wheel:
                 if getattr(self, "is_markup_mode", False):
                     tool = getattr(self.markup_toolbar, "active_tool", "pen")
@@ -12294,6 +12330,17 @@ class SingleMediaViewer(QWidget):
             ):
                 if not event.isAutoRepeat():
                     self.set_compare_mode(True)
+                event.accept()
+                return True
+
+            if (
+                event.key() == Qt.Key_Y
+                and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier))
+                and not is_text_entry_pre
+                and not self.current_is_video
+            ):
+                if not event.isAutoRepeat():
+                    self.toggle_split_compare_mode()
                 event.accept()
                 return True
 
@@ -12816,6 +12863,8 @@ class SingleMediaViewer(QWidget):
                 )
 
         if not is_vid:
+            from src.ui.ribbon_menus_helper import add_doc_override_to_context_menu
+            add_doc_override_to_context_menu(menu, scan_menu, main_window=mw if is_mw else None, repo=repo, media_id=mid, target_ids=[mid] if mid is not None else [], on_set_override=lambda ov, m=mid: self.doc_override_requested.emit([int(m)], ov) if m is not None else None)
             act_sim = menu.addAction(make_wlpg_icon("compare", 16), "Find Similar Photos...")
             if is_mw and hasattr(mw, "open_find_similar_for_media") and mid is not None:
                 act_sim.triggered.connect(lambda: mw.open_find_similar_for_media(mid))

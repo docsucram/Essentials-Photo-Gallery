@@ -34,7 +34,7 @@ from src.core.query_parser import (
     merge_parsed_query_into_spec,
     parse_hybrid_query,
 )
-from src.core.screenshot_detector import get_semantic_doc_screenshot_ids
+from src.core.screenshot_detector import attach_doc_screenshot_boost
 from src.core.semantic_engine import (
     DEFAULT_HYBRID_VISUAL_THRESHOLD,
     fuse_semantic_and_fts_scores,
@@ -689,6 +689,7 @@ class HybridSearchController(QObject):
         get_semantic_repo: Any,
         get_scope_ids: Any,
         get_group_by: Any = None,
+        get_thumb_repo: Any = None,
         smart_enabled: bool = True,
         parent: QObject | None = None,
     ) -> None:
@@ -699,6 +700,7 @@ class HybridSearchController(QObject):
         self._get_semantic_repo = get_semantic_repo
         self._get_scope_ids = get_scope_ids
         self._get_group_by = get_group_by
+        self._get_thumb_repo = get_thumb_repo
 
         self._entity_index: CatalogEntityIndex | None = None
         self._raw_text: str = ""
@@ -1038,18 +1040,29 @@ class HybridSearchController(QObject):
         )
 
     def _attach_screenshot_boost(self, base_spec: FilterQuerySpec) -> FilterQuerySpec:
-        """Attach Layer 3 CLIP boost IDs when Docs & Screenshots filtering is active."""
-        mt = base_spec.media_type
-        if mt not in ("screenshots", "hide_screenshots") and self._parsed is not None:
-            if self._parsed.media_type in ("screenshots", "hide_screenshots"):
-                mt = self._parsed.media_type
-        if mt not in ("screenshots", "hide_screenshots") or base_spec.screenshot_boost_ids:
-            return base_spec
-        boost = get_semantic_doc_screenshot_ids(
-            self._get_semantic_engine(),
-            self._get_semantic_repo(),
+        """Attach Layer 2 pixel heuristics & Layer 3 split CLIP IDs when docs/screenshots filtering or hiding is active."""
+        target = base_spec
+        if (
+            self._parsed is not None
+            and self._parsed.media_type in ("docs_screenshots", "documents", "screenshots")
+            and target.media_type != self._parsed.media_type
+        ):
+            target = _dc_replace(target, media_type=self._parsed.media_type, hide_docs_screenshots=False)
+        enriched = attach_doc_screenshot_boost(
+            target,
+            thumb_repo=self._get_thumb_repo() if callable(self._get_thumb_repo) else None,
+            sem_engine=self._get_semantic_engine(),
+            sem_repo=self._get_semantic_repo(),
         )
-        return _dc_replace(base_spec, screenshot_boost_ids=boost) if boost else base_spec
+        if enriched is not target:
+            updates: dict[str, Any] = {}
+            for fld in ("screenshot_pixel_ids", "doc_boost_ids", "screenshot_only_boost_ids", "screenshot_boost_ids"):
+                val = getattr(enriched, fld, ())
+                if val:
+                    updates[fld] = val
+            if updates:
+                return _dc_replace(base_spec, **updates)
+        return base_spec
 
     def start_async_stage1(
         self,

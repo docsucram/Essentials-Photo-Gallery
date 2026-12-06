@@ -4,6 +4,42 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.26.0
+
+**Essentials Photo Gallery 0.26.0** delivers a major **Cold-Start Speedup** (cutting cold boot to ~1.5 s by keeping heavy viewers and OpenCV/ONNX pipelines off the GUI boot path), completes **Layer 2 Zero-AI Pixel Heuristics** and splits **Documents vs. Screenshots** with sticky clutter hiding and one-click right-click reclassification, introduces **Side-by-Side Split-Curtain Compare (`Y`)** across Fine Tune, Depth & Light, and Crop, and unifies all optional AI add-on downloads onto a non-blocking, cancellable background downloader.
+
+### What's New
+
+- **Much Faster Cold Startup & Lazy Secondary Views:** Deferred heavy secondary views (`SingleMediaViewer`, `BatchPeopleView`, `PeopleDirectoryView`, `AlbumsView`, `DuplicateFinderView`, `CompareMediaView`) via a lazy view factory, moved subject concept vector encoding off the GUI thread into a batched background worker, eliminated a duplicate startup full-app stylesheet repolish and 85,000+ startup event filter calls, and lazy-forwarded `FaceEngine` / next-gen codecs until needed (~1.5 s cold boot, ~17x faster uncached startup).
+- **Documents vs. Screenshots Split, Sticky Clutter Hiding & One-Click Override:**
+  - **Split Classification (`Documents & Receipts` vs. `Screenshots`):** Filter specifically by **All Docs & Screenshots**, **Documents & Receipts**, or **Screenshots** across the Search Quick Filter menu, **Find -> Media type**, **Smart Search** (`screenshots` vs. `documents` / `docs` / `receipts`), and **Smart Albums** (`Any Document or Screenshot`, `Documents & Receipts`, `Screenshots`), backed by separated Layer 3 MobileCLIP2-S2 matching (`documents`+`receipts` vs. `screenshots`).
+  - **Orthogonal Sticky `Hide Docs & Screenshots`:** Toggle **Hide Docs & Screenshots** inside the Search Filter menu (persisted across launches and combined cleanly with **Images Only**, **Favourites**, **Flagged**, **Folders**, and **Tags**, showing `All (no docs)` or `Images · no docs` on the filter pill). Automatically suspends when you intentionally browse a Docs/Screenshots filter, Smart Album, Document Subject, or `"Screenshots"` / `"Receipts"` folder.
+  - **Layer 2 Zero-AI Pixel Heuristics:** Computes `doc_screen_score` (~0.2 ms/image from cached thumbnails) inside `media_signatures` using neighbor flatness, 9-bit palette concentration, paper brightness, and orthogonal edge bias so EXIF-stripped WhatsApp screenshots and receipts are caught accurately without AI.
+  - **6 New Document Sub-Categories in AI Subjects:** Added **Receipts & Bills**, **Notes & Whiteboards**, **IDs & Cards**, **Recipes & Menus**, **Books & Pages**, and **Tickets & Passes** under the **Documents** category (unpinned by default in **Customize Subjects...** and **Subjects -> Group by category**).
+  - **One-Click Right-Click Override (`doc_override`):** Right-click any photo in a Docs/Screenshots view (or classified as a doc/screenshot) for one-click **Not a Document / Screenshot** plus a **Document / Screenshot** submenu (**Not a Document / Screenshot**, **Mark as Document**, **Mark as Screenshot**, **Reset to Automatic**); tucked cleanly inside **Scan** on normal photos.
+- **Side-by-Side Split-Curtain Compare (`Y`) in Single Image Editor:**
+  - Press **`Y`** (including while dragging sliders in **Fine Tune** / **Depth & Light**) or click **Split View (Y)** in the redesigned segmented footer (**Compare (B) | Split View (Y)** + subtle **Reset**) or on the **Crop** floating toolbar to compare **Original** vs. **Edited** interactively across a shared high-contrast curtain engine reused with Light Table Compare View.
+  - The divider line, drag range, and `Original` / `Edited` corner badges automatically constrain to the visible image bounds whether zoomed out or zoomed in, double-click resets to 50%, and crop handles, zoom, pan, face boxes, and virtual light gizmos stay interactive.
+- **Unified Non-Blocking Add-in Downloads & 99% Stall Fix:**
+  - Added inline streaming SHA-256 verification inside the shared downloader so large model files (including **MobileCLIP2-S2**) finish cleanly without pausing at 99% on slower laptops.
+  - Unified **MobileCLIP2-S2**, **AI Object Eraser (LaMa)**, **RapidOCR**, and **InsightFace (`buffalo_l`)** downloads onto a shared non-blocking background downloader owned by the main window, complete with live `%` and stage labels, HTTP Range resume retries, working **Cancel Download** controls, and real failure details (surviving closing Options).
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Cold-Start Optimizations (`main.py`, `src/ui/secondary_view_factory.py`, `src/imaging/recipe_constants.py`, `src/imaging/__init__.py`, `src/core/__init__.py`, `src/core/semantic_engine.py`, `src/ui/main_window.py`):**
+  - Extracted lazy secondary view instantiation/wiring into `src/ui/secondary_view_factory.py` and light constants into `recipe_constants.py`, deferred `cv2` / `FaceEngine` / `register_nextgen_codecs` from cold import, pre-applied `popup_chrome_qss(tok)` in `create_app()` with QSS deduplication in `apply_theme()`, deferred `_FramelessResizeFilter` installation until end of `__init__`, and replaced GUI-thread `ensure_subject_vectors()` with background batched `encode_texts_batch()` inside `_SubjectsCountWorker`.
+- **Documents & Screenshots Layer 2 + Split UX (`src/db/connection.py`, `src/core/screenshot_detector.py`, `src/core/subject_catalog.py`, `src/core/query_parser.py`, `src/db/repository.py`, `src/ui/search_scope_bar.py`, `src/ui/ribbon_menus_helper.py`, `src/ui/smart_album_dialog.py`, `src/ui/grid_view.py`, `src/ui/media_viewer.py`):**
+  - Added `media_signatures.doc_screen_score` + `compute_doc_screen_score()` + `SignatureBackfillWorker` wiring, `media.doc_override` column & `idx_media_doc_override`, separated `get_semantic_doc_screenshot_split()` sets (`documents`+`receipts` vs. `screenshots`), `mode`-aware `screenshot_doc_sql_clause()`, orthogonal `FilterQuerySpec.hide_docs_screenshots` with `should_bypass_hide_docs()`, 6 unpinned `Documents` subject presets, split `query_parser.py` patterns, upgraded `screenshot_doc` Smart Album choices, and context-sensitive `populate_doc_override_context_menu()`.
+- **Shared Split-Curtain Compare (`src/ui/split_curtain.py`, `src/ui/compare_view.py`, `src/ui/media_viewer.py`, `src/ui/right_tag_dock.py`):**
+  - Extracted `SplitCurtainState`, `paint_split_curtain_chrome()`, and `SplitCurtainGraphicsOverlay` (with `visible_image_rect()` screen bounds clamping and scene eviction protection) shared by `_CompareWipeCanvas` and `SingleMediaViewer`; added segmented `FineTuneCompareBar` (`Compare (B)` | `Split View (Y)`) + ghost `FineTuneResetLinkBtn` and global `Qt.Key_Y` handling.
+- **Unified Add-in Download Pipeline (`src/utils/downloader.py`, `src/workers/addon_download_worker.py`, `src/core/face_engine.py`, `src/core/ocr_engine.py`, `src/imaging/creative_effects.py`, `src/ui/dialogs.py`, `src/ui/options_dialog.py`, `src/ui/people_directory_view.py`):**
+  - Added streaming inline SHA-256 digest computation, `status_cb`, `error_out`, atomic extraction in `FaceEngine.download_models()` over `download_file_resumable()`, and unified `AddonDownloadThread` lifecycle across Options, Quick Prompts, People Directory, and Viewer toolbars.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.25.0
 
 **Essentials Photo Gallery 0.25.0** overhauls search with the new **Smart Search** engine, upgrades the optional Semantic Search engine to **MobileCLIP2-S2**, adds optional AI-boosted **Docs & Screenshots** detection, brings folder drag-and-drop and context-menu **Paste** to the Navigation Pane, adds 5-second video playback skip shortcuts (`Ctrl+Left` / `Ctrl+Right`), and unifies tooltips across all themes.

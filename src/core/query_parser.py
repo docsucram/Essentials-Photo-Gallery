@@ -647,7 +647,8 @@ def parse_hybrid_query(
     media_rules: tuple[tuple[str, str, str, str], ...] = (
         (r"\b(?:videos?|movies?|clips?)\b", "media_type", "video", "Videos"),
         (r"\braws?\b", "media_type", "raw", "RAW"),
-        (r"\b(?:screenshots?|documents?|docs)\b", "media_type", "screenshots", "Docs & Screenshots"),
+        (r"\bscreenshots?\b", "media_type", "screenshots", "Screenshots"),
+        (r"\b(?:documents?|docs?|receipts?)\b", "media_type", "documents", "Documents"),
         (r"\bpanoramas?\b", "orientation", "panorama", "Panorama"),
         (r"\bportrait\b", "orientation", "portrait", "Portrait"),
         (r"\blandscape\b", "orientation", "landscape", "Landscape"),

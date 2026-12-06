@@ -1652,6 +1652,13 @@ class PeopleDirectoryView(QWidget):
         if self._face_dl_thread is not None and self._face_dl_thread.isRunning():
             self.face_model_banner.setVisible(True)
             return
+        owner = self.window()
+        if owner is not None and hasattr(owner, "get_active_addon_download"):
+            active_dl = owner.get_active_addon_download("face")
+            if active_dl is not None:
+                self.face_model_banner.setVisible(True)
+                self._attach_face_dl_thread(active_dl)
+                return
         if self._face_notice_dismissed:
             self.face_model_banner.setVisible(False)
             return
@@ -1666,49 +1673,64 @@ class PeopleDirectoryView(QWidget):
             backend_ok = False
         self.face_model_banner.setVisible((not available) and backend_ok)
 
-    def _on_download_face_models_clicked(self) -> None:
-        """Downloads InsightFace buffalo_l models on a background thread and triggers scanning."""
-        if self._face_dl_thread is not None and self._face_dl_thread.isRunning():
-            return
-        from src.core.face_engine import FaceEngine
-
-        self.btn_download_face_models.setEnabled(False)
-        self.btn_download_face_models.setText("Downloading (~281 MB)...")
+    def _attach_face_dl_thread(self, worker: Any) -> None:
+        self._face_dl_thread = worker
+        self.btn_download_face_models.setEnabled(True)
+        self.btn_download_face_models.setText("Cancel Download")
         self.lbl_face_model_notice.setText(
-            "Downloading face recognition models (~281 MB) — you can keep browsing while this finishes..."
+            f"{getattr(worker, 'last_status', 'Downloading face recognition models...')} — you can keep browsing"
         )
 
-        class _PeopleFaceDlWorker(QThread):
-            finished_ok = Signal(bool)
+        def _on_prog(done: int, total: int) -> None:
+            pct = f"{int(min(99, (done * 100) // total))}%" if total > 0 else f"{done // (1024 * 1024)} MB"
+            self.lbl_face_model_notice.setText(
+                f"{getattr(worker, 'last_status', 'Downloading face models')} ({pct}) — you can keep browsing"
+            )
 
-            def run(self) -> None:
-                ok = FaceEngine.download_models("buffalo_l", force_reinstall=False)
-                self.finished_ok.emit(bool(ok))
+        def _on_status(msg: str) -> None:
+            self.lbl_face_model_notice.setText(f"{msg} — you can keep browsing")
 
-        worker = _PeopleFaceDlWorker(self)
-
-        def _on_done(ok: bool) -> None:
+        def _on_done(ok: bool, cancelled: bool, err_msg: str) -> None:
             self._face_dl_thread = None
             self.btn_download_face_models.setEnabled(True)
             self.btn_download_face_models.setText("Download && Scan (~281 MB)")
             if ok:
                 self.face_model_banner.setVisible(False)
                 self.face_models_downloaded.emit()
-            else:
-                self.lbl_face_model_notice.setText(
-                    "Face recognition models (~281 MB) are not downloaded yet — "
-                    "new photos won't be scanned for faces until installed."
-                )
+                return
+            self.lbl_face_model_notice.setText(
+                "Face recognition models (~281 MB) are not downloaded yet — "
+                "new photos won't be scanned for faces until installed."
+            )
+            owner = self.window()
+            has_mw = owner is not None and hasattr(owner, "start_background_addon_download")
+            if not cancelled and not has_mw:
+                detail = f"\n\nDetails: {err_msg}" if err_msg else ""
                 QMessageBox.warning(
                     self,
                     "Download Failed",
-                    "Could not download or initialize InsightFace models. "
-                    "Check your internet connection and try again.",
+                    "Could not download or initialize InsightFace models. Check your internet connection and try again." + detail,
                 )
 
-        worker.finished_ok.connect(_on_done)
-        self._face_dl_thread = worker
-        worker.start()
+        worker.progress.connect(_on_prog)
+        worker.status_changed.connect(_on_status)
+        worker.finished_result.connect(_on_done)
+
+    def _on_download_face_models_clicked(self) -> None:
+        """Downloads InsightFace buffalo_l models on a background thread and triggers scanning."""
+        active = getattr(self, "_face_dl_thread", None)
+        if active is not None and active.isRunning():
+            active.cancel()
+            return
+        from src.workers.addon_download_worker import AddonDownloadThread
+
+        owner = self.window()
+        if owner is not None and hasattr(owner, "start_background_addon_download"):
+            worker = owner.start_background_addon_download("face", force_reinstall=False)
+        else:
+            worker = AddonDownloadThread("face", self, force_reinstall=False)
+            worker.start()
+        self._attach_face_dl_thread(worker)
 
     # -------------------------------------------------------------------------
     # Actions: Name Cluster, Rename, Merge, Review Suggestions

@@ -859,7 +859,7 @@ class LeftNavigationDock(QDockWidget):
         self._flag_filter: int | None = None
         self._edited_only: bool = False
         self._edited_filter: int | None = None
-        self._media_type: Literal["all", "image", "video", "raw", "motion"] = "all"
+        self._media_type: str = "all"
         self._orientation_filter: Literal["all", "landscape", "portrait"] = "all"
         self._iso_bucket: str | None = None
         self._focal_bucket: str | None = None
@@ -4596,7 +4596,7 @@ class LeftNavigationDock(QDockWidget):
         self._update_summary_label()
         self.filter_changed.emit()
 
-    def set_media_type(self, media_type: Literal["all", "image", "video", "raw", "motion"] | None) -> None:
+    def set_media_type(self, media_type: str | None) -> None:
         self._media_type = media_type or "all"
         self._update_summary_label()
         self.filter_changed.emit()
@@ -4838,6 +4838,12 @@ class LeftNavigationDock(QDockWidget):
             parts.append("RAW")
         elif self._media_type == "motion":
             parts.append("Motion photos")
+        elif self._media_type == "docs_screenshots":
+            parts.append("Docs & Screenshots")
+        elif self._media_type == "documents":
+            parts.append("Documents & Receipts")
+        elif self._media_type == "screenshots":
+            parts.append("Screenshots")
         if getattr(self, "_orientation_filter", "all") == "landscape":
             parts.append("Landscape only")
         elif getattr(self, "_orientation_filter", "all") == "portrait":

@@ -21,7 +21,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-import cv2
 import numpy as np
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -82,7 +81,6 @@ from PySide6.QtWidgets import (
 )
 
 from src.db.repository import ArrangeMode
-from src.imaging.opencv_engine import PhotoAdjustmentRecipe, render_adjusted_image
 from src.utils.paths import get_icons_dir
 
 import src.ui.icon_provider as icon_provider
@@ -325,6 +323,8 @@ def make_default_variation_base_image(w: int = 54, h: int = 38) -> np.ndarray:
 @lru_cache(maxsize=16)
 def make_effect_preview_icon(effect_name: str) -> QIcon:
     """Generates an authentic photographic thumbnail preview matching WLPG Effects gallery."""
+    from src.imaging.opencv_engine import PhotoAdjustmentRecipe, render_adjusted_image
+
     img = make_default_variation_base_image(53, 64)
     h, w = img.shape[:2]
     rec = PhotoAdjustmentRecipe(effect=effect_name)
@@ -949,6 +949,9 @@ class _ExposureMenuWidget(QWidget):
             self.refresh_thumbnails()
 
     def refresh_thumbnails(self, base_img: np.ndarray | None = None) -> None:
+        import cv2
+        from src.imaging.opencv_engine import PhotoAdjustmentRecipe, render_adjusted_image
+
         self._thumbnails_initialized = True
         if base_img is None:
             base_img = make_default_variation_base_image(54, 38)
@@ -1052,6 +1055,9 @@ class _ColorMenuWidget(QWidget):
             self.refresh_thumbnails()
 
     def refresh_thumbnails(self, base_img: np.ndarray | None = None) -> None:
+        import cv2
+        from src.imaging.opencv_engine import PhotoAdjustmentRecipe, render_adjusted_image
+
         self._thumbnails_initialized = True
         if base_img is None:
             base_img = make_default_variation_base_image(54, 38)
@@ -1165,8 +1171,7 @@ class _RibbonEffectsGallery(QFrame):
 
         self.cards_layout.addStretch(1)
 
-        # Defer loading effect preview icons to avoid startup lag
-        QTimer.singleShot(250, self._ensure_icons_loaded)
+        # Effect preview icons load lazily in showEvent() when Edit tab opens
 
         # Legacy effect aliases for backwards compatibility with existing tests
         if "cool_cinema" in self.buttons:
@@ -3379,7 +3384,8 @@ class RibbonToolbar(QWidget):
     edited_filter_selected = Signal(bool)
     edited_filter_mode_selected = Signal(object)            # int | None: 1 = edited, 0 = not edited, None = all
     orientation_filter_selected = Signal(str)               # "all" | "landscape" | "portrait"
-    media_type_filter_selected = Signal(str)                # "all" | "image" | "video"
+    media_type_filter_selected = Signal(str)                # "all" | "image" | "video" | "raw" | "motion" | "docs_screenshots" | "documents" | "screenshots"
+    hide_docs_toggled = Signal(bool)                        # orthogonal Hide Docs & Screenshots toggle
     person_boolean_mode_changed = Signal(str)               # "AND" | "OR"
     people_special_filter_selected = Signal(str)            # "all_people" | "detected_untagged" | "untagged"
     text_search_toggle_requested = Signal()
@@ -4549,7 +4555,7 @@ class RibbonToolbar(QWidget):
         - Bottom button ('Auto\\nadjust ▾'): Checkable menu toggling which passes Auto Adjust applies.
         """
         import json
-        from src.imaging.opencv_engine import DEFAULT_AUTO_ADJUST_OPTIONS
+        from src.imaging.recipe_constants import DEFAULT_AUTO_ADJUST_OPTIONS
 
         settings = QSettings("PhotoGallery64", "PhotoGallery64")
         raw = settings.value("edit/auto_adjust_options", "")
@@ -4658,11 +4664,11 @@ class RibbonToolbar(QWidget):
         return container, btn_top
 
     def get_auto_adjust_options(self) -> dict[str, bool]:
-        from src.imaging.opencv_engine import DEFAULT_AUTO_ADJUST_OPTIONS
+        from src.imaging.recipe_constants import DEFAULT_AUTO_ADJUST_OPTIONS
         return dict(getattr(self, "_auto_adjust_options", DEFAULT_AUTO_ADJUST_OPTIONS))
 
     def set_auto_adjust_options(self, options: dict[str, bool]) -> None:
-        from src.imaging.opencv_engine import DEFAULT_AUTO_ADJUST_OPTIONS
+        from src.imaging.recipe_constants import DEFAULT_AUTO_ADJUST_OPTIONS
         merged = dict(DEFAULT_AUTO_ADJUST_OPTIONS)
         merged.update({k: bool(v) for k, v in options.items() if k in merged})
         self._auto_adjust_options = merged
@@ -7484,19 +7490,21 @@ class RibbonToolbar(QWidget):
         )
 
     def _build_media_type_menu(self, btn: QToolButton) -> None:
-        menu = QMenu(btn)
-        menu.setFont(QFont("Segoe UI", 9))
-        for ico, lbl, key in (
-            ("pictures_library", "Photos", "image"),
-            ("camera", "RAW", "raw"),
-            ("media_type", "Motion photos", "motion"),
-            ("videos_library", "Video", "video"),
-        ):
-            menu.addAction(make_wlpg_icon(ico, 16), lbl, lambda _c=False, k=key: self.media_type_filter_selected.emit(k))
-        menu.addSeparator()
-        menu.addAction(make_wlpg_icon("text_search", 16), "Docs && Screenshots", lambda: self.media_type_filter_selected.emit("screenshots"))
-        menu.addAction(make_wlpg_icon("pictures_library", 16), "Hide Docs && Screenshots", lambda: self.media_type_filter_selected.emit("hide_screenshots"))
-        btn.setMenu(menu)
+        from src.ui.ribbon_menus_helper import build_media_type_menu
+
+        self._media_type_btn = btn
+        self._hide_docs_menu_checked = getattr(self, "_hide_docs_menu_checked", False)
+        build_media_type_menu(
+            btn,
+            self.media_type_filter_selected.emit,
+            on_toggle_hide=self.hide_docs_toggled.emit,
+            hide_checked=bool(self._hide_docs_menu_checked),
+        )
+
+    def set_hide_docs_checked(self, checked: bool) -> None:
+        self._hide_docs_menu_checked = bool(checked)
+        if hasattr(self, "_media_type_btn") and self._media_type_btn is not None:
+            self._build_media_type_menu(self._media_type_btn)
 
     def populate_tags_menu(self, tag_tree: Sequence[dict[str, Any]]) -> None:
         """Populates the Find tab's authentic WLPG 'Tags' popup menu."""

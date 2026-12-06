@@ -317,7 +317,8 @@ class SearchScopeBar(QFrame):
     color_clear_requested = Signal(str)
     similarity_threshold_changed = Signal(int)  # 70..98 %
     similar_scan_stop_requested = Signal()
-    quick_filter_selected = Signal(str)         # "all", "favourites", "flag_picked", "flag_rejected", "image", "video", "raw", "screenshots", "hide_screenshots"
+    quick_filter_selected = Signal(str)         # "all", "favourites", "flag_picked", "flag_rejected", "image", "video", "raw", "docs_screenshots", "documents", "screenshots"
+    hide_docs_toggled = Signal(bool)            # orthogonal sticky Hide Docs & Screenshots toggle
     quick_sort_selected = Signal(str, bool)     # (sort_by, reverse)
     quick_group_selected = Signal(str, bool)    # (group_by, reverse)
     quick_subject_selected = Signal(str, str)   # (subject_key, label)
@@ -431,6 +432,7 @@ class SearchScopeBar(QFrame):
 
         # Quick Filter / Sort / Group dropdown pills (to the left of Pin)
         self._quick_filter_key: str = "all"
+        self._hide_docs_screenshots: bool = False
         self._quick_sort_by: str = "date"
         self._quick_sort_rev: bool = False
         self._quick_group_by: str = "month"
@@ -1203,8 +1205,12 @@ class SearchScopeBar(QFrame):
                 m_label = "RAW"
             elif m_val in ("motion", "live"):
                 m_label = "Motion photos"
-            elif m_val == "screenshots":
+            elif m_val == "docs_screenshots":
                 m_label = "Docs & Screenshots"
+            elif m_val == "documents":
+                m_label = "Documents & Receipts"
+            elif m_val == "screenshots":
+                m_label = "Screenshots"
             elif m_val == "hide_screenshots":
                 m_label = "Hide Docs & Screenshots"
             else:
@@ -1509,7 +1515,6 @@ class SearchScopeBar(QFrame):
             act.triggered.connect(lambda _c=False, k=key: self.quick_filter_selected.emit(k))
 
         _add(menu, "All", "all", "layout_grid")
-        menu.addSeparator()
         _add(menu, "Favourites", "favourites", "favourite")
         flagged_sub = menu.addMenu(make_wlpg_icon("flag", 16), "Flagged")
         flagged_sub.setFont(QFont("Segoe UI", 9))
@@ -1519,11 +1524,18 @@ class SearchScopeBar(QFrame):
         _add(menu, "Images Only", "image", "pictures_library")
         _add(menu, "Videos Only", "video", "videos_library")
         _add(menu, "RAW Only", "raw", "camera")
+        docs_sub = menu.addMenu(make_wlpg_icon("text_search", 16), "Docs && Screenshots")
+        docs_sub.setFont(QFont("Segoe UI", 9))
+        _add(docs_sub, "All Docs && Screenshots", "docs_screenshots", "text_search")
+        _add(docs_sub, "Documents && Receipts", "documents", "text_search")
+        _add(docs_sub, "Screenshots", "screenshots", "text_search")
         menu.addSeparator()
-        _add(menu, "Docs && Screenshots", "screenshots", "text_search")
-        _add(menu, "Hide Docs && Screenshots", "hide_screenshots", "pictures_library")
+        act_hide = menu.addAction(make_wlpg_icon("pictures_library", 16), "Hide Docs && Screenshots")
+        act_hide.setCheckable(True)
+        act_hide.setChecked(bool(getattr(self, "_hide_docs_screenshots", False)))
+        act_hide.toggled.connect(self.hide_docs_toggled.emit)
 
-        submenus = [flagged_sub]
+        submenus = [flagged_sub, docs_sub]
         if getattr(self, "_quick_subjects", None):
             menu.addSeparator()
             subj_sub = menu.addMenu(make_wlpg_icon("subjects", 16), "Subjects")
@@ -1600,8 +1612,14 @@ class SearchScopeBar(QFrame):
             a.triggered.connect(lambda _c=False, r=rev: self.quick_group_selected.emit(self._quick_group_by, r))
         self.btn_quick_group.setMenu(menu)
 
-    def sync_quick_filter_state(self, filter_key: str) -> None:
+    def set_hide_docs_screenshots(self, enabled: bool) -> None:
+        self._hide_docs_screenshots = bool(enabled)
+        self.sync_quick_filter_state(self._quick_filter_key, hide_docs=self._hide_docs_screenshots)
+
+    def sync_quick_filter_state(self, filter_key: str, *, hide_docs: bool | None = None) -> None:
         key = str(filter_key or "all").lower()
+        if hide_docs is not None:
+            self._hide_docs_screenshots = bool(hide_docs)
         labels = {
             "all": "All",
             "favourites": "Favourites",
@@ -1610,12 +1628,29 @@ class SearchScopeBar(QFrame):
             "image": "Images",
             "video": "Videos",
             "raw": "RAW",
-            "screenshots": "Docs && Screenshots",
-            "hide_screenshots": "Hide Docs && Screenshots",
+            "docs_screenshots": "Docs && Screenshots",
+            "documents": "Documents",
+            "screenshots": "Screenshots",
+            "hide_screenshots": "All (no docs)",
         }
         self._quick_filter_key = key if key in labels else "all"
         if hasattr(self, "btn_quick_filter"):
-            self.btn_quick_filter.setText(labels[self._quick_filter_key])
+            base_lbl = labels[self._quick_filter_key]
+            hide_active = bool(getattr(self, "_hide_docs_screenshots", False)) and self._quick_filter_key not in (
+                "docs_screenshots",
+                "documents",
+                "screenshots",
+                "hide_screenshots",
+            )
+            if hide_active:
+                disp = "All (no docs)" if self._quick_filter_key == "all" else f"{base_lbl} · no docs"
+                self.btn_quick_filter.setText(disp)
+                self.btn_quick_filter.setToolTip(
+                    "Hiding Documents & Screenshots — uncheck in Filter menu to show all"
+                )
+            else:
+                self.btn_quick_filter.setText(base_lbl)
+                self.btn_quick_filter.setToolTip("Quick filter")
             self._rebuild_quick_filter_menu()
 
     def sync_quick_sort_state(self, sort_by: str, reverse: bool = False) -> None:

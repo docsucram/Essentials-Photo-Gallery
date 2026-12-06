@@ -41,6 +41,8 @@ from PySide6.QtWidgets import (
 
 logger = logging.getLogger(__name__)
 
+from src.ui.split_curtain import SplitCurtainState, paint_split_curtain_chrome
+
 try:
     from src.imaging.image_loader import RAW_EXT_SET, decode_wic_to_srgb, register_nextgen_codecs
 
@@ -746,8 +748,7 @@ class _CompareWipeCanvas(QWidget):
         self._cy_norm = 0.5
         self._zoom_factor = 1.0
         self._fit_mode = True
-        self._wipe_ratio = 0.5
-        self._dragging_wipe = False
+        self._curtain = SplitCurtainState()
         self._dragging_pan = False
         self._drag_last_pos = QPointF()
         self.setMouseTracking(True)
@@ -850,12 +851,23 @@ class _CompareWipeCanvas(QWidget):
         top = vh * 0.5 - self._cy_norm * dh
         return QRectF(left, top, dw, dh)
 
+    def _visible_image_rect(self) -> QRectF:
+        bounds = QRectF(self.rect())
+        ra = self._target_rect_for(self._pix_a) if not self._pix_a.isNull() else QRectF()
+        rb = self._target_rect_for(self._pix_b) if not self._pix_b.isNull() else QRectF()
+        union = ra.united(rb) if (not ra.isEmpty() and not rb.isEmpty()) else (ra if not ra.isEmpty() else rb)
+        if union.isEmpty():
+            return bounds
+        clipped = union.intersected(bounds)
+        return clipped if clipped.width() >= 16.0 and clipped.height() >= 16.0 else bounds
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.fillRect(self.rect(), QColor("#14171D" if self._is_dark else "#E8ECF1"))
 
-        split_x = max(8.0, min(float(self.width() - 8), self._wipe_ratio * float(self.width())))
+        img_rect = self._visible_image_rect()
+        split_x = self._curtain.split_x_in_rect(img_rect)
 
         # Left side: A
         if not self._pix_a.isNull():
@@ -881,34 +893,21 @@ class _CompareWipeCanvas(QWidget):
                 painter.drawPixmap(rb, self._clip_b, QRectF(0, 0, self._clip_b.width(), self._clip_b.height()))
             painter.restore()
 
-        # Divider line & handle
-        painter.setPen(QPen(QColor("#38BDF8"), 2.0))
-        painter.drawLine(QPointF(split_x, 0), QPointF(split_x, float(self.height())))
-        cy = float(self.height()) * 0.5
-        painter.setBrush(QColor("#0F172A"))
-        painter.setPen(QPen(QColor("#38BDF8"), 2.0))
-        painter.drawEllipse(QPointF(split_x, cy), 14, 14)
-        painter.setPen(QColor("#F8FAFC"))
-        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-        painter.drawText(QRectF(split_x - 14, cy - 14, 28, 28), Qt.AlignmentFlag.AlignCenter, "◀▶")
-
-        # Corner A / B pills
-        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
-        for label, x_pos in ((f"A: {self._name_a}", 10), (f"B: {self._name_b}", max(10, self.width() - 210))):
-            pill = QRectF(x_pos, 10, 196, 22)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(15, 23, 42, 185))
-            painter.drawRoundedRect(pill, 4, 4)
-            painter.setPen(QColor("#F8FAFC"))
-            painter.drawText(pill.adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label[:28])
+        paint_split_curtain_chrome(
+            painter,
+            img_rect,
+            self._curtain,
+            left_label=f"A: {self._name_a}",
+            right_label=f"B: {self._name_b}",
+            is_dark=self._is_dark,
+        )
 
         painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            split_x = self._wipe_ratio * float(max(1, self.width()))
-            if abs(event.position().x() - split_x) <= 14:
-                self._dragging_wipe = True
+            if self._curtain.hit_test_in_rect(event.position(), self._visible_image_rect()):
+                self._curtain.dragging = True
                 self.setCursor(Qt.CursorShape.SplitHCursor)
             else:
                 self._dragging_pan = True
@@ -920,8 +919,9 @@ class _CompareWipeCanvas(QWidget):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         cur = event.position()
-        if self._dragging_wipe:
-            self._wipe_ratio = max(0.02, min(0.98, cur.x() / max(1.0, float(self.width()))))
+        img_rect = self._visible_image_rect()
+        if self._curtain.dragging:
+            self._curtain.set_ratio_from_x_in_rect(cur.x(), img_rect)
             self.update()
             event.accept()
             return
@@ -938,13 +938,16 @@ class _CompareWipeCanvas(QWidget):
                 self.update()
             event.accept()
             return
-        split_x = self._wipe_ratio * float(max(1, self.width()))
-        self.setCursor(Qt.CursorShape.SplitHCursor if abs(cur.x() - split_x) <= 14 else Qt.CursorShape.OpenHandCursor)
+        over = self._curtain.hit_test_in_rect(cur, img_rect)
+        if over != self._curtain.hovering:
+            self._curtain.hovering = over
+            self.update()
+        self.setCursor(Qt.CursorShape.SplitHCursor if over else Qt.CursorShape.OpenHandCursor)
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self._dragging_wipe = False
+            self._curtain.dragging = False
             self._dragging_pan = False
             self.setCursor(Qt.CursorShape.OpenHandCursor)
             event.accept()
@@ -952,7 +955,7 @@ class _CompareWipeCanvas(QWidget):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
-        self._wipe_ratio = 0.5
+        self._curtain.reset()
         self.update()
         event.accept()
 

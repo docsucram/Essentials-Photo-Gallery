@@ -20,7 +20,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-import cv2
 import numpy as np
 from PIL import Image
 from PySide6.QtCore import (
@@ -250,6 +249,8 @@ class HistogramWidget(QWidget):
             self.update()
             return
         try:
+            import cv2
+
             if isinstance(image_data, np.ndarray):
                 h_i, w_i = image_data.shape[:2]
                 cv_mask = None
@@ -2875,6 +2876,7 @@ class TagAndCaptionDock(QDockWidget):
     analyze_noise_requested = Signal()
     compare_started = Signal()
     compare_ended = Signal()
+    split_compare_toggled = Signal(bool)
     fine_tune_slider_pressed = Signal()
     fine_tune_slider_released = Signal(str)
     dock_mode_changed = Signal(str)  # "info"|"fine_tune"|"depth_light"|"" (when hidden)
@@ -4385,7 +4387,7 @@ class TagAndCaptionDock(QDockWidget):
             )
 
         # Advanced Drawer: 8-Band Color Mixer (HSL)
-        from src.imaging.opencv_engine import HSL_COLOR_BANDS
+        from src.imaging.recipe_constants import HSL_COLOR_BANDS
 
         self.drawer_color_mixer = _CollapsibleDrawer("Colour Mixer (HSL)", grp_color, expanded=False)
         hsl_tab_row = QHBoxLayout()
@@ -4625,29 +4627,47 @@ class TagAndCaptionDock(QDockWidget):
 
         vbox.addWidget(grp_optics)
 
-        # Bottom Actions: Hold to Compare (Original) and Reset to default
-        action_bar = QHBoxLayout()
+        # Bottom Actions: Segmented Compare | Split View bar + subtle full-width Reset
+        action_bar = QVBoxLayout()
         action_bar.setSpacing(6)
-        action_bar.setContentsMargins(0, 6, 0, 4)
+        action_bar.setContentsMargins(0, 8, 0, 4)
 
-        self.btn_hold_compare = QPushButton("Hold to Compare (B)", content)
-        self.btn_hold_compare.setObjectName("FineTuneActionBtn")
-        self.btn_hold_compare.setFixedHeight(26)
+        cmp_bar = QFrame(content)
+        cmp_bar.setObjectName("FineTuneCompareBar")
+        cmp_lay = QHBoxLayout(cmp_bar)
+        cmp_lay.setContentsMargins(0, 0, 0, 0)
+        cmp_lay.setSpacing(0)
+
+        self.btn_hold_compare = QPushButton("Compare (B)", cmp_bar)
+        self.btn_hold_compare.setObjectName("FineTuneCompareSegLeft")
+        self.btn_hold_compare.setFixedHeight(28)
         self.btn_hold_compare.setCursor(Qt.PointingHandCursor)
-        self.btn_hold_compare.setToolTip("Click and hold (or hold B) to compare with the original unedited photo")
+        self.btn_hold_compare.setToolTip("Click and hold (or hold B) to peek at the original unedited photo")
         self.btn_hold_compare.pressed.connect(self.compare_started.emit)
         self.btn_hold_compare.released.connect(self.compare_ended.emit)
-        action_bar.addWidget(self.btn_hold_compare, 1)
+        cmp_lay.addWidget(self.btn_hold_compare, 1)
 
-        self.btn_reset_default = QPushButton("Reset to default", content)
-        self.btn_reset_default.setObjectName("FineTuneResetBtn")
-        self.btn_reset_default.setIcon(make_wlpg_icon("restore", 14))
-        self.btn_reset_default.setIconSize(QSize(14, 14))
+        self.btn_split_compare = QPushButton("Split View (Y)", cmp_bar)
+        self.btn_split_compare.setObjectName("FineTuneCompareSegRight")
+        self.btn_split_compare.setIcon(make_wlpg_icon("compare", 13))
+        self.btn_split_compare.setIconSize(QSize(13, 13))
+        self.btn_split_compare.setCheckable(True)
+        self.btn_split_compare.setFixedHeight(28)
+        self.btn_split_compare.setCursor(Qt.PointingHandCursor)
+        self.btn_split_compare.setToolTip("Toggle interactive before/after split curtain on canvas (Y)")
+        self.btn_split_compare.toggled.connect(self.split_compare_toggled.emit)
+        cmp_lay.addWidget(self.btn_split_compare, 1)
+        action_bar.addWidget(cmp_bar)
+
+        self.btn_reset_default = QPushButton("Reset all adjustments", content)
+        self.btn_reset_default.setObjectName("FineTuneResetLinkBtn")
+        self.btn_reset_default.setIcon(make_wlpg_icon("restore", 13))
+        self.btn_reset_default.setIconSize(QSize(13, 13))
         self.btn_reset_default.setFixedHeight(26)
         self.btn_reset_default.setCursor(Qt.PointingHandCursor)
         self.btn_reset_default.setToolTip("Reset all adjustments and levels back to default")
         self.btn_reset_default.clicked.connect(self.reset_all_adjustments)
-        action_bar.addWidget(self.btn_reset_default, 1)
+        action_bar.addWidget(self.btn_reset_default)
 
         vbox.addLayout(action_bar)
         vbox.addStretch(1)
@@ -4673,6 +4693,15 @@ class TagAndCaptionDock(QDockWidget):
 
         self._apply_fine_tune_tooltips()
         return page_wrap
+
+    def set_split_compare_checked(self, active: bool) -> None:
+        """Keep Fine Tune and Depth & Light Split View buttons synced with SingleMediaViewer."""
+        for attr in ("btn_split_compare", "btn_dl_split_compare"):
+            btn = getattr(self, attr, None)
+            if btn is not None and btn.isChecked() != bool(active):
+                btn.blockSignals(True)
+                btn.setChecked(bool(active))
+                btn.blockSignals(False)
 
     def _apply_fine_tune_tooltips(self) -> None:
         tips = {
@@ -5244,7 +5273,7 @@ class TagAndCaptionDock(QDockWidget):
         self.fine_tune_slider_released.emit(f"Reset {reg.title()} Region")
 
     def _refresh_region_indicators(self) -> None:
-        from src.imaging.opencv_engine import _region_dict_has_edits
+        from src.imaging.recipe_constants import _region_dict_has_edits
 
         cur = getattr(self, "_active_region_scope", "whole")
         tips = getattr(self, "_region_scope_tips", {})
@@ -5274,7 +5303,7 @@ class TagAndCaptionDock(QDockWidget):
         self._refresh_group_indicators()
 
     def _refresh_group_indicators(self) -> None:
-        from src.imaging.opencv_engine import _is_identity_curve
+        from src.imaging.recipe_constants import _is_identity_curve
 
         if hasattr(self, "_grp_exp"):
             exp_sliders = [
@@ -5408,7 +5437,7 @@ class TagAndCaptionDock(QDockWidget):
             self.tone_curve_widget.reset_active_channel()
 
     def _update_hsl_slider_gradients(self) -> None:
-        from src.imaging.opencv_engine import HSL_COLOR_BANDS
+        from src.imaging.recipe_constants import HSL_COLOR_BANDS
 
         n = len(HSL_COLOR_BANDS)
         for idx, (band_key, _, _, hex_col) in enumerate(HSL_COLOR_BANDS):
@@ -6048,24 +6077,42 @@ class TagAndCaptionDock(QDockWidget):
 
         vbox.addWidget(grp_relight)
 
-        # Bottom Actions
+        # Bottom Actions: Segmented Compare | Split View bar + subtle full-width Reset
         action_bar = QVBoxLayout()
-        action_bar.setSpacing(5)
-        action_bar.setContentsMargins(0, 4, 0, 4)
+        action_bar.setSpacing(6)
+        action_bar.setContentsMargins(0, 6, 0, 4)
 
-        self.btn_dl_hold_compare = QPushButton("Hold to Compare (B)", content)
-        self.btn_dl_hold_compare.setObjectName("FineTuneActionBtn")
-        self.btn_dl_hold_compare.setFixedHeight(26)
+        dl_cmp_bar = QFrame(content)
+        dl_cmp_bar.setObjectName("FineTuneCompareBar")
+        dl_cmp_lay = QHBoxLayout(dl_cmp_bar)
+        dl_cmp_lay.setContentsMargins(0, 0, 0, 0)
+        dl_cmp_lay.setSpacing(0)
+
+        self.btn_dl_hold_compare = QPushButton("Compare (B)", dl_cmp_bar)
+        self.btn_dl_hold_compare.setObjectName("FineTuneCompareSegLeft")
+        self.btn_dl_hold_compare.setFixedHeight(28)
         self.btn_dl_hold_compare.setCursor(Qt.PointingHandCursor)
-        self.btn_dl_hold_compare.setToolTip("Click and hold (or hold B) to compare with the original unedited photo")
+        self.btn_dl_hold_compare.setToolTip("Click and hold (or hold B) to peek at the original unedited photo")
         self.btn_dl_hold_compare.pressed.connect(self.compare_started.emit)
         self.btn_dl_hold_compare.released.connect(self.compare_ended.emit)
-        action_bar.addWidget(self.btn_dl_hold_compare)
+        dl_cmp_lay.addWidget(self.btn_dl_hold_compare, 1)
 
-        self.btn_dl_reset = QPushButton("Reset All Depth && Light", content)
-        self.btn_dl_reset.setIcon(make_wlpg_icon("restore", 14))
-        self.btn_dl_reset.setIconSize(QSize(14, 14))
-        self.btn_dl_reset.setObjectName("FineTuneResetBtn")
+        self.btn_dl_split_compare = QPushButton("Split View (Y)", dl_cmp_bar)
+        self.btn_dl_split_compare.setObjectName("FineTuneCompareSegRight")
+        self.btn_dl_split_compare.setIcon(make_wlpg_icon("compare", 13))
+        self.btn_dl_split_compare.setIconSize(QSize(13, 13))
+        self.btn_dl_split_compare.setCheckable(True)
+        self.btn_dl_split_compare.setFixedHeight(28)
+        self.btn_dl_split_compare.setCursor(Qt.PointingHandCursor)
+        self.btn_dl_split_compare.setToolTip("Toggle interactive before/after split curtain on canvas (Y)")
+        self.btn_dl_split_compare.toggled.connect(self.split_compare_toggled.emit)
+        dl_cmp_lay.addWidget(self.btn_dl_split_compare, 1)
+        action_bar.addWidget(dl_cmp_bar)
+
+        self.btn_dl_reset = QPushButton("Reset Depth && Light", content)
+        self.btn_dl_reset.setIcon(make_wlpg_icon("restore", 13))
+        self.btn_dl_reset.setIconSize(QSize(13, 13))
+        self.btn_dl_reset.setObjectName("FineTuneResetLinkBtn")
         self.btn_dl_reset.setFixedHeight(26)
         self.btn_dl_reset.setCursor(Qt.PointingHandCursor)
         self.btn_dl_reset.setToolTip("Reset all cutout, bokeh, haze, and 3D Relight adjustments")
@@ -6079,6 +6126,15 @@ class TagAndCaptionDock(QDockWidget):
 
         self._apply_fine_tune_tooltips()
         return scroll
+
+    def set_split_compare_checked(self, active: bool) -> None:
+        """Keep Fine Tune and Depth & Light Split View buttons synced with SingleMediaViewer."""
+        for attr in ("btn_split_compare", "btn_dl_split_compare"):
+            btn = getattr(self, attr, None)
+            if btn is not None and btn.isChecked() != bool(active):
+                btn.blockSignals(True)
+                btn.setChecked(bool(active))
+                btn.blockSignals(False)
 
     def _apply_fine_tune_tooltips(self) -> None:
         tips = {
@@ -8167,6 +8223,16 @@ class TagAndCaptionDock(QDockWidget):
                     border-color: #F87171;
                     color: #FCA5A5;
                 }
+                QFrame#FineTuneCompareBar { background: #22262E; border: 1px solid #3B4252; border-radius: 4px; }
+                QPushButton#FineTuneCompareSegLeft, QPushButton#FineTuneCompareSegRight {
+                    background: transparent; border: none; color: #E2E8F0; font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: 600; padding: 0 8px;
+                }
+                QPushButton#FineTuneCompareSegLeft { border-right: 1px solid #3B4252; border-top-left-radius: 3px; border-bottom-left-radius: 3px; }
+                QPushButton#FineTuneCompareSegRight { border-top-right-radius: 3px; border-bottom-right-radius: 3px; }
+                QPushButton#FineTuneCompareSegLeft:hover, QPushButton#FineTuneCompareSegRight:hover { background: #2C3340; color: #FFFFFF; }
+                QPushButton#FineTuneCompareSegLeft:pressed, QPushButton#FineTuneCompareSegRight:checked { background: #1E3A5F; color: #93C5FD; }
+                QPushButton#FineTuneResetLinkBtn { background: transparent; border: 1px solid #2D323B; border-radius: 4px; color: #94A3B8; font-family: 'Segoe UI'; font-size: 8pt; padding: 0 8px; }
+                QPushButton#FineTuneResetLinkBtn:hover { background: #3B1F24; border-color: #F87171; color: #FCA5A5; }
                 QPushButton#FineTuneActionBtn:pressed,
                 QPushButton#DepthCutoutBtn:pressed {
                     background: #1E3A5F;
@@ -8466,6 +8532,16 @@ class TagAndCaptionDock(QDockWidget):
                 border-color: #FFA39E;
                 color: #CF1322;
             }
+            QFrame#FineTuneCompareBar { background: #FFFFFF; border: 1px solid #BFD4EB; border-radius: 4px; }
+            QPushButton#FineTuneCompareSegLeft, QPushButton#FineTuneCompareSegRight {
+                background: transparent; border: none; color: #1E395B; font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: 600; padding: 0 8px;
+            }
+            QPushButton#FineTuneCompareSegLeft { border-right: 1px solid #D3E2F2; border-top-left-radius: 3px; border-bottom-left-radius: 3px; }
+            QPushButton#FineTuneCompareSegRight { border-top-right-radius: 3px; border-bottom-right-radius: 3px; }
+            QPushButton#FineTuneCompareSegLeft:hover, QPushButton#FineTuneCompareSegRight:hover { background: #EEF5FD; color: #154B87; }
+            QPushButton#FineTuneCompareSegLeft:pressed, QPushButton#FineTuneCompareSegRight:checked { background: #DBEAFE; color: #1D4ED8; }
+            QPushButton#FineTuneResetLinkBtn { background: transparent; border: 1px solid #DCE7F2; border-radius: 4px; color: #5A7089; font-family: 'Segoe UI'; font-size: 8pt; padding: 0 8px; }
+            QPushButton#FineTuneResetLinkBtn:hover { background: #FFF1F0; border-color: #FFA39E; color: #CF1322; }
             QPushButton#FineTuneActionBtn:pressed,
             QPushButton#DepthCutoutBtn:pressed {
                 background: #CCE4F7;

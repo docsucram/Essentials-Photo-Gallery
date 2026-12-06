@@ -70,30 +70,16 @@ _LUT_LIN_TO_SRGB: np.ndarray = np.clip(
 _VIBRANCE_POW_LUT: np.ndarray = (np.linspace(0.0, 1.0, 256, dtype=np.float32) ** 0.8).astype(np.float32)
 
 
-HSL_COLOR_BANDS: tuple[tuple[str, str, int, str], ...] = (
-    # (key, display_name, opencv_hue_center_0_180, swatch_hex)
-    ("red", "Red", 0, "#E04848"),
-    ("orange", "Orange", 14, "#E88B38"),
-    ("yellow", "Yellow", 28, "#DFC438"),
-    ("green", "Green", 58, "#52B856"),
-    ("aqua", "Aqua", 88, "#38B6B6"),
-    ("blue", "Blue", 112, "#4680E0"),
-    ("purple", "Purple", 136, "#9658DC"),
-    ("magenta", "Magenta", 160, "#DC50A8"),
+from src.imaging.recipe_constants import (
+    DEFAULT_AUTO_ADJUST_OPTIONS,
+    HSL_COLOR_BANDS,
+    _is_identity_curve,
+    _region_dict_has_edits,
 )
 
 
 def _default_curve_points() -> list[tuple[float, float]]:
     return [(0.0, 0.0), (1.0, 1.0)]
-
-
-def _is_identity_curve(pts: Sequence[tuple[float, float]] | None) -> bool:
-    if not pts or len(pts) < 2:
-        return True
-    if len(pts) == 2:
-        (x0, y0), (x1, y1) = pts[0], pts[1]
-        return abs(x0) < 1e-4 and abs(y0) < 1e-4 and abs(x1 - 1.0) < 1e-4 and abs(y1 - 1.0) < 1e-4
-    return all(abs(float(x) - float(y)) < 1e-3 for x, y in pts)
 
 
 def _build_curve_lut(pts: Sequence[tuple[float, float]]) -> np.ndarray:
@@ -255,33 +241,6 @@ def compute_wb_from_rgb_sample(r: float, g: float, b: float) -> tuple[float, flo
     temp = float(np.clip(round(-b_val / 0.35), -100.0, 100.0))
     tint = float(np.clip(round(-a_val / 0.35), -100.0, 100.0))
     return temp, tint
-
-
-def _region_dict_has_edits(reg_dict: dict[str, Any] | None) -> bool:
-    if not reg_dict:
-        return False
-    for key in (
-        "brightness",
-        "contrast",
-        "shadows",
-        "highlights",
-        "whites",
-        "blacks",
-        "clarity",
-        "structure",
-        "temperature",
-        "tint",
-        "saturation",
-        "dehaze",
-    ):
-        if abs(float(reg_dict.get(key, 0.0))) >= 0.1:
-            return True
-    for c_key in ("curve_rgb", "curve_r", "curve_g", "curve_b"):
-        if not _is_identity_curve(reg_dict.get(c_key)):
-            return True
-    if reg_dict.get("mask_strokes"):
-        return True
-    return False
 
 
 def apply_axial_defringe(
@@ -2278,17 +2237,6 @@ def analyze_noise_profile(master_rgb: np.ndarray) -> float:
     # High ISO grainy photo: composite_noise > 10.0 -> denoise ~ 50..80
     rec_val = (composite_noise - 2.0) * 6.5
     return float(np.clip(round(rec_val, 1), 0.0, 100.0))
-
-
-DEFAULT_AUTO_ADJUST_OPTIONS: dict[str, bool] = {
-    "exposure_contrast": True,
-    "colour_wb": True,
-    "detail_clarity": True,
-    "denoise": False,
-    "dehaze": False,
-    "straighten": False,
-    "perspective": False,
-}
 
 
 def analyze_auto_adjust(

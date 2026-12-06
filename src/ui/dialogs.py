@@ -1974,6 +1974,17 @@ class AppSettingsDialog(QDialog):
                 self.btn_opt_semantic_download.setText(f"Download MobileCLIP2-S2 (~{up_mb} MB)")
             self.btn_opt_semantic_uninstall.setVisible(s2_ok or up_avail)
             self.btn_opt_semantic_uninstall.setEnabled(s2_ok or up_avail)
+            owner = self.parent().window() if self.parent() is not None else None
+            active_dl = getattr(owner, "_semantic_dl_thread", None) if owner is not None else getattr(self, "_opt_semantic_dl_thread", None)
+            if active_dl is not None and active_dl.isRunning():
+                self._attach_semantic_dl_thread(active_dl)
+            if owner is not None and hasattr(owner, "get_active_addon_download"):
+                lama_dl = owner.get_active_addon_download("lama")
+                if lama_dl is not None:
+                    self._attach_addon_dl_thread("lama", lama_dl, self.btn_opt_lama_download, self.btn_opt_lama_uninstall, self.lbl_opt_lama_status)
+                rapid_dl = owner.get_active_addon_download("rapidocr")
+                if rapid_dl is not None:
+                    self._attach_addon_dl_thread("rapidocr", rapid_dl, self.btn_opt_rapid_download, self.btn_opt_rapid_uninstall, self.lbl_opt_rapid_status)
 
     def _refresh_ai_downloads_tab(self) -> None:
         self._apply_ai_downloads_probe_result(self._collect_ai_downloads_status())
@@ -1991,50 +2002,73 @@ class AppSettingsDialog(QDialog):
         OcrEngine.set_preferred_backend(backend)
         self._refresh_ai_downloads_tab()
 
-    def _on_opt_lama_download(self) -> None:
-        if self._opt_lama_dl_thread is not None and self._opt_lama_dl_thread.isRunning():
-            return
-        from PySide6.QtCore import QThread, Signal as QtSignal
-
-        class _LamaOptDlWorker(QThread):
-            progress = QtSignal(int, int)
-            finished_ok = QtSignal(bool)
-
-            def run(self) -> None:
-                from src.imaging.creative_effects import download_lama_model
-
-                path = download_lama_model(
-                    progress_cb=lambda d, t: self.progress.emit(int(d), int(t))
-                )
-                self.finished_ok.emit(path is not None)
-
-        self.btn_opt_lama_download.setEnabled(False)
-        self.btn_opt_lama_download.setText("Downloading...")
-        self.btn_opt_lama_uninstall.setVisible(False)
-        worker = _LamaOptDlWorker(self)
+    def _attach_addon_dl_thread(
+        self,
+        addon_id: str,
+        worker: Any,
+        btn_dl: QPushButton,
+        btn_uninst: QPushButton,
+        lbl_status: QLabel,
+    ) -> None:
+        """Bind a running AddonDownloadThread to an Options Add-ons card with Cancel & live %."""
+        attr = f"_opt_{addon_id}_dl_thread"
+        setattr(self, attr, worker)
+        btn_dl.setEnabled(True)
+        btn_dl.setText("Cancel Download")
+        btn_uninst.setVisible(False)
+        lbl_status.setText(getattr(worker, "last_status", "Downloading..."))
 
         def _on_prog(done: int, total: int) -> None:
-            if total > 0:
-                pct = int(min(99, (done * 100) // total))
-                self.btn_opt_lama_download.setText(f"Downloading {pct}%...")
-            else:
-                self.btn_opt_lama_download.setText(f"Downloading {done // (1024 * 1024)} MB...")
+            if not self.isVisible():
+                return
+            pct = f"{int(min(99, (done * 100) // total))}%" if total > 0 else f"{done // (1024 * 1024)} MB"
+            lbl_status.setText(f"{getattr(worker, 'last_status', 'Downloading')} ({pct})")
 
-        def _on_done(ok: bool) -> None:
-            self._opt_lama_dl_thread = None
-            self.btn_opt_lama_download.setEnabled(True)
+        def _on_status(msg: str) -> None:
+            if self.isVisible():
+                lbl_status.setText(msg)
+
+        def _on_done(ok: bool, cancelled: bool, err_msg: str) -> None:
+            setattr(self, attr, None)
+            if not self.isVisible():
+                return
             self._refresh_ai_downloads_tab()
-            if not ok:
-                QMessageBox.warning(
-                    self,
-                    "Download Failed",
-                    "Could not download the AI Object Eraser model. Check your internet connection and try again.",
-                )
+            owner = self.parent().window() if self.parent() is not None else None
+            has_mw = owner is not None and hasattr(owner, "start_background_addon_download")
+            if not ok and not cancelled and not has_mw:
+                detail = f"\n\nDetails: {err_msg}" if err_msg else ""
+                QMessageBox.warning(self, "Download Failed", "Could not download add-on model files." + detail)
 
         worker.progress.connect(_on_prog)
-        worker.finished_ok.connect(_on_done)
-        self._opt_lama_dl_thread = worker
-        worker.start()
+        worker.status_changed.connect(_on_status)
+        worker.finished_result.connect(_on_done)
+
+    def _start_or_cancel_opt_addon(
+        self,
+        addon_id: str,
+        btn_dl: QPushButton,
+        btn_uninst: QPushButton,
+        lbl_status: QLabel,
+    ) -> None:
+        from src.workers.addon_download_worker import AddonDownloadThread
+
+        attr = f"_opt_{addon_id}_dl_thread"
+        active = getattr(self, attr, None)
+        if active is not None and active.isRunning():
+            active.cancel()
+            return
+        owner = self.parent().window() if self.parent() is not None else None
+        if owner is not None and hasattr(owner, "start_background_addon_download"):
+            worker = owner.start_background_addon_download(addon_id)
+        else:
+            worker = AddonDownloadThread(addon_id, QApplication.instance())
+            worker.start()
+        self._attach_addon_dl_thread(addon_id, worker, btn_dl, btn_uninst, lbl_status)
+
+    def _on_opt_lama_download(self) -> None:
+        self._start_or_cancel_opt_addon(
+            "lama", self.btn_opt_lama_download, self.btn_opt_lama_uninstall, self.lbl_opt_lama_status
+        )
 
     def _on_opt_lama_uninstall(self) -> None:
         from src.imaging.creative_effects import uninstall_lama_model
@@ -2096,49 +2130,9 @@ class AppSettingsDialog(QDialog):
         self._refresh_ai_downloads_tab()
 
     def _on_opt_rapid_download(self) -> None:
-        if self._opt_rapid_dl_thread is not None and self._opt_rapid_dl_thread.isRunning():
-            return
-        from PySide6.QtCore import QThread, Signal as QtSignal
-
-        class _RapidOptDlWorker(QThread):
-            progress = QtSignal(int, int)
-            finished_ok = QtSignal(bool)
-
-            def run(self) -> None:
-                from src.core.ocr_engine import download_rapidocr_models
-
-                path = download_rapidocr_models(
-                    progress_cb=lambda d, t: self.progress.emit(int(d), int(t))
-                )
-                self.finished_ok.emit(path is not None)
-
-        self.btn_opt_rapid_download.setEnabled(False)
-        self.btn_opt_rapid_download.setText("Downloading...")
-        self.btn_opt_rapid_uninstall.setVisible(False)
-        worker = _RapidOptDlWorker(self)
-
-        def _on_prog(done: int, total: int) -> None:
-            if total > 0:
-                pct = int(min(99, (done * 100) // total))
-                self.btn_opt_rapid_download.setText(f"Downloading {pct}%...")
-            else:
-                self.btn_opt_rapid_download.setText(f"Downloading {done // (1024 * 1024)} MB...")
-
-        def _on_done(ok: bool) -> None:
-            self._opt_rapid_dl_thread = None
-            self.btn_opt_rapid_download.setEnabled(True)
-            self._refresh_ai_downloads_tab()
-            if not ok:
-                QMessageBox.warning(
-                    self,
-                    "Download Failed",
-                    "Could not download RapidOCR models. Check your internet connection and try again.",
-                )
-
-        worker.progress.connect(_on_prog)
-        worker.finished_ok.connect(_on_done)
-        self._opt_rapid_dl_thread = worker
-        worker.start()
+        self._start_or_cancel_opt_addon(
+            "rapidocr", self.btn_opt_rapid_download, self.btn_opt_rapid_uninstall, self.lbl_opt_rapid_status
+        )
 
     def _on_opt_rapid_uninstall(self) -> None:
         from src.core.ocr_engine import uninstall_rapidocr_models
@@ -2147,54 +2141,61 @@ class AppSettingsDialog(QDialog):
             QMessageBox.information(self, "Uninstalled", "RapidOCR models removed from AppData.")
         self._refresh_ai_downloads_tab()
 
-    def _on_opt_semantic_download(self) -> None:
-        if self._opt_semantic_dl_thread is not None and self._opt_semantic_dl_thread.isRunning():
-            return
-        from PySide6.QtCore import QThread, Signal as QtSignal
-        from src.core.semantic_engine import LEGACY_S1_MODEL_ID, get_semantic_addon_status, uninstall_semantic_models
+    def _attach_semantic_dl_thread(self, worker: Any) -> None:
+        self._opt_semantic_dl_thread = worker
+        self.btn_opt_semantic_download.setEnabled(True)
+        self.btn_opt_semantic_download.setText("Cancel Download")
+        self.btn_opt_semantic_uninstall.setVisible(False)
+        self.lbl_opt_semantic_status.setText(getattr(worker, "last_status", "Downloading MobileCLIP2-S2..."))
 
+        def _on_prog(done: int, total: int) -> None:
+            if not self.isVisible():
+                return
+            pct = f"{int(min(99, (done * 100) // total))}%" if total > 0 else f"{done // (1024 * 1024)} MB"
+            self.lbl_opt_semantic_status.setText(f"{getattr(worker, 'last_status', 'Downloading')} ({pct})")
+
+        def _on_status(msg: str) -> None:
+            if self.isVisible():
+                self.lbl_opt_semantic_status.setText(msg)
+
+        def _on_done(ok: bool, cancelled: bool, err_msg: str) -> None:
+            self._opt_semantic_dl_thread = None
+            if not self.isVisible():
+                return
+            self._refresh_ai_downloads_tab()
+            owner = self.parent().window() if self.parent() is not None else None
+            has_mw = owner is not None and hasattr(owner, "start_background_semantic_download")
+            if ok and not has_mw:
+                self.semantic_addon_downloaded.emit()
+            elif not ok and not cancelled and not has_mw:
+                detail = f"\n\nDetails: {err_msg}" if err_msg else ""
+                QMessageBox.warning(self, "Download Failed", "Could not download MobileCLIP2-S2 models." + detail)
+
+        worker.progress.connect(_on_prog)
+        worker.status_changed.connect(_on_status)
+        worker.finished_result.connect(_on_done)
+
+    def _on_opt_semantic_download(self) -> None:
+        from src.core.semantic_engine import get_semantic_addon_status
+        from src.workers.semantic_worker import SemanticDownloadThread
+
+        active = getattr(self, "_opt_semantic_dl_thread", None)
+        if active is not None and active.isRunning():
+            active.cancel()
+            return
         sem_st = get_semantic_addon_status()
         upgrading = bool(sem_st.get("upgrade_available", False))
         if upgrading:
             up_mb = sem_st.get("upgrade_size_mb", 162)
             if QMessageBox.question(self, "Upgrade to MobileCLIP2-S2", f"Download MobileCLIP2-S2 (~{up_mb} MB), remove legacy MobileCLIP-S1 files, and re-index existing thumbnails quietly in the background?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
                 return
-
-        class _SemOptDlWorker(QThread):
-            progress = QtSignal(int, int)
-            finished_ok = QtSignal(bool)
-
-            def run(self) -> None:
-                from src.core.semantic_engine import download_semantic_models
-
-                path = download_semantic_models(progress_cb=lambda d, t: self.progress.emit(int(d), int(t)))
-                self.finished_ok.emit(path is not None)
-
-        self.btn_opt_semantic_download.setEnabled(False)
-        self.btn_opt_semantic_download.setText("Downloading...")
-        self.btn_opt_semantic_uninstall.setVisible(False)
-        worker = _SemOptDlWorker(self)
-
-        def _on_prog(done: int, total: int) -> None:
-            pct_txt = f"{int(min(99, (done * 100) // total))}%" if total > 0 else f"{done // (1024 * 1024)} MB"
-            self.btn_opt_semantic_download.setText(f"Downloading {pct_txt}...")
-
-        def _on_done(ok: bool) -> None:
-            self._opt_semantic_dl_thread = None
-            self.btn_opt_semantic_download.setEnabled(True)
-            if ok:
-                if upgrading:
-                    uninstall_semantic_models(LEGACY_S1_MODEL_ID)
-                self._refresh_ai_downloads_tab()
-                self.semantic_addon_downloaded.emit()
-            else:
-                self._refresh_ai_downloads_tab()
-                QMessageBox.warning(self, "Download Failed", "Could not download MobileCLIP2-S2 models. Check your internet connection and try again.")
-
-        worker.progress.connect(_on_prog)
-        worker.finished_ok.connect(_on_done)
-        self._opt_semantic_dl_thread = worker
-        worker.start()
+        owner = self.parent().window() if self.parent() is not None else None
+        if owner is not None and hasattr(owner, "start_background_semantic_download"):
+            worker = owner.start_background_semantic_download(upgrading=upgrading)
+        else:
+            worker = SemanticDownloadThread(QApplication.instance(), upgrading=upgrading)
+            worker.start()
+        self._attach_semantic_dl_thread(worker)
 
     def _on_opt_semantic_uninstall(self) -> None:
         from src.core.semantic_engine import uninstall_semantic_models
@@ -5105,44 +5106,43 @@ def prompt_and_download_lama_addon(
         return False
 
     settings.setValue("ai/lama_prompted", True)
-    prog = QProgressDialog(f"Downloading AI Neural Inpainting (~{LAMA_MODEL_SIZE_MB} MB)...", "Cancel", 0, 100, parent)
+    owner = parent.window() if parent is not None else None
+    if owner is not None and hasattr(owner, "start_background_addon_download"):
+        owner.start_background_addon_download("lama")
+        return True
+
+    from src.workers.addon_download_worker import AddonDownloadThread
+
+    prog = QProgressDialog(f"Connecting to download AI Neural Inpainting (~{LAMA_MODEL_SIZE_MB} MB)...", "Cancel", 0, 100, parent)
     prog.setWindowTitle("Downloading Add-on")
-    prog.setWindowModality(Qt.WindowModal)
+    prog.setWindowModality(Qt.NonModal)
     prog.setAutoClose(False)
     prog.setAutoReset(False)
     prog.setMinimumDuration(0)
     style_progress_dialog(prog, parent, min_width=390)
     prog.show()
 
-    cancelled = {"v": False}
-    prog.canceled.connect(lambda: cancelled.__setitem__("v", True))
-    result_holder = {"path": None}
-
-    class _DlThread(QThread):
-        progress = QtSignal(int, int)
-
-        def run(self) -> None:
-            result_holder["path"] = download_lama_model(
-                progress_cb=lambda d, t: self.progress.emit(int(d), int(t)),
-                cancel_cb=lambda: cancelled["v"],
-            )
-
-    t = _DlThread(parent)
-    t.progress.connect(lambda d, tot: prog.setValue(int(min(100, (d * 100) // tot))) if tot > 0 else None)
+    t = AddonDownloadThread("lama", QApplication.instance())
+    done_state: dict[str, Any] = {"ok": False, "cancelled": False, "err": ""}
+    prog.canceled.connect(t.cancel)
+    t.progress.connect(lambda d, tot: (prog.setValue(int(min(99, (d * 100) // tot))), prog.setLabelText(f"{t.last_status} ({d / (1024 * 1024):.1f} / {tot / (1024 * 1024):.1f} MB)")) if tot > 0 else None)
+    t.status_changed.connect(lambda msg: prog.setLabelText(msg))
+    t.finished_result.connect(lambda ok, canc, err: done_state.update({"ok": ok, "cancelled": canc, "err": err}))
     t.start()
     while t.isRunning():
         QApplication.processEvents()
         t.wait(30)
-    if result_holder["path"] is not None and not cancelled["v"]:
+    if done_state["ok"]:
         prog.setValue(100)
     prog.close()
     prog.deleteLater()
 
-    if result_holder["path"] is None and not cancelled["v"]:
+    if not done_state["ok"] and not done_state["cancelled"]:
+        detail = f"\n\nDetails: {done_state['err']}" if done_state["err"] else ""
         QMessageBox.warning(
             parent,
             "Download Failed",
-            "Could not download the AI Neural Inpainting model. Falling back to Basic Inpainting.",
+            "Could not download the AI Neural Inpainting model. Falling back to Basic Inpainting." + detail,
         )
     return True
 
@@ -5150,19 +5150,19 @@ def prompt_and_download_lama_addon(
 def prompt_and_download_rapidocr_addon(
     parent: QWidget | None = None,
     on_more_options: Any = None,
+    engine: Any = None,
 ) -> bool:
     """
     When OCR is enabled by the user and no dedicated OCR engine (RapidOCR / Tesseract / winocr)
     is installed, prompt to 1-click download RapidOCR (~15 MB), open More Options, or Cancel.
-    Returns True if an OCR engine is ready (or was downloaded), False if cancelled.
+    Returns True if an OCR engine is ready, False if downloading in background or cancelled.
     """
-    from PySide6.QtCore import QThread, Signal as QtSignal
     from PySide6.QtWidgets import QProgressDialog
     from src.core.ocr_engine import (
         RAPIDOCR_SIZE_MB,
-        download_rapidocr_models,
         has_configured_ocr_engine,
     )
+    from src.workers.addon_download_worker import AddonDownloadThread
 
     if has_configured_ocr_engine():
         return True
@@ -5185,51 +5185,51 @@ def prompt_and_download_rapidocr_addon(
         if callable(on_more_options):
             on_more_options()
         else:
-            dlg = AppSettingsDialog(parent=parent)
-            if hasattr(dlg, "ai_downloads_tab"):
-                dlg.tab_widget.setCurrentWidget(dlg.ai_downloads_tab)
+            dlg = AppSettingsDialog(initial_tab="addons", engine=engine, parent=parent)
             dlg.exec()
         return has_configured_ocr_engine()
 
     if clicked != btn_dl:
         return False
 
+    owner = parent.window() if parent is not None else None
+    if owner is not None and hasattr(owner, "start_background_addon_download"):
+        owner.start_background_addon_download("rapidocr")
+        return False
+
     prog = QProgressDialog(f"Downloading RapidOCR (~{RAPIDOCR_SIZE_MB} MB)...", "Cancel", 0, 100, parent)
     prog.setWindowTitle("Downloading OCR Add-on")
-    prog.setWindowModality(Qt.WindowModal)
+    prog.setWindowModality(Qt.NonModal)
+    prog.setAutoClose(False)
+    prog.setAutoReset(False)
     prog.setMinimumDuration(0)
     style_progress_dialog(prog, parent, min_width=380)
     prog.show()
 
-    cancelled = {"v": False}
-    prog.canceled.connect(lambda: cancelled.__setitem__("v", True))
-    result_holder = {"dir": None}
-
-    class _DlThread(QThread):
-        progress = QtSignal(int, int)
-
-        def run(self) -> None:
-            result_holder["dir"] = download_rapidocr_models(
-                progress_cb=lambda d, t: self.progress.emit(int(d), int(t)),
-                cancel_cb=lambda: cancelled["v"],
-            )
-
-    t = _DlThread(parent)
+    t = AddonDownloadThread("rapidocr", QApplication.instance())
+    done_state: dict[str, Any] = {"ok": False, "cancelled": False, "err": ""}
+    prog.canceled.connect(t.cancel)
     t.progress.connect(lambda d, tot: prog.setValue(int(min(99, (d * 100) // tot))) if tot > 0 else None)
+    t.status_changed.connect(lambda msg: prog.setLabelText(msg))
+    t.finished_result.connect(lambda ok, canc, err: done_state.update({"ok": ok, "cancelled": canc, "err": err}))
     t.start()
     while t.isRunning():
         QApplication.processEvents()
         t.wait(30)
+    if done_state["ok"]:
+        prog.setValue(100)
     prog.close()
+    prog.deleteLater()
 
-    if result_holder["dir"] is None and not cancelled["v"]:
+    if not done_state["ok"] and not done_state["cancelled"]:
+        detail = f"\n\nDetails: {done_state['err']}" if done_state["err"] else ""
         QMessageBox.warning(
             parent,
             "Download Failed",
-            "Could not download RapidOCR models. Check your internet connection and try again.",
+            "Could not download RapidOCR models. Check your internet connection and try again." + detail,
         )
         return False
-    return result_holder["dir"] is not None
+    return bool(done_state["ok"])
 
 
 def prompt_and_download_semantic_addon(
@@ -5240,9 +5240,9 @@ def prompt_and_download_semantic_addon(
     When Subjects is enabled or selected and the optional MobileCLIP2-S2 ONNX add-on
     is not yet installed, prompt to download it, open Add-ons settings, or Cancel.
     """
-    from PySide6.QtCore import QThread, Signal as QtSignal
     from PySide6.QtWidgets import QProgressDialog
-    from src.core.semantic_engine import SEMANTIC_ADDON_SIZE_MB, download_semantic_models, get_semantic_addon_status
+    from src.core.semantic_engine import SEMANTIC_ADDON_SIZE_MB, get_semantic_addon_status
+    from src.workers.semantic_worker import SemanticDownloadThread
 
     if bool(get_semantic_addon_status().get("installed", False)):
         return True
@@ -5252,11 +5252,10 @@ def prompt_and_download_semantic_addon(
     box.setIcon(QMessageBox.Question)
     box.setText(f"Download MobileCLIP2-S2 (~{SEMANTIC_ADDON_SIZE_MB} MB) for offline Subjects and semantic search?")
     box.setInformativeText(
-        "The optional MobileCLIP2-S2 ONNX add-on is not installed yet.\n\n"
-        "It downloads once to AppData, runs 100% locally offline from cached thumbnails, "
-        "and can be managed anytime in Options → Add-ons."
+        "The optional MobileCLIP2-S2 ONNX add-on downloads in the background while you keep browsing, "
+        "runs 100% locally offline from cached thumbnails, and can be managed anytime in Options -> Add-ons."
     )
-    btn_dl = box.addButton(f"Download MobileCLIP2-S2 (~{SEMANTIC_ADDON_SIZE_MB} MB)", QMessageBox.AcceptRole)
+    btn_dl = box.addButton(f"Download in Background (~{SEMANTIC_ADDON_SIZE_MB} MB)", QMessageBox.AcceptRole)
     btn_more = box.addButton("Open Add-ons...", QMessageBox.ActionRole)
     box.addButton(QMessageBox.Cancel)
     box.exec()
@@ -5272,38 +5271,40 @@ def prompt_and_download_semantic_addon(
     if clicked != btn_dl:
         return False
 
-    prog = QProgressDialog(f"Downloading MobileCLIP2-S2 (~{SEMANTIC_ADDON_SIZE_MB} MB)...", "Cancel", 0, 100, parent)
+    owner = parent.window() if parent is not None else None
+    if owner is not None and hasattr(owner, "start_background_semantic_download"):
+        owner.start_background_semantic_download(upgrading=False)
+        if hasattr(owner, "show_status_message"):
+            owner.show_status_message("Downloading MobileCLIP2-S2 in the background - you can keep browsing", 5000)
+        return False
+
+    prog = QProgressDialog(f"Connecting to download MobileCLIP2-S2 (~{SEMANTIC_ADDON_SIZE_MB} MB)...", "Cancel", 0, 100, parent)
     prog.setWindowTitle("Downloading Subjects Add-on")
-    prog.setWindowModality(Qt.WindowModal)
+    prog.setWindowModality(Qt.NonModal)
     prog.setAutoClose(False)
     prog.setAutoReset(False)
     prog.setMinimumDuration(0)
-    style_progress_dialog(prog, parent, min_width=400)
+    style_progress_dialog(prog, parent, min_width=420)
     prog.show()
 
-    cancelled = {"v": False}
-    prog.canceled.connect(lambda: cancelled.__setitem__("v", True))
-    result_holder: dict[str, Any] = {"dir": None}
-
-    class _SemDlThread(QThread):
-        progress = QtSignal(int, int)
-
-        def run(self) -> None:
-            result_holder["dir"] = download_semantic_models(progress_cb=lambda d, t: self.progress.emit(int(d), int(t)), cancel_cb=lambda: cancelled["v"])
-
-    t = _SemDlThread(parent)
-    t.progress.connect(lambda d, tot: (prog.setValue(int(min(99, (d * 100) // tot))), prog.setLabelText(f"Downloading MobileCLIP2-S2 ({d / (1024 * 1024):.1f} / {tot / (1024 * 1024):.1f} MB)...")) if tot > 0 else None)
+    t = SemanticDownloadThread(QApplication.instance())
+    done_state: dict[str, Any] = {"ok": False, "cancelled": False, "err": ""}
+    prog.canceled.connect(t.cancel)
+    t.progress.connect(lambda d, tot: (prog.setValue(int(min(99, (d * 100) // tot))), prog.setLabelText(f"{t.last_status} ({d / (1024 * 1024):.1f} / {tot / (1024 * 1024):.1f} MB)")) if tot > 0 else None)
+    t.status_changed.connect(lambda msg: prog.setLabelText(msg))
+    t.finished_result.connect(lambda ok, canc, err: done_state.update({"ok": ok, "cancelled": canc, "err": err}))
     t.start()
     while t.isRunning():
         QApplication.processEvents()
         t.wait(30)
-    if result_holder["dir"] is not None and not cancelled["v"]:
+    if done_state["ok"]:
         prog.setValue(100)
     prog.close()
     prog.deleteLater()
 
-    if result_holder["dir"] is None and not cancelled["v"]:
-        QMessageBox.warning(parent, "Download Failed", "Could not download MobileCLIP2-S2 models. Check your internet connection and try again.")
+    if not done_state["ok"] and not done_state["cancelled"]:
+        detail = f"\n\nDetails: {done_state['err']}" if done_state["err"] else ""
+        QMessageBox.warning(parent, "Download Failed", "Could not download MobileCLIP2-S2 models." + detail)
         return False
     return bool(get_semantic_addon_status().get("installed", False))
 

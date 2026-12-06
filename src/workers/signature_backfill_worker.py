@@ -22,6 +22,7 @@ from src.core.duplicate_finder import (
     compute_lab_haar_signature,
     compute_sharpness_score,
 )
+from src.core.screenshot_detector import compute_doc_screen_score
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import ThumbnailRepository
 
@@ -75,7 +76,7 @@ class SignatureBackfillWorker(QRunnable):
                 SELECT COUNT(*) FROM thumbnails t
                 LEFT JOIN media_signatures ms ON ms.media_id = t.media_id
                 WHERE t.webp_blob IS NOT NULL
-                  AND (ms.media_id IS NULL OR ms.mtime != t.mtime OR ms.lab_haar IS NULL OR length(ms.lab_haar) != 24 OR COALESCE(ms.color_mask, 0) = 0);
+                  AND (ms.media_id IS NULL OR ms.mtime != t.mtime OR ms.lab_haar IS NULL OR length(ms.lab_haar) != 24 OR COALESCE(ms.color_mask, 0) = 0 OR COALESCE(ms.doc_screen_score, -1.0) < 0.0);
                 """
             ).fetchone()
             total_missing = int(row_tot[0]) if row_tot else 0
@@ -92,7 +93,7 @@ class SignatureBackfillWorker(QRunnable):
                     LEFT JOIN media_signatures ms ON ms.media_id = t.media_id
                     WHERE t.media_id > ?
                       AND t.webp_blob IS NOT NULL
-                      AND (ms.media_id IS NULL OR ms.mtime != t.mtime OR ms.lab_haar IS NULL OR length(ms.lab_haar) != 24 OR COALESCE(ms.color_mask, 0) = 0)
+                      AND (ms.media_id IS NULL OR ms.mtime != t.mtime OR ms.lab_haar IS NULL OR length(ms.lab_haar) != 24 OR COALESCE(ms.color_mask, 0) = 0 OR COALESCE(ms.doc_screen_score, -1.0) < 0.0)
                     ORDER BY t.media_id ASC
                     LIMIT ?;
                     """,
@@ -101,7 +102,7 @@ class SignatureBackfillWorker(QRunnable):
                 if not rows:
                     break
 
-                batch_to_save: list[tuple[int, int, int, int, float, bytes, int]] = []
+                batch_to_save: list[tuple[int, int, int, int, float, bytes, int, float]] = []
                 for mid_raw, mtime_raw, blob_raw in rows:
                     mid = int(mid_raw)
                     last_mid = mid
@@ -123,7 +124,8 @@ class SignatureBackfillWorker(QRunnable):
                     sharp = compute_sharpness_score(arr_gray)
                     haar = compute_lab_haar_signature(arr_bgr)
                     cmask = compute_dominant_color_mask(arr_bgr)
-                    batch_to_save.append((mid, int(mtime_raw or 0), ph, dh, sharp, haar, cmask))
+                    doc_score = compute_doc_screen_score(arr_bgr)
+                    batch_to_save.append((mid, int(mtime_raw or 0), ph, dh, sharp, haar, cmask, doc_score))
 
                 if batch_to_save:
                     trepo.upsert_signatures_batch(batch_to_save)

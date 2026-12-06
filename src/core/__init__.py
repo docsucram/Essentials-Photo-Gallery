@@ -4,6 +4,10 @@ Core algorithmic and image intelligence engines for PhotoGallery64:
 - FaceEngine (InsightFace ArcFace / OpenCV Haar face detector & embedder)
 """
 
+from __future__ import annotations
+
+from typing import Any
+
 from src.core.face_matcher import (
     FaceMatchSuggestion,
     FaceVectorMatcher,
@@ -12,7 +16,6 @@ from src.core.face_matcher import (
     normalize_vector,
     serialize_embedding,
 )
-from src.core.face_engine import DetectedFace, FaceEngine
 
 __all__ = [
     "FaceMatchSuggestion",
@@ -24,3 +27,12 @@ __all__ = [
     "deserialize_embedding",
     "cosine_similarity",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    """Defer importing heavy OpenCV/skimage-backed FaceEngine until accessed."""
+    if name in ("DetectedFace", "FaceEngine"):
+        from src.core import face_engine
+
+        return getattr(face_engine, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

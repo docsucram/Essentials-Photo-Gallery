@@ -9,7 +9,7 @@ import io
 import threading
 import warnings
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import cv2
 import numpy as np
@@ -67,7 +67,8 @@ def register_nextgen_codecs() -> dict[str, bool]:
 # Automatically register on import
 register_nextgen_codecs()
 
-from src.imaging.opencv_engine import PhotoAdjustmentRecipe, _crop_largest_inscribed_rect
+if TYPE_CHECKING:
+    from src.imaging.opencv_engine import PhotoAdjustmentRecipe
 
 HEIF_EXT_SET: frozenset[str] = frozenset({"heic", "heif", "hif"})
 AVIF_EXT_SET: frozenset[str] = frozenset({"avif"})
@@ -584,6 +585,8 @@ def transform_alpha_for_recipe(
             borderValue=0,
         )
         if recipe.crop_rect is None:
+            from src.imaging.opencv_engine import _crop_largest_inscribed_rect
+
             alpha = _crop_largest_inscribed_rect(alpha, recipe.straighten_deg, w, h)
 
     if recipe.crop_rect is not None:

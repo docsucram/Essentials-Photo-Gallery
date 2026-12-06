@@ -28,7 +28,6 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QToolTip, QWidget
 
 from src.db.connection import DualDatabaseEngine
-from src.imaging.image_loader import register_nextgen_codecs
 from src.ui.main_window import PhotoGalleryMainWindow
 from src.ui.theme_tokens import install_universal_tooltip_filter
 from src.utils.paths import (
@@ -77,6 +76,8 @@ def create_app(argv: list[str] | None = None, *, defer_startup_hooks: bool = Fal
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     _register_gallery_map_scheme_fast()
     if not defer_startup_hooks:
+        from src.imaging.image_loader import register_nextgen_codecs
+
         register_nextgen_codecs()
     app = QApplication(argv if argv is not None else sys.argv)
     from src.version import APP_MUTEX_NAME, APP_NAME, APP_VERSION
@@ -96,22 +97,25 @@ def create_app(argv: list[str] | None = None, *, defer_startup_hooks: bool = Fal
     if ico_path.exists():
         from PySide6.QtGui import QIcon
         app.setWindowIcon(QIcon(str(ico_path)))
+    from src.ui.theme_tokens import get_theme_tokens, popup_chrome_qss
+
+    init_theme = "wlpg_aero"
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            from PySide6.QtCore import QSettings
+
+            saved_t = QSettings("PhotoGallery64", "PhotoGallery64").value("theme", type=str)
+            if saved_t:
+                init_theme = str(saved_t)
+        except Exception:
+            pass
+    tok = get_theme_tokens(init_theme)
     palette = app.palette()
-    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor("#FFFFFF"))
-    palette.setColor(QPalette.ColorRole.ToolTipText, QColor("#1E395B"))
+    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(tok.bg_elevated))
+    palette.setColor(QPalette.ColorRole.ToolTipText, QColor(tok.text_primary))
     app.setPalette(palette)
-    QToolTip.setPalette(palette)
-    app.setStyleSheet(
-        "QToolTip, QLabel#qtooltip_label { "
-        "background-color: #FFFFFF; "
-        "color: #1E395B; "
-        "border: 1px solid #7DA2CE; "
-        "border-radius: 2px; "
-        "padding: 3px 6px; "
-        "font-family: 'Segoe UI', sans-serif; "
-        "font-size: 9pt; "
-        "}"
-    )
+    app.setStyleSheet(popup_chrome_qss(tok))
+    app._last_popup_qss = popup_chrome_qss(tok)
     if not defer_startup_hooks:
         install_universal_tooltip_filter(app)
     return app
@@ -204,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
         window.apply_theme(args.theme)
     window.show()
     app.processEvents()
+    from src.imaging.image_loader import register_nextgen_codecs
+
     register_nextgen_codecs()
     install_universal_tooltip_filter(app)
 

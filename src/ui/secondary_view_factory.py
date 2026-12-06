@@ -1,0 +1,365 @@
+"""
+Lazy Factory & Signal Wiring for Secondary Workspace Views (v0.26.0).
+
+Keeps heavy secondary views (`SingleMediaViewer`, `BatchPeopleView`, `PeopleDirectoryView`,
+`AlbumsView`, `DuplicateFinderView`, `CompareMediaView`) — and heavy computer-vision imports
+such as `cv2` and `src.imaging.opencv_engine` — completely out of initial boot until opened.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QShortcut
+
+
+def _sync_view_theme(mw: Any, w: Any) -> None:
+    """Propagate current MainWindow theme to a lazily constructed secondary view."""
+    if w is None:
+        return
+    theme_name = getattr(mw, "current_theme", None) or ("dark" if getattr(mw, "_dark_mode", False) else "wlpg_aero")
+    try:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(str(theme_name))
+        if hasattr(w, "apply_theme_mode"):
+            w.apply_theme_mode(tok.name)
+        elif hasattr(w, "set_dark_mode"):
+            w.set_dark_mode(bool(tok.is_dark))
+    except Exception:
+        pass
+
+
+def ensure_media_viewer(mw: Any) -> Any:
+    """Lazy-construct SingleMediaViewer and connect all Ribbon / Dock / Viewer signals once."""
+    mv = getattr(mw, "_media_viewer", None)
+    if mv is not None:
+        return mv
+
+    from src.ui.media_viewer import SingleMediaViewer
+
+    mv = SingleMediaViewer(mw.central_stack)
+    mv.main_window = mw
+    mv.catalog_repo = mw.catalog_repo
+    mv.repo = mw.catalog_repo
+    mv._use_ribbon_markup_controls = True
+    if hasattr(mv, "markup_toolbar"):
+        mv.markup_toolbar.obscure_mode = "brush"
+    mv.markup_mode_changed.connect(mw._on_viewer_markup_mode_changed)
+    mv.markup_saved.connect(mw.ribbon.flash_markup_saved)
+    mv.undo_stack.canUndoChanged.connect(mw._on_viewer_can_undo_changed)
+    mw.central_stack.addWidget(mv)
+    mw._media_viewer = mv
+
+    # Contextual Markup Ribbon <-> SingleMediaViewer 2-Way Connections
+    mk_tb = mv.markup_toolbar
+    mw.ribbon.markup_tool_changed.connect(lambda tid: mw._run_markup_ribbon_action(lambda: mk_tb.set_tool(tid)))
+    mw.ribbon.markup_shape_changed.connect(lambda sid: mw._run_markup_ribbon_action(lambda: mk_tb.set_tool(sid)))
+    mw.ribbon.markup_stroke_width_changed.connect(lambda w: mw._run_markup_ribbon_action(lambda: mk_tb.set_stroke_width(w)))
+    mw.ribbon.markup_primary_color_changed.connect(lambda c: mw._run_markup_ribbon_action(lambda: mk_tb.set_primary_color(c)))
+    mw.ribbon.markup_secondary_color_changed.connect(lambda c: mw._run_markup_ribbon_action(lambda: mk_tb.set_secondary_color(c)))
+    mw.ribbon.markup_colors_swapped.connect(lambda p, s: mw._run_markup_ribbon_action(lambda: mk_tb.swap_colors(p, s)))
+    mw.ribbon.markup_font_family_changed.connect(lambda f: mw._run_markup_ribbon_action(lambda: mk_tb.set_font_family(f)))
+    mw.ribbon.markup_text_format_changed.connect(
+        lambda b, it: mw._run_markup_ribbon_action(lambda: (mk_tb.set_text_bold(b), mk_tb.set_text_italic(it)))
+    )
+    mw.ribbon.markup_text_style_changed.connect(lambda s: mw._run_markup_ribbon_action(lambda: mk_tb.set_text_style(s)))
+    mw.ribbon.markup_text_align_changed.connect(lambda a: mw._run_markup_ribbon_action(lambda: mk_tb.set_text_align(a)))
+    mw.ribbon.markup_opacity_changed.connect(lambda o: mw._run_markup_ribbon_action(lambda: mk_tb.set_opacity(o)))
+    mw.ribbon.markup_bg_opacity_changed.connect(lambda bo: mw._run_markup_ribbon_action(lambda: mk_tb.set_bg_opacity(bo)))
+    mw.ribbon.markup_shape_filled_changed.connect(lambda fl: mw._run_markup_ribbon_action(lambda: mk_tb.set_shape_filled(fl)))
+    mw.ribbon.markup_line_style_changed.connect(lambda ls: mw._run_markup_ribbon_action(lambda: mk_tb.set_line_style(ls)))
+    mw.ribbon.markup_dash_style_changed.connect(lambda ds: mw._run_markup_ribbon_action(lambda: mk_tb.set_dash_style(ds)))
+    mw.ribbon.markup_sticker_requested.connect(
+        lambda sid: mw._run_markup_ribbon_action(lambda: (mk_tb.set_active_sticker(sid), mk_tb.set_tool("sticker")))
+    )
+    mw.ribbon.markup_obscure_mode_changed.connect(lambda om: mw._run_markup_ribbon_action(lambda: mk_tb.set_obscure_mode(om)))
+    mw.ribbon.markup_obscure_strength_changed.connect(lambda os_: mw._run_markup_ribbon_action(lambda: mk_tb.set_obscure_strength(os_)))
+    mw.ribbon.markup_rotation_reset_requested.connect(lambda: mv.set_active_markup_rotation(0.0))
+    mw.ribbon.markup_rotation_preview_changed.connect(mv.preview_active_markup_rotation)
+    mw.ribbon.markup_rotation_changed.connect(mv.set_active_markup_rotation)
+    mv.markup_rotation_changed.connect(lambda deg: mw.ribbon.sync_markup_state(rotation_deg=deg))
+    mw.ribbon.markup_pill_bg_toggled.connect(lambda en: mw._run_markup_ribbon_action(lambda: mk_tb.set_pill_bg_enabled(en)))
+    mw.ribbon.markup_magnifier_zoom_changed.connect(lambda z: mw._run_markup_ribbon_action(lambda: mk_tb.set_magnifier_zoom(z)))
+    mw.ribbon.markup_stamp_requested.connect(mv.insert_markup_stamp)
+    mw.ribbon.markup_stamp_kind_selected.connect(
+        lambda kind: mw.ribbon.set_markup_stamp_preview_text(mv.resolve_markup_stamp_text(kind))
+    )
+    mw.ribbon.markup_delete_selected_requested.connect(mv.delete_active_markup_element)
+    mw.ribbon.markup_duplicate_selected_requested.connect(mv.duplicate_active_markup_element)
+    mw.ribbon.markup_copy_selected_requested.connect(mv.copy_active_markup_element)
+    mw.ribbon.markup_paste_requested.connect(mv.paste_markup_element)
+    mw.ribbon.markup_edit_text_requested.connect(mv.edit_active_markup_text)
+    mv.markup_selection_changed.connect(mw.ribbon.set_markup_selection_state)
+    mw.ribbon.markup_undo_requested.connect(mv._undo_markup)
+    mw.ribbon.markup_clear_requested.connect(mv._clear_markup_overlays)
+    mw.ribbon.markup_save_requested.connect(mv._on_markup_save_requested)
+    mw.ribbon.markup_save_copy_requested.connect(lambda: mw.dispatch_ribbon_action("save_as_copy"))
+    mw.ribbon.markup_close_requested.connect(mv._commit_markup)
+
+    # Contextual Crop & Perspective Ribbon bindings
+    mv._use_ribbon_crop_controls = True
+    mw.ribbon.crop_ratio_text_changed.connect(mv.set_crop_ratio_text)
+    mw.ribbon.crop_delete_ratio_requested.connect(mv._on_crop_delete_ratio_clicked)
+    mw.ribbon.crop_custom_ratio_changed.connect(mv.set_crop_custom_ratio)
+    mw.ribbon.crop_swap_ratio_requested.connect(mv._on_crop_swap_clicked)
+    mw.ribbon.crop_flip_h_toggled.connect(mv.set_crop_flip_h)
+    mw.ribbon.crop_flip_v_toggled.connect(mv.set_crop_flip_v)
+    mw.ribbon.crop_grid_mode_changed.connect(mv.set_crop_grid_mode)
+    mw.ribbon.crop_straighten_changed.connect(mv.set_crop_straighten_deg)
+    mw.ribbon.crop_straighten_drag_started.connect(lambda: mv.set_crop_perspective_dragging(True))
+    mw.ribbon.crop_straighten_drag_ended.connect(lambda: mv.set_crop_perspective_dragging(False))
+    mw.ribbon.crop_straighten_line_toggled.connect(mv._on_crop_straighten_line_toggled)
+    mw.ribbon.crop_perspective_v_changed.connect(mv.set_crop_perspective_v)
+    mw.ribbon.crop_perspective_h_changed.connect(mv.set_crop_perspective_h)
+    mw.ribbon.crop_perspective_drag_started.connect(lambda: mv.set_crop_perspective_dragging(True))
+    mw.ribbon.crop_perspective_drag_ended.connect(lambda: mv.set_crop_perspective_dragging(False))
+    mw.ribbon.crop_auto_perspective_requested.connect(mv.run_crop_auto_perspective)
+    mw.ribbon.crop_reset_geometry_requested.connect(mv.reset_crop_geometry)
+    mw.ribbon.crop_ai_expand_toggled.connect(mw._on_ribbon_crop_ai_expand_toggled)
+    mw.ribbon.crop_apply_requested.connect(mv.apply_crop)
+    mw.ribbon.crop_cancel_requested.connect(lambda: mv.set_crop_mode(False))
+    mv.crop_mode_changed.connect(mw._on_viewer_crop_mode_changed)
+    mv.crop_ui_state_changed.connect(mw._sync_ribbon_crop_from_viewer)
+    if hasattr(mw.ribbon, "get_auto_adjust_options"):
+        mv.set_auto_adjust_options(mw.ribbon.get_auto_adjust_options())
+        mw.ribbon.auto_adjust_options_changed.connect(mv.set_auto_adjust_options)
+
+    for sig in (
+        mk_tb.tool_changed,
+        mk_tb.stroke_width_changed,
+        mk_tb.color_changed,
+        mk_tb.secondary_color_changed,
+        mk_tb.colors_swapped,
+        mk_tb.font_family_changed,
+        mk_tb.text_format_changed,
+        mk_tb.text_style_changed,
+        mk_tb.text_align_changed,
+        mk_tb.opacity_changed,
+        mk_tb.bg_opacity_changed,
+        mk_tb.shape_filled_changed,
+        mk_tb.line_style_changed,
+        mk_tb.sticker_changed,
+        mk_tb.obscure_mode_changed,
+        mk_tb.obscure_strength_changed,
+        mk_tb.magnifier_zoom_changed,
+    ):
+        sig.connect(lambda *_args: mw._sync_ribbon_markup_from_viewer())
+
+    # Fine-Tune Sliders & Depth/Light -> SingleMediaViewer
+    dock = mw.right_tag_dock
+    dock.fine_tune_exposure_changed.connect(mv.set_exposure_parameters)
+    dock.fine_tune_exposure_ext_changed.connect(mv.set_exposure_ext_parameters)
+    dock.fine_tune_smart_enhance_changed.connect(mv.set_smart_enhance_parameters)
+    dock.fine_tune_structure_changed.connect(mv.set_structure_parameters)
+    dock.fine_tune_color_changed.connect(mv.set_color_parameters)
+    dock.fine_tune_optics_changed.connect(mv.set_optics_parameters)
+    dock.fine_tune_optics_ext_changed.connect(mv.set_optics_ext_parameters)
+    dock.fine_tune_look_profile_changed.connect(mv.set_look_profile_parameters)
+    dock.fine_tune_region_changed.connect(mv.set_region_parameters)
+    dock.region_mask_preview_toggled.connect(mv.set_region_mask_preview)
+    dock.region_mask_fill_toggled.connect(mv.set_region_mask_fill)
+    dock.region_brush_mode_changed.connect(mv.set_region_brush_mode)
+    dock.region_brush_cleared.connect(mv.clear_region_mask_strokes)
+    dock.region_mask_invert_requested.connect(mv.invert_region_mask)
+    mv.region_brush_size_shortcut_changed.connect(dock.slider_region_brush_size.setValue)
+    dock.dock_mode_changed.connect(
+        lambda m: (
+            mv.set_suppress_face_overlays(m in ("fine_tune", "depth_light")),
+            mv.set_depth_light_active(m == "depth_light"),
+            mw.ribbon.set_edit_pane_mode(m),
+        )
+    )
+    dock.fine_tune_levels_changed.connect(mv.set_levels)
+    dock.fine_tune_reset_requested.connect(mv.reset_recipe)
+    dock.fine_tune_straighten_changed.connect(mv.set_straighten)
+    dock.fine_tune_detail_changed.connect(mv.set_detail)
+    dock.fine_tune_detail_ext_changed.connect(mv.set_detail_ext)
+    dock.fine_tune_curve_changed.connect(mv.set_tone_curves)
+    dock.fine_tune_hsl_changed.connect(mv.set_hsl_parameters)
+    dock.wb_eyedropper_toggled.connect(mv.set_wb_eyedropper_mode)
+    mv.wb_eyedropper_finished.connect(
+        lambda: dock.btn_wb_eyedropper.setChecked(False) if hasattr(dock, "btn_wb_eyedropper") else None
+    )
+    dock.compare_started.connect(lambda: mv.set_compare_mode(True))
+    dock.compare_ended.connect(lambda: mv.set_compare_mode(False))
+    dock.split_compare_toggled.connect(mv.set_split_compare_mode)
+    mv.split_compare_changed.connect(dock.set_split_compare_checked)
+    dock.fine_tune_slider_pressed.connect(mv.begin_slider_adjustment)
+    dock.fine_tune_slider_released.connect(mv.commit_slider_adjustment)
+    mv.rotate_requested.connect(mw.rotate_selection)
+    dock.auto_straighten_requested.connect(mv.apply_auto_straighten)
+    dock.draw_line_straighten_requested.connect(
+        lambda: mv.set_crop_mode(True, focus_straighten=True)
+        if not getattr(mv, "is_crop_mode", False)
+        else mv.btn_crop_straighten_line.setChecked(True)
+    )
+    mv.straighten_preview_changed.connect(dock.sync_straighten_angle)
+    dock.fine_tune_auto_adjust.connect(mv.apply_auto_adjust)
+    dock.depth_bokeh_changed.connect(mv.set_depth_bokeh_parameters)
+    dock.depth_relight_changed.connect(mv.set_depth_relight_parameters)
+    dock.depth_virtual_lights_changed.connect(mv.set_virtual_lights_parameters)
+    dock.depth_light_gizmos_toggled.connect(mv.set_virtual_light_gizmos_visible)
+    dock.depth_selected_light_changed.connect(mv.set_selected_virtual_light)
+    dock.depth_relight_clear_requested.connect(mv.clear_relight_only)
+    mv.virtual_lights_canvas_changed.connect(dock.sync_virtual_lights_from_canvas)
+    dock.depth_haze_changed.connect(mv.set_depth_haze_parameters)
+    dock.depth_reset_requested.connect(mv.reset_depth_light)
+    dock.copy_subject_requested.connect(mv.copy_subject_to_clipboard)
+
+    # SingleMediaViewer -> MainWindow & Dock
+    mv.closed.connect(mw.show_grid_view)
+    mv.navigate_requested.connect(mw.navigate_single_viewer)
+    mv.pixel_edit_saved.connect(mw._on_pixel_edit_saved)
+    mv.pixel_edit_saved_as_copy.connect(mw._on_pixel_edit_saved_as_copy)
+    mv.pixel_edit_reverted.connect(mw._on_pixel_edit_reverted)
+    mv.face_region_tagged.connect(mw._on_viewer_face_region_tagged)
+    mv.image_changed.connect(lambda _img: mw._update_region_histogram_mask(from_image_changed=True))
+    mv.image_changed.connect(dock.histogram_widget.set_histogram_data)
+    mv.image_changed.connect(lambda _: mw._refresh_effects_gallery_thumbnails())
+    mv.recipe_changed.connect(dock.sync_recipe)
+    mv.recipe_changed.connect(
+        lambda rec: mw.ribbon.effects_gallery.set_active_effect(rec.effect)
+        if hasattr(mw.ribbon, "effects_gallery")
+        else None
+    )
+    mv.zoom_percent_changed.connect(lambda _: mw._update_status_zoom_toggle_button())
+    mv.zoom_percent_changed.connect(mw._sync_status_slider_from_viewer)
+    mv.undo_stack.canUndoChanged.connect(lambda _: mw._update_undo_redo_enabled())
+    mv.undo_stack.canRedoChanged.connect(lambda _: mw._update_undo_redo_enabled())
+    mv.face_region_named.connect(mw._on_assign_face_requested)
+    mv.face_suggestion_confirmed.connect(mw._on_dock_person_confirm_requested)
+    mv.face_suggestion_rejected.connect(mw._on_dock_person_reject_suggestion_requested)
+    mv.status_message_requested.connect(mw.show_status_message)
+    mv.doc_override_requested.connect(mw._on_set_media_doc_override)
+    dock.remove_background_requested.connect(mv.remove_background_cutout)
+    dock.mask_preview_toggled.connect(mv.set_mask_overlay_preview)
+    if hasattr(mw, "bottom_dock") and mw.bottom_dock is not None:
+        mw.bottom_dock.height_anim_tick.connect(mv._update_filmstrip_toggle)
+    _sync_view_theme(mw, mv)
+    return mv
+
+
+def ensure_batch_people_view(mw: Any) -> Any:
+    """Lazy-construct BatchPeopleView and connect signals once."""
+    v = getattr(mw, "_batch_people_view", None)
+    if v is not None:
+        return v
+
+    from src.ui.batch_people_view import BatchPeopleView
+
+    v = BatchPeopleView(mw.engine, mw.central_stack, repo=mw.catalog_repo)
+    v.faces_confirmed.connect(mw._on_batch_faces_confirmed)
+    v.faces_rejected.connect(mw._on_batch_faces_rejected)
+    v.faces_ignored.connect(mw._on_batch_faces_ignored)
+    v.person_renamed.connect(mw._on_batch_person_renamed)
+    v.view_person_photos_requested.connect(mw._on_batch_view_person_photos)
+    v.person_filter_changed.connect(mw._on_batch_person_filter_changed)
+    v.back_to_gallery_requested.connect(mw.close_batch_people_view)
+    v.open_media_requested.connect(mw.open_single_viewer)
+    v.card_selection_changed.connect(mw._on_batch_card_selection_changed)
+    QShortcut(
+        QKeySequence(Qt.Key_Escape),
+        v,
+        mw.close_batch_people_view,
+        context=Qt.WidgetWithChildrenShortcut,
+    )
+    mw.central_stack.addWidget(v)
+    mw._batch_people_view = v
+    _sync_view_theme(mw, v)
+    return v
+
+
+def ensure_people_directory_view(mw: Any) -> Any:
+    """Lazy-construct PeopleDirectoryView and connect signals once."""
+    v = getattr(mw, "_people_directory_view", None)
+    if v is not None:
+        return v
+
+    from src.ui.people_directory_view import PeopleDirectoryView
+
+    v = PeopleDirectoryView(mw.engine, mw.central_stack)
+    v.person_selected.connect(mw._on_directory_person_selected)
+    v.unnamed_selected.connect(mw._on_directory_unnamed_selected)
+    v.review_suggestions_requested.connect(mw.open_batch_people_view)
+    v.directory_updated.connect(mw.refresh_people_navigation_and_autocomplete)
+    v.face_models_downloaded.connect(mw._maybe_start_startup_face_scan)
+    mw.central_stack.addWidget(v)
+    mw._people_directory_view = v
+    _sync_view_theme(mw, v)
+    return v
+
+
+def ensure_albums_view(mw: Any) -> Any:
+    """Lazy-construct AlbumsView and connect signals once."""
+    v = getattr(mw, "_albums_view", None)
+    if v is not None:
+        return v
+
+    from src.ui.albums_view import AlbumsView
+
+    v = AlbumsView(mw.engine, mw.central_stack)
+    v.album_selected.connect(mw._on_albums_view_album_selected)
+    v.smart_album_selected.connect(mw._on_albums_view_smart_album_selected)
+    v.new_album_requested.connect(mw._on_new_album_requested)
+    v.set_album_cover_requested.connect(mw._on_set_album_cover_requested)
+    v.rename_album_requested.connect(mw._on_rename_album_requested)
+    v.delete_album_requested.connect(mw._on_delete_album_requested)
+    v.new_smart_album_requested.connect(mw._on_new_smart_album_requested)
+    v.edit_smart_album_requested.connect(mw._on_edit_smart_album_requested)
+    v.set_smart_album_cover_requested.connect(mw._on_set_smart_album_cover_requested)
+    v.rename_smart_album_requested.connect(mw._on_rename_smart_album_requested)
+    v.delete_smart_album_requested.connect(mw._on_delete_smart_album_requested)
+    mw.central_stack.addWidget(v)
+    mw._albums_view = v
+    _sync_view_theme(mw, v)
+    return v
+
+
+def ensure_duplicate_finder_view(mw: Any) -> Any:
+    """Lazy-construct DuplicateFinderView and connect signals once."""
+    v = getattr(mw, "_duplicate_finder_view", None)
+    if v is not None:
+        return v
+
+    from src.ui.duplicate_finder_dialog import DuplicateFinderView
+
+    v = DuplicateFinderView(
+        engine=mw.engine,
+        parent=mw.central_stack,
+        is_dark=getattr(mw, "_dark_mode", False),
+    )
+    v.back_to_gallery_requested.connect(mw.show_grid_view)
+    v.duplicates_cleaned.connect(mw._on_duplicates_cleaned)
+    v.scan_state_changed.connect(mw._on_duplicates_scan_state_changed)
+    v.summary_state_changed.connect(mw._on_duplicates_summary_state_changed)
+    v.find_similar_requested.connect(mw.open_find_similar_for_media)
+    v.compare_group_requested.connect(mw._on_duplicates_compare_group_requested)
+    v.zoom_changed.connect(mw._on_duplicates_zoom_changed)
+    v.media_selected.connect(mw._on_duplicates_media_selected)
+    mw.central_stack.addWidget(v)
+    mw._duplicate_finder_view = v
+    _sync_view_theme(mw, v)
+    return v
+
+
+def ensure_compare_view(mw: Any) -> Any:
+    """Lazy-construct CompareMediaView and connect signals once."""
+    v = getattr(mw, "_compare_view", None)
+    if v is not None:
+        return v
+
+    from src.ui.compare_view import CompareMediaView
+
+    v = CompareMediaView(mw.central_stack)
+    v.bind_repositories(mw.catalog_repo, mw.thumb_repo)
+    v.close_requested.connect(mw._on_compare_closed)
+    v.rating_changed.connect(lambda _mid, _r: mw.rebuild_and_run_query())
+    v.flag_toggled.connect(lambda _mid, _f: mw.rebuild_and_run_query())
+    v.media_deleted.connect(lambda _mid: mw.rebuild_and_run_query())
+    v.open_in_editor_requested.connect(mw._on_compare_open_editor)
+    v.focused_media_changed.connect(mw._on_compare_focused_media_changed)
+    mw.central_stack.addWidget(v)
+    mw._compare_view = v
+    _sync_view_theme(mw, v)
+    return v

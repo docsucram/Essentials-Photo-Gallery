@@ -58,9 +58,9 @@ Gallery/
 │   │   ├── picasa_importer.py                   # Auto-detecting .picasa.ini album, star, face & caption importer
 │   │   ├── query_parser.py                      # Pure-Python hybrid natural-language query parser & CatalogEntityIndex
 │   │   ├── scheduled_backup.py                  # Optional scheduled catalog DB backups with automatic rotation
-│   │   ├── screenshot_detector.py               # Zero-AI Screenshot/Scan/Document SQL/Python classifier + optional Layer 3 MobileCLIP2-S2 boost
-│   │   ├── semantic_engine.py                   # Optional MobileCLIP2-S2 ONNX + CLIP BPE tokenizer, calibrated thresholds, prompt templating & RRF fusion
-│   │   ├── subject_catalog.py                   # 64 built-in categorized AI Subject presets + custom topic & pinned prefs store
+│   │   ├── screenshot_detector.py               # 3-layer Split Docs/Screenshots classifier (`doc_override`, Layer 2 pixels, split Layer 3 CLIP, bypass rules)
+│   │   ├── semantic_engine.py                   # Optional MobileCLIP2-S2 ONNX + BPE tokenizer, batched text encoding & calibrated RRF fusion
+│   │   ├── subject_catalog.py                   # 70 built-in categorized AI Subject presets (incl. 6 Documents sub-categories) + custom prefs store
 │   │   └── trip_clustering.py                   # O(N) temporal & geographic trip/event clustering engine
 │   ├── db/
 │   │   ├── __init__.py
@@ -72,6 +72,7 @@ Gallery/
 │   │   ├── image_loader.py                      # Next-gen codecs (HEIC/HEIF/AVIF/JXL), magic-byte sniffing & Display P3 -> sRGB conversion
 │   │   ├── live_photo.py                        # Samsung/Pixel Motion Photo EOI/XMP tail detector & Apple Live Photo .MOV pairing
 │   │   ├── opencv_engine.py                     # 32-bit float/LUT tone engine, .cube 3D LUTs, perspective homography, recipe merge & stage cache
+│   │   ├── recipe_constants.py                  # Lightweight PhotoAdjustmentRecipe defaults imported cleanly at cold boot without cv2
 │   │   ├── raw_fast_thumb.py                    # Pure-Python Tier-0 bounded TIFF/IFD embedded JPEG extractor (bypasses rawpy)
 │   │   ├── video_frame_capture.py               # Still-frame extraction from video playback with offset EXIF capture date & GPS
 │   │   ├── create_tools.py                      # Panorama stitcher (ICE crop), Collages, Then & Now, Photo Fuse
@@ -109,13 +110,15 @@ Gallery/
 │   │   ├── print_dialog.py                      # Photo print layout & contact sheet dialog
 │   │   ├── query_interpretation_bar.py          # Interactive Smart Search pill strip, strictness slider & async two-stage controller
 │   │   ├── quick_preview_dialog.py              # Spacebar QuickLook preview popover for rapid Grid View culling
-│   │   ├── ribbon_menus_helper.py               # View Theme/Icons menu & Find Subjects menu builders (extracted from ribbon_toolbar.py)
+│   │   ├── ribbon_menus_helper.py               # Extracted menu builders (View Theme/Icons, Find Subjects, Find Media type split, Doc override menus)
 │   │   ├── ribbon_toolbar.py                    # RibbonToolbar: Integrated Title Bar, QAT, streamlined Home/Edit/Find/Create/View (Group/Sort, Views ▾, Theme ▾, Zoom) & contextual tabs
-│   │   ├── right_tag_dock.py                    # TagAndCaptionDock: Info (Ctrl+I), Fine Tune (Ctrl+F, incl. Axial Defringe), Depth & Light 2.0
-│   │   ├── search_scope_bar.py                  # 2-row SearchScopeBar: wide search input + Smart toggle, Quick Filter/Sort/Group pills, Find Similar slider & unified context row
+│   │   ├── right_tag_dock.py                    # TagAndCaptionDock: Info (Ctrl+I), Fine Tune (Ctrl+F, Segmented Compare/Split bar), Depth & Light 2.0
+│   │   ├── search_scope_bar.py                  # 2-row SearchScopeBar: search input + Smart toggle, orthogonal Quick Filter/Sort/Group pills, Find Similar slider
+│   │   ├── secondary_view_factory.py            # Lazy view factory & signal wiring keeping SingleMediaViewer/cv2 out of cold boot
 │   │   ├── shortcuts_dialog.py                  # KeyboardShortcutsDialog: searchable F1 shortcut sheet & type-to-filter Alt+1..9 Quick-Tag configurator
 │   │   ├── slideshow_view.py                    # FullscreenSlideshowDialog: Ken Burns Pan/Zoom, Cross-fade & HUD
 │   │   ├── smart_album_dialog.py                # SmartAlbumDialog: Interactive Boolean rule builder with EXIF SteppedRangeSlider & live match preview
+│   │   ├── split_curtain.py                     # Shared image-constrained Split-Curtain Compare state, chrome painter & viewer overlay
 │   │   ├── tag_hierarchy_dialog.py              # Interactive 2-column tag tree editor, Alt+1..9 shortcut badges, Delete tag & Duplicate Root Tags merger
 │   │   ├── tag_someone_dialog.py                # Autocomplete face-tagging dialog with fade-out & click-outside dismissal
 │   │   ├── theme_tokens.py                      # Centralized ThemeTokens (Light Aero, Light Modern, Dark Studio, Dark Modern), universal tooltip filter & shared uiRole popup/chrome QSS
@@ -135,6 +138,7 @@ Gallery/
 │   │   └── xmp_parser.py                        # Canonical pure-Python XMP packet/sidecar parser & EXIF/ISO datetime normalizer
 │   └── workers/
 │       ├── __init__.py
+│       ├── addon_download_worker.py             # Shared non-blocking background Add-on downloader (LaMa, RapidOCR, InsightFace buffalo_l)
 │       ├── face_worker.py                       # 3-stage ONNX face detector, 96x96 WebP crop extractor & backfill
 │       ├── focal35_backfill_worker.py           # Asynchronous background backfill for media.focal_length_35mm 35mm-equivalent focal length
 │       ├── folder_watcher.py                    # QFileSystemWatcher & startup delta reconciliation
@@ -178,7 +182,7 @@ SQLite WAL mode (`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA
 
 ### 2.1 `catalog.db` Schema & Specialized Indexes
 - **`folders`**: `(id, path UNIQUE, name, parent_id, mtime, is_favourite, scan_faces, scan_ocr, is_private, monitor_mode, volume_offline)`
-- **`media`**: `(id, folder_id, filename, ext, size, mtime, date_taken, rating, flag, is_favourite, is_rejected, width, height, orientation, lat, lon, location_name, location_country, location_state, location_city, caption, camera_make, camera_model, lens_model, author, exposure_time, f_number, focal_length, focal_length_35mm, iso, published, is_video, duration_ms, video_codec, video_fps, original_backup_path, edited_at, metadata_dirty, face_scan_version, ocr_text, ocr_scan_version, is_missing, stack_parent_id, live_companion_for_id)`
+- **`media`**: `(id, folder_id, filename, ext, size, mtime, date_taken, rating, flag, is_favourite, is_rejected, doc_override, width, height, orientation, lat, lon, location_name, location_country, location_state, location_city, caption, camera_make, camera_model, lens_model, author, exposure_time, f_number, focal_length, focal_length_35mm, iso, published, is_video, duration_ms, video_codec, video_fps, original_backup_path, edited_at, metadata_dirty, face_scan_version, ocr_text, ocr_scan_version, is_missing, stack_parent_id, live_companion_for_id)` (`doc_override`: `NULL` auto, `0` excluded, `1` document, `2` screenshot; `idx_media_doc_override`)
 - **`media_ocr_fts`**: SQLite FTS5 external-content virtual table (`content='media'`, `tokenize='unicode61 remove_diacritics 2'`) indexing `ocr_text`, `caption`, and `filename` via `INSERT`/`UPDATE`/`DELETE` synchronization triggers so Find Tab queries match visible text inside screenshots, signs, documents, and whiteboards in `< 5 ms`.
 - **`albums` & `album_items`**: Static albums `(id, name UNIQUE, description, cover_media_id, created_at)` joined via `album_items(album_id, media_id, sort_order)` with cascading delete (`ON DELETE CASCADE`) so removing an item from an album never deletes the photo file or catalog entry.
 - **`smart_albums`**: `(id, name UNIQUE, rules_json, created_at)` storing JSON rule specs compiled into parameterized SQL (`compile_smart_album_where`) across **22+ dimensions** (`people`, `face_count`, `tag`, `place`, `time_of_day`, `on_this_day`, `date_taken`, `year`, `month`, `camera`, `camera_make`, `lens_model`, `iso`, `focal_length`, `aperture`, `rating`, `flag`, `favourite`, `rejected`, `media_type`, `file_ext`, `orientation`, `file_size_mb`, `megapixels`, `folder`, `caption`/`filename`, `semantic_subject`, `screenshot_doc`). Seeded out of the box with *"On This Day"*, *"4+ Star & Flagged Favorites"*, and *"All Videos"*.
@@ -214,7 +218,7 @@ CREATE INDEX idx_album_items_media ON album_items(media_id);
 ### 2.2 `thumbnails.db` Schema
 - **`thumbnails (media_id PRIMARY KEY, webp_blob, mtime, width, height)`**: `384px` HiDPI WebP blobs (`240px` short-edge floor, up to `768px` long edge for panoramas, quality `85`) prefixed with the 8-byte `PG64THMB` magic header.
 - **`face_thumbnails (face_id PRIMARY KEY, crop_webp)`**: $96 \times 96$ WebP portrait crops rendered directly in Batch People Tag and Quick Find People.
-- **`media_signatures (media_id PRIMARY KEY, mtime, phash64, dhash64, sharpness, lab_haar, color_mask)`**: Perceptual hashes, Laplacian sharpness, 24-byte 4×2 CIE LAB Haar vectors, and 10-bit dominant colour swatch bitmask (`idx_media_signatures_color`) backfilled with zero disk I/O from cached thumbnails.
+- **`media_signatures (media_id PRIMARY KEY, mtime, phash64, dhash64, sharpness, lab_haar, color_mask, doc_screen_score)`**: Perceptual hashes, Laplacian sharpness, 24-byte 4×2 CIE LAB Haar vectors, 10-bit dominant colour swatch bitmask (`idx_media_signatures_color`), and Layer 2 zero-AI `doc_screen_score` heuristic backfilled with zero disk I/O from cached thumbnails (`idx_media_signatures_doc_screen`).
 
 ---
 
@@ -334,5 +338,5 @@ flowchart TB
 11. **Live/Motion Photos & Image Stacking (`src/imaging/live_photo.py`, `src/db/repository.py`):** Detects Samsung/Pixel Motion Photo JPEG EOI/XMP tails and Apple `.HEIC`/`.JPG` + `.MOV` pairs (`[LIVE]` badge + `L` in-viewer playback), and groups bursts & RAW+JPEG pairs via `media.stack_parent_id` with collapsible `[⧉ N]` cards.
 12. **HiDPI Panorama Thumbnails, Favourites, Tri-State Flags, Picasa Auto-Import & Welcome Canvas (`src/workers/scanner_thumb_worker.py`, `src/core/picasa_importer.py`, `src/ui/welcome_overlay.py`, `src/ui/dialogs.py`):** `compute_thumb_target_size()` generates `384px` HiDPI thumbnails with a `240px` short-edge floor (up to `768px` long edge) for panoramas at WebP quality `85` (with one-click cache rebuild in *Options → Database*); separates always-on `is_favourite` from tri-state Pick/Reject/Unflagged culling flags (`flag` / `is_rejected`, **`Z` / `X`** shortcuts); auto-detects `.picasa.ini` metadata on folder scan/watch for 1-click import; and presents a theme-aware 3-card `WelcomeEmptyOverlay` when the library is empty.
 13. **Relocatable Storage, Integrity Verification, Resumable Downloads & Configurable Updates (`src/db/connection.py`, `src/utils/paths.py`, `src/utils/downloader.py`, `src/imaging/image_loader.py`, `src/version.py`, `photogallery.spec`):** Supports relocating `catalog.db`, `thumbnails.db`, and optional AI vector databases via `checkpoint_and_close_all()` + `migrate_database_directory()` with offline-volume startup recovery; runs async startup `PRAGMA quick_check(1)` (`catalog.db` on launch, `thumbnails.db` every 7 days) plus manual **Check Integrity** in *Options → Database*; centralizes resumable HTTP `Range` + `X-Linked-Etag` SHA-256 verification for ONNX add-ons in `download_file_resumable()`; sniffs misnamed image magic bytes via `sniff_image_format()` & `QImageReader.setDecideFormatFromContent(True)`; adds configurable daily/weekly/monthly update checks + bundled offline `RELEASES.md` release notes in **About** / **Update Available**; and adds contextual **Crop** & **Markup** Studio ribbons alongside **`B`** Hold-to-Compare.
-14. **Fast Startup Pipeline (`main.py`, `src/ui/main_window.py`, `src/ui/ribbon_toolbar.py`, `src/ui/right_tag_dock.py`, `src/utils/media_metadata.py`):** Defers next-gen codec registration and tooltip filter installation until after `window.show()`, avoids duplicate startup QSS passes via `defer_stylesheet=True`, caches ribbon button font metrics, lazy-loads `WorldMapView` / `QtWebEngine`, and defers `cv2` imports until video metadata decode paths run.
-15. **Hybrid Smart Search, Async Two-Stage Execution & Docs/Screenshots Layer 3 (`src/core/query_parser.py`, `src/ui/query_interpretation_bar.py`, `src/core/semantic_engine.py`, `src/core/screenshot_detector.py`):** Parses structured People, Places, Dates/Seasons/Weekdays, Ratings, Flags/Favourites, and Media Types/Orientation deterministically while preserving FTS5 caption/filename/tag matching and offloading residual visual phrases to `MobileCLIP2-S2` (`encode_text` templating + calibrated floor caching for zero-SQL slider scrubbing, `AI: N` / `AI: 2,000+` counter, ungrouped auto-`Relevance (AI)`, and optional Layer 3 `documents`/`screenshots`/`receipts` boost unioned into `screenshot_doc_sql_clause()`).
+14. **Fast Startup Pipeline (`main.py`, `src/ui/secondary_view_factory.py`, `src/ui/main_window.py`, `src/core/__init__.py`):** Lazy-instantiates all heavy secondary views (`SingleMediaViewer`, `BatchPeopleView`, `PeopleDirectoryView`, `AlbumsView`, `DuplicateFinderView`, `CompareMediaView`, `WorldMapView`), keeps `opencv_engine` / `FaceEngine` / next-gen codecs / ONNX text inference off initial GUI boot (`~1.5 s` cold start), pre-applies `popup_chrome_qss(tok)` in `create_app()` to eliminate duplicate full-app stylesheet cascades, and defers `_FramelessResizeFilter` installation until after initial theming.
+15. **Split Documents & Screenshots Architecture, Shared Split-Curtain Compare & Unified Add-on Downloads (`src/core/screenshot_detector.py`, `src/ui/split_curtain.py`, `src/workers/addon_download_worker.py`, `src/utils/downloader.py`):** Separates `documents` vs. `screenshots` across SQLite/Smart Albums/Smart Search/Subjects (plus 6 `Documents` sub-categories) with Layer 2 `doc_screen_score` pixel heuristics, separated Layer 3 CLIP sets, `media.doc_override` right-click reclassification, sticky orthogonal `Hide Docs & Screenshots` with context-aware auto-bypass (`should_bypass_hide_docs()`), shared image-constrained Split-Curtain Compare (`Y`) across `SingleMediaViewer` and `CompareMediaView`, and inline streaming SHA-256 non-blocking add-on downloads (`AddonDownloadThread` + `SemanticDownloadThread`).

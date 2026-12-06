@@ -273,8 +273,12 @@ class FilterQuerySpec:
     flag_filter: int | None = None  # 1 = flagged only, 0 = unflagged only, None = all
     edited_only: bool = False
     edited_filter: int | None = None  # 1 = edited only, 0 = unedited only, None = all
-    media_type: Literal["all", "image", "video", "raw", "motion", "screenshots", "hide_screenshots"] = "all"
+    media_type: Literal["all", "image", "video", "raw", "motion", "docs_screenshots", "documents", "screenshots", "hide_screenshots"] = "all"
+    hide_docs_screenshots: bool = False
     screenshot_boost_ids: tuple[int, ...] = ()
+    doc_boost_ids: tuple[int, ...] = ()
+    screenshot_only_boost_ids: tuple[int, ...] = ()
+    screenshot_pixel_ids: tuple[int, ...] = ()
     orientation_filter: Literal["all", "landscape", "portrait", "panorama"] = "all"
     search_text: str = ""
     bbox: tuple[float, float, float, float] | None = None  # (min_lat, max_lat, min_lon, max_lon)
@@ -1397,15 +1401,13 @@ class CatalogRepository:
             where_clauses.append(f"(m.is_video = 0 AND ({raw_clauses}))")
         elif spec.media_type == "motion":
             where_clauses.append("(m.is_video = 0 AND COALESCE(m.is_live_photo, 0) = 1)")
-        elif spec.media_type in ("screenshots", "hide_screenshots"):
+        elif spec.media_type in ("docs_screenshots", "documents", "screenshots", "hide_screenshots"):
             from src.core.screenshot_detector import screenshot_doc_sql_clause
-            where_clauses.append(
-                screenshot_doc_sql_clause(
-                    "m",
-                    include=(spec.media_type == "screenshots"),
-                    extra_media_ids=spec.screenshot_boost_ids,
-                )
-            )
+            mt_mode = "all" if spec.media_type in ("docs_screenshots", "hide_screenshots") else spec.media_type
+            where_clauses.append(screenshot_doc_sql_clause("m", include=(spec.media_type != "hide_screenshots"), mode=mt_mode, pixel_media_ids=spec.screenshot_pixel_ids, extra_media_ids=spec.screenshot_boost_ids, doc_boost_ids=spec.doc_boost_ids, screenshot_boost_ids=spec.screenshot_only_boost_ids))
+        if spec.hide_docs_screenshots and spec.media_type not in ("docs_screenshots", "documents", "screenshots", "hide_screenshots"):
+            from src.core.screenshot_detector import screenshot_doc_sql_clause
+            where_clauses.append(screenshot_doc_sql_clause("m", include=False, mode="all", pixel_media_ids=spec.screenshot_pixel_ids, extra_media_ids=spec.screenshot_boost_ids, doc_boost_ids=spec.doc_boost_ids, screenshot_boost_ids=spec.screenshot_only_boost_ids))
 
         # 6b. Orientation filter (landscape, portrait, panorama)
         orient_val = getattr(spec, "orientation_filter", "all")
@@ -7708,6 +7710,10 @@ class CatalogRepository:
         ).fetchall()
         return [str(r[0]) for r in rows if r[0]]
 
+    def set_media_doc_override(self, media_ids: Sequence[int], override: int | None) -> int:
+        from src.core.screenshot_detector import set_media_doc_override_db
+        return set_media_doc_override_db(self.engine, media_ids, override)
+
     def query_camera_counts(self) -> list[tuple[str, int]]:
         """Return `[(normalized_camera_name, count), ...]` sorted alphabetically, plus '__NO_CAMERA__' if any."""
         conn = self.engine.catalog_conn()
@@ -7778,6 +7784,10 @@ class CatalogRepository:
             """
         ).fetchall()
         return [str(r[0]) for r in rows if r[0]]
+
+    def set_media_doc_override(self, media_ids: Sequence[int], override: int | None) -> int:
+        from src.core.screenshot_detector import set_media_doc_override_db
+        return set_media_doc_override_db(self.engine, media_ids, override)
 
 
 class ThumbnailRepository:
@@ -7917,7 +7927,7 @@ class ThumbnailRepository:
         rows: Sequence[tuple[Any, ...]],
     ) -> None:
         """
-        Persists perceptual signatures [(media_id, mtime, phash64_u64, dhash64_u64, sharpness, lab_haar[, color_mask])]
+        Persists perceptual signatures [(media_id, mtime, phash64_u64, dhash64_u64, sharpness, lab_haar[, color_mask[, doc_screen_score]])]
         into thumbnails.db.
         """
         if not rows:
@@ -7926,6 +7936,7 @@ class ThumbnailRepository:
         for row in rows:
             mid, mt, ph, dh, sh, lh = row[:6]
             cmask = int(row[6]) if len(row) > 6 and row[6] is not None else 0
+            dscore = float(row[7]) if len(row) > 7 and row[7] is not None else -1.0
             converted.append(
                 (
                     int(mid),
@@ -7935,6 +7946,7 @@ class ThumbnailRepository:
                     float(sh),
                     bytes(lh) if lh else b"",
                     cmask,
+                    dscore,
                 )
             )
         try:
@@ -7942,15 +7954,16 @@ class ThumbnailRepository:
                 conn = self.engine.thumbnails_conn()
                 conn.executemany(
                     """
-                    INSERT INTO media_signatures(media_id, mtime, phash64, dhash64, sharpness, lab_haar, color_mask)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO media_signatures(media_id, mtime, phash64, dhash64, sharpness, lab_haar, color_mask, doc_screen_score)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(media_id) DO UPDATE SET
                         mtime = excluded.mtime,
                         phash64 = excluded.phash64,
                         dhash64 = excluded.dhash64,
                         sharpness = excluded.sharpness,
                         lab_haar = excluded.lab_haar,
-                        color_mask = CASE WHEN excluded.color_mask != 0 THEN excluded.color_mask ELSE media_signatures.color_mask END;
+                        color_mask = CASE WHEN excluded.color_mask != 0 THEN excluded.color_mask ELSE media_signatures.color_mask END,
+                        doc_screen_score = CASE WHEN excluded.doc_screen_score >= 0.0 THEN excluded.doc_screen_score ELSE media_signatures.doc_screen_score END;
                     """,
                     converted,
                 )
@@ -8485,19 +8498,15 @@ def _compile_single_smart_rule(
         return f"COALESCE({alias}.flag, 0) = 1", []
 
     # 12. Media Type / Screenshots & Docs
-    if raw_field in ("screenshot_doc", "screenshots", "is_screenshot"):
-        from src.core.screenshot_detector import screenshot_doc_sql_clause
-        neg = op in ("is_not", "neq", "!=") or val_str.lower() in ("0", "false", "no", "hide")
-        return screenshot_doc_sql_clause(alias, include=not neg), []
+    if raw_field in ("screenshot_doc", "screenshots", "is_screenshot") or (
+        raw_field == "media_type"
+        and val_str.lower() in ("screenshots", "screenshot", "documents", "document", "docs_screenshots", "screenshot_doc", "hide_screenshots")
+    ):
+        from src.core.screenshot_detector import compile_screenshot_doc_rule_sql
+        return compile_screenshot_doc_rule_sql(alias, op, val_str)
     if raw_field == "media_type":
         mt = val_str.lower()
         neg = op in ("is_not", "neq", "!=")
-        if mt in ("screenshots", "screenshot", "screenshot_doc"):
-            from src.core.screenshot_detector import screenshot_doc_sql_clause
-            return screenshot_doc_sql_clause(alias, include=not neg), []
-        if mt == "hide_screenshots":
-            from src.core.screenshot_detector import screenshot_doc_sql_clause
-            return screenshot_doc_sql_clause(alias, include=neg), []
         if mt in ("video", "videos"):
             return (f"{alias}.is_video = 0" if neg else f"{alias}.is_video = 1"), []
         if mt == "raw":

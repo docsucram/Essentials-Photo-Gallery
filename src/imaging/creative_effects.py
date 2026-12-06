@@ -3236,6 +3236,8 @@ def download_lama_model(
     progress_cb: Any = None,
     cancel_cb: Any = None,
     timeout: float = 30.0,
+    status_cb: Any = None,
+    error_out: dict[str, str] | None = None,
 ) -> Path | None:
     """
     Download ``lama_fp32.onnx`` (~208 MB) into user AppData ``models/`` atomically
@@ -3248,6 +3250,8 @@ def download_lama_model(
     dest_path = target_dir / LAMA_MODEL_FILENAME
 
     try:
+        if status_cb is not None:
+            status_cb("Downloading AI Object Eraser (LaMa)...")
         download_file_resumable(
             LAMA_MODEL_URL,
             dest_path,
@@ -3255,17 +3259,23 @@ def download_lama_model(
             timeout=timeout,
             progress_cb=progress_cb,
             cancel_cb=cancel_cb,
+            status_cb=status_cb,
         )
+        if status_cb is not None:
+            status_cb("Initializing LaMa model...")
         engine = get_lama_inpaint_engine()
         engine.reset_session()
         return dest_path
+    except InterruptedError as e:
+        logger.info("LaMa model download cancelled: %s", e)
+        if error_out is not None:
+            error_out["cancelled"] = "1"
+            error_out["message"] = str(e)
+        return None
     except Exception as e:
-        logger.warning("LaMa model download failed or cancelled: %s", e)
-        try:
-            if tmp_path.exists():
-                tmp_path.unlink()
-        except Exception:
-            pass
+        logger.warning("LaMa model download failed: %s", e)
+        if error_out is not None:
+            error_out["message"] = str(e)
         return None
 
 

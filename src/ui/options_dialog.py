@@ -505,6 +505,11 @@ class FaceRecognitionOptionsTab(QWidget):
             self.btn_face_uninstall.setEnabled(False)
         self.btn_face_download.setEnabled(bool(st.get("insightface_installed", True)))
         self.lbl_tech_details.setText(tech_text)
+        owner = self.parent().window() if self.parent() is not None else None
+        if owner is not None and hasattr(owner, "get_active_addon_download"):
+            active_dl = owner.get_active_addon_download("face")
+            if active_dl is not None:
+                self._attach_face_dl_thread(active_dl)
 
     def apply_theme(self, is_dark: bool) -> None:
         """Apply light or dark styling to labels, technical details, and danger button."""
@@ -544,41 +549,59 @@ class FaceRecognitionOptionsTab(QWidget):
                 "QPushButton:hover { background: #FEE2E2; border-color: #EF4444; }"
             )
 
-    def _on_face_download_clicked(self) -> None:
-        if self._face_dl_thread is not None and self._face_dl_thread.isRunning():
-            return
-        from PySide6.QtCore import QThread, Signal as QtSignal
-
-        force_reinstall = bool(self._face_models_installed)
-
-        class _FaceDlWorker(QThread):
-            finished_ok = QtSignal(bool)
-
-            def run(self) -> None:
-                from src.core.face_engine import FaceEngine
-                ok = FaceEngine.download_models("buffalo_l", force_reinstall=force_reinstall)
-                self.finished_ok.emit(bool(ok))
-
-        self.btn_face_download.setEnabled(False)
-        self.btn_face_download.setText("Reinstalling..." if force_reinstall else "Downloading (~281 MB)...")
+    def _attach_face_dl_thread(self, worker: Any) -> None:
+        self._face_dl_thread = worker
+        self.btn_face_download.setEnabled(True)
+        self.btn_face_download.setText("Cancel Download")
         self.btn_face_uninstall.setVisible(False)
+        self.lbl_hw_provider.setText(getattr(worker, "last_status", "Downloading face models..."))
 
-        worker = _FaceDlWorker(self)
+        def _on_prog(done: int, total: int) -> None:
+            if not self.isVisible():
+                return
+            pct = f"{int(min(99, (done * 100) // total))}%" if total > 0 else f"{done // (1024 * 1024)} MB"
+            self.lbl_hw_provider.setText(f"{getattr(worker, 'last_status', 'Downloading')} ({pct})")
 
-        def _on_done(ok: bool) -> None:
+        def _on_status(msg: str) -> None:
+            if self.isVisible():
+                self.lbl_hw_provider.setText(msg)
+
+        def _on_done(ok: bool, cancelled: bool, err_msg: str) -> None:
             self._face_dl_thread = None
-            self.btn_face_download.setEnabled(True)
+            if not self.isVisible():
+                return
             self._refresh_engine_status()
-            if not ok:
+            owner = self.parent().window() if self.parent() is not None else None
+            has_mw = owner is not None and hasattr(owner, "start_background_addon_download")
+            if not ok and not cancelled and not has_mw:
+                detail = f"\n\nDetails: {err_msg}" if err_msg else ""
                 QMessageBox.warning(
                     self,
                     "Download Failed",
-                    "Could not download or initialize InsightFace models. Check your internet connection and try again.",
+                    "Could not download or initialize InsightFace models. Check your internet connection and try again." + detail,
                 )
 
-        worker.finished_ok.connect(_on_done)
-        self._face_dl_thread = worker
-        worker.start()
+        worker.progress.connect(_on_prog)
+        worker.status_changed.connect(_on_status)
+        worker.finished_result.connect(_on_done)
+
+    def _on_face_download_clicked(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        from src.workers.addon_download_worker import AddonDownloadThread
+
+        active = getattr(self, "_face_dl_thread", None)
+        if active is not None and active.isRunning():
+            active.cancel()
+            return
+
+        force_reinstall = bool(self._face_models_installed)
+        owner = self.parent().window() if self.parent() is not None else None
+        if owner is not None and hasattr(owner, "start_background_addon_download"):
+            worker = owner.start_background_addon_download("face", force_reinstall=force_reinstall)
+        else:
+            worker = AddonDownloadThread("face", QApplication.instance(), force_reinstall=force_reinstall)
+            worker.start()
+        self._attach_face_dl_thread(worker)
 
     def _on_face_uninstall_clicked(self) -> None:
         reply = QMessageBox.question(

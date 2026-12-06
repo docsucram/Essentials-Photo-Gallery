@@ -10,7 +10,7 @@ import threading
 import time
 from typing import Any, Sequence
 
-from PySide6.QtCore import QObject, QRunnable, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, QThread, Signal, Slot
 
 from legacy_reference.imgBrowserv13 import CancellationFlag
 from src.core.semantic_engine import (
@@ -141,3 +141,68 @@ class SemanticIndexWorker(QRunnable):
         finally:
             if threading.current_thread() is not threading.main_thread():
                 self.db_engine.close_thread_connections()
+
+
+class SemanticDownloadThread(QThread):
+    """Non-blocking background QThread for MobileCLIP2-S2 download + inline verification."""
+
+    progress = Signal(int, int)             # (bytes_done, total_bytes)
+    status_changed = Signal(str)            # human-readable phase status
+    finished_result = Signal(bool, bool, str)  # (ok, cancelled, error_message)
+
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        upgrading: bool = False,
+        model_id: str = DEFAULT_SEMANTIC_MODEL_ID,
+    ) -> None:
+        super().__init__(parent)
+        self.upgrading = bool(upgrading)
+        self.model_id = str(model_id or DEFAULT_SEMANTIC_MODEL_ID)
+        self._cancel_event = threading.Event()
+        self.last_done: int = 0
+        self.last_total: int = 0
+        self.last_status: str = "Starting download..."
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+        self.last_status = "Cancelling download..."
+        self.status_changed.emit(self.last_status)
+
+    def is_cancelled(self) -> bool:
+        return self._cancel_event.is_set()
+
+    def run(self) -> None:
+        from src.core.semantic_engine import (
+            LEGACY_S1_MODEL_ID,
+            download_semantic_models,
+            uninstall_semantic_models,
+        )
+
+        error_out: dict[str, str] = {}
+
+        def _on_prog(d: int, tot: int) -> None:
+            self.last_done = int(d)
+            self.last_total = int(tot)
+            self.progress.emit(self.last_done, self.last_total)
+
+        def _on_status(msg: str) -> None:
+            self.last_status = str(msg)
+            self.status_changed.emit(self.last_status)
+
+        dest = download_semantic_models(
+            progress_cb=_on_prog,
+            status_cb=_on_status,
+            cancel_cb=self.is_cancelled,
+            model_id=self.model_id,
+            error_out=error_out,
+        )
+        cancelled = self._cancel_event.is_set() or (error_out.get("cancelled") == "1")
+        if dest is not None and not cancelled:
+            if self.upgrading:
+                _on_status("Removing legacy MobileCLIP-S1 files...")
+                uninstall_semantic_models(LEGACY_S1_MODEL_ID)
+            self.finished_result.emit(True, False, "")
+            return
+        self.finished_result.emit(False, bool(cancelled), str(error_out.get("message") or ""))

@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS media (
     metadata_dirty  INTEGER NOT NULL DEFAULT 0 CHECK (metadata_dirty IN (0, 1)),
     face_scan_version INTEGER NOT NULL DEFAULT 0,
     is_missing      INTEGER NOT NULL DEFAULT 0 CHECK (is_missing IN (0, 1)),
+    doc_override    INTEGER DEFAULT NULL,
     UNIQUE(folder_id, filename)
 );
 
@@ -122,6 +123,9 @@ CREATE INDEX IF NOT EXISTS idx_media_face_scan
 
 CREATE INDEX IF NOT EXISTS idx_media_is_missing
     ON media(is_missing) WHERE is_missing = 1;
+
+CREATE INDEX IF NOT EXISTS idx_media_doc_override
+    ON media(doc_override) WHERE doc_override IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_media_day_bucket
     ON media(CAST(FLOOR((CASE WHEN date_taken > 100000000000 THEN date_taken / 1000.0 ELSE date_taken * 1.0 END) / 86400.0) AS INTEGER))
@@ -424,5 +428,7 @@ CREATE TABLE IF NOT EXISTS media_signatures (
     phash64         INTEGER NOT NULL,
     dhash64         INTEGER NOT NULL,
     sharpness       REAL    NOT NULL DEFAULT 0.0,
-    lab_haar        BLOB                                                -- 24-byte 4x2x3 spatial CIE LAB signature
+    lab_haar        BLOB,                                               -- 24-byte 4x2x3 spatial CIE LAB signature
+    color_mask      INTEGER NOT NULL DEFAULT 0,
+    doc_screen_score REAL   NOT NULL DEFAULT -1.0
 );

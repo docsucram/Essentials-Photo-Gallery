@@ -2159,6 +2159,7 @@ class ThumbnailGridView(QListView):
     media_activated = Signal(int)                 # media_id on double-click or Enter
     compare_requested = Signal(list)              # list[int] selected media_ids on 'C' or context menu
     find_similar_requested = Signal(int)          # media_id for Spatial Haar Find Similar
+    doc_override_requested = Signal(list, object) # (media_ids, override: None | 0 | 1 | 2)
     stack_toggle_requested = Signal(int)          # head_id to expand/collapse stack
     favourite_toggled = Signal(int, bool)         # media_id, is_favourite
     try_search_all_requested = Signal()
@@ -4202,6 +4203,19 @@ class ThumbnailGridView(QListView):
             act_ocr = scan_menu.addAction(make_wlpg_icon("text_search", 16), "Scan for text (OCR)")
             if is_mw and hasattr(main_win, "scan_ocr_for_selection"):
                 act_ocr.triggered.connect(lambda checked=False, t_ids=list(target_mids): main_win.scan_ocr_for_selection(t_ids))
+
+            from src.ui.ribbon_menus_helper import add_doc_override_to_context_menu
+
+            add_doc_override_to_context_menu(
+                menu,
+                scan_menu,
+                main_window=main_win if is_mw else None,
+                repo=getattr(main_win, "catalog_repo", None) if is_mw else None,
+                media_id=int(media_id),
+                target_ids=target_mids,
+                record=record,
+                on_set_override=lambda ov, t_ids=list(target_mids): self.doc_override_requested.emit(t_ids, ov),
+            )
 
             act_sim = menu.addAction(make_wlpg_icon("compare", 16), "Find Similar Photos...")
             act_sim.setEnabled(len(target_mids) == 1)

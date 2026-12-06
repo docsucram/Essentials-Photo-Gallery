@@ -1008,11 +1008,17 @@ class DualDatabaseEngine:
                 cur.execute("ALTER TABLE media ADD COLUMN is_favourite INTEGER NOT NULL DEFAULT 0;")
             if "is_rejected" not in media_cols:
                 cur.execute("ALTER TABLE media ADD COLUMN is_rejected INTEGER NOT NULL DEFAULT 0;")
+            if "doc_override" not in media_cols:
+                cur.execute("ALTER TABLE media ADD COLUMN doc_override INTEGER DEFAULT NULL;")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_ocr_pending ON media(is_video, ocr_scanned);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_stack_parent ON media(stack_parent_id);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_live_companion ON media(live_companion_for_id);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_favourite ON media(is_favourite);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_rejected ON media(is_rejected);")
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_media_doc_override "
+                "ON media(doc_override) WHERE doc_override IS NOT NULL;"
+            )
             # v0.18 covering partial indexes for fast nav tree counts & Batch People Tagging
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_media_rating_active "
@@ -1086,15 +1092,21 @@ class DualDatabaseEngine:
                     dhash64 INTEGER NOT NULL,
                     sharpness REAL NOT NULL DEFAULT 0.0,
                     lab_haar BLOB,
-                    color_mask INTEGER NOT NULL DEFAULT 0
+                    color_mask INTEGER NOT NULL DEFAULT 0,
+                    doc_screen_score REAL NOT NULL DEFAULT -1.0
                 );
                 """
             )
             sig_cols = {r[1] for r in conn.execute("PRAGMA table_info(media_signatures);").fetchall()}
             if sig_cols and "color_mask" not in sig_cols:
                 conn.execute("ALTER TABLE media_signatures ADD COLUMN color_mask INTEGER NOT NULL DEFAULT 0;")
+            if sig_cols and "doc_screen_score" not in sig_cols:
+                conn.execute("ALTER TABLE media_signatures ADD COLUMN doc_screen_score REAL NOT NULL DEFAULT -1.0;")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_media_signatures_color ON media_signatures(color_mask);"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_media_signatures_doc_score ON media_signatures(doc_screen_score);"
             )
             conn.commit()
         except Exception:

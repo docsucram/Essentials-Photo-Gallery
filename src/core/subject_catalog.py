@@ -101,6 +101,13 @@ EXPANDED_SUBJECT_PRESETS: tuple[SubjectPreset, ...] = (
     SubjectPreset("skiing", "Skiing & Snowboarding", "Sports & Activities", ("skiing snowboarding alpine ski slope", "winter ski trip"), 0.15),
     SubjectPreset("camping", "Camping & Tents", "Sports & Activities", ("tent campfire campsite outdoors woods", "camping under stars"), 0.15),
     SubjectPreset("music", "Musical Instruments", "Sports & Activities", ("guitar piano violin drums musician playing", "musical instrument"), 0.145),
+    # --- Documents Sub-Categories (unpinned by default; available in Customize Subjects & Nav) ---
+    SubjectPreset("doc_receipts_bills", "Receipts & Bills", "Documents", ("paper receipt invoice utility bill price total", "shopping receipt statement"), 0.16),
+    SubjectPreset("doc_notes_whiteboards", "Notes & Whiteboards", "Documents", ("handwritten notes whiteboard diagram study sheet", "notebook page lecture board"), 0.155),
+    SubjectPreset("doc_ids_cards", "IDs & Cards", "Documents", ("id card passport license membership credit card", "official identity document card"), 0.16),
+    SubjectPreset("doc_recipes_menus", "Recipes & Menus", "Documents", ("printed recipe card restaurant menu food list", "cookbook recipe page"), 0.155),
+    SubjectPreset("doc_books_pages", "Books & Pages", "Documents", ("open book printed text page article document", "book chapter textbook page"), 0.15),
+    SubjectPreset("doc_tickets_passes", "Tickets & Passes", "Documents", ("boarding pass event ticket qr code admission pass", "train flight concert ticket"), 0.16),
     # --- Documents, Screens & Objects ---
     SubjectPreset("documents", "Documents & Notes", "Documents & Objects", ("document page receipt text screenshot", "printed paper or whiteboards"), 0.165),
     SubjectPreset("screenshots", "Screenshots & UI", "Documents & Objects", ("computer phone screen capture interface app window", "digital UI screenshot"), 0.165),

@@ -105,3 +105,142 @@ def rebuild_find_subjects_menu(
     act_cust.triggered.connect(on_customize)
     btn.setMenu(menu)
     return menu
+
+
+def build_media_type_menu(
+    btn: QToolButton,
+    on_select: Callable[[str], None],
+    *,
+    on_toggle_hide: Callable[[bool], None] | None = None,
+    hide_checked: bool = False,
+) -> QMenu:
+    """Build the Find -> Media type ▾ dropdown mirroring SearchScopeBar's 3-way Docs/Screenshots split."""
+    menu = QMenu(btn)
+    menu.setFont(QFont("Segoe UI", 9))
+    for ico, lbl, key in (
+        ("pictures_library", "Photos", "image"),
+        ("camera", "RAW", "raw"),
+        ("media_type", "Motion photos", "motion"),
+        ("videos_library", "Video", "video"),
+    ):
+        menu.addAction(make_wlpg_icon(ico, 16), lbl, lambda _c=False, k=key: on_select(k))
+    menu.addSeparator()
+    docs_sub = menu.addMenu(make_wlpg_icon("text_search", 16), "Docs && Screenshots")
+    docs_sub.setFont(QFont("Segoe UI", 9))
+    for lbl, key in (
+        ("All Docs && Screenshots", "docs_screenshots"),
+        ("Documents && Receipts", "documents"),
+        ("Screenshots", "screenshots"),
+    ):
+        docs_sub.addAction(lbl, lambda _c=False, k=key: on_select(k))
+    act_hide = menu.addAction(make_wlpg_icon("pictures_library", 16), "Hide Docs && Screenshots")
+    if on_toggle_hide is not None:
+        act_hide.setCheckable(True)
+        act_hide.setChecked(bool(hide_checked))
+        act_hide.toggled.connect(on_toggle_hide)
+    else:
+        act_hide.triggered.connect(lambda: on_select("hide_screenshots"))
+    menu._submenus = [docs_sub]
+    btn.setMenu(menu)
+    return menu
+
+
+def populate_doc_override_context_menu(
+    menu: QMenu,
+    scan_menu: QMenu | None,
+    *,
+    in_docs_view: bool,
+    is_classified_doc: bool,
+    current_override: int | None,
+    on_set_override: Callable[[int | None], None],
+) -> None:
+    """
+    Expose one-click Document / Screenshot reclassification directly when relevant,
+    or neatly inside Scan ▸ on normal photos to keep right-click menus uncluttered.
+    """
+    target_parent = menu if (in_docs_view or is_classified_doc or scan_menu is None) else scan_menu
+    if in_docs_view or is_classified_doc:
+        act_not_doc = menu.addAction(make_wlpg_icon("pictures_library", 16), "Not a Document / Screenshot")
+        act_not_doc.triggered.connect(lambda _c=False: on_set_override(0))
+
+    sub = target_parent.addMenu(make_wlpg_icon("text_search", 16), "Document / Screenshot")
+    sub.setFont(QFont("Segoe UI", 9))
+    for lbl, ov_val in (
+        ("Not a Document / Screenshot", 0),
+        ("Mark as Document", 1),
+        ("Mark as Screenshot", 2),
+    ):
+        act = sub.addAction(lbl)
+        act.setCheckable(True)
+        act.setChecked(current_override is not None and current_override == ov_val)
+        act.triggered.connect(lambda _c=False, v=ov_val: on_set_override(v))
+    sub.addSeparator()
+    act_auto = sub.addAction("Reset to Automatic")
+    act_auto.setCheckable(True)
+    act_auto.setChecked(current_override is None)
+    act_auto.triggered.connect(lambda _c=False: on_set_override(None))
+    kept = list(getattr(menu, "_submenus", []) or [])
+    kept.append(sub)
+    menu._submenus = kept
+
+
+def add_doc_override_to_context_menu(
+    menu: QMenu,
+    scan_menu: QMenu | None,
+    *,
+    main_window: Any,
+    repo: Any,
+    media_id: int | None,
+    target_ids: Sequence[int],
+    record: Any = None,
+    on_set_override: Callable[[int | None], None],
+) -> None:
+    """Resolve view/record doc state and populate the context-sensitive override menu."""
+    if not target_ids:
+        return
+    from src.core.screenshot_detector import (
+        DOC_SCREENSHOT_MODES,
+        get_media_doc_override_db,
+        is_screenshot_or_document,
+    )
+
+    in_docs_view = False
+    if main_window is not None and hasattr(main_window, "left_nav_dock"):
+        try:
+            mt = str(main_window.left_nav_dock.current_filter_state().get("media_type") or "").lower()
+            if mt in DOC_SCREENSHOT_MODES and mt != "hide_screenshots":
+                in_docs_view = True
+        except Exception:
+            pass
+
+    cur_override: int | None = None
+    is_doc = False
+    engine = getattr(repo, "engine", None) if repo is not None else getattr(main_window, "engine", None)
+    if len(target_ids) == 1 and media_id is not None and engine is not None:
+        try:
+            cur_override = get_media_doc_override_db(engine, int(media_id))
+        except Exception:
+            cur_override = None
+
+    rec_obj = record
+    if rec_obj is None and repo is not None and media_id is not None and hasattr(repo, "get_media_detail"):
+        try:
+            rec_obj = repo.get_media_detail(int(media_id))
+        except Exception:
+            rec_obj = None
+    if rec_obj is not None:
+        rec_dict = dict(rec_obj) if not isinstance(rec_obj, dict) else rec_obj
+        if cur_override is not None and "doc_override" not in rec_dict:
+            rec_dict["doc_override"] = cur_override
+        is_doc = bool(is_screenshot_or_document(rec_dict))
+    elif cur_override in (1, 2):
+        is_doc = True
+
+    populate_doc_override_context_menu(
+        menu,
+        scan_menu,
+        in_docs_view=in_docs_view,
+        is_classified_doc=is_doc,
+        current_override=cur_override,
+        on_set_override=on_set_override,
+    )

@@ -289,18 +289,24 @@ SMART_FIELD_SPECS: list[tuple[str, str, list[tuple[str, str]], str, Any]] = [
             ("photo", "Photo"),
             ("video", "Video"),
             ("raw", "RAW Photo"),
-            ("screenshots", "Docs & Screenshots"),
+            ("docs_screenshots", "All Docs & Screenshots"),
+            ("documents", "Documents & Receipts"),
+            ("screenshots", "Screenshots"),
         ],
     ),
     (
         "screenshot_doc",
         "Screenshot / Document",
         [
-            ("is", "is detected as screenshot or doc"),
-            ("is_not", "is not screenshot or doc"),
+            ("is", "is"),
+            ("is_not", "is not"),
         ],
-        "unary",
-        "",
+        "choices",
+        [
+            ("any", "Any Document or Screenshot"),
+            ("document", "Documents & Receipts"),
+            ("screenshot", "Screenshots"),
+        ],
     ),
     (
         "file_ext",
@@ -787,8 +793,11 @@ class SmartRuleRowWidget(QWidget):
             for vkey, vlabel in extra:
                 combo.addItem(vlabel, vkey)
             if preserve_value is not None:
+                pv = str(preserve_value).lower()
+                if fkey == "screenshot_doc" and pv in ("", "true", "1", "yes"):
+                    pv = "any"
                 for i in range(combo.count()):
-                    if str(combo.itemData(i)).lower() == str(preserve_value).lower():
+                    if str(combo.itemData(i)).lower() == pv:
                         combo.setCurrentIndex(i)
                         break
             combo.currentIndexChanged.connect(self.changed)

@@ -373,32 +373,52 @@ def download_semantic_models(
     cancel_cb: Callable[[], bool] | None = None,
     timeout: float = 30.0,
     model_id: str = DEFAULT_SEMANTIC_MODEL_ID,
+    *,
+    status_cb: Callable[[str], None] | None = None,
+    error_out: dict[str, str] | None = None,
 ) -> Path | None:
     """
     Download MobileCLIP2-S2 (or legacy MobileCLIP-S1) ONNX models to AppData with
-    HTTP Range resume and atomic `.part` swap.
+    HTTP Range resume, live phase reporting, and atomic `.part` swap.
     """
     spec = SEMANTIC_MODEL_SPECS.get(model_id, SEMANTIC_MODEL_SPECS[DEFAULT_SEMANTIC_MODEL_ID])
     model_files = spec["files"]
     dest_dir = get_semantic_model_dir(str(spec["model_id"]))
     dest_dir.mkdir(parents=True, exist_ok=True)
-    total_expected = sum(sz for _, _, sz in model_files)
+    approx_sizes = [int(sz) for _, _, sz in model_files]
+    n_files = len(model_files)
     cumulative_done = 0
 
     try:
         from src.utils.downloader import download_file_resumable
 
-        for fname, url, _approx_sz in model_files:
+        for idx, (fname, url, _approx_sz) in enumerate(model_files):
             dest_file = dest_dir / fname
+            rem_approx = sum(approx_sizes[idx + 1 :])
             if dest_file.is_file() and dest_file.stat().st_size > 1024:
-                cumulative_done += dest_file.stat().st_size
+                f_sz = int(dest_file.stat().st_size)
+                cumulative_done += f_sz
+                total_now = max(cumulative_done + rem_approx, cumulative_done)
+                if status_cb is not None:
+                    status_cb(f"({idx + 1}/{n_files}) {fname} ready")
                 if progress_cb is not None:
-                    progress_cb(cumulative_done, max(total_expected, cumulative_done))
+                    progress_cb(cumulative_done, total_now)
                 continue
 
-            def _file_prog(done: int, _tot: int, base: int = cumulative_done) -> None:
+            def _file_prog(
+                done: int,
+                file_tot: int,
+                base: int = cumulative_done,
+                f_idx: int = idx,
+                rem: int = rem_approx,
+            ) -> None:
                 if progress_cb is not None:
-                    progress_cb(base + done, max(total_expected, base + done))
+                    est_cur = max(int(file_tot or 0), int(approx_sizes[f_idx]), int(done))
+                    progress_cb(base + int(done), base + est_cur + rem)
+
+            def _file_status(msg: str, step: int = idx + 1) -> None:
+                if status_cb is not None:
+                    status_cb(f"({step}/{n_files}) {msg}")
 
             download_file_resumable(
                 url,
@@ -406,11 +426,23 @@ def download_semantic_models(
                 min_bytes=1024,
                 timeout=timeout,
                 progress_cb=_file_prog,
+                status_cb=_file_status,
                 cancel_cb=cancel_cb,
             )
-            cumulative_done += dest_file.stat().st_size
+            cumulative_done += int(dest_file.stat().st_size)
+            if progress_cb is not None:
+                progress_cb(cumulative_done, cumulative_done + rem_approx)
+        if status_cb is not None:
+            status_cb(f"{spec['display_name']} installed")
         return dest_dir
+    except InterruptedError:
+        if error_out is not None:
+            error_out["cancelled"] = "1"
+        logger.info("%s add-on download cancelled by user", spec["display_name"])
+        return None
     except Exception as exc:
+        if error_out is not None:
+            error_out["message"] = str(exc)
         logger.warning("%s add-on download failed: %s", spec["display_name"], exc)
         return None
 
@@ -1071,6 +1103,67 @@ class SemanticEngine:
             logger.debug("Semantic text encoding failed: %s", exc)
             return None
 
+    def encode_texts_batch(
+        self,
+        prompts: Sequence[str],
+        *,
+        apply_template: bool = True,
+        batch_size: int = 16,
+    ) -> list[np.ndarray | None]:
+        """Encode multiple prompts in mini-batches with safe per-item fallback."""
+        cleaned = [
+            (format_clip_visual_prompt(p) if apply_template else (p or "").strip())
+            for p in prompts
+        ]
+        results: list[np.ndarray | None] = [None] * len(cleaned)
+        non_empty = [(i, txt) for i, txt in enumerate(cleaned) if txt]
+        if not non_empty:
+            return results
+        tok = self._ensure_tokenizer()
+        sess = self._ensure_text_session()
+        if tok is None or sess is None:
+            return results
+
+        try:
+            inps = sess.get_inputs()
+            ids_inp = next(
+                (ip for ip in inps if "input" in str(getattr(ip, "name", "")).lower()),
+                inps[0],
+            )
+            ctx = (
+                int(ids_inp.shape[1])
+                if len(getattr(ids_inp, "shape", ())) >= 2 and isinstance(ids_inp.shape[1], int)
+                else 77
+            )
+            step = max(1, int(batch_size))
+            for start in range(0, len(non_empty), step):
+                chunk = non_empty[start : start + step]
+                encoded = [tok.encode(txt, context_len=ctx) for _, txt in chunk]
+                ids_batch = np.concatenate([pair[0] for pair in encoded], axis=0)
+                mask_batch = np.concatenate([pair[1] for pair in encoded], axis=0)
+                feeds: dict[str, Any] = {}
+                for idx, ip in enumerate(inps):
+                    lname = str(getattr(ip, "name", "")).lower()
+                    if "mask" in lname:
+                        feeds[ip.name] = mask_batch
+                    elif "input_ids" in lname or "input" in lname or idx == 0:
+                        feeds[ip.name] = ids_batch
+                try:
+                    outs = sess.run(None, feeds)
+                    emb = _select_embedding_output(sess, outs, "text_embeds")
+                    if emb.ndim >= 2 and emb.shape[0] == len(chunk):
+                        for row_i, (orig_idx, _) in enumerate(chunk):
+                            results[orig_idx] = _l2_normalize_1d(emb[row_i])
+                        continue
+                except Exception:
+                    pass
+                # Static-batch=1 fallback
+                for orig_idx, txt in chunk:
+                    results[orig_idx] = self.encode_text(txt, apply_template=False)
+        except Exception as exc:
+            logger.debug("Batch semantic text encoding failed: %s", exc)
+        return results
+
     def ensure_subject_vectors(
         self,
         repo: SemanticVectorRepository,
@@ -1092,12 +1185,20 @@ class SemanticEngine:
         needed = [p for p in presets if p.key not in existing]
         if not needed or not self.is_available():
             return existing
-        computed: dict[str, np.ndarray] = {}
+
+        flat_prompts: list[str] = []
+        slices: list[tuple[str, int, int]] = []
         for p in needed:
-            vecs = [self.encode_text(prompt, apply_template=False) for prompt in p.prompts]
-            valid_v = [v for v in vecs if v is not None]
+            s_idx = len(flat_prompts)
+            flat_prompts.extend(p.prompts)
+            slices.append((p.key, s_idx, len(flat_prompts)))
+
+        encoded = self.encode_texts_batch(flat_prompts, apply_template=False, batch_size=16)
+        computed: dict[str, np.ndarray] = {}
+        for key, s_idx, e_idx in slices:
+            valid_v = [v for v in encoded[s_idx:e_idx] if v is not None]
             if valid_v:
-                computed[p.key] = sum(valid_v) / float(len(valid_v))
+                computed[key] = sum(valid_v) / float(len(valid_v))
         if computed:
             repo.put_subject_vectors(computed, model_ver=eff_ver)
             return repo.get_subject_vectors(model_ver=eff_ver)
@@ -1170,3 +1271,16 @@ class SemanticEngine:
             thr = float(thr_map.get(k, default_threshold))
             counts[k] = int(np.count_nonzero(sims[:, j] >= thr))
         return counts
+
+
+def get_semantic_doc_screenshot_ids(
+    sem_engine: Any,
+    sem_repo: Any,
+    *,
+    limit: int = 5000,
+    split: bool = False,
+) -> tuple[int, ...] | dict[str, set[int]]:
+    """Convenience re-export of split Layer 3 CLIP document vs. screenshot matching."""
+    from src.core.screenshot_detector import get_semantic_doc_screenshot_ids as _get_ids
+
+    return _get_ids(sem_engine, sem_repo, limit=limit, split=split)

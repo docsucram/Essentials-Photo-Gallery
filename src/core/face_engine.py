@@ -386,27 +386,83 @@ class FaceEngine:
         }
 
     @staticmethod
-    def download_models(model_name: str = "buffalo_l", force_reinstall: bool = False) -> bool:
+    def download_models(
+        model_name: str = "buffalo_l",
+        force_reinstall: bool = False,
+        progress_cb: Any = None,
+        status_cb: Any = None,
+        cancel_cb: Any = None,
+        error_out: dict[str, str] | None = None,
+    ) -> bool:
         """
-        Download and initialize InsightFace ONNX models into ~/.insightface/models.
+        Download and initialize InsightFace ONNX models into ~/.insightface/models
+        using resumable chunked transfers, stage reporting, and atomic extraction.
         Intended to be called from a background thread.
         """
         import shutil
+        import zipfile
+        from src.utils.downloader import download_file_resumable
 
         models_root = Path.home() / ".insightface" / "models"
+        models_root.mkdir(parents=True, exist_ok=True)
+        model_dir = models_root / model_name
+        zip_path = models_root / f"{model_name}.zip"
+        part_path = models_root / f"{model_name}.zip.part"
+
         if force_reinstall:
-            shutil.rmtree(models_root / model_name, ignore_errors=True)
-            zip_path = models_root / f"{model_name}.zip"
-            if zip_path.exists():
-                try:
-                    zip_path.unlink()
-                except OSError:
-                    pass
+            shutil.rmtree(model_dir, ignore_errors=True)
+            for p in (zip_path, part_path):
+                if p.exists():
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
 
         try:
             _ensure_insightface_frozen_objects()
             from insightface.app import FaceAnalysis  # type: ignore[import-not-found]
 
+            has_onnx = model_dir.is_dir() and any(model_dir.rglob("*.onnx"))
+            if not has_onnx:
+                if model_dir.exists() and not any(model_dir.rglob("*.onnx")):
+                    shutil.rmtree(model_dir, ignore_errors=True)
+                try:
+                    from insightface.utils.storage import model_zoo_download_url
+                    model_url = str(model_zoo_download_url(f"{model_name}.zip"))
+                except Exception:
+                    model_url = f"https://github.com/deepinsight/insightface/releases/download/model-zoo/{model_name}.zip"
+
+                if status_cb is not None:
+                    status_cb(f"Downloading {model_name} face models...")
+                download_file_resumable(
+                    model_url,
+                    zip_path,
+                    min_bytes=50_000_000,
+                    timeout=30.0,
+                    progress_cb=progress_cb,
+                    cancel_cb=cancel_cb,
+                    status_cb=status_cb,
+                )
+                if cancel_cb is not None and cancel_cb():
+                    raise InterruptedError("Download cancelled before extraction.")
+
+                if status_cb is not None:
+                    status_cb("Extracting face recognition models...")
+                tmp_extract = models_root / f".{model_name}_extracting"
+                shutil.rmtree(tmp_extract, ignore_errors=True)
+                tmp_extract.mkdir(parents=True, exist_ok=True)
+                try:
+                    with zipfile.ZipFile(zip_path) as zf:
+                        zf.extractall(tmp_extract)
+                    if model_dir.exists():
+                        shutil.rmtree(model_dir, ignore_errors=True)
+                    tmp_extract.replace(model_dir)
+                except Exception:
+                    shutil.rmtree(tmp_extract, ignore_errors=True)
+                    raise
+
+            if status_cb is not None:
+                status_cb("Initializing face recognition engine...")
             try:
                 app = FaceAnalysis(
                     name=model_name,
@@ -416,9 +472,23 @@ class FaceEngine:
             except TypeError:
                 app = FaceAnalysis(name=model_name, providers=["CPUExecutionProvider"])
             app.prepare(ctx_id=0, det_size=(640, 640))
-            return bool(FaceEngine.probe_status().get("available"))
+            ok = bool(FaceEngine.probe_status().get("available"))
+            if ok and zip_path.exists():
+                try:
+                    zip_path.unlink()
+                except OSError:
+                    pass
+            return ok
+        except InterruptedError as exc:
+            logger.info("InsightFace model download cancelled (%s): %s", model_name, exc)
+            if error_out is not None:
+                error_out["cancelled"] = "1"
+                error_out["message"] = str(exc)
+            return False
         except Exception as exc:
             logger.warning("InsightFace model download/init failed (%s): %s", model_name, exc)
+            if error_out is not None:
+                error_out["message"] = str(exc)
             return False
 
     @staticmethod

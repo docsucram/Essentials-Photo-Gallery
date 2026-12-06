@@ -96,10 +96,10 @@ def download_rapidocr_models(
     progress_cb: Callable[[int, int], None] | None = None,
     cancel_cb: Callable[[], bool] | None = None,
     timeout: float = 25.0,
+    status_cb: Callable[[str], None] | None = None,
+    error_out: dict[str, str] | None = None,
 ) -> Path | None:
     """Download RapidOCR PP-OCRv4 ONNX models (~15 MB) atomically to AppData."""
-    import urllib.request
-
     dest_dir = _get_rapidocr_appdata_dir()
     dest_dir.mkdir(parents=True, exist_ok=True)
     total_expected = sum(sz for _, _, sz in RAPIDOCR_FILES)
@@ -108,7 +108,8 @@ def download_rapidocr_models(
     try:
         from src.utils.downloader import download_file_resumable
 
-        for fname, url, approx_sz in RAPIDOCR_FILES:
+        total_files = len(RAPIDOCR_FILES)
+        for idx, (fname, url, _approx_sz) in enumerate(RAPIDOCR_FILES, start=1):
             dest_file = dest_dir / fname
             if dest_file.is_file() and dest_file.stat().st_size > 1024:
                 cumulative_done += dest_file.stat().st_size
@@ -116,9 +117,16 @@ def download_rapidocr_models(
                     progress_cb(cumulative_done, max(total_expected, cumulative_done))
                 continue
 
+            if status_cb is not None:
+                status_cb(f"Downloading {fname} ({idx}/{total_files})...")
+
             def _file_prog(done: int, _tot: int, base: int = cumulative_done) -> None:
                 if progress_cb is not None:
                     progress_cb(base + done, max(total_expected, base + done))
+
+            def _file_status(msg: str, f_name: str = fname, i_idx: int = idx) -> None:
+                if status_cb is not None:
+                    status_cb(f"{msg} ({f_name}, {i_idx}/{total_files})")
 
             download_file_resumable(
                 url,
@@ -127,18 +135,20 @@ def download_rapidocr_models(
                 timeout=timeout,
                 progress_cb=_file_prog,
                 cancel_cb=cancel_cb,
+                status_cb=_file_status if status_cb is not None else None,
             )
             cumulative_done += dest_file.stat().st_size
         return dest_dir
+    except InterruptedError as exc:
+        logger.info("RapidOCR model download cancelled: %s", exc)
+        if error_out is not None:
+            error_out["cancelled"] = "1"
+            error_out["message"] = str(exc)
+        return None
     except Exception as exc:
         logger.warning("RapidOCR model download failed: %s", exc)
-        for fname, _, _ in RAPIDOCR_FILES:
-            part = dest_dir / f"{fname}.part"
-            if part.exists():
-                try:
-                    part.unlink()
-                except OSError:
-                    pass
+        if error_out is not None:
+            error_out["message"] = str(exc)
         return None
 
 

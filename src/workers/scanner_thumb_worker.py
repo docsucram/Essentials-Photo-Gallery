@@ -806,11 +806,26 @@ class ThumbnailDecodeWorker(QRunnable):
                         compute_color_mask_from_qimage,
                         compute_signatures_from_qimage,
                     )
+                    from src.core.screenshot_detector import compute_doc_screen_score
 
                     sig = compute_signatures_from_qimage(qimg)
                     if sig is not None:
                         phash64, dhash64, sharpness, lab_haar = sig
                         color_mask = compute_color_mask_from_qimage(qimg)
+                        doc_score = -1.0
+                        try:
+                            rgb_q = (
+                                qimg
+                                if qimg.format() == QImage.Format.Format_RGB888
+                                else qimg.convertToFormat(QImage.Format.Format_RGB888)
+                            )
+                            qw, qh, qbpl = rgb_q.width(), rgb_q.height(), rgb_q.bytesPerLine()
+                            raw_q = bytes(rgb_q.constBits())
+                            if len(raw_q) >= qh * qbpl and qw >= 16 and qh >= 16:
+                                arr_rgb = np.frombuffer(raw_q, dtype=np.uint8)[: qh * qbpl].reshape((qh, qbpl))[:, : qw * 3].reshape((qh, qw, 3))
+                                doc_score = compute_doc_screen_score(arr_rgb)
+                        except Exception:
+                            doc_score = -1.0
                         if self.write_coalescer is not None and hasattr(self.write_coalescer, "enqueue_signature"):
                             self.write_coalescer.enqueue_signature(
                                 self.media_id,
@@ -820,10 +835,11 @@ class ThumbnailDecodeWorker(QRunnable):
                                 sharpness,
                                 lab_haar,
                                 color_mask,
+                                doc_score,
                             )
                         else:
                             thumb_repo.upsert_signatures_batch(
-                                [(self.media_id, self.mtime, phash64, dhash64, sharpness, lab_haar, color_mask)]
+                                [(self.media_id, self.mtime, phash64, dhash64, sharpness, lab_haar, color_mask, doc_score)]
                             )
                 except Exception:
                     pass
