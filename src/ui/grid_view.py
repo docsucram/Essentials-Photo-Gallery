@@ -2426,6 +2426,13 @@ class ThumbnailGridView(QListView):
         bar.installEventFilter(self)
         self._update_top_bars_geometry()
 
+    def set_query_interpretation_bar(self, bar: Any) -> None:
+        """Embeds the ephemeral QueryInterpretationBar directly below SearchScopeBar."""
+        self.query_interp_bar = bar
+        bar.setParent(self)
+        bar.installEventFilter(self)
+        self._update_top_bars_geometry()
+
     def set_person_header_bar(self, bar: Any) -> None:
         """Embeds the PersonHeaderBar at the top of the grid view when viewing a person."""
         self.person_header_bar = bar
@@ -2474,12 +2481,20 @@ class ThumbnailGridView(QListView):
 
         scope_visible = getattr(self, "scope_bar", None) is not None and self.scope_bar.isVisible()
         if scope_visible:
-            card_h = 60
+            card_h = max(34, int(self.scope_bar.sizeHint().height()))
             self.scope_bar.setGeometry(pad_left, current_y, avail_w, card_h)
             self.scope_bar.raise_()
-            current_y += card_h + 8
+            current_y += card_h + 6
 
-        total_h = current_y if (header_visible or scope_visible) else 0
+        q_bar = getattr(self, "query_interp_bar", None)
+        interp_visible = q_bar is not None and q_bar.parentWidget() is self and q_bar.isVisible()
+        if interp_visible:
+            interp_h = q_bar.sizeHint().height() or 32
+            q_bar.setGeometry(pad_left, current_y, avail_w, interp_h)
+            q_bar.raise_()
+            current_y += interp_h + 6
+
+        total_h = current_y if (header_visible or scope_visible or interp_visible) else 0
         if (total_h, rail_w) != getattr(self, "_last_margins_state", None):
             self._last_margins_state = (total_h, rail_w)
             self.setViewportMargins(0, total_h, rail_w, 0)
@@ -2487,7 +2502,11 @@ class ThumbnailGridView(QListView):
     _update_scope_bar_geometry = _update_top_bars_geometry
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if watched in (getattr(self, "scope_bar", None), getattr(self, "person_header_bar", None)):
+        if watched in (
+            getattr(self, "scope_bar", None),
+            getattr(self, "query_interp_bar", None),
+            getattr(self, "person_header_bar", None),
+        ):
             if event.type() in (QEvent.Show, QEvent.Hide, QEvent.Resize):
                 self._update_top_bars_geometry()
                 self._sync_metrics_and_scrollbar()

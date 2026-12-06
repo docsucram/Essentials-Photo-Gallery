@@ -1,12 +1,14 @@
 """
-Optional On-Device Semantic AI Search & Subjects Engine (MobileCLIP-S1 ONNX Add-on).
+Optional On-Device Semantic AI Search & Subjects Engine (MobileCLIP2-S2 ONNX Add-on).
 
 Architecture highlights:
 - Dedicated `semantic_vectors.db` (separate from `catalog.db`) storing L2-normalized
   float16 embeddings (512-d -> 1 KB/photo) indexed strictly from cached thumbnails.
+- Strict model-version isolation (`mobileclip2_s2` vs legacy `mobileclip_s1`) stored
+  in separate subdirectories and `semantic_meta.model_id` so vector spaces never mix.
 - Built-in `SUBJECT_PRESETS` with per-subject calibrated similarity thresholds so the
   Navigation Pane shows real matched counts instead of raw total library counts.
-- Optional ~80 MB ONNX add-on download via Options -> Add-ons with HTTP Range resume
+- Optional ~162 MB ONNX add-on download via Options -> Add-ons with HTTP Range resume
   and atomic `.part` replacement.
 - Reciprocal Rank Fusion (`fuse_semantic_and_fts_scores`) blending natural-language
   semantic matches with SQLite FTS5 keyword/tag/OCR matches.
@@ -30,30 +32,78 @@ from src.utils.paths import get_app_data_dir
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION_ID = "mobileclip_s1_fp16"
+DEFAULT_SEMANTIC_MODEL_ID = "mobileclip2_s2"
+LEGACY_S1_MODEL_ID = "mobileclip_s1"
+DEFAULT_MODEL_ID = DEFAULT_SEMANTIC_MODEL_ID
+MODEL_VERSION_ID = "mobileclip2_s2"
 EMBED_DIM = 512
-SEMANTIC_ADDON_SIZE_MB = 105
+DEFAULT_HYBRID_VISUAL_THRESHOLD = 0.23
 
-# (fname, url, approx_bytes)
-# NOTE: vision_model_fp16.onnx is used because Xenova's vision_model_int8.onnx
-# suffers dynamic-INT8 overflow on MobileOne reparameterized convs.
-SEMANTIC_MODEL_FILES: tuple[tuple[str, str, int], ...] = (
-    (
-        "mobileclip_s1_image_fp16.onnx",
-        "https://huggingface.co/Xenova/mobileclip_s1/resolve/main/onnx/vision_model_fp16.onnx",
-        43_211_279,
-    ),
-    (
-        "mobileclip_s1_text.onnx",
-        "https://huggingface.co/Xenova/mobileclip_s1/resolve/main/onnx/text_model_int8.onnx",
-        64_117_260,
-    ),
-    (
-        "tokenizer.json",
-        "https://huggingface.co/Xenova/mobileclip_s1/resolve/main/tokenizer.json",
-        2_224_081,
-    ),
-)
+SEMANTIC_MODEL_SPECS: dict[str, dict[str, Any]] = {
+    DEFAULT_SEMANTIC_MODEL_ID: {
+        "model_id": DEFAULT_SEMANTIC_MODEL_ID,
+        "model_ver": "mobileclip2_s2",
+        "display_name": "MobileCLIP2-S2",
+        "subdir": "mobileclip2_s2",
+        "embedding_dim": 512,
+        "image_size": 256,
+        "pad_token_id": 0,
+        "min_threshold": 0.16,
+        "default_threshold": 0.23,
+        "max_threshold": 0.34,
+        "approx_size_mb": 162,
+        "files": (
+            (
+                "mobileclip2_s2_image_fp16.onnx",
+                "https://huggingface.co/AX1Y2JP/MobileCLIP2-S2-ONNX/resolve/main/onnx/vision_model_fp16.onnx",
+                71_548_081,
+            ),
+            (
+                "mobileclip2_s2_text.onnx",
+                "https://huggingface.co/AX1Y2JP/MobileCLIP2-S2-ONNX/resolve/main/onnx/text_model_int8.onnx",
+                95_943_959,
+            ),
+            (
+                "tokenizer.json",
+                "https://huggingface.co/AX1Y2JP/MobileCLIP2-S2-ONNX/resolve/main/tokenizer.json",
+                1_878_452,
+            ),
+        ),
+    },
+    LEGACY_S1_MODEL_ID: {
+        "model_id": LEGACY_S1_MODEL_ID,
+        "model_ver": "mobileclip_s1_fp16",
+        "display_name": "MobileCLIP-S1",
+        "subdir": "mobileclip_s1",
+        "embedding_dim": 512,
+        "image_size": 256,
+        "pad_token_id": 0,
+        "min_threshold": 0.10,
+        "default_threshold": 0.15,
+        "max_threshold": 0.28,
+        "approx_size_mb": 105,
+        "files": (
+            (
+                "mobileclip_s1_image_fp16.onnx",
+                "https://huggingface.co/Xenova/mobileclip_s1/resolve/main/onnx/vision_model_fp16.onnx",
+                43_211_279,
+            ),
+            (
+                "mobileclip_s1_text.onnx",
+                "https://huggingface.co/Xenova/mobileclip_s1/resolve/main/onnx/text_model_int8.onnx",
+                64_117_260,
+            ),
+            (
+                "tokenizer.json",
+                "https://huggingface.co/Xenova/mobileclip_s1/resolve/main/tokenizer.json",
+                2_224_081,
+            ),
+        ),
+    },
+}
+
+SEMANTIC_MODEL_FILES: tuple[tuple[str, str, int], ...] = SEMANTIC_MODEL_SPECS[DEFAULT_SEMANTIC_MODEL_ID]["files"]
+SEMANTIC_ADDON_SIZE_MB: int = int(SEMANTIC_MODEL_SPECS[DEFAULT_SEMANTIC_MODEL_ID]["approx_size_mb"])
 
 _CLIP_CONTRACTIONS: tuple[str, ...] = ("'s", "'t", "'re", "'ve", "'m", "'ll", "'d")
 
@@ -131,7 +181,8 @@ class _ClipBpeTokenizer:
         self.sot_id: int = int(self.vocab.get("<|startoftext|>", 49406))
         self.eot_id: int = int(self.vocab.get("<|endoftext|>", 49407))
         self.unk_id: int = int(self.vocab.get(str(model.get("unk_token", "<|endoftext|>")), self.eot_id))
-        self.pad_id: int = int(self.vocab.get("!", 0))
+        # MobileCLIP / OpenCLIP strictly pads with token ID 0 (never EOT).
+        self.pad_id: int = 0
 
         self.bpe_ranks: dict[tuple[str, str], int] = {}
         rank_idx = 0
@@ -233,22 +284,24 @@ SUBJECT_PRESETS: tuple[tuple[str, str, tuple[str, ...], float], ...] = tuple(
 )
 
 
-def get_semantic_model_dir() -> Path:
-    """Return the AppData directory storing optional MobileCLIP-S1 ONNX models."""
-    return get_app_data_dir() / "models" / "mobileclip_s1"
+def get_semantic_model_dir(model_id: str = DEFAULT_SEMANTIC_MODEL_ID) -> Path:
+    """Return the AppData directory storing ONNX files for `model_id`."""
+    spec = SEMANTIC_MODEL_SPECS.get(model_id, SEMANTIC_MODEL_SPECS[DEFAULT_SEMANTIC_MODEL_ID])
+    return get_app_data_dir() / "models" / str(spec["subdir"])
 
 
-def get_semantic_addon_status() -> dict[str, Any]:
-    """Probe installation status of optional MobileCLIP-S1 ONNX models + tokenizer."""
-    model_dir = get_semantic_model_dir()
-    img_model = model_dir / "mobileclip_s1_image_fp16.onnx"
-    txt_model = model_dir / "mobileclip_s1_text.onnx"
-    tok_file = model_dir / "tokenizer.json"
+def _probe_model_files(model_id: str) -> dict[str, Any]:
+    spec = SEMANTIC_MODEL_SPECS[model_id]
+    model_dir = get_semantic_model_dir(model_id)
+    files = spec["files"]
+    img_model = model_dir / files[0][0]
+    txt_model = model_dir / files[1][0]
+    tok_file = model_dir / files[2][0]
     img_ok = img_model.is_file() and img_model.stat().st_size > 1024
     txt_ok = txt_model.is_file() and txt_model.stat().st_size > 1024
     tok_ok = tok_file.is_file() and tok_file.stat().st_size > 1024
     installed = img_ok and txt_ok and tok_ok
-    size_mb: float | int = SEMANTIC_ADDON_SIZE_MB
+    size_mb: float | int = spec["approx_size_mb"]
     if img_ok or txt_ok or tok_ok:
         total = (
             (img_model.stat().st_size if img_ok else 0)
@@ -257,10 +310,12 @@ def get_semantic_addon_status() -> dict[str, Any]:
         )
         size_mb = max(1.0, round(total / (1024 * 1024), 1))
     return {
+        "model_id": model_id,
+        "spec": spec,
         "installed": installed,
-        "image_encoder_installed": img_ok,
-        "text_encoder_installed": txt_ok and tok_ok,
-        "tokenizer_installed": tok_ok,
+        "img_ok": img_ok,
+        "txt_ok": txt_ok,
+        "tok_ok": tok_ok,
         "dir": model_dir,
         "size_mb": size_mb,
         "image_model_path": img_model if img_ok else None,
@@ -269,24 +324,71 @@ def get_semantic_addon_status() -> dict[str, Any]:
     }
 
 
+def get_active_installed_model_id() -> str | None:
+    """Return `'mobileclip2_s2'` if installed, else `'mobileclip_s1'` if legacy files exist, else None."""
+    if _probe_model_files(DEFAULT_SEMANTIC_MODEL_ID)["installed"]:
+        return DEFAULT_SEMANTIC_MODEL_ID
+    if _probe_model_files(LEGACY_S1_MODEL_ID)["installed"]:
+        return LEGACY_S1_MODEL_ID
+    return None
+
+
+def get_semantic_addon_status() -> dict[str, Any]:
+    """Probe installation status of MobileCLIP2-S2 and legacy MobileCLIP-S1 add-on files."""
+    s2 = _probe_model_files(DEFAULT_SEMANTIC_MODEL_ID)
+    s1 = _probe_model_files(LEGACY_S1_MODEL_ID)
+    s2_installed = bool(s2["installed"])
+    legacy_s1_installed = bool(s1["installed"])
+    if s2_installed:
+        active = s2
+    elif legacy_s1_installed:
+        active = s1
+    else:
+        active = s2
+
+    active_id = str(active["model_id"]) if active["installed"] else None
+    spec = active["spec"]
+    return {
+        "installed": bool(active["installed"]),
+        "active_model_id": active_id,
+        "s2_installed": s2_installed,
+        "legacy_s1_installed": legacy_s1_installed,
+        "upgrade_available": bool(legacy_s1_installed and not s2_installed),
+        "model_display_name": str(spec["display_name"]),
+        "model_ver": str(spec["model_ver"]),
+        "image_encoder_installed": bool(active["img_ok"]),
+        "text_encoder_installed": bool(active["txt_ok"] and active["tok_ok"]),
+        "tokenizer_installed": bool(active["tok_ok"]),
+        "dir": active["dir"],
+        "size_mb": active["size_mb"],
+        "upgrade_size_mb": SEMANTIC_ADDON_SIZE_MB,
+        "image_model_path": active["image_model_path"],
+        "text_model_path": active["text_model_path"],
+        "tokenizer_path": active["tokenizer_path"],
+    }
+
+
 def download_semantic_models(
     progress_cb: Callable[[int, int], None] | None = None,
     cancel_cb: Callable[[], bool] | None = None,
     timeout: float = 30.0,
+    model_id: str = DEFAULT_SEMANTIC_MODEL_ID,
 ) -> Path | None:
     """
-    Download MobileCLIP-S1 ONNX models (~82 MB) to AppData with HTTP Range resume
-    and atomic `.part` swap.
+    Download MobileCLIP2-S2 (or legacy MobileCLIP-S1) ONNX models to AppData with
+    HTTP Range resume and atomic `.part` swap.
     """
-    dest_dir = get_semantic_model_dir()
+    spec = SEMANTIC_MODEL_SPECS.get(model_id, SEMANTIC_MODEL_SPECS[DEFAULT_SEMANTIC_MODEL_ID])
+    model_files = spec["files"]
+    dest_dir = get_semantic_model_dir(str(spec["model_id"]))
     dest_dir.mkdir(parents=True, exist_ok=True)
-    total_expected = sum(sz for _, _, sz in SEMANTIC_MODEL_FILES)
+    total_expected = sum(sz for _, _, sz in model_files)
     cumulative_done = 0
 
     try:
         from src.utils.downloader import download_file_resumable
 
-        for fname, url, _approx_sz in SEMANTIC_MODEL_FILES:
+        for fname, url, _approx_sz in model_files:
             dest_file = dest_dir / fname
             if dest_file.is_file() and dest_file.stat().st_size > 1024:
                 cumulative_done += dest_file.stat().st_size
@@ -309,22 +411,29 @@ def download_semantic_models(
             cumulative_done += dest_file.stat().st_size
         return dest_dir
     except Exception as exc:
-        logger.warning("MobileCLIP-S1 add-on download failed: %s", exc)
+        logger.warning("%s add-on download failed: %s", spec["display_name"], exc)
         return None
 
 
-def uninstall_semantic_models() -> bool:
-    """Remove downloaded MobileCLIP-S1 ONNX models from AppData."""
-    dest_dir = get_semantic_model_dir()
+def uninstall_semantic_models(model_id: str | None = None) -> bool:
+    """Remove downloaded ONNX model files from AppData (default: all installed versions)."""
+    target_ids = (
+        [model_id]
+        if model_id in SEMANTIC_MODEL_SPECS
+        else [DEFAULT_SEMANTIC_MODEL_ID, LEGACY_S1_MODEL_ID]
+    )
     removed = False
-    for fname, _, _ in SEMANTIC_MODEL_FILES:
-        for cand in (dest_dir / fname, dest_dir / f"{fname}.part"):
-            if cand.exists():
-                try:
-                    cand.unlink()
-                    removed = True
-                except OSError:
-                    pass
+    for mid in target_ids:
+        spec = SEMANTIC_MODEL_SPECS[mid]
+        dest_dir = get_semantic_model_dir(mid)
+        for fname, _, _ in spec["files"]:
+            for cand in (dest_dir / fname, dest_dir / f"{fname}.part"):
+                if cand.exists():
+                    try:
+                        cand.unlink()
+                        removed = True
+                    except OSError:
+                        pass
     return removed
 
 
@@ -336,20 +445,56 @@ def _l2_normalize_1d(vec: np.ndarray) -> np.ndarray:
     return v
 
 
+_CLIP_TEMPLATE_PREFIXES: tuple[str, ...] = (
+    "a photo",
+    "photo of",
+    "a picture",
+    "picture of",
+    "an image",
+    "image of",
+)
+
+
+def format_clip_visual_prompt(prompt: str) -> str:
+    """Wrap short (1-5 word) bare visual phrases in `'a photo of {query}'` for better CLIP separation."""
+    clean = re.sub(r"\s+", " ", (prompt or "").strip())
+    if not clean:
+        return ""
+    low = clean.lower()
+    if any(low.startswith(pref) for pref in _CLIP_TEMPLATE_PREFIXES):
+        return clean
+    if len(clean.split(" ")) <= 5:
+        return f"a photo of {clean}"
+    return clean
+
+
+def get_model_threshold_bounds(model_id: str | None = None) -> tuple[float, float, float]:
+    """Return `(min_threshold, default_threshold, max_threshold)` calibrated for active or requested model."""
+    eff_id = model_id or get_active_installed_model_id() or DEFAULT_SEMANTIC_MODEL_ID
+    spec = SEMANTIC_MODEL_SPECS.get(eff_id, SEMANTIC_MODEL_SPECS[DEFAULT_SEMANTIC_MODEL_ID])
+    return (
+        float(spec.get("min_threshold", 0.16)),
+        float(spec.get("default_threshold", 0.23)),
+        float(spec.get("max_threshold", 0.34)),
+    )
+
+
 def fuse_semantic_and_fts_scores(
     fts_ids: Sequence[int],
     semantic_scored: Sequence[tuple[int, float]],
     *,
     k: int = 60,
     semantic_weight: float = 1.0,
-    fts_weight: float = 1.15,
+    fts_weight: float = 1.35,
 ) -> list[int]:
     """
     Combine keyword/tag/OCR FTS5 results (`fts_ids` in rank order) and semantic
-    cosine matches (`semantic_scored`) using Reciprocal Rank Fusion (RRF).
+    cosine matches (`semantic_scored`) using Reciprocal Rank Fusion (RRF), boosting
+    strong text/tag/caption matches and dual text+AI matches near the top.
     """
     scores: dict[int, float] = {}
     kk = max(1, int(k))
+    fts_set = {int(mid) for mid in fts_ids}
     for rank, mid in enumerate(fts_ids):
         imid = int(mid)
         scores[imid] = scores.get(imid, 0.0) + float(fts_weight) / float(kk + rank + 1)
@@ -357,7 +502,8 @@ def fuse_semantic_and_fts_scores(
     ordered_sem = sorted(semantic_scored, key=lambda x: x[1], reverse=True)
     for rank, (mid, _sim) in enumerate(ordered_sem):
         imid = int(mid)
-        scores[imid] = scores.get(imid, 0.0) + float(semantic_weight) / float(kk + rank + 1)
+        bonus = 0.5 / float(kk + 1) if imid in fts_set else 0.0
+        scores[imid] = scores.get(imid, 0.0) + float(semantic_weight) / float(kk + rank + 1) + bonus
 
     ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
     return [mid for mid, _sc in ranked]
@@ -415,7 +561,131 @@ class SemanticVectorRepository:
             c.execute(
                 "CREATE INDEX IF NOT EXISTS idx_sem_model ON semantic_vectors(model_ver);"
             )
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS semantic_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                """
+            )
+            row_mid = c.execute(
+                "SELECT value FROM semantic_meta WHERE key = 'model_id';"
+            ).fetchone()
+            if row_mid is None:
+                # Preserve existing legacy S1 vectors on open unless upgraded cleanly
+                has_s1 = c.execute(
+                    "SELECT 1 FROM semantic_vectors WHERE model_ver = ? LIMIT 1;",
+                    (str(SEMANTIC_MODEL_SPECS[LEGACY_S1_MODEL_ID]["model_ver"]),),
+                ).fetchone()
+                initial_mid = LEGACY_S1_MODEL_ID if has_s1 is not None else DEFAULT_SEMANTIC_MODEL_ID
+                c.execute(
+                    "INSERT OR IGNORE INTO semantic_meta(key, value) VALUES ('model_id', ?);",
+                    (initial_mid,),
+                )
+            c.execute(
+                "INSERT OR IGNORE INTO semantic_meta(key, value) VALUES ('embedding_dim', ?);",
+                (str(EMBED_DIM),),
+            )
             c.commit()
+
+    def get_stored_model_id(self) -> str | None:
+        """Return stamped model_id from semantic_meta (e.g. 'mobileclip2_s2' or 'mobileclip_s1')."""
+        with self._lock:
+            row = self._conn().execute(
+                "SELECT value FROM semantic_meta WHERE key = 'model_id';"
+            ).fetchone()
+            return str(row[0]) if row else None
+
+    def is_model_compatible(self, expected_model_id: str) -> bool:
+        """Check whether stored vectors match expected_model_id."""
+        stored = self.get_stored_model_id()
+        if not stored:
+            return False
+        return stored.strip().lower() == str(expected_model_id or "").strip().lower()
+
+    def reset_for_model_upgrade(
+        self,
+        new_model_id: str = DEFAULT_SEMANTIC_MODEL_ID,
+        *,
+        embedding_dim: int = EMBED_DIM,
+    ) -> None:
+        """Atomically clear stale vectors & subjects and stamp new `model_id`."""
+        with self._lock:
+            c = self._conn()
+            c.execute("DELETE FROM semantic_vectors;")
+            c.execute("DELETE FROM subject_vectors;")
+            c.execute(
+                "INSERT OR REPLACE INTO semantic_meta(key, value) VALUES ('model_id', ?);",
+                (str(new_model_id),),
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO semantic_meta(key, value) VALUES ('embedding_dim', ?);",
+                (str(int(embedding_dim)),),
+            )
+            c.commit()
+            self._matrix_cache.clear()
+
+    def resolve_model_ver(
+        self,
+        model_ver: str | None = None,
+        *,
+        table: str = "semantic_vectors",
+    ) -> str:
+        """
+        Resolve active vector `model_ver` without mixing S1 and S2 vector spaces.
+        Respects explicit `model_ver`; otherwise uses installed model's version or
+        the sole stored `model_ver` present in the DB.
+        """
+        if model_ver:
+            return str(model_ver)
+        active_id = get_active_installed_model_id()
+        preferred_ver = (
+            str(SEMANTIC_MODEL_SPECS[active_id]["model_ver"])
+            if active_id in SEMANTIC_MODEL_SPECS
+            else MODEL_VERSION_ID
+        )
+        with self._lock:
+            c = self._conn()
+            has_sem = c.execute(
+                "SELECT 1 FROM semantic_vectors WHERE model_ver = ? LIMIT 1;",
+                (preferred_ver,),
+            ).fetchone()
+            if has_sem is not None:
+                if table == "subject_vectors":
+                    has_subj = c.execute(
+                        "SELECT 1 FROM subject_vectors WHERE model_ver = ? LIMIT 1;",
+                        (preferred_ver,),
+                    ).fetchone()
+                    if has_subj is not None:
+                        return preferred_ver
+                else:
+                    return preferred_ver
+            distinct_sem = [
+                str(r[0])
+                for r in c.execute("SELECT DISTINCT model_ver FROM semantic_vectors;").fetchall()
+                if r and r[0]
+            ]
+            if len(distinct_sem) == 1:
+                sem_v = distinct_sem[0]
+                if table == "subject_vectors":
+                    has_subj_sem = c.execute(
+                        "SELECT 1 FROM subject_vectors WHERE model_ver = ? LIMIT 1;",
+                        (sem_v,),
+                    ).fetchone()
+                    if has_subj_sem is not None:
+                        return sem_v
+                else:
+                    return sem_v
+            if table == "subject_vectors":
+                distinct_sub = [
+                    str(r[0])
+                    for r in c.execute("SELECT DISTINCT model_ver FROM subject_vectors;").fetchall()
+                    if r and r[0]
+                ]
+                if len(distinct_sub) == 1:
+                    return distinct_sub[0]
+            return preferred_ver
 
     def upsert_vectors_batch(
         self,
@@ -446,6 +716,14 @@ class SemanticVectorRepository:
                 """,
                 payload,
             )
+            c.execute(
+                "INSERT OR IGNORE INTO semantic_meta(key, value) VALUES ('model_id', ?);",
+                (DEFAULT_MODEL_ID,),
+            )
+            c.execute(
+                "INSERT OR IGNORE INTO semantic_meta(key, value) VALUES ('embedding_dim', ?);",
+                (str(int(payload[0][3])),),
+            )
             c.commit()
             for mv in touched_models:
                 self._matrix_cache.pop(mv, None)
@@ -454,16 +732,17 @@ class SemanticVectorRepository:
         self,
         media_ids: Sequence[int] | None = None,
         *,
-        model_ver: str = MODEL_VERSION_ID,
+        model_ver: str | None = None,
     ) -> dict[int, int]:
         """Return `{media_id: mtime}` already indexed under `model_ver`."""
+        eff_ver = self.resolve_model_ver(model_ver)
         with self._lock:
             c = self._conn()
             out: dict[int, int] = {}
             if media_ids is None:
                 rows = c.execute(
                     "SELECT media_id, mtime FROM semantic_vectors WHERE model_ver = ?;",
-                    (model_ver,),
+                    (eff_ver,),
                 ).fetchall()
                 for mid, mt in rows:
                     out[int(mid)] = int(mt)
@@ -474,7 +753,7 @@ class SemanticVectorRepository:
                 ph = ",".join("?" for _ in chunk)
                 rows = c.execute(
                     f"SELECT media_id, mtime FROM semantic_vectors WHERE model_ver = ? AND media_id IN ({ph});",
-                    [model_ver, *chunk],
+                    [eff_ver, *chunk],
                 ).fetchall()
                 for mid, mt in rows:
                     out[int(mid)] = int(mt)
@@ -502,12 +781,13 @@ class SemanticVectorRepository:
             c.commit()
             self._matrix_cache.clear()
 
-    def count_indexed(self, *, model_ver: str = MODEL_VERSION_ID) -> int:
+    def count_indexed(self, *, model_ver: str | None = None) -> int:
+        eff_ver = self.resolve_model_ver(model_ver)
         with self._lock:
             c = self._conn()
             row = c.execute(
                 "SELECT COUNT(*) FROM semantic_vectors WHERE model_ver = ?;",
-                (model_ver,),
+                (eff_ver,),
             ).fetchone()
             return int(row[0]) if row else 0
 
@@ -515,12 +795,13 @@ class SemanticVectorRepository:
         self,
         mapping: dict[str, np.ndarray],
         *,
-        model_ver: str = MODEL_VERSION_ID,
+        model_ver: str | None = None,
     ) -> None:
         if not mapping:
             return
+        eff_ver = self.resolve_model_ver(model_ver, table="subject_vectors")
         payload = [
-            (str(key), str(model_ver), _l2_normalize_1d(vec).astype(np.float16).tobytes())
+            (str(key), eff_ver, _l2_normalize_1d(vec).astype(np.float16).tobytes())
             for key, vec in mapping.items()
         ]
         with self._lock:
@@ -537,13 +818,14 @@ class SemanticVectorRepository:
             c.commit()
 
     def get_subject_vectors(
-        self, *, model_ver: str = MODEL_VERSION_ID
+        self, *, model_ver: str | None = None
     ) -> dict[str, np.ndarray]:
+        eff_ver = self.resolve_model_ver(model_ver, table="subject_vectors")
         with self._lock:
             c = self._conn()
             rows = c.execute(
                 "SELECT subject_key, vec_fp16 FROM subject_vectors WHERE model_ver = ?;",
-                (model_ver,),
+                (eff_ver,),
             ).fetchall()
         out: dict[str, np.ndarray] = {}
         for key, blob in rows:
@@ -552,21 +834,22 @@ class SemanticVectorRepository:
         return out
 
     def load_matrix(
-        self, *, model_ver: str = MODEL_VERSION_ID
+        self, *, model_ver: str | None = None
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return `(media_ids_int64, l2_normalized_float32_matrix)` from cache or DB."""
+        eff_ver = self.resolve_model_ver(model_ver)
         with self._lock:
-            cached = self._matrix_cache.get(model_ver)
+            cached = self._matrix_cache.get(eff_ver)
             if cached is not None:
                 return cached
             c = self._conn()
             rows = c.execute(
                 "SELECT media_id, dim, vec_fp16 FROM semantic_vectors WHERE model_ver = ? ORDER BY media_id ASC;",
-                (model_ver,),
+                (eff_ver,),
             ).fetchall()
             if not rows:
                 empty = (np.empty((0,), dtype=np.int64), np.empty((0, EMBED_DIM), dtype=np.float32))
-                self._matrix_cache[model_ver] = empty
+                self._matrix_cache[eff_ver] = empty
                 return empty
             dim = int(rows[0][1] or EMBED_DIM)
             expected_bytes = dim * 2
@@ -578,7 +861,7 @@ class SemanticVectorRepository:
                     valid_blobs.append(blob)
             if not valid_blobs:
                 empty = (np.empty((0,), dtype=np.int64), np.empty((0, dim), dtype=np.float32))
-                self._matrix_cache[model_ver] = empty
+                self._matrix_cache[eff_ver] = empty
                 return empty
             raw = b"".join(valid_blobs)
             mat = np.frombuffer(raw, dtype=np.float16).reshape(len(valid_ids), dim).astype(np.float32)
@@ -586,7 +869,7 @@ class SemanticVectorRepository:
             np.maximum(norms, 1e-8, out=norms)
             mat /= norms
             pair = (np.array(valid_ids, dtype=np.int64), mat)
-            self._matrix_cache[model_ver] = pair
+            self._matrix_cache[eff_ver] = pair
             return pair
 
     def close(self) -> None:
@@ -600,10 +883,41 @@ class SemanticVectorRepository:
                 self._local.conn = None
 
 
+def preprocess_image_bytes_for_clip(
+    img_bytes: bytes,
+    target_h: int = 256,
+    target_w: int = 256,
+) -> np.ndarray | None:
+    """
+    Preprocess image bytes per MobileCLIP2-S2 `preprocessor_config.json`:
+    bilinear shortest-edge resize to 256, center-crop to 256x256, RGB float32 in [0.0, 1.0],
+    transposed to NCHW `(1, 3, target_h, target_w)` with no ImageNet mean/std subtraction.
+    """
+    if not img_bytes:
+        return None
+    import cv2
+
+    arr = cv2.imdecode(np.frombuffer(img_bytes, np.uint8), cv2.IMREAD_COLOR)
+    if arr is None or arr.size == 0:
+        return None
+    h, w = arr.shape[:2]
+    if h <= 0 or w <= 0:
+        return None
+    scale = max(float(target_w) / float(w), float(target_h) / float(h))
+    new_w = max(target_w, int(round(w * scale)))
+    new_h = max(target_h, int(round(h * scale)))
+    resized = cv2.resize(arr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+    y0 = max(0, (new_h - target_h) // 2)
+    x0 = max(0, (new_w - target_w) // 2)
+    cropped = resized[y0 : y0 + target_h, x0 : x0 + target_w]
+    rgb = cropped[:, :, ::-1].astype(np.float32) * (1.0 / 255.0)
+    return np.transpose(rgb, (2, 0, 1))[None, ...].astype(np.float32)
+
+
 class SemanticEngine:
     """
-    Lazy ONNX Runtime wrapper + fast NumPy vector matcher for MobileCLIP-S1 embeddings.
-    Works cleanly offline; `is_available()` returns False unless optional ONNX models + tokenizer exist.
+    Lazy ONNX Runtime wrapper + fast NumPy vector matcher for MobileCLIP2-S2 embeddings
+    (with seamless legacy MobileCLIP-S1 read support until upgraded).
     """
 
     def __init__(self) -> None:
@@ -615,6 +929,24 @@ class SemanticEngine:
     @staticmethod
     def is_available() -> bool:
         return bool(get_semantic_addon_status().get("installed", False))
+
+    @staticmethod
+    def active_model_id() -> str | None:
+        return get_active_installed_model_id()
+
+    @staticmethod
+    def active_model_ver() -> str:
+        mid = get_active_installed_model_id()
+        if mid in SEMANTIC_MODEL_SPECS:
+            return str(SEMANTIC_MODEL_SPECS[mid]["model_ver"])
+        return MODEL_VERSION_ID
+
+    def reload(self) -> None:
+        """Drop cached ONNX Runtime sessions and tokenizer after model install/upgrade."""
+        with self._lock:
+            self._img_sess = None
+            self._txt_sess = None
+            self._tokenizer = None
 
     def _ensure_tokenizer(self) -> _ClipBpeTokenizer | None:
         if self._tokenizer is not None:
@@ -681,40 +1013,22 @@ class SemanticEngine:
             return self._txt_sess
 
     def encode_image_bytes(self, webp_or_img_bytes: bytes) -> np.ndarray | None:
-        """
-        Preprocess per Xenova/mobileclip_s1/preprocessor_config.json (shortest-edge resize to 256,
-        256x256 center crop, RGB [0..1] float32 CHW) and encode into an L2-normalized 512-d vector.
-        """
+        """Preprocess image bytes per MobileCLIP2-S2 config and encode into an L2-normalized 512-d vector."""
         if not webp_or_img_bytes:
             return None
         sess = self._ensure_image_session()
         if sess is None:
             return None
         try:
-            import cv2
-
-            arr = cv2.imdecode(np.frombuffer(webp_or_img_bytes, np.uint8), cv2.IMREAD_COLOR)
-            if arr is None or arr.size == 0:
-                return None
             inp = sess.get_inputs()[0]
             shape = getattr(inp, "shape", [1, 3, 256, 256])
             target_h = int(shape[2]) if len(shape) >= 4 and isinstance(shape[2], int) and shape[2] > 0 else 256
             target_w = int(shape[3]) if len(shape) >= 4 and isinstance(shape[3], int) and shape[3] > 0 else 256
-
-            h, w = arr.shape[:2]
-            if h <= 0 or w <= 0:
+            chw = preprocess_image_bytes_for_clip(webp_or_img_bytes, target_h, target_w)
+            if chw is None:
                 return None
-            scale = max(float(target_w) / float(w), float(target_h) / float(h))
-            new_w = max(target_w, int(round(w * scale)))
-            new_h = max(target_h, int(round(h * scale)))
-            interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
-            resized = cv2.resize(arr, (new_w, new_h), interpolation=interp)
-            y0 = max(0, (new_h - target_h) // 2)
-            x0 = max(0, (new_w - target_w) // 2)
-            cropped = resized[y0 : y0 + target_h, x0 : x0 + target_w]
-
-            rgb = cropped[:, :, ::-1].astype(np.float32) * (1.0 / 255.0)
-            chw = np.transpose(rgb, (2, 0, 1))[None, ...].astype(np.float32)
+            if "float16" in str(getattr(inp, "type", "")).lower():
+                chw = chw.astype(np.float16)
             outs = sess.run(None, {inp.name: chw})
             emb = _select_embedding_output(sess, outs, "image_embeds")
             return _l2_normalize_1d(emb[0] if emb.ndim >= 2 else emb)
@@ -722,9 +1036,9 @@ class SemanticEngine:
             logger.debug("Semantic image encoding failed: %s", exc)
             return None
 
-    def encode_text(self, prompt: str) -> np.ndarray | None:
-        """Encode a natural-language query via real CLIP BPE tokenizer + ONNX text encoder."""
-        clean = (prompt or "").strip()
+    def encode_text(self, prompt: str, *, apply_template: bool = True) -> np.ndarray | None:
+        """Encode a natural-language query via optional CLIP templating + BPE tokenizer + ONNX text encoder."""
+        clean = format_clip_visual_prompt(prompt) if apply_template else (prompt or "").strip()
         if not clean:
             return None
         tok = self._ensure_tokenizer()
@@ -762,30 +1076,31 @@ class SemanticEngine:
         repo: SemanticVectorRepository,
         *,
         keys: list[str] | tuple[str, ...] | None = None,
-        model_ver: str = MODEL_VERSION_ID,
+        model_ver: str | None = None,
     ) -> dict[str, np.ndarray]:
         """
         Ensure requested subject concept text vectors (default: all built-in + custom presets)
         are persisted in `semantic_vectors.db`. Safe to run off the main GUI thread.
         """
+        eff_ver = model_ver or self.active_model_ver()
         presets = (
             [p for k in keys if (p := get_preset_by_key(str(k))) is not None]
             if keys is not None
             else get_all_subject_presets()
         )
-        existing = repo.get_subject_vectors(model_ver=model_ver)
+        existing = repo.get_subject_vectors(model_ver=eff_ver)
         needed = [p for p in presets if p.key not in existing]
         if not needed or not self.is_available():
             return existing
         computed: dict[str, np.ndarray] = {}
         for p in needed:
-            vecs = [self.encode_text(prompt) for prompt in p.prompts]
+            vecs = [self.encode_text(prompt, apply_template=False) for prompt in p.prompts]
             valid_v = [v for v in vecs if v is not None]
             if valid_v:
                 computed[p.key] = sum(valid_v) / float(len(valid_v))
         if computed:
-            repo.put_subject_vectors(computed, model_ver=model_ver)
-            return repo.get_subject_vectors(model_ver=model_ver)
+            repo.put_subject_vectors(computed, model_ver=eff_ver)
+            return repo.get_subject_vectors(model_ver=eff_ver)
         return existing
 
     @staticmethod
@@ -796,7 +1111,7 @@ class SemanticEngine:
         threshold: float = 0.14,
         limit: int = 500,
         scope_ids: set[int] | None = None,
-        model_ver: str = MODEL_VERSION_ID,
+        model_ver: str | None = None,
     ) -> list[tuple[int, float]]:
         """Score all indexed embeddings against `query_vec` in < 5 ms via matrix multiply."""
         media_ids, mat = repo.load_matrix(model_ver=model_ver)
@@ -830,7 +1145,7 @@ class SemanticEngine:
         thresholds: dict[str, float] | None = None,
         default_threshold: float = 0.14,
         scope_ids: set[int] | None = None,
-        model_ver: str = MODEL_VERSION_ID,
+        model_ver: str | None = None,
     ) -> dict[str, int]:
         """Compute calibrated per-subject counts in one batched matrix multiply."""
         media_ids, mat = repo.load_matrix(model_ver=model_ver)

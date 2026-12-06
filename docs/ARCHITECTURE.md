@@ -1,7 +1,7 @@
 # Essentials Photo Gallery — System Specification & Architecture (`docs/ARCHITECTURE.md`)
 
 **Target System:** High-Performance 64-Bit Desktop Photo Management & Non-Destructive Editing Workstation (Python 3.13, PySide6 / Qt 6.12.0, OpenCV 5.0, NumPy 2.5.4, Pillow 13.0.0)  
-**Inspiration & Heritage:** Authentic Windows Live Photo Gallery (WLPG) Wave 4 (2012) UX elevated with modern computer vision, biometric face clustering, interactive world map geotagging, 21+ dimension Boolean Smart Albums, multi-photo creation studio, and 32-bit perceptual image processing  
+**Inspiration & Heritage:** Authentic Windows Live Photo Gallery (WLPG) Wave 4 (2012) UX elevated with modern computer vision, biometric face clustering, interactive world map geotagging, 22+ dimension Boolean Smart Albums, multi-photo creation studio, and 32-bit perceptual image processing  
 **Companion Documentation:**
 - **[Image Editing & Multi-Photo Studio Engine (`editing_engine.md`)](editing_engine.md)**
 - **[Scale Benchmarks 100k & 500k (`BENCHMARKS.md`)](BENCHMARKS.md)**
@@ -58,7 +58,7 @@ Gallery/
 │   │   ├── picasa_importer.py                   # Auto-detecting .picasa.ini album, star, face & caption importer
 │   │   ├── scheduled_backup.py                  # Optional scheduled catalog DB backups with automatic rotation
 │   │   ├── screenshot_detector.py               # Zero-AI Screenshot, Scan, Receipt & Document SQL/Python heuristic classifier
-│   │   ├── semantic_engine.py                   # Optional MobileCLIP-S1 INT8 ONNX + CLIP BPE tokenizer, Subject presets & RRF fusion
+│   │   ├── semantic_engine.py                   # Optional MobileCLIP2-S2 INT8/FP16 ONNX + CLIP BPE tokenizer, Subject presets & RRF fusion (Apple ML Research Model License)
 │   │   ├── subject_catalog.py                   # 64 built-in categorized AI Subject presets + custom topic & pinned prefs store
 │   │   └── trip_clustering.py                   # O(N) temporal & geographic trip/event clustering engine
 │   ├── db/
@@ -136,11 +136,11 @@ Gallery/
 │       ├── folder_watcher.py                    # QFileSystemWatcher & startup delta reconciliation
 │       ├── ocr_worker.py                        # Background OCR FTS5 indexing worker respecting per-folder policies
 │       ├── scanner_thumb_worker.py              # FolderSyncWorker & ThumbnailDecodeWorker (QImageReader, Tier-0 RAW, Next-Gen, OpenCV, signatures & color_mask)
-│       ├── semantic_worker.py                   # Background MobileCLIP-S1 worker embedding cached thumbnails.db BLOBs into semantic_vectors.db
+│       ├── semantic_worker.py                   # Background MobileCLIP2-S2 worker embedding cached thumbnails.db BLOBs into semantic_vectors.db
 │       ├── signature_backfill_worker.py         # Low-priority zero-disk-read backfill of media_signatures (pHash/dHash/LAB Haar/color_mask) from thumbnails.db
 │       ├── thumb_scheduler.py                   # Two-tier viewport-center priority scheduler & ThumbnailWriteCoalescer
 │       └── xmp_sync_worker.py                   # MetadataSyncDaemon: Non-destructive XML-patching XMP/EXIF write-back & mtime preservation
-└── tests/                                       # Automated pytest regression suites (154 suites incl. test_architecture_boundaries.py) & scale benchmark harness
+└── tests/                                       # Automated pytest regression suites (163 suites incl. test_architecture_boundaries.py) & scale benchmark harness
 ```
 
 ---
@@ -157,7 +157,7 @@ SQLite WAL mode (`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA
                          v                               v
 +---------------------------+       +-----------------------------+       +-------------------------------+
 |        catalog.db         |       |        thumbnails.db        |       |  semantic_vectors.db (Opt.)   |
-| (Metadata, Vectors, Rules)|       |  (WebP BLOBs & Signatures)  |       |  (MobileCLIP-S1 Float16 AI)   |
+| (Metadata, Vectors, Rules)|       |  (WebP BLOBs & Signatures)  |       |  (MobileCLIP2-S2 Float16 AI)|
 +---------------------------+       +-----------------------------+       +-------------------------------+
 | - folders                 |       | - thumbnails                |       | - semantic_vectors            |
 | - media (incl. EXIF/geo)  |       |   (384px HiDPI / 768px pano)|       |   (512-d float16 embeddings)  |
@@ -177,7 +177,7 @@ SQLite WAL mode (`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA
 - **`media`**: `(id, folder_id, filename, ext, size, mtime, date_taken, rating, flag, is_favourite, is_rejected, width, height, orientation, lat, lon, location_name, location_country, location_state, location_city, caption, camera_make, camera_model, lens_model, author, exposure_time, f_number, focal_length, focal_length_35mm, iso, published, is_video, duration_ms, video_codec, video_fps, original_backup_path, edited_at, metadata_dirty, face_scan_version, ocr_text, ocr_scan_version, is_missing, stack_parent_id, live_companion_for_id)`
 - **`media_ocr_fts`**: SQLite FTS5 external-content virtual table (`content='media'`, `tokenize='unicode61 remove_diacritics 2'`) indexing `ocr_text`, `caption`, and `filename` via `INSERT`/`UPDATE`/`DELETE` synchronization triggers so Find Tab queries match visible text inside screenshots, signs, documents, and whiteboards in `< 5 ms`.
 - **`albums` & `album_items`**: Static albums `(id, name UNIQUE, description, cover_media_id, created_at)` joined via `album_items(album_id, media_id, sort_order)` with cascading delete (`ON DELETE CASCADE`) so removing an item from an album never deletes the photo file or catalog entry.
-- **`smart_albums`**: `(id, name UNIQUE, rules_json, created_at)` storing JSON rule specs compiled into parameterized SQL (`compile_smart_album_where`) across **21+ dimensions** (`people`, `face_count`, `tag`, `place`, `time_of_day`, `on_this_day`, `date_taken`, `year`, `month`, `camera`, `camera_make`, `lens_model`, `iso`, `focal_length`, `aperture`, `rating`, `flag`, `favourite`, `rejected`, `media_type`, `file_ext`, `orientation`, `file_size_mb`, `megapixels`, `folder`, `caption`/`filename`, `semantic_subject`). Seeded out of the box with *"On This Day"*, *"4+ Star & Flagged Favorites"*, and *"All Videos"*.
+- **`smart_albums`**: `(id, name UNIQUE, rules_json, created_at)` storing JSON rule specs compiled into parameterized SQL (`compile_smart_album_where`) across **22+ dimensions** (`people`, `face_count`, `tag`, `place`, `time_of_day`, `on_this_day`, `date_taken`, `year`, `month`, `camera`, `camera_make`, `lens_model`, `iso`, `focal_length`, `aperture`, `rating`, `flag`, `favourite`, `rejected`, `media_type`, `file_ext`, `orientation`, `file_size_mb`, `megapixels`, `folder`, `caption`/`filename`, `semantic_subject`, `screenshot_doc`). Seeded out of the box with *"On This Day"*, *"4+ Star & Flagged Favorites"*, and *"All Videos"*.
 - **`tags` & `tag_closure`**: Transitive closure hierarchy maintained by triggers (`trg_tags_after_insert`, `trg_tags_after_update_parent`) enabling sub-5ms Boolean tree filtering (`AND`, `OR`, `NOT`).
 - **`media_tags`**: Composite primary key `(media_id, tag_id)` without rowid.
 - **`people` & `media_people`**: Biometric identity clusters storing 512-d ArcFace centroid embeddings (`2048` bytes), normalized face rectangles, and `state` (`-2` = ignored, `-1` = rejected, `0` = suggestion, `1` = confirmed).

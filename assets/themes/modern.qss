@@ -135,11 +135,10 @@ QStatusBar {
 QToolTip {
     background-color: #FFFFFF;
     color: #1F2937;
-    border: 1px solid #E5E7EB;
-    border-radius: 4px;
+    border: 1px solid #CBD5E1;
+    border-radius: 6px;
     padding: 4px 8px;
     font-family: "Segoe UI", sans-serif;
-    font-size: 8.5pt;
 }
 
 /* Checkboxes */

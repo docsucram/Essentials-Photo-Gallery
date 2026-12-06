@@ -141,14 +141,14 @@ class _GroupListCard(QFrame):
         self.is_dark = is_dark
         self._thumb_pixmap = thumb_pixmap
         self.setFrameShape(QFrame.StyledPanel)
-        self.setFixedHeight(68)
+        self.setFixedHeight(74)
         self._init_ui()
 
     def sizeHint(self) -> QSize:
-        return QSize(280, 68)
+        return QSize(280, 74)
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(220, 68)
+        return QSize(220, 74)
 
     def set_thumbnail(self, pixmap: QPixmap | None) -> None:
         self._thumb_pixmap = pixmap
@@ -379,14 +379,15 @@ class _ImageComparisonCard(QFrame):
         pw = max(180, self.card_width - 20)
         ph = int(pw * 0.72)
         self.lbl_preview = QLabel(self)
+        self.lbl_preview.setObjectName("DupCardPreview")
         self.lbl_preview.setFixedSize(pw, ph)
         self.lbl_preview.setAlignment(Qt.AlignCenter)
         self.lbl_preview.setCursor(Qt.PointingHandCursor)
         self.lbl_preview.setToolTip("Double-click to inspect this group in Compare Mode")
         self.lbl_preview.setStyleSheet(
-            "background-color: #0F172A; border-radius: 5px;"
+            "QLabel#DupCardPreview { background-color: #0F172A; border-radius: 5px; }"
             if self.is_dark
-            else "background-color: #E2E8F0; border-radius: 5px;"
+            else "QLabel#DupCardPreview { background-color: #E2E8F0; border-radius: 5px; }"
         )
         self._load_thumbnail()
         self.lbl_preview.mouseDoubleClickEvent = lambda _: self.compare_requested.emit(self.item.media_id)
@@ -400,24 +401,28 @@ class _ImageComparisonCard(QFrame):
 
         # 2. Compact 3-line metadata summary (matching MediaCardDelegate aesthetic)
         self.lbl_filename = QLabel(self.item.filename, self)
+        self.lbl_filename.setObjectName("DupCardFilename")
         self.lbl_filename.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
         self.lbl_filename.setWordWrap(False)
+        self.lbl_filename.setMinimumHeight(QFontMetrics(self.lbl_filename.font()).height() + 4)
         self.lbl_filename.setToolTip(f"{self.item.filename}\nFull Path: {self.item.full_path}")
         self.lbl_filename.setStyleSheet(
-            "color: #F1F5F9; background: transparent; border: none;"
+            "QLabel#DupCardFilename { color: #F1F5F9; background: transparent; border: none; padding: 1px 0px 2px 0px; }"
             if self.is_dark
-            else "color: #0F172A; background: transparent; border: none;"
+            else "QLabel#DupCardFilename { color: #0F172A; background: transparent; border: none; padding: 1px 0px 2px 0px; }"
         )
         layout.addWidget(self.lbl_filename)
 
         self.lbl_folder = QLabel(self._full_folder_str, self)
+        self.lbl_folder.setObjectName("DupCardFolder")
         self.lbl_folder.setFont(QFont("Segoe UI", 8))
         self.lbl_folder.setWordWrap(False)
+        self.lbl_folder.setMinimumHeight(QFontMetrics(self.lbl_folder.font()).height() + 4)
         self.lbl_folder.setToolTip(self._full_folder_str)
         self.lbl_folder.setStyleSheet(
-            "color: #94A3B8; background: transparent; border: none;"
+            "QLabel#DupCardFolder { color: #94A3B8; background: transparent; border: none; padding: 1px 0px 2px 0px; }"
             if self.is_dark
-            else "color: #64748B; background: transparent; border: none;"
+            else "QLabel#DupCardFolder { color: #64748B; background: transparent; border: none; padding: 1px 0px 2px 0px; }"
         )
         self._update_folder_label()
         layout.addWidget(self.lbl_folder)
@@ -442,17 +447,20 @@ class _ImageComparisonCard(QFrame):
         is_max_sharp = self.item.sharpness == max_sharp and max_sharp > 0.0
 
         self.metrics_widget = QWidget(self)
-        self.metrics_widget.setStyleSheet("background: transparent; border: none;")
+        self.metrics_widget.setObjectName("DupCardMetricsRow")
+        self.metrics_widget.setStyleSheet("QWidget#DupCardMetricsRow { background: transparent; border: none; }")
         metrics_row = QHBoxLayout(self.metrics_widget)
         metrics_row.setContentsMargins(0, 0, 0, 0)
         metrics_row.setSpacing(4)
         res_str = f"{self.item.width}×{self.item.height} ({self.item.megapixels} MP) • {self.item.formatted_size}"
         lbl_metrics = QLabel(res_str, self)
+        lbl_metrics.setObjectName("DupCardMetrics")
         lbl_metrics.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold if (res_differs and is_max_res) or (size_differs and is_max_size) else QFont.Weight.Normal))
+        lbl_metrics.setMinimumHeight(QFontMetrics(lbl_metrics.font()).height() + 3)
         lbl_metrics.setStyleSheet(
-            ("color: #4ADE80;" if (res_differs and is_max_res) else "color: #CBD5E1;") + " background: transparent; border: none;"
+            ("QLabel#DupCardMetrics { color: #4ADE80; background: transparent; border: none; }" if (res_differs and is_max_res) else "QLabel#DupCardMetrics { color: #CBD5E1; background: transparent; border: none; }")
             if self.is_dark
-            else ("color: #166534;" if (res_differs and is_max_res) else "color: #334155;") + " background: transparent; border: none;"
+            else ("QLabel#DupCardMetrics { color: #166534; background: transparent; border: none; }" if (res_differs and is_max_res) else "QLabel#DupCardMetrics { color: #334155; background: transparent; border: none; }")
         )
         metrics_row.addWidget(lbl_metrics)
         if len(self.group.items) > 1 and res_differs and is_max_res:
@@ -492,11 +500,13 @@ class _ImageComparisonCard(QFrame):
             sub_parts.append(f"{int(round(self.item.similarity_score * 100))}% match")
 
         self.lbl_sub = QLabel(" • ".join(sub_parts) if sub_parts else "Unknown date", self)
+        self.lbl_sub.setObjectName("DupCardSub")
         self.lbl_sub.setFont(QFont("Segoe UI", 7.5))
+        self.lbl_sub.setMinimumHeight(QFontMetrics(self.lbl_sub.font()).height() + 4)
         self.lbl_sub.setStyleSheet(
-            "color: #94A3B8; background: transparent; border: none;"
+            "QLabel#DupCardSub { color: #94A3B8; background: transparent; border: none; padding: 1px 0px 2px 0px; }"
             if self.is_dark
-            else "color: #64748B; background: transparent; border: none;"
+            else "QLabel#DupCardSub { color: #64748B; background: transparent; border: none; padding: 1px 0px 2px 0px; }"
         )
         layout.addWidget(self.lbl_sub)
 
@@ -831,7 +841,7 @@ class _WLPGSectionHeader(QFrame):
         self.collapsed = False
         self.child_sections: list[QWidget] = []
         self.section_groups: list[DuplicateGroup] = []
-        self.setFixedHeight(38)
+        self.setMinimumHeight(40)
         self.setCursor(Qt.PointingHandCursor)
 
         bg = "#1E232B" if self.is_dark else "#F4F7FB"
@@ -846,23 +856,28 @@ class _WLPGSectionHeader(QFrame):
         row.setSpacing(6)
 
         self.lbl_chevron = QLabel("▼", self)
+        self.lbl_chevron.setObjectName("DupSectionChevron")
         self.lbl_chevron.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
         self.lbl_chevron.setStyleSheet(
-            f"color: {'#93C5FD' if self.is_dark else '#1E395B'}; background: transparent; border: none;"
+            f"QLabel#DupSectionChevron {{ color: {'#93C5FD' if self.is_dark else '#1E395B'}; background: transparent; border: none; }}"
         )
         row.addWidget(self.lbl_chevron)
 
         self.lbl_title = QLabel(self.title, self)
+        self.lbl_title.setObjectName("DupSectionTitle")
         self.lbl_title.setFont(QFont("Segoe UI", 10.5, QFont.Weight.Bold))
+        self.lbl_title.setMinimumHeight(QFontMetrics(self.lbl_title.font()).height() + 4)
         self.lbl_title.setStyleSheet(
-            f"color: {'#60A5FA' if self.is_dark else '#005A9E'}; background: transparent; border: none;"
+            f"QLabel#DupSectionTitle {{ color: {'#60A5FA' if self.is_dark else '#005A9E'}; background: transparent; border: none; padding: 1px 0px 2px 0px; }}"
         )
         row.addWidget(self.lbl_title)
 
         self.lbl_sub = QLabel(self._format_sub(), self)
+        self.lbl_sub.setObjectName("DupSectionSub")
         self.lbl_sub.setFont(QFont("Segoe UI", 9))
+        self.lbl_sub.setMinimumHeight(QFontMetrics(self.lbl_sub.font()).height() + 4)
         self.lbl_sub.setStyleSheet(
-            f"color: {'#94A3B8' if self.is_dark else '#55687C'}; background: transparent; border: none;"
+            f"QLabel#DupSectionSub {{ color: {'#94A3B8' if self.is_dark else '#55687C'}; background: transparent; border: none; padding: 1px 0px 2px 0px; }}"
         )
         row.addWidget(self.lbl_sub, 1)
 
@@ -1037,10 +1052,10 @@ class DuplicateFinderView(QWidget):
                 QListWidget { background-color: #1A1F26; border: none; color: #F1F5F9; }
                 QListWidget::item:selected { background-color: #253347; border: 1px solid #0078D4; }
                 QTreeWidget { background-color: transparent; border: none; color: #F1F5F9; }
-                QTreeWidget::item { padding: 2px 4px; }
+                QTreeWidget::item { padding: 3px 4px; min-height: 20px; }
                 QTreeWidget::item:selected { background-color: #253347; color: #F1F5F9; border-radius: 3px; }
                 QScrollArea { background-color: #14171C; border: none; }
-                QComboBox, QLineEdit { background-color: #1E242C; border: 1px solid #334155; color: #F1F5F9; border-radius: 3px; padding: 4px; }
+                QComboBox, QLineEdit { background-color: #1E242C; border: 1px solid #334155; color: #F1F5F9; border-radius: 3px; padding: 2px 6px; }
                 QPushButton { background-color: #252D37; border: 1px solid #3E4B5B; color: #F1F5F9; border-radius: 3px; padding: 4px 10px; }
                 QPushButton:hover { background-color: #2F3946; border-color: #60A5FA; }
                 QPushButton:disabled { background-color: #1B222C; border-color: #2D3748; color: #64748B; }
@@ -1066,10 +1081,10 @@ class DuplicateFinderView(QWidget):
                 QListWidget { background-color: #FFFFFF; border: none; color: #1E293B; }
                 QListWidget::item:selected { background-color: #E2EFFC; border: 1px solid #2A82DA; }
                 QTreeWidget { background-color: transparent; border: none; color: #1E395B; }
-                QTreeWidget::item { padding: 2px 4px; }
+                QTreeWidget::item { padding: 3px 4px; min-height: 20px; }
                 QTreeWidget::item:selected { background-color: #D9E7F8; color: #1E395B; border-radius: 3px; }
                 QScrollArea { background-color: #FFFFFF; border: none; }
-                QComboBox, QLineEdit { background-color: #FFFFFF; border: 1px solid #CBD5E1; color: #1E293B; border-radius: 3px; padding: 4px; }
+                QComboBox, QLineEdit { background-color: #FFFFFF; border: 1px solid #CBD5E1; color: #1E293B; border-radius: 3px; padding: 2px 6px; }
                 QPushButton { background-color: #F1F5F9; border: 1px solid #CBD5E1; color: #1E293B; border-radius: 3px; padding: 4px 10px; }
                 QPushButton:hover { background-color: #E2E8F0; border-color: #2A82DA; }
                 QPushButton:disabled { background-color: #E2E8F0; border-color: #CBD5E1; color: #64748B; }
@@ -1161,6 +1176,8 @@ class DuplicateFinderView(QWidget):
             btn = getattr(self, attr, None)
             if btn is not None:
                 btn.setStyleSheet(pill_css)
+        if self.groups:
+            self._populate_groups_list()
 
     def _init_ui(self) -> None:
         main_layout = QVBoxLayout(self)

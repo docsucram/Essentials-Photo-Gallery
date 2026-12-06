@@ -4,9 +4,8 @@ QToolTip {
     color: #1E395B;
     border: 1px solid #7DA2CE;
     border-radius: 2px;
-    padding: 3px 6px;
+    padding: 4px 8px;
     font-family: "Segoe UI", sans-serif;
-    font-size: 9pt;
 }
 
 QMainWindow {
@@ -185,16 +184,6 @@ QMenu::indicator {
 QDialog {
     background-color: #F0F0F0;
     font-family: "Segoe UI", sans-serif;
-}
-
-QToolTip {
-    background-color: #FFFFFF;
-    color: #1E395B;
-    border: 1px solid #7DA2CE;
-    border-radius: 2px;
-    padding: 3px 6px;
-    font-family: "Segoe UI", sans-serif;
-    font-size: 12px;
 }
 
 QCheckBox {

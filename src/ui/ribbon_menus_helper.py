@@ -72,7 +72,7 @@ def rebuild_find_subjects_menu(
     menu.setFont(QFont("Segoe UI", 9))
 
     if not is_installed:
-        act_hint = menu.addAction("AI Subjects requires MobileCLIP-S1 add-on")
+        act_hint = menu.addAction("AI Subjects requires MobileCLIP2-S2 add-on")
         act_hint.setEnabled(False)
         act_setup = menu.addAction(make_wlpg_icon("subjects", 16), "Download & Enable AI Subject Search...")
         act_setup.triggered.connect(on_install)

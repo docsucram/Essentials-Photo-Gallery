@@ -2117,6 +2117,7 @@ class SingleMediaViewer(QWidget):
         self.slider_position = _ClickJumpSeekSlider(Qt.Horizontal, transport)
         self.slider_position.setRange(0, 1000)
         self.slider_position.setCursor(Qt.PointingHandCursor)
+        self.slider_position.setToolTip("Seek video (Ctrl+Left / Ctrl+Right: skip ±5s)")
         self.slider_position.sliderMoved.connect(self._on_video_slider_moved)
         t_hbox.addWidget(self.slider_position, 1)
 
@@ -11486,6 +11487,24 @@ class SingleMediaViewer(QWidget):
         self.btn_play_pause.setIcon(make_wlpg_icon("play", 16))
         self.btn_play_pause.setToolTip("Play (Space)")
 
+    def seek_video_relative(self, delta_ms: int) -> bool:
+        """Skips video playback position backward or forward by delta_ms milliseconds."""
+        if not getattr(self, "current_is_video", False):
+            return False
+        mp = self.media_player
+        if mp is None:
+            mp = self._ensure_media_player()
+        if mp is None:
+            return False
+        cur = int(mp.position())
+        dur = int(mp.duration())
+        target = max(0, cur + int(delta_ms))
+        if dur > 0:
+            target = min(dur, target)
+        mp.setPosition(target)
+        self._on_video_position_changed(target)
+        return True
+
     def _on_volume_changed(self, val: int) -> None:
         vol = max(0.0, min(1.0, val / 100.0))
         if self.audio_output is not None:
@@ -11731,8 +11750,13 @@ class SingleMediaViewer(QWidget):
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         # Application-level Hold-Alt temporary Select handler (only active in Markup mode)
         own_watched = (
+            self,
             self.graphics_view,
             self.graphics_view.viewport(),
+            getattr(self, "video_widget", None),
+            getattr(self, "mouse_overlay", None),
+            getattr(self, "video_container", None),
+            getattr(self, "slider_position", None),
             getattr(self, "slider_crop_straighten", None),
             getattr(self, "lbl_crop_straighten", None),
         )
@@ -12433,6 +12457,21 @@ class SingleMediaViewer(QWidget):
                         return True
                     elif event.key() == Qt.Key_G:
                         self._on_crop_grid_clicked()
+                        event.accept()
+                        return True
+
+            # Video playback skip: Ctrl+Left (-5s) / Ctrl+Right (+5s)
+            if (
+                getattr(self, "current_is_video", False)
+                and (event.modifiers() & Qt.ControlModifier)
+                and not (event.modifiers() & (Qt.AltModifier | Qt.ShiftModifier))
+            ):
+                if event.key() == Qt.Key_Left:
+                    if self.seek_video_relative(-5000):
+                        event.accept()
+                        return True
+                elif event.key() == Qt.Key_Right:
+                    if self.seek_video_relative(5000):
                         event.accept()
                         return True
 

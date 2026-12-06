@@ -273,8 +273,6 @@ class PersonHeaderBar(QFrame):
         self.setObjectName("PersonHeaderBar")
         self.setStyleSheet(
             "#PersonHeaderBar { background-color: #F8FAFC; border-bottom: 1px solid #DDE4ED; }"
-            "QToolTip { background-color: #FFFFFF; color: #1E395B; border: 1px solid #7DA2CE; "
-            "border-radius: 2px; padding: 3px 6px; font-family: 'Segoe UI', sans-serif; font-size: 9pt; }"
         )
 
         main_layout = QVBoxLayout(self)
@@ -373,8 +371,6 @@ class PersonHeaderBar(QFrame):
         self.banner_frame.setObjectName("SuggestionBanner")
         self.banner_frame.setStyleSheet(
             "#SuggestionBanner { background-color: #F0F6FF; border: 1px solid #C7D9EE; border-radius: 6px; padding: 4px; }"
-            "QToolTip { background-color: #FFFFFF; color: #1E395B; border: 1px solid #7DA2CE; "
-            "border-radius: 2px; padding: 3px 6px; font-family: 'Segoe UI', sans-serif; font-size: 9pt; }"
         )
         self.banner_frame.hide()
 
@@ -442,8 +438,6 @@ class PersonHeaderBar(QFrame):
         if not self._dark_mode:
             self.setStyleSheet(
                 "#PersonHeaderBar { background-color: #F8FAFC; border-bottom: 1px solid #DDE4ED; }"
-                "QToolTip { background-color: #FFFFFF; color: #1E395B; border: 1px solid #7DA2CE; "
-                "border-radius: 2px; padding: 3px 6px; font-family: 'Segoe UI', sans-serif; font-size: 9pt; }"
             )
             self.btn_back_people.setStyleSheet(
                 "QPushButton { background-color: #FFFFFF; border: 1px solid #CBD5E1; color: #1E395B; "
@@ -474,8 +468,6 @@ class PersonHeaderBar(QFrame):
         else:
             self.setStyleSheet(
                 "#PersonHeaderBar { background-color: #1E2228; border-bottom: 1px solid #2E3440; }"
-                "QToolTip { background-color: #FFFFFF; color: #1E395B; border: 1px solid #7DA2CE; "
-                "border-radius: 2px; padding: 3px 6px; font-family: 'Segoe UI', sans-serif; font-size: 9pt; }"
             )
             self.btn_back_people.setStyleSheet(
                 "QPushButton { background-color: #262C36; border: 1px solid #3E4756; color: #E2E8F0; "

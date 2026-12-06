@@ -55,7 +55,7 @@ class CustomizeSubjectsDialog(QDialog):
 
         lbl_intro = QLabel(
             "Choose which AI Subjects appear in the Navigation Pane, Quick Filter, and Find menu. "
-            "All vectors are computed locally by MobileCLIP-S1.",
+            "All vectors are computed locally by MobileCLIP2-S2.",
             self,
         )
         lbl_intro.setWordWrap(True)

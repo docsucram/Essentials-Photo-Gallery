@@ -89,10 +89,13 @@ class _LeftNavTree(QTreeWidget):
     and hierarchical drag-and-drop of descriptive tags onto other tags or root."""
 
     files_dropped = Signal(int, str, list, bool)  # target_folder_id, target_folder_path, [file_path_str], is_copy
+    folder_dropped = Signal(int, str, int, str, bool)  # src_fid, src_path, dst_fid, dst_path, is_copy
     tag_dropped = Signal(int, object)  # source_tag_id, target_tag_id (int | None)
     media_dropped_on_album = Signal(int, str, list, list)  # album_id, album_name, media_ids, file_paths
     media_dropped_on_tag = Signal(int, str, list, list)    # tag_id, tag_name, media_ids, file_paths
     f2_rename_requested = Signal()
+
+    _active_drag_button: Qt.MouseButton = Qt.LeftButton
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -104,6 +107,9 @@ class _LeftNavTree(QTreeWidget):
         self._auto_right_drop_action: str | None = None  # For headless testing ("move" | "copy" | "cancel")
         self._drag_start_pos: QPoint | None = None
         self._drag_start_item: QTreeWidgetItem | None = None
+        self._drag_button: Qt.MouseButton = Qt.LeftButton
+        self._last_drag_end_time: float = 0.0
+        self._is_dark: bool = False
 
         # Non-interfering child badge inside viewport (never steals WindowFromPoint during Windows OLE DoDragDrop)
         self._drag_badge = QFrame(self.viewport())
@@ -127,6 +133,7 @@ class _LeftNavTree(QTreeWidget):
         self._drag_expand_timer.timeout.connect(self._on_drag_expand_timeout)
 
     def _apply_drag_badge_style(self, is_dark: bool = False) -> None:
+        self._is_dark = bool(is_dark)
         if is_dark:
             self._drag_badge.setStyleSheet(
                 """
@@ -197,8 +204,55 @@ class _LeftNavTree(QTreeWidget):
                 return
         super().keyPressEvent(event)
 
+    def _apply_context_menu_style(self, menu: QMenu) -> None:
+        from src.ui.theme_tokens import menu_stylesheet
+
+        menu.setStyleSheet(menu_stylesheet(is_dark=self._is_dark))
+
+    def _show_right_drop_menu(self) -> str:
+        """Shows Move here / Copy here / Cancel menu for right-click drag-and-drop."""
+        if self._auto_right_drop_action in ("move", "copy", "cancel"):
+            return self._auto_right_drop_action
+        menu = QMenu(self)
+        self._apply_context_menu_style(menu)
+        act_move = menu.addAction("Move here")
+        f = act_move.font()
+        f.setBold(True)
+        act_move.setFont(f)
+        act_copy = menu.addAction("Copy here")
+        menu.addSeparator()
+        act_cancel = menu.addAction("Cancel")
+        chosen = menu.exec(QCursor.pos())
+        if chosen == act_move:
+            return "move"
+        if chosen == act_copy:
+            return "copy"
+        return "cancel"
+
+    def _is_right_drag_event(self, event: QDragMoveEvent | QDropEvent) -> bool:
+        from src.ui.grid_view import ThumbnailGridView
+
+        return bool(
+            event.mimeData().data("application/x-photogallery64-drag-button") == b"right"
+            or _LeftNavTree._active_drag_button == Qt.RightButton
+            or getattr(ThumbnailGridView, "_active_drag_button", Qt.LeftButton) == Qt.RightButton
+            or (self._last_drag_buttons & Qt.RightButton)
+            or (event.buttons() & Qt.RightButton)
+        )
+
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.RightButton:
+            pos = event.position().toPoint()
+            item = self.itemAt(pos)
+            if item is None:
+                item = self.itemAt(QPoint(max(24, self.viewport().width() // 2), pos.y()))
+            if item is not None and item.data(0, _NODE_TYPE_ROLE) == "folder":
+                self._drag_start_pos = pos
+                self._drag_start_item = item
+                self._drag_button = Qt.RightButton
+            else:
+                self._drag_start_pos = None
+                self._drag_start_item = None
             # Do not mutate tree selection or currentItem on right-click (prevents jumping to top)
             event.accept()
             return
@@ -207,22 +261,32 @@ class _LeftNavTree(QTreeWidget):
             item = self.itemAt(pos)
             if item is None:
                 item = self.itemAt(QPoint(max(24, self.viewport().width() // 2), pos.y()))
-            if item is not None and item.data(0, _NODE_TYPE_ROLE) == "tag":
+            if item is not None and item.data(0, _NODE_TYPE_ROLE) in ("tag", "folder"):
                 self._drag_start_pos = pos
                 self._drag_start_item = item
+                self._drag_button = Qt.LeftButton
             else:
                 self._drag_start_pos = None
                 self._drag_start_item = None
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if self._drag_start_item is not None and self._drag_start_pos is not None:
+        if (
+            self._drag_start_item is not None
+            and self._drag_start_pos is not None
+            and (event.buttons() & self._drag_button)
+        ):
             dist = (event.position().toPoint() - self._drag_start_pos).manhattanLength()
             if dist >= QApplication.startDragDistance():
                 item = self._drag_start_item
+                drag_btn = self._drag_button
                 self._drag_start_item = None
                 self._drag_start_pos = None
-                self._start_tag_drag(item)
+                ntype = item.data(0, _NODE_TYPE_ROLE)
+                if ntype == "tag":
+                    self._start_tag_drag(item)
+                elif ntype == "folder":
+                    self._start_folder_drag(item, drag_button=drag_btn)
                 return
         super().mouseMoveEvent(event)
 
@@ -230,6 +294,92 @@ class _LeftNavTree(QTreeWidget):
         self._drag_start_item = None
         self._drag_start_pos = None
         super().mouseReleaseEvent(event)
+
+    def _start_folder_drag(
+        self, item: QTreeWidgetItem, drag_button: Qt.MouseButton = Qt.LeftButton
+    ) -> None:
+        fid = item.data(0, _NODE_PAYLOAD_ROLE)
+        fpath = str(item.data(0, _OLD_PATH_ROLE) or item.toolTip(0) or "")
+        if fid is None or not fpath:
+            return
+        fname = str(item.data(0, _OLD_NAME_ROLE) or item.text(0))
+
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData("application/x-photogallery-folder-id", QByteArray(str(int(fid)).encode("ascii")))
+        mime.setData("application/x-photogallery-folder-path", QByteArray(fpath.encode("utf-8")))
+        mime.setData(
+            "application/x-photogallery64-drag-button",
+            b"right" if drag_button == Qt.RightButton else b"left",
+        )
+        mime.setUrls([QUrl.fromLocalFile(fpath)])
+        mime.setText(fpath)
+        drag.setMimeData(mime)
+
+        pix = self._create_folder_drag_pixmap(fname)
+        drag.setPixmap(pix)
+        drag.setHotSpot(QPoint(12, 12))
+
+        _LeftNavTree._active_drag_button = drag_button
+        try:
+            drag.exec(Qt.CopyAction | Qt.MoveAction, Qt.MoveAction)
+        finally:
+            _LeftNavTree._active_drag_button = Qt.LeftButton
+            self._last_drag_end_time = time.monotonic()
+
+    def _create_folder_drag_pixmap(self, folder_name: str) -> QPixmap:
+        font = QFont("Segoe UI", 9)
+        fm = QFontMetrics(font)
+        text_w = fm.horizontalAdvance(folder_name)
+        h = 24
+        w = 26 + text_w + 10
+        pix = QPixmap(w, h)
+        pix.fill(Qt.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setBrush(QColor(255, 255, 255, 235))
+        p.setPen(QPen(QColor("#A0B8D0"), 1))
+        p.drawRoundedRect(0, 0, w - 1, h - 1, 3, 3)
+
+        folder_icon = make_wlpg_icon("folder", 14)
+        if not folder_icon.isNull():
+            p.drawPixmap(5, 5, folder_icon.pixmap(14, 14))
+        p.setFont(font)
+        p.setPen(QColor("#000000"))
+        p.drawText(24, 16, folder_name)
+        p.end()
+        return pix
+
+    def _is_valid_folder_drop_target(
+        self,
+        target_item: QTreeWidgetItem,
+        source_folder_id: int,
+        source_folder_path: str,
+        *,
+        allow_same_parent: bool = False,
+    ) -> bool:
+        if target_item.data(0, _NODE_TYPE_ROLE) != "folder":
+            return False
+        target_id = target_item.data(0, _NODE_PAYLOAD_ROLE)
+        if target_id is None or int(target_id) == int(source_folder_id):
+            return False
+
+        cur = target_item.parent()
+        while cur is not None:
+            if cur.data(0, _NODE_TYPE_ROLE) == "folder" and cur.data(0, _NODE_PAYLOAD_ROLE) == source_folder_id:
+                return False
+            cur = cur.parent()
+
+        target_path = str(target_item.data(0, _OLD_PATH_ROLE) or target_item.toolTip(0) or "")
+        if source_folder_path and target_path:
+            norm_src = os.path.normcase(os.path.normpath(source_folder_path))
+            norm_dst = os.path.normcase(os.path.normpath(target_path))
+            if norm_dst == norm_src or norm_dst.startswith(norm_src + os.sep):
+                return False
+            if not allow_same_parent and os.path.normcase(os.path.dirname(norm_src)) == norm_dst:
+                return False
+
+        return True
 
     def _start_tag_drag(self, item: QTreeWidgetItem) -> None:
         tid = item.data(0, _NODE_PAYLOAD_ROLE)
@@ -349,6 +499,17 @@ class _LeftNavTree(QTreeWidget):
             event.setDropAction(Qt.MoveAction)
             event.acceptProposedAction()
             return
+        if md.hasFormat("application/x-photogallery-folder-id"):
+            if event.buttons() != Qt.NoButton:
+                self._last_drag_buttons = event.buttons()
+            is_copy = bool(event.modifiers() & Qt.ControlModifier)
+            action = Qt.CopyAction if is_copy else Qt.MoveAction
+            if action in event.possibleActions():
+                event.setDropAction(action)
+                event.accept()
+            else:
+                event.acceptProposedAction()
+            return
         if md.hasUrls() or md.hasFormat("application/x-photogallery64-media-ids"):
             if event.buttons() != Qt.NoButton:
                 self._last_drag_buttons = event.buttons()
@@ -393,6 +554,48 @@ class _LeftNavTree(QTreeWidget):
 
                 event.setDropAction(Qt.MoveAction)
                 event.acceptProposedAction()
+                return
+            self._clear_drag_hover()
+            event.ignore()
+            return
+
+        if md.hasFormat("application/x-photogallery-folder-id"):
+            if event.buttons() != Qt.NoButton:
+                self._last_drag_buttons = event.buttons()
+            pos = event.position().toPoint()
+            target_item = self.itemAt(pos)
+            if target_item is None:
+                target_item = self.itemAt(QPoint(max(24, self.viewport().width() // 2), pos.y()))
+
+            src_id_bytes = md.data("application/x-photogallery-folder-id")
+            src_fid = int(bytes(src_id_bytes.data()).decode("ascii")) if src_id_bytes else -1
+            src_path_bytes = md.data("application/x-photogallery-folder-path")
+            src_fpath = bytes(src_path_bytes.data()).decode("utf-8", errors="ignore") if src_path_bytes else ""
+            is_copy = bool(event.modifiers() & Qt.ControlModifier)
+            is_right = self._is_right_drag_event(event)
+
+            if target_item is not None and self._is_valid_folder_drop_target(
+                target_item, src_fid, src_fpath, allow_same_parent=(is_copy or is_right)
+            ):
+                if self._drop_hover_item is not target_item:
+                    self._drop_hover_item = target_item
+                    self.viewport().update()
+                    if target_item.childCount() > 0 and not target_item.isExpanded():
+                        self._drag_expand_timer.start()
+                    else:
+                        self._drag_expand_timer.stop()
+
+                folder_name = target_item.text(0)
+                verb = "Copy" if is_copy else "Move"
+                self._set_drag_badge(f"➔ {verb} to {folder_name}", None)
+                self._position_drag_badge(pos, y_above_offset=22)
+
+                action = Qt.CopyAction if is_copy else Qt.MoveAction
+                if action in event.possibleActions():
+                    event.setDropAction(action)
+                    event.accept()
+                else:
+                    event.acceptProposedAction()
                 return
             self._clear_drag_hover()
             event.ignore()
@@ -486,6 +689,48 @@ class _LeftNavTree(QTreeWidget):
                 event.acceptProposedAction()
                 return
 
+        if md.hasFormat("application/x-photogallery-folder-id") and target_item is not None:
+            src_id_bytes = md.data("application/x-photogallery-folder-id")
+            src_fid = int(bytes(src_id_bytes.data()).decode("ascii")) if src_id_bytes else -1
+            src_path_bytes = md.data("application/x-photogallery-folder-path")
+            src_fpath = bytes(src_path_bytes.data()).decode("utf-8", errors="ignore") if src_path_bytes else ""
+            is_copy = bool(event.modifiers() & Qt.ControlModifier)
+            is_right = self._is_right_drag_event(event)
+            self._last_drag_buttons = Qt.NoButton
+
+            if self._is_valid_folder_drop_target(
+                target_item, src_fid, src_fpath, allow_same_parent=(is_copy or is_right)
+            ):
+                dst_fid = int(target_item.data(0, _NODE_PAYLOAD_ROLE))
+                dst_fpath = str(target_item.data(0, _OLD_PATH_ROLE) or target_item.toolTip(0) or "")
+                if is_right:
+                    choice = self._show_right_drop_menu()
+                    if choice == "move":
+                        if (
+                            src_fpath
+                            and dst_fpath
+                            and os.path.normcase(os.path.dirname(os.path.normpath(src_fpath)))
+                            == os.path.normcase(os.path.normpath(dst_fpath))
+                        ):
+                            event.ignore()
+                            return
+                        event.setDropAction(Qt.MoveAction)
+                        event.accept()
+                        self.folder_dropped.emit(src_fid, src_fpath, dst_fid, dst_fpath, False)
+                    elif choice == "copy":
+                        event.setDropAction(Qt.CopyAction)
+                        event.accept()
+                        self.folder_dropped.emit(src_fid, src_fpath, dst_fid, dst_fpath, True)
+                    else:
+                        event.ignore()
+                    return
+                event.setDropAction(Qt.CopyAction if is_copy else Qt.MoveAction)
+                event.accept()
+                self.folder_dropped.emit(src_fid, src_fpath, dst_fid, dst_fpath, is_copy)
+                return
+            event.ignore()
+            return
+
         if (md.hasUrls() or md.hasFormat("application/x-photogallery64-media-ids")) and target_item is not None:
             ntype = target_item.data(0, _NODE_TYPE_ROLE)
             file_paths = [url.toLocalFile() for url in md.urls() if url.isLocalFile()]
@@ -514,40 +759,16 @@ class _LeftNavTree(QTreeWidget):
                 fid = target_item.data(0, _NODE_PAYLOAD_ROLE)
                 fpath = target_item.data(0, _OLD_PATH_ROLE) or target_item.toolTip(0)
                 if fid is not None and file_paths:
-                    from src.ui.grid_view import ThumbnailGridView
-                    is_right = (
-                        event.mimeData().data("application/x-photogallery64-drag-button") == b"right"
-                        or getattr(ThumbnailGridView, "_active_drag_button", Qt.LeftButton) == Qt.RightButton
-                        or bool(self._last_drag_buttons & Qt.RightButton)
-                        or bool(event.buttons() & Qt.RightButton)
-                    )
+                    is_right = self._is_right_drag_event(event)
                     self._last_drag_buttons = Qt.NoButton
 
                     if is_right:
-                        menu = QMenu(self)
-                        self._apply_context_menu_style(menu)
-                        act_move = menu.addAction("Move here")
-                        f = act_move.font()
-                        f.setBold(True)
-                        act_move.setFont(f)
-                        act_copy = menu.addAction("Copy here")
-                        menu.addSeparator()
-                        act_cancel = menu.addAction("Cancel")
-
-                        if self._auto_right_drop_action == "move":
-                            chosen = act_move
-                        elif self._auto_right_drop_action == "copy":
-                            chosen = act_copy
-                        elif self._auto_right_drop_action == "cancel":
-                            chosen = act_cancel
-                        else:
-                            chosen = menu.exec(QCursor.pos())
-
-                        if chosen == act_move:
+                        choice = self._show_right_drop_menu()
+                        if choice == "move":
                             event.setDropAction(Qt.MoveAction)
                             event.accept()
                             self.files_dropped.emit(int(fid), str(fpath), file_paths, False)
-                        elif chosen == act_copy:
+                        elif choice == "copy":
                             event.setDropAction(Qt.CopyAction)
                             event.accept()
                             self.files_dropped.emit(int(fid), str(fpath), file_paths, True)
@@ -579,6 +800,8 @@ class LeftNavigationDock(QDockWidget):
     favourite_path_selected = Signal(str)
     favourite_filter_requested = Signal(bool)
     files_dropped_on_folder = Signal(int, str, list, bool)
+    folder_dropped_on_folder = Signal(int, str, int, str, bool)
+    folder_paste_requested = Signal(int, str)
     people_directory_requested = Signal()
     albums_view_requested = Signal()
     albums_section_requested = Signal(str)  # "all" | "my" | "smart"
@@ -737,6 +960,7 @@ class LeftNavigationDock(QDockWidget):
         self.tree.itemChanged.connect(self._on_item_changed)
         self.tree.customContextMenuRequested.connect(self._on_context_menu)
         self.tree.files_dropped.connect(self.files_dropped_on_folder)
+        self.tree.folder_dropped.connect(self.folder_dropped_on_folder)
         self.tree.tag_dropped.connect(self._on_tag_dropped)
         self.tree.media_dropped_on_album.connect(self._on_media_dropped_on_album)
         self.tree.media_dropped_on_tag.connect(self._on_media_dropped_on_tag)
@@ -749,6 +973,7 @@ class LeftNavigationDock(QDockWidget):
         self._renaming_old_name: str = ""
         self._renaming_display_text: str = ""
         self._context_menu_keep_scroll: bool = False
+        self._clipboard_mime: QMimeData | None = None
         delegate = self.tree.itemDelegate()
         if delegate is not None:
             delegate.closeEditor.connect(self._on_tree_close_editor)
@@ -3268,7 +3493,7 @@ class LeftNavigationDock(QDockWidget):
 
             menu.addSeparator()
 
-            # 2. Cut & Copy
+            # 2. Cut, Copy & Paste
             act_cut = QAction("Cut", menu)
             act_cut.triggered.connect(lambda: self._clipboard_copy_folder(folder_path, is_cut=True))
             menu.addAction(act_cut)
@@ -3276,6 +3501,17 @@ class LeftNavigationDock(QDockWidget):
             act_copy = QAction("Copy", menu)
             act_copy.triggered.connect(lambda: self._clipboard_copy_folder(folder_path, is_cut=False))
             menu.addAction(act_copy)
+
+            act_paste = QAction("Paste", menu)
+            act_paste.setShortcut("Ctrl+V")
+            pasteable = bool(folder_path and self._get_pasteable_clipboard_paths(folder_path))
+            act_paste.setEnabled(pasteable)
+            act_paste.triggered.connect(
+                lambda _c=False, folder_id=fid, fp=folder_path: self.folder_paste_requested.emit(
+                    folder_id, fp
+                )
+            )
+            menu.addAction(act_paste)
 
             menu.addSeparator()
 
@@ -3443,6 +3679,8 @@ class LeftNavigationDock(QDockWidget):
         return menu
 
     def _on_context_menu(self, pos) -> None:
+        if time.monotonic() - getattr(self.tree, "_last_drag_end_time", 0.0) < 0.3:
+            return
         item = self.tree.itemAt(pos)
         if item is None:
             item = self.tree.itemAt(QPoint(max(24, self.tree.viewport().width() // 2), pos.y()))
@@ -4011,15 +4249,63 @@ class LeftNavigationDock(QDockWidget):
 
         self.folder_deleted.emit(folder_id, folder_path)
 
+    def _get_pasteable_clipboard_paths(self, target_folder_path: str = "") -> list[str]:
+        """Returns valid local file/folder paths currently on the clipboard that can be pasted into target_folder_path."""
+        clipboard = QGuiApplication.clipboard()
+        mime = clipboard.mimeData() if clipboard is not None else None
+        if mime is None or not mime.hasUrls():
+            win = self.window()
+            mime = getattr(win, "_clipboard_mime", None) if win is not None else None
+        if mime is None or not mime.hasUrls():
+            mime = getattr(self, "_clipboard_mime", None)
+        if mime is None or not mime.hasUrls():
+            return []
+
+        norm_target = os.path.normcase(os.path.normpath(target_folder_path)) if target_folder_path else ""
+        valid: list[str] = []
+        for u in mime.urls():
+            if not u.isLocalFile():
+                continue
+            p = u.toLocalFile()
+            if not p or not os.path.exists(p):
+                continue
+            if os.path.isdir(p) and norm_target:
+                norm_src = os.path.normcase(os.path.normpath(p))
+                if norm_target == norm_src or norm_target.startswith(norm_src + os.sep):
+                    continue
+            valid.append(p)
+        return valid
+
     def _clipboard_copy_folder(self, folder_path: str, is_cut: bool = False) -> None:
         """Copies or cuts a folder to the clipboard with Windows Explorer Preferred DropEffect."""
         if not folder_path:
             return
-        mime = QMimeData()
-        mime.setUrls([QUrl.fromLocalFile(folder_path)])
         effect = QByteArray(b"\x02\x00\x00\x00" if is_cut else b"\x05\x00\x00\x00")
-        mime.setData("Preferred DropEffect", effect)
-        QGuiApplication.clipboard().setMimeData(mime)
+
+        def _make_mime() -> QMimeData:
+            m = QMimeData()
+            m.setUrls([QUrl.fromLocalFile(folder_path)])
+            m.setText(folder_path)
+            m.setData("Preferred DropEffect", effect)
+            m.setData('application/x-qt-windows-mime;value="Preferred DropEffect"', effect)
+            return m
+
+        self._clipboard_mime = _make_mime()
+        main_win = self.window()
+        if main_win is not None:
+            if hasattr(main_win, "_clipboard_mime"):
+                main_win._clipboard_mime = _make_mime()
+            if hasattr(main_win, "grid_view") and main_win.grid_view is not None:
+                main_win.grid_view.set_cut_media_ids(set())
+        try:
+            QGuiApplication.clipboard().setMimeData(_make_mime())
+        except Exception:
+            pass
+        if main_win is not None and hasattr(main_win, "show_status_message"):
+            action_name = "Cut" if is_cut else "Copied"
+            main_win.show_status_message(
+                f"✓ {action_name} folder '{Path(folder_path).name}' to clipboard", 3500
+            )
 
     def add_favourite(self, folder_path: str) -> None:
         if folder_path and folder_path not in self._favourite_paths:

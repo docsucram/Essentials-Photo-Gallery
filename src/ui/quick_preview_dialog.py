@@ -320,7 +320,7 @@ class QuickPreviewDialog(QDialog):
         hint_lay = QHBoxLayout(self._hint_pill)
         hint_lay.setContentsMargins(14, 5, 14, 5)
         self.lbl_hint = QLabel(
-            "Space / Esc: Close   •   ← / →: Prev / Next   •   0–5: Rate   •   P: Pick   •   X: Reject   •   F: Fav   •   Enter: Full View",
+            "Space / Esc: Close   •   ← / →: Prev / Next   •   0–5: Rate   •   Z: Pick   •   X: Reject   •   F: Fav   •   Shift + Key: Auto-advance   •   Enter: Full View",
             self._hint_pill,
         )
         self.lbl_hint.setStyleSheet("color: #CBD5E1; font-size: 8.5pt; border: none; background: transparent;")
@@ -401,7 +401,7 @@ class QuickPreviewDialog(QDialog):
 
         open_hint = "Enter / Click Play: Open Video" if self._is_video else "Enter: Full View"
         self.lbl_hint.setText(
-            f"Space / Esc: Close   •   ← / →: Prev / Next   •   0–5: Rate   •   P: Pick   •   X: Reject   •   F: Fav   •   {open_hint}"
+            f"Space / Esc: Close   •   ← / →: Prev / Next   •   0–5: Rate   •   Z: Pick   •   X: Reject   •   F: Fav   •   Shift + Key: Auto-advance   •   {open_hint}"
         )
         self._position_floating_overlays()
 
@@ -557,8 +557,9 @@ class QuickPreviewDialog(QDialog):
             reader = QImageReader(str(path))
             reader.setAutoTransform(True)
             sz = reader.size()
-            if sz.isValid() and max(sz.width(), sz.height()) > 2048:
-                reader.setScaledSize(sz.scaled(2048, 2048, Qt.AspectRatioMode.KeepAspectRatio))
+            max_dim = max(2048, self.width(), self.height())
+            if sz.isValid() and max(sz.width(), sz.height()) > max_dim:
+                reader.setScaledSize(sz.scaled(max_dim, max_dim, Qt.AspectRatioMode.KeepAspectRatio))
             qimg = reader.read()
             if not qimg.isNull():
                 return QPixmap.fromImage(qimg)
@@ -575,11 +576,17 @@ class QuickPreviewDialog(QDialog):
         avail = self.lbl_image.size()
         if avail.width() <= 0 or avail.height() <= 0:
             return
-        scaled = self._current_pixmap.scaled(
-            avail,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
+        if (
+            self._current_pixmap.width() > avail.width()
+            or self._current_pixmap.height() > avail.height()
+        ):
+            scaled = self._current_pixmap.scaled(
+                avail,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        else:
+            scaled = self._current_pixmap
         gx = self.lbl_image.x() + (avail.width() - scaled.width()) // 2
         gy = self.lbl_image.y() + (avail.height() - scaled.height()) // 2
         self._image_rect = QRect(gx, gy, scaled.width(), scaled.height())

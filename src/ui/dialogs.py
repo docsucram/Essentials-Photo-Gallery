@@ -1328,13 +1328,13 @@ class AppSettingsDialog(QDialog):
 
         v_ai.addWidget(grp_ocr)
 
-        # Group 3: Optional Semantic Search & Subjects (MobileCLIP-S1 ONNX ~82 MB)
-        grp_sem = QGroupBox("Semantic Search && Subjects (MobileCLIP-S1 ONNX)", tab_ai)
+        # Group 3: Optional Semantic Search & Subjects (MobileCLIP2-S2 ONNX ~162 MB)
+        grp_sem = QGroupBox("Semantic Search && Subjects (MobileCLIP2-S2 ONNX)", tab_ai)
         v_sem = QVBoxLayout(grp_sem)
         v_sem.setContentsMargins(12, 8, 12, 8)
         v_sem.setSpacing(6)
         self.lbl_sem_desc = QLabel(
-            "Lets you search photos in plain English (like 'dog on beach') and enables the Subjects sidebar; runs completely offline on cached thumbnails (MobileCLIP-S1 ONNX, ~82 MB).",
+            "Lets you search photos in plain English (like 'dog on beach') and enables the Subjects sidebar; runs completely offline on cached thumbnails (MobileCLIP2-S2 ONNX, ~162 MB).",
             grp_sem,
         )
         self.lbl_sem_desc.setWordWrap(True)
@@ -1343,19 +1343,19 @@ class AppSettingsDialog(QDialog):
         )
         v_sem.addWidget(self.lbl_sem_desc)
 
-        self.lbl_opt_semantic_status = QLabel("Checking MobileCLIP-S1 add-on...", grp_sem)
+        self.lbl_opt_semantic_status = QLabel("Checking MobileCLIP2-S2 add-on...", grp_sem)
         self.lbl_opt_semantic_status.setWordWrap(True)
         self.lbl_opt_semantic_status.setStyleSheet("font-weight: 600;")
         v_sem.addWidget(self.lbl_opt_semantic_status)
 
         sem_btn_row = QHBoxLayout()
-        self.btn_opt_semantic_download = QPushButton("Download MobileCLIP-S1 (~82 MB)", grp_sem)
+        self.btn_opt_semantic_download = QPushButton("Download MobileCLIP2-S2 (~162 MB)", grp_sem)
         self.btn_opt_semantic_download.setToolTip(
-            "Downloads the offline AI model that lets you search photos in plain English—like 'dog on beach'—and powers the Subjects sidebar (MobileCLIP-S1 ONNX, ~82 MB)."
+            "Downloads the offline AI model that lets you search photos in plain English—like 'dog on beach'—and powers the Subjects sidebar (MobileCLIP2-S2 ONNX, ~162 MB)."
         )
         self.btn_opt_semantic_uninstall = QPushButton("Uninstall", grp_sem)
         self.btn_opt_semantic_uninstall.setToolTip(
-            "Removes the MobileCLIP-S1 AI search model from your PC to free ~82 MB."
+            "Removes the MobileCLIP2-S2 AI search model from your PC."
         )
         self.btn_opt_semantic_download.clicked.connect(self._on_opt_semantic_download)
         self.btn_opt_semantic_uninstall.clicked.connect(self._on_opt_semantic_uninstall)
@@ -1860,7 +1860,7 @@ class AppSettingsDialog(QDialog):
         if hasattr(self, "lbl_opt_ocr_status"):
             self.lbl_opt_ocr_status.setText("Active OCR Engine: Checking...")
         if hasattr(self, "lbl_opt_semantic_status"):
-            self.lbl_opt_semantic_status.setText("MobileCLIP-S1 Add-on: Checking...")
+            self.lbl_opt_semantic_status.setText("MobileCLIP2-S2 Add-on: Checking...")
 
         collect_fn = self._collect_ai_downloads_status
 
@@ -1954,24 +1954,26 @@ class AppSettingsDialog(QDialog):
             self.lbl_opt_semantic_status.setText(f"Semantic status unavailable: {res['sem_err']}")
         elif "sem_st" in res:
             sem_st = res["sem_st"]
-            sem_installed = bool(sem_st.get("installed"))
-            sem_mb = sem_st.get("size_mb", 82)
+            s2_ok = bool(sem_st.get("s2_installed", sem_st.get("installed")))
+            up_avail = bool(sem_st.get("upgrade_available", False))
+            sem_mb = sem_st.get("size_mb", 162)
+            up_mb = sem_st.get("upgrade_size_mb", 162)
             green_col = "#4ADE80" if self._is_dark else "#1B6E2D"
             muted_col = "#94A3B8" if self._is_dark else "#55687D"
-            if sem_installed:
-                self.lbl_opt_semantic_status.setText(f"MobileCLIP-S1 Add-on: Installed ({sem_mb} MB)")
+            if s2_ok:
+                self.lbl_opt_semantic_status.setText(f"MobileCLIP2-S2 Add-on: Installed ({sem_mb} MB)")
                 self.lbl_opt_semantic_status.setStyleSheet(f"color: {green_col}; font-size: 8.5pt; font-weight: 600;")
                 self.btn_opt_semantic_download.setText("Reinstall / Repair")
-                self.btn_opt_semantic_uninstall.setVisible(True)
-                self.btn_opt_semantic_uninstall.setEnabled(True)
+            elif up_avail:
+                self.lbl_opt_semantic_status.setText("Installed: MobileCLIP-S1 (Legacy) — MobileCLIP2-S2 upgrade available for improved search accuracy")
+                self.lbl_opt_semantic_status.setStyleSheet(f"color: {green_col}; font-size: 8.5pt; font-weight: 600;")
+                self.btn_opt_semantic_download.setText(f"Upgrade to MobileCLIP2-S2 (~{up_mb} MB)")
             else:
-                self.lbl_opt_semantic_status.setText(
-                    f"MobileCLIP-S1 Add-on: Not installed (~{sem_mb} MB optional download)"
-                )
+                self.lbl_opt_semantic_status.setText(f"MobileCLIP2-S2 Add-on: Not installed (~{up_mb} MB optional download)")
                 self.lbl_opt_semantic_status.setStyleSheet(f"color: {muted_col}; font-size: 8.5pt;")
-                self.btn_opt_semantic_download.setText(f"Download MobileCLIP-S1 (~{sem_mb} MB)")
-                self.btn_opt_semantic_uninstall.setVisible(False)
-                self.btn_opt_semantic_uninstall.setEnabled(False)
+                self.btn_opt_semantic_download.setText(f"Download MobileCLIP2-S2 (~{up_mb} MB)")
+            self.btn_opt_semantic_uninstall.setVisible(s2_ok or up_avail)
+            self.btn_opt_semantic_uninstall.setEnabled(s2_ok or up_avail)
 
     def _refresh_ai_downloads_tab(self) -> None:
         self._apply_ai_downloads_probe_result(self._collect_ai_downloads_status())
@@ -2149,6 +2151,14 @@ class AppSettingsDialog(QDialog):
         if self._opt_semantic_dl_thread is not None and self._opt_semantic_dl_thread.isRunning():
             return
         from PySide6.QtCore import QThread, Signal as QtSignal
+        from src.core.semantic_engine import LEGACY_S1_MODEL_ID, get_semantic_addon_status, uninstall_semantic_models
+
+        sem_st = get_semantic_addon_status()
+        upgrading = bool(sem_st.get("upgrade_available", False))
+        if upgrading:
+            up_mb = sem_st.get("upgrade_size_mb", 162)
+            if QMessageBox.question(self, "Upgrade to MobileCLIP2-S2", f"Download MobileCLIP2-S2 (~{up_mb} MB), remove legacy MobileCLIP-S1 files, and re-index existing thumbnails quietly in the background?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) != QMessageBox.Yes:
+                return
 
         class _SemOptDlWorker(QThread):
             progress = QtSignal(int, int)
@@ -2157,9 +2167,7 @@ class AppSettingsDialog(QDialog):
             def run(self) -> None:
                 from src.core.semantic_engine import download_semantic_models
 
-                path = download_semantic_models(
-                    progress_cb=lambda d, t: self.progress.emit(int(d), int(t))
-                )
+                path = download_semantic_models(progress_cb=lambda d, t: self.progress.emit(int(d), int(t)))
                 self.finished_ok.emit(path is not None)
 
         self.btn_opt_semantic_download.setEnabled(False)
@@ -2168,24 +2176,20 @@ class AppSettingsDialog(QDialog):
         worker = _SemOptDlWorker(self)
 
         def _on_prog(done: int, total: int) -> None:
-            if total > 0:
-                pct = int(min(99, (done * 100) // total))
-                self.btn_opt_semantic_download.setText(f"Downloading {pct}%...")
-            else:
-                self.btn_opt_semantic_download.setText(f"Downloading {done // (1024 * 1024)} MB...")
+            pct_txt = f"{int(min(99, (done * 100) // total))}%" if total > 0 else f"{done // (1024 * 1024)} MB"
+            self.btn_opt_semantic_download.setText(f"Downloading {pct_txt}...")
 
         def _on_done(ok: bool) -> None:
             self._opt_semantic_dl_thread = None
             self.btn_opt_semantic_download.setEnabled(True)
-            self._refresh_ai_downloads_tab()
             if ok:
+                if upgrading:
+                    uninstall_semantic_models(LEGACY_S1_MODEL_ID)
+                self._refresh_ai_downloads_tab()
                 self.semantic_addon_downloaded.emit()
             else:
-                QMessageBox.warning(
-                    self,
-                    "Download Failed",
-                    "Could not download MobileCLIP-S1 models. Check your internet connection and try again.",
-                )
+                self._refresh_ai_downloads_tab()
+                QMessageBox.warning(self, "Download Failed", "Could not download MobileCLIP2-S2 models. Check your internet connection and try again.")
 
         worker.progress.connect(_on_prog)
         worker.finished_ok.connect(_on_done)
@@ -2196,7 +2200,7 @@ class AppSettingsDialog(QDialog):
         from src.core.semantic_engine import uninstall_semantic_models
 
         if uninstall_semantic_models():
-            QMessageBox.information(self, "Uninstalled", "MobileCLIP-S1 models removed from AppData.")
+            QMessageBox.information(self, "Uninstalled", "Semantic AI search models removed from AppData.")
         self._refresh_ai_downloads_tab()
 
     def _on_show_subjects_clicked(self, checked: bool) -> None:
@@ -5233,17 +5237,12 @@ def prompt_and_download_semantic_addon(
     on_more_options: Any = None,
 ) -> bool:
     """
-    When Subjects is enabled or selected and the optional MobileCLIP-S1 ONNX add-on
-    is not yet installed, prompt to download it (~85 MB), open Add-ons settings, or Cancel.
-    Returns True if MobileCLIP-S1 is ready (or was downloaded), False if cancelled.
+    When Subjects is enabled or selected and the optional MobileCLIP2-S2 ONNX add-on
+    is not yet installed, prompt to download it, open Add-ons settings, or Cancel.
     """
     from PySide6.QtCore import QThread, Signal as QtSignal
     from PySide6.QtWidgets import QProgressDialog
-    from src.core.semantic_engine import (
-        SEMANTIC_ADDON_SIZE_MB,
-        download_semantic_models,
-        get_semantic_addon_status,
-    )
+    from src.core.semantic_engine import SEMANTIC_ADDON_SIZE_MB, download_semantic_models, get_semantic_addon_status
 
     if bool(get_semantic_addon_status().get("installed", False)):
         return True
@@ -5251,15 +5250,13 @@ def prompt_and_download_semantic_addon(
     box = QMessageBox(parent)
     box.setWindowTitle("Enable Subjects & Semantic Search")
     box.setIcon(QMessageBox.Question)
-    box.setText(
-        f"Download MobileCLIP-S1 (~{SEMANTIC_ADDON_SIZE_MB} MB) for offline Subjects and semantic search?"
-    )
+    box.setText(f"Download MobileCLIP2-S2 (~{SEMANTIC_ADDON_SIZE_MB} MB) for offline Subjects and semantic search?")
     box.setInformativeText(
-        "The optional MobileCLIP-S1 ONNX add-on is not installed yet.\n\n"
+        "The optional MobileCLIP2-S2 ONNX add-on is not installed yet.\n\n"
         "It downloads once to AppData, runs 100% locally offline from cached thumbnails, "
         "and can be managed anytime in Options → Add-ons."
     )
-    btn_dl = box.addButton(f"Download MobileCLIP-S1 (~{SEMANTIC_ADDON_SIZE_MB} MB)", QMessageBox.AcceptRole)
+    btn_dl = box.addButton(f"Download MobileCLIP2-S2 (~{SEMANTIC_ADDON_SIZE_MB} MB)", QMessageBox.AcceptRole)
     btn_more = box.addButton("Open Add-ons...", QMessageBox.ActionRole)
     box.addButton(QMessageBox.Cancel)
     box.exec()
@@ -5269,16 +5266,13 @@ def prompt_and_download_semantic_addon(
         if callable(on_more_options):
             on_more_options()
         else:
-            dlg = AppSettingsDialog(initial_tab="addons", parent=parent)
-            dlg.exec()
+            AppSettingsDialog(initial_tab="addons", parent=parent).exec()
         return bool(get_semantic_addon_status().get("installed", False))
 
     if clicked != btn_dl:
         return False
 
-    prog = QProgressDialog(
-        f"Downloading MobileCLIP-S1 (~{SEMANTIC_ADDON_SIZE_MB} MB)...", "Cancel", 0, 100, parent
-    )
+    prog = QProgressDialog(f"Downloading MobileCLIP2-S2 (~{SEMANTIC_ADDON_SIZE_MB} MB)...", "Cancel", 0, 100, parent)
     prog.setWindowTitle("Downloading Subjects Add-on")
     prog.setWindowModality(Qt.WindowModal)
     prog.setAutoClose(False)
@@ -5295,22 +5289,10 @@ def prompt_and_download_semantic_addon(
         progress = QtSignal(int, int)
 
         def run(self) -> None:
-            result_holder["dir"] = download_semantic_models(
-                progress_cb=lambda d, t: self.progress.emit(int(d), int(t)),
-                cancel_cb=lambda: cancelled["v"],
-            )
+            result_holder["dir"] = download_semantic_models(progress_cb=lambda d, t: self.progress.emit(int(d), int(t)), cancel_cb=lambda: cancelled["v"])
 
     t = _SemDlThread(parent)
-
-    def _on_sem_progress(done_b: int, total_b: int) -> None:
-        if total_b > 0:
-            pct = int(min(99, (done_b * 100) // total_b))
-            prog.setValue(pct)
-            prog.setLabelText(
-                f"Downloading MobileCLIP-S1 ({done_b / (1024 * 1024):.1f} / {total_b / (1024 * 1024):.1f} MB)..."
-            )
-
-    t.progress.connect(_on_sem_progress)
+    t.progress.connect(lambda d, tot: (prog.setValue(int(min(99, (d * 100) // tot))), prog.setLabelText(f"Downloading MobileCLIP2-S2 ({d / (1024 * 1024):.1f} / {tot / (1024 * 1024):.1f} MB)...")) if tot > 0 else None)
     t.start()
     while t.isRunning():
         QApplication.processEvents()
@@ -5321,11 +5303,7 @@ def prompt_and_download_semantic_addon(
     prog.deleteLater()
 
     if result_holder["dir"] is None and not cancelled["v"]:
-        QMessageBox.warning(
-            parent,
-            "Download Failed",
-            "Could not download MobileCLIP-S1 models. Check your internet connection and try again.",
-        )
+        QMessageBox.warning(parent, "Download Failed", "Could not download MobileCLIP2-S2 models. Check your internet connection and try again.")
         return False
     return bool(get_semantic_addon_status().get("installed", False))
 

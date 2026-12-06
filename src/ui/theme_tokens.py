@@ -678,6 +678,59 @@ def contrast_ratio(fg_hex: str, bg_hex: str) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
+def popup_chrome_qss(tokens: ThemeTokens | None = None, *, theme_name: str | None = None, is_dark: bool = False) -> str:
+    """
+    Theme-aware QToolTip and QMenu stylesheet applied at the QApplication level so
+    top-level popups and dropdown menus never render black-on-black under Windows Dark Mode.
+    Omits font-size on QToolTip so Qt measures QTipLabel sizeHint() without text clipping.
+    """
+    tok = tokens or get_theme_tokens(theme_name, is_dark=is_dark)
+    bg = tok.bg_elevated
+    fg = tok.text_primary
+    brd = tok.border_strong or tok.border_subtle
+    sel_bg = tok.accent if tok.is_dark else tok.selection_bg
+    sel_fg = tok.text_on_accent if tok.is_dark else tok.selection_text
+    rad = tok.radius_sm
+    return (
+        f"QToolTip {{\n"
+        f"    background-color: {bg};\n"
+        f"    color: {fg};\n"
+        f"    border: 1px solid {brd};\n"
+        f"    border-radius: {rad}px;\n"
+        f"    padding: 4px 8px;\n"
+        f"    font-family: 'Segoe UI', sans-serif;\n"
+        f"    font-style: normal;\n"
+        f"    font-weight: normal;\n"
+        f"}}\n"
+        f"QMenu {{\n"
+        f"    background-color: {bg};\n"
+        f"    color: {fg};\n"
+        f"    border: 1px solid {brd};\n"
+        f"    border-radius: {rad}px;\n"
+        f"    padding: 3px 0px;\n"
+        f"    font-family: 'Segoe UI', sans-serif;\n"
+        f"}}\n"
+        f"QMenu::item {{\n"
+        f"    background-color: transparent;\n"
+        f"    color: {fg};\n"
+        f"    padding: 5px 24px 5px 12px;\n"
+        f"}}\n"
+        f"QMenu::item:selected {{\n"
+        f"    background-color: {sel_bg};\n"
+        f"    color: {sel_fg};\n"
+        f"}}\n"
+        f"QMenu::item:disabled {{\n"
+        f"    color: {tok.text_secondary};\n"
+        f"    background-color: transparent;\n"
+        f"}}\n"
+        f"QMenu::separator {{\n"
+        f"    height: 1px;\n"
+        f"    background-color: {tok.border_subtle};\n"
+        f"    margin: 3px 8px;\n"
+        f"}}\n"
+    )
+
+
 class UniversalToolTipFilter:
     """Placeholder marker for universal tooltip styling filter."""
 
@@ -685,8 +738,7 @@ class UniversalToolTipFilter:
 def install_universal_tooltip_filter(app: object = None) -> object:
     """
     Installs a universal event filter intercepting all QTipLabel / ToolTip widgets across the app.
-    Guarantees tooltips never render with system dark mode / black backgrounds regardless
-    of local widget stylesheets or child hierarchy overrides.
+    Guarantees tooltips never render with system dark mode / black backgrounds or clipped text.
     """
     from PySide6.QtCore import QEvent, QObject, Qt
     from PySide6.QtGui import QColor, QPalette
@@ -694,31 +746,41 @@ def install_universal_tooltip_filter(app: object = None) -> object:
 
     class _ToolTipFilter(QObject):
         def eventFilter(self, obj: QObject, event: QEvent) -> bool:
-            if event.type() != QEvent.Type.Show:
+            ev_type = event.type()
+            if ev_type not in (QEvent.Type.Show, QEvent.Type.Polish):
                 return False
             if getattr(obj, "objectName", lambda: "")() == "qtooltip_label" or (
                 isinstance(obj, QWidget) and obj.windowType() == Qt.WindowType.ToolTip
             ):
-                if not getattr(obj, "_styled_universal", False):
-                    obj._styled_universal = True
-                    try:
-                        pal = obj.palette()
-                        pal.setColor(QPalette.ColorRole.Window, QColor("#FFFFFF"))
-                        pal.setColor(QPalette.ColorRole.WindowText, QColor("#1E395B"))
-                        pal.setColor(QPalette.ColorRole.ToolTipBase, QColor("#FFFFFF"))
-                        pal.setColor(QPalette.ColorRole.ToolTipText, QColor("#1E395B"))
-                        obj.setPalette(pal)
-                        obj.setStyleSheet(
-                            "background-color: #FFFFFF !important; "
-                            "color: #1E395B !important; "
-                            "border: 1px solid #7DA2CE !important; "
-                            "border-radius: 2px !important; "
-                            "padding: 3px 6px !important; "
-                            "font-family: 'Segoe UI', sans-serif !important; "
-                            "font-size: 9pt !important;"
-                        )
-                    except Exception:
-                        pass
+                cur_app = QApplication.instance()
+                t_name = getattr(cur_app, "_active_theme_name", None) if cur_app is not None else None
+                tok = get_theme_tokens(t_name)
+                brd = tok.border_strong or tok.border_subtle
+                tooltip_qss = (
+                    f"background-color: {tok.bg_elevated}; "
+                    f"color: {tok.text_primary}; "
+                    f"border: 1px solid {brd}; "
+                    f"border-radius: {tok.radius_sm}px; "
+                    f"padding: 4px 8px; "
+                    f"font-family: 'Segoe UI', sans-serif; "
+                    f"font-style: normal; "
+                    f"font-weight: normal;"
+                )
+                try:
+                    if isinstance(obj, QWidget):
+                        obj.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+                    pal = obj.palette()
+                    pal.setColor(QPalette.ColorRole.Window, QColor(tok.bg_elevated))
+                    pal.setColor(QPalette.ColorRole.WindowText, QColor(tok.text_primary))
+                    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(tok.bg_elevated))
+                    pal.setColor(QPalette.ColorRole.ToolTipText, QColor(tok.text_primary))
+                    obj.setPalette(pal)
+                    if obj.styleSheet() != tooltip_qss:
+                        obj.setStyleSheet(tooltip_qss)
+                    if ev_type == QEvent.Type.Show and isinstance(obj, QWidget):
+                        obj.adjustSize()
+                except Exception:
+                    pass
             return False
 
     if app is None:

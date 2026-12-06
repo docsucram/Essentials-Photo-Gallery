@@ -1090,15 +1090,6 @@ class _RibbonEffectsGallery(QFrame):
                 border: 1px solid #C4D5E8;
                 border-radius: 3px;
             }
-            QToolTip {
-                background-color: #FFFFFF;
-                color: #1E395B;
-                border: 1px solid #7DA2CE;
-                border-radius: 2px;
-                padding: 3px 6px;
-                font-family: 'Segoe UI', sans-serif;
-                font-size: 8.5pt;
-            }
             """
         )
         hbox = QHBoxLayout(self)
@@ -1150,15 +1141,6 @@ class _RibbonEffectsGallery(QFrame):
             QToolButton:checked {
                 background: #CCE4F7;
                 border: 1.5px solid #3399FF;
-            }
-            QToolTip {
-                background-color: #FFFFFF;
-                color: #1E395B;
-                border: 1px solid #7DA2CE;
-                border-radius: 2px;
-                padding: 3px 6px;
-                font-family: 'Segoe UI', sans-serif;
-                font-size: 8.5pt;
             }
         """
 
@@ -1282,15 +1264,6 @@ class _RibbonEffectsGallery(QFrame):
                     border: 1px solid #333A45;
                     border-radius: 2px;
                 }
-                QToolTip {
-                    background-color: #1E242C;
-                    color: #E2E8F0;
-                    border: 1px solid #3B82F6;
-                    border-radius: 2px;
-                    padding: 3px 6px;
-                    font-family: 'Segoe UI', sans-serif;
-                    font-size: 8.5pt;
-                }
                 """
             )
             btn_style = """
@@ -1337,15 +1310,6 @@ class _RibbonEffectsGallery(QFrame):
                     background: #FFFFFF;
                     border: 1px solid #ABBFD3;
                     border-radius: 2px;
-                }
-                QToolTip {
-                    background-color: #FFFFFF;
-                    color: #1E395B;
-                    border: 1px solid #7DA2CE;
-                    border-radius: 2px;
-                    padding: 3px 6px;
-                    font-family: 'Segoe UI', sans-serif;
-                    font-size: 8.5pt;
                 }
                 """
             )
@@ -1753,15 +1717,6 @@ class _FaceCarouselWidget(QWidget):
                     border: 1px solid #60A5FA;
                     background: #1E3A5F;
                 }
-                QToolTip {
-                    background-color: #1E242C;
-                    color: #E2E8F0;
-                    border: 1px solid #3B4252;
-                    border-radius: 2px;
-                    padding: 3px 6px;
-                    font-family: 'Segoe UI';
-                    font-size: 8.5pt;
-                }
             """
         return """
             QToolButton {
@@ -1774,15 +1729,6 @@ class _FaceCarouselWidget(QWidget):
                 border: 1px solid #E2B034;
                 background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                     stop:0 #FFFDF5, stop:1 #FCE7A2);
-            }
-            QToolTip {
-                background-color: #FFFFFF;
-                color: #1E395B;
-                border: 1px solid #7DA2CE;
-                border-radius: 2px;
-                padding: 3px 6px;
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
             }
         """
 
@@ -6830,7 +6776,6 @@ class RibbonToolbar(QWidget):
         self.btn_edit_color.setToolTip("Adjust photo colour and white balance")
         self.btn_edit_color.setPopupMode(QToolButton.InstantPopup)
         self.menu_color = QMenu(self.btn_edit_color)
-        self.menu_color.setStyleSheet("QMenu { background-color: #FFFFFF; border: 1px solid #70A6E8; }")
         self.color_menu_widget = _ColorMenuWidget(self.menu_color)
         self.color_menu_widget.preview_requested.connect(self.color_preview_requested.emit)
         self.color_menu_widget.auto_preview_requested.connect(self.auto_color_preview_requested.emit)
@@ -6848,7 +6793,6 @@ class RibbonToolbar(QWidget):
         self.btn_edit_exposure = self._make_btn("Exposure", "adjust_exposure", self.grp_edit_adjust, large=False)
         self.btn_edit_exposure.setPopupMode(QToolButton.InstantPopup)
         self.menu_exposure = QMenu(self.btn_edit_exposure)
-        self.menu_exposure.setStyleSheet("QMenu { background-color: #FFFFFF; border: 1px solid #70A6E8; }")
         self.exposure_menu_widget = _ExposureMenuWidget(self.menu_exposure)
         self.exposure_menu_widget.preview_requested.connect(self.exposure_preview_requested.emit)
         self.exposure_menu_widget.auto_preview_requested.connect(self.auto_exposure_preview_requested.emit)
@@ -12710,15 +12654,6 @@ class RibbonToolbar(QWidget):
                 background: #C42B1C;
                 color: #FFFFFF;
             }
-            QToolTip {
-                background-color: #FFFFFF;
-                color: #1E395B;
-                border: 1px solid #7DA2CE;
-                border-radius: 2px;
-                padding: 3px 6px;
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
-            }
             """.replace("{icon_check}", icon_check).replace("{arrow_drop_down}", arrow_drop_down)
         )
         for carousel in (getattr(self, "home_face_carousel", None), getattr(self, "find_face_carousel", None)):
@@ -13390,15 +13325,6 @@ class RibbonToolbar(QWidget):
                 background: #C42B1C;
                 color: #FFFFFF;
             }
-            QToolTip {
-                background-color: #1E242C;
-                color: #E2E8F0;
-                border: 1px solid #333A45;
-                border-radius: 2px;
-                padding: 3px 6px;
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
-            }
             """.replace("{icon_check}", icon_check).replace("{arrow_drop_down}", arrow_drop_down)
         )
         for carousel in (getattr(self, "home_face_carousel", None), getattr(self, "find_face_carousel", None)):
@@ -13922,15 +13848,6 @@ class RibbonToolbar(QWidget):
             QWidget#RibbonBelowQAT {
                 background: #F9FAFB;
                 border-bottom: 1px solid #E5E7EB;
-            }
-            QToolTip {
-                background-color: #FFFFFF;
-                color: #1F2937;
-                border: 1px solid #E5E7EB;
-                border-radius: 4px;
-                padding: 3px 6px;
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
             }
             """.replace("{arrow_drop_down}", arrow_drop_down)
         )

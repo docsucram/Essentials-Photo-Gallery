@@ -50,6 +50,7 @@ SHORTCUT_CATALOG: list[tuple[str, str, str]] = [
     ("Spacebar Quick Preview", "Enter", "Open current preview photo in Single Image View"),
     ("Spacebar Quick Preview", "Shift + 0–5 / Z / X / U / F", "Rate/flag/favourite and auto-advance inside Quick Preview"),
     ("Single Image Viewer & Zoom", "Left / Right", "Previous / Next photo"),
+    ("Single Image Viewer & Zoom", "Ctrl+Left / Ctrl+Right", "Skip video backward / forward 5 seconds"),
     ("Single Image Viewer & Zoom", "+ / =", "Zoom in"),
     ("Single Image Viewer & Zoom", "- / _", "Zoom out"),
     ("Single Image Viewer & Zoom", "Ctrl+0", "Fit image to window"),

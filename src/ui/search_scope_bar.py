@@ -10,9 +10,10 @@ Provides:
 from __future__ import annotations
 
 import calendar
+import os
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QActionGroup,
     QColor,
@@ -147,17 +148,7 @@ def _make_pin_icon(pinned: bool, size: int = 16) -> QIcon:
     return QIcon(pix)
 
 
-_AERO_TOOLTIP_STYLE = """
-QToolTip {
-    background-color: #FFFFFF;
-    color: #1E395B;
-    border: 1px solid #7DA2CE;
-    border-radius: 2px;
-    padding: 3px 6px;
-    font-family: 'Segoe UI', sans-serif;
-    font-size: 9pt;
-}
-"""
+_AERO_TOOLTIP_STYLE = ""
 
 
 class FilterChip(QFrame):
@@ -298,7 +289,10 @@ class SearchScopeBar(QFrame):
     Renders directly above the ThumbnailGridView in the central pane.
     """
 
+    search_typing = Signal(str)                 # Immediate keystroke signal before 250 ms debounce
     search_text_changed = Signal(str)           # Debounced search query
+    search_return_pressed = Signal(str)         # Immediate Return/Enter visual trigger
+    smart_search_toggled = Signal(bool)         # Row 1 '✨ Smart' hybrid toggle
     search_all_requested = Signal()             # Resets scope to All Photos
     pin_toggled = Signal(bool)                  # Pinned state changed
     close_requested = Signal()                  # Close button clicked
@@ -340,7 +334,7 @@ class SearchScopeBar(QFrame):
 
         self._debounce_timer = QTimer(self)
         self._debounce_timer.setSingleShot(True)
-        self._debounce_timer.setInterval(180)
+        self._debounce_timer.setInterval(250)
         self._debounce_timer.timeout.connect(self._emit_search_text)
 
         self._sim_debounce_timer = QTimer(self)
@@ -348,24 +342,90 @@ class SearchScopeBar(QFrame):
         self._sim_debounce_timer.setInterval(120)
         self._sim_debounce_timer.timeout.connect(self._emit_similarity_threshold)
 
+        self._has_scope_label: bool = False
+        self._has_chips: bool = False
+        self._has_sim_controls: bool = False
+        self._interp_bar: Any = None
+        self._interp_divider: QFrame | None = None
+
         self._apply_style()
 
         vbox = QVBoxLayout(self)
         vbox.setContentsMargins(12, 4, 10, 4)
-        vbox.setSpacing(2)
+        vbox.setSpacing(4)
+        self._main_vbox = vbox
 
         # ---------------------------------------------------------------------
-        # Row 1: Header ("Search by:" title + Pin & Close buttons)
+        # Row 1: Header ("Search by:" + Search QLineEdit + ✨ Smart + Quick Pills + Pin/Close)
         # ---------------------------------------------------------------------
         r1_layout = QHBoxLayout()
         r1_layout.setContentsMargins(0, 0, 0, 0)
-        r1_layout.setSpacing(4)
+        r1_layout.setSpacing(5)
 
-        self.lbl_title = QLabel("Search by:", self)
+        self.lbl_title = QLabel("Search:", self)
         self.lbl_title.setStyleSheet(
             "color: #1F497D; font-family: 'Segoe UI'; font-size: 9.5pt; font-weight: bold; border: none; background: transparent;"
         )
         r1_layout.addWidget(self.lbl_title)
+
+        self.txt_search = QLineEdit(self)
+        self.txt_search.setObjectName("ScopeBarSearchInput")
+        self.txt_search.addAction(
+            make_wlpg_icon("text_search", 14), QLineEdit.ActionPosition.LeadingPosition
+        )
+        self.txt_search.setPlaceholderText(
+            'Search photos… e.g. "sunset beach", "John in Dover 5 stars", "videos 2024"'
+        )
+        self.txt_search.setClearButtonEnabled(True)
+        self.txt_search.setMinimumWidth(280)
+        self.txt_search.setMaximumWidth(380)
+        self.txt_search.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.txt_search.setFixedHeight(26)
+        self.txt_search.setToolTip(
+            "Search by filename, tag, caption, OCR, or natural phrase (e.g. 'John in Dover 5 stars')"
+        )
+        self.txt_search.setStyleSheet(
+            """
+            QLineEdit#ScopeBarSearchInput {
+                background: #FFFFFF;
+                border: 1px solid #7F9DB9;
+                border-radius: 3px;
+                padding: 2px 6px;
+                font-family: 'Segoe UI';
+                font-size: 9pt;
+                color: #000000;
+            }
+            QLineEdit#ScopeBarSearchInput:focus {
+                border: 1px solid #3380CC;
+            }
+            """
+        )
+        self.txt_search.textChanged.connect(self._on_search_text_edited)
+        self.txt_search.returnPressed.connect(self._on_search_return_pressed)
+        r1_layout.addWidget(self.txt_search, 2)
+
+        smart_default = True
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                smart_default = bool(
+                    QSettings("PhotoGallery64", "PhotoGallery64").value(
+                        "ui/smart_search_enabled", True, type=bool
+                    )
+                )
+            except Exception:
+                smart_default = True
+
+        self.btn_smart_search = QPushButton("✨ Smart", self)
+        self.btn_smart_search.setObjectName("ScopeBarSmartToggle")
+        self.btn_smart_search.setCheckable(True)
+        self.btn_smart_search.setChecked(smart_default)
+        self.btn_smart_search.setFixedHeight(26)
+        self.btn_smart_search.setCursor(Qt.PointingHandCursor)
+        self.btn_smart_search.setToolTip(
+            "Smart Search: interpret people, places, dates & ratings + AI visual phrases (uncheck for literal text only)"
+        )
+        self.btn_smart_search.toggled.connect(self._on_smart_search_toggled)
+        r1_layout.addWidget(self.btn_smart_search)
 
         r1_layout.addStretch(1)
 
@@ -375,6 +435,7 @@ class SearchScopeBar(QFrame):
         self._quick_sort_rev: bool = False
         self._quick_group_by: str = "month"
         self._quick_group_rev: bool = False
+        self._ai_relevance_available: bool = False
 
         self.btn_quick_filter = self._make_scope_pill("All", "filter", "Quick filter")
         self.btn_quick_sort = self._make_scope_pill("Date taken", "sort", "Sort photos by")
@@ -446,17 +507,32 @@ class SearchScopeBar(QFrame):
         vbox.addLayout(r1_layout)
 
         # ---------------------------------------------------------------------
-        # Row 2: Scope label, 'Search all', 'Search:' QLineEdit & Active Chips
+        # Row 2: Single Unified Context Row (Persistent filters | Query pills ... AI Slider)
+        # Collapses completely when neither persistent filters nor query interpretation exist.
         # ---------------------------------------------------------------------
-        r2_scroll = QScrollArea(self)
-        r2_scroll.setWidgetResizable(True)
-        r2_scroll.setFrameShape(QFrame.NoFrame)
-        r2_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        r2_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        r2_scroll.setFixedHeight(28)
-        r2_scroll.setStyleSheet("background: transparent; border: none;")
+        div = QFrame(self)
+        div.setFrameShape(QFrame.HLine)
+        div.setFixedHeight(1)
+        div.setStyleSheet("background-color: #C9D8EA; border: none;")
+        div.setVisible(False)
+        self._interp_divider = div
+        vbox.addWidget(div)
 
-        r2_container = QWidget(r2_scroll)
+        self._row2_host = QWidget(self)
+        self._row2_host.setStyleSheet("background: transparent;")
+        self._row2_host_layout = QHBoxLayout(self._row2_host)
+        self._row2_host_layout.setContentsMargins(0, 0, 0, 0)
+        self._row2_host_layout.setSpacing(6)
+
+        self.r2_scroll = QScrollArea(self._row2_host)
+        self.r2_scroll.setWidgetResizable(True)
+        self.r2_scroll.setFrameShape(QFrame.NoFrame)
+        self.r2_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.r2_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.r2_scroll.setFixedHeight(26)
+        self.r2_scroll.setStyleSheet("background: transparent; border: none;")
+
+        r2_container = QWidget(self.r2_scroll)
         r2_container.setStyleSheet("background: transparent;")
         self.r2_layout = QHBoxLayout(r2_container)
         self.r2_layout.setContentsMargins(0, 0, 0, 0)
@@ -507,45 +583,11 @@ class SearchScopeBar(QFrame):
         self.btn_search_all.setVisible(False)
         self.sep_folder.setVisible(False)
 
-        # Instant Text Search Input
-        self.lbl_search_kw = QLabel("Search:", r2_container)
-        self.lbl_search_kw.setStyleSheet("color: #55687C; font-family: 'Segoe UI'; font-size: 8.5pt;")
-        self.r2_layout.addWidget(self.lbl_search_kw)
-
-        self.txt_search = QLineEdit(r2_container)
-        self.txt_search.setObjectName("ScopeBarSearchInput")
-        self.txt_search.setPlaceholderText("Search...")
-        self.txt_search.setClearButtonEnabled(True)
-        self.txt_search.setFixedWidth(160)
-        self.txt_search.setFixedHeight(22)
-        self.txt_search.setToolTip(
-            "Supports Boolean searches (cat AND dog, cat OR dog, -term) and prefixes (person:name, tag:name)"
-        )
-        self.txt_search.setStyleSheet(
-            """
-            QLineEdit#ScopeBarSearchInput {
-                background: #FFFFFF;
-                border: 1px solid #7F9DB9;
-                border-radius: 2px;
-                padding: 1px 4px;
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
-                color: #000000;
-            }
-            QLineEdit#ScopeBarSearchInput:focus {
-                border: 1px solid #3380CC;
-            }
-            """ + _AERO_TOOLTIP_STYLE
-        )
-        self.txt_search.textChanged.connect(self._on_search_text_edited)
-        self.txt_search.returnPressed.connect(self._emit_search_text)
-        self.r2_layout.addWidget(self.txt_search)
-
-        # Dynamic Chips Layout for Active Filter Facets
+        # Dynamic Chips Layout for Active Filter Facets (starts flush left on Row 2)
         self.chips_widget = QWidget(r2_container)
         self.chips_widget.setStyleSheet("background: transparent;")
         self.chips_layout = QHBoxLayout(self.chips_widget)
-        self.chips_layout.setContentsMargins(6, 0, 0, 0)
+        self.chips_layout.setContentsMargins(0, 0, 0, 0)
         self.chips_layout.setSpacing(4)
         self.r2_layout.addWidget(self.chips_widget)
 
@@ -632,9 +674,20 @@ class SearchScopeBar(QFrame):
         self.similar_controls_widget.setVisible(False)
         self.r2_layout.addWidget(self.similar_controls_widget)
 
+        self._row2_vsep = QFrame(r2_container)
+        self._row2_vsep.setFrameShape(QFrame.VLine)
+        self._row2_vsep.setFixedHeight(16)
+        self._row2_vsep.setStyleSheet("background-color: #C9D8EA; border: none; max-width: 1px;")
+        self._row2_vsep.setVisible(False)
+        self.r2_layout.addWidget(self._row2_vsep)
+
         self.r2_layout.addStretch(1)
-        r2_scroll.setWidget(r2_container)
-        vbox.addWidget(r2_scroll)
+        self.r2_scroll.setWidget(r2_container)
+        self._row2_host_layout.addWidget(self.r2_scroll, 1)
+        self._row2_host.setVisible(False)
+        vbox.addWidget(self._row2_host)
+        self._apply_smart_toggle_style(self._dark_mode)
+        self._sync_row2_and_height()
 
     def _apply_style(self) -> None:
         self.setStyleSheet(
@@ -644,15 +697,6 @@ class SearchScopeBar(QFrame):
                     stop:0 #F4F8FD, stop:0.55 #EBF2FA, stop:1 #DDE8F5);
                 border: 1px solid #B8CDE3;
                 border-radius: 2px;
-            }
-            QToolTip {
-                background-color: #FFFFFF;
-                color: #1E395B;
-                border: 1px solid #7DA2CE;
-                border-radius: 2px;
-                padding: 3px 6px;
-                font-family: 'Segoe UI', sans-serif;
-                font-size: 9pt;
             }
             """
         )
@@ -668,7 +712,6 @@ class SearchScopeBar(QFrame):
             )
             self.lbl_scope_label.setStyleSheet("color: #55687C; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent;")
             self.lbl_scope_value.setStyleSheet("color: #1E395B; font-weight: bold; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent;")
-            self.lbl_search_kw.setStyleSheet("color: #55687C; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent;")
             self.lbl_sim.setStyleSheet("color: #55687C; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent;")
             self.lbl_similarity_val.setStyleSheet(
                 "color: #1E395B; font-weight: bold; font-family: 'Segoe UI'; font-size: 8.5pt; min-width: 28px; background: transparent;"
@@ -731,15 +774,15 @@ class SearchScopeBar(QFrame):
                     background: #FFFFFF;
                     border: 1px solid #7F9DB9;
                     border-radius: 2px;
-                    padding: 1px 4px;
+                    padding: 2px 6px;
                     font-family: 'Segoe UI';
-                    font-size: 8.5pt;
+                    font-size: 9pt;
                     color: #000000;
                 }
                 QLineEdit#ScopeBarSearchInput:focus {
                     border: 1px solid #3380CC;
                 }
-                """ + _AERO_TOOLTIP_STYLE
+                """
             )
         else:
             self.setStyleSheet(
@@ -750,15 +793,6 @@ class SearchScopeBar(QFrame):
                     border: 1px solid #2E3440;
                     border-radius: 2px;
                 }
-                QToolTip {
-                    background-color: #FFFFFF;
-                    color: #1E395B;
-                    border: 1px solid #7DA2CE;
-                    border-radius: 2px;
-                    padding: 3px 6px;
-                    font-family: 'Segoe UI', sans-serif;
-                    font-size: 9pt;
-                }
                 """
             )
             self.lbl_title.setStyleSheet(
@@ -766,7 +800,6 @@ class SearchScopeBar(QFrame):
             )
             self.lbl_scope_label.setStyleSheet("color: #94A3B8; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent;")
             self.lbl_scope_value.setStyleSheet("color: #E2E8F0; font-weight: bold; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent;")
-            self.lbl_search_kw.setStyleSheet("color: #94A3B8; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent;")
             self.lbl_sim.setStyleSheet("color: #94A3B8; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent;")
             self.lbl_similarity_val.setStyleSheet(
                 "color: #E2E8F0; font-weight: bold; font-family: 'Segoe UI'; font-size: 8.5pt; min-width: 28px; background: transparent;"
@@ -829,17 +862,91 @@ class SearchScopeBar(QFrame):
                     background: #14171B;
                     border: 1px solid #3E4756;
                     border-radius: 2px;
-                    padding: 1px 4px;
+                    padding: 2px 6px;
                     font-family: 'Segoe UI';
-                    font-size: 8.5pt;
+                    font-size: 9pt;
                     color: #F1F5F9;
                 }
                 QLineEdit#ScopeBarSearchInput:focus {
                     border: 1px solid #3B82F6;
                 }
-                """ + _AERO_TOOLTIP_STYLE
+                """
             )
+        self._apply_smart_toggle_style(self._dark_mode)
+        div_col = "#2E3542" if self._dark_mode else "#C9D8EA"
+        if self._interp_divider is not None:
+            self._interp_divider.setStyleSheet(f"background-color: {div_col}; border: none;")
+        if hasattr(self, "_row2_vsep"):
+            self._row2_vsep.setStyleSheet(f"background-color: {div_col}; border: none; max-width: 1px;")
         self._apply_chip_theme_styles()
+
+    def _apply_smart_toggle_style(self, is_dark: bool) -> None:
+        if not hasattr(self, "btn_smart_search"):
+            return
+        if is_dark:
+            self.btn_smart_search.setStyleSheet(
+                "QPushButton#ScopeBarSmartToggle {"
+                " background: #1B2028; color: #CBD5E1; border: 1px solid #3B4252;"
+                " border-radius: 6px; padding: 1px 8px; font-family: 'Segoe UI'; font-size: 8pt;"
+                "}"
+                "QPushButton#ScopeBarSmartToggle:hover { background: #252C37; border-color: #60A5FA; }"
+                "QPushButton#ScopeBarSmartToggle:checked {"
+                " background: #1E3A5F; color: #DBEAFE; border-color: #3B82F6; font-weight: 600;"
+                "}"
+            )
+        else:
+            self.btn_smart_search.setStyleSheet(
+                "QPushButton#ScopeBarSmartToggle {"
+                " background: #FFFFFF; color: #475569; border: 1px solid #CBD5E1;"
+                " border-radius: 6px; padding: 1px 8px; font-family: 'Segoe UI'; font-size: 8pt;"
+                "}"
+                "QPushButton#ScopeBarSmartToggle:hover { background: #F1F5F9; border-color: #7DA2CE; }"
+                "QPushButton#ScopeBarSmartToggle:checked {"
+                " background: #DBEAFE; color: #1E3A8A; border-color: #60A5FA; font-weight: 600;"
+                "}"
+            )
+
+    def _on_smart_search_toggled(self, checked: bool) -> None:
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/smart_search_enabled", bool(checked))
+            except Exception:
+                pass
+        self.smart_search_toggled.emit(bool(checked))
+
+    def is_smart_search_enabled(self) -> bool:
+        return bool(hasattr(self, "btn_smart_search") and self.btn_smart_search.isChecked())
+
+    def embed_query_interpretation_bar(self, bar: Any) -> None:
+        """Merge QueryInterpretationBar pills + right AI slider onto Row 2 (max 2 rows total)."""
+        self._interp_bar = bar
+        bar.setParent(self.r2_scroll.widget())
+        if hasattr(bar, "mark_embedded_in_scope_bar"):
+            bar.mark_embedded_in_scope_bar()
+        # Insert pills directly after vertical separator (before trailing stretch)
+        insert_idx = max(0, self.r2_layout.count() - 1)
+        self.r2_layout.insertWidget(insert_idx, bar)
+        # Reparent AI sensitivity slider + match count to right edge of Row 2 so it never scrolls off
+        if hasattr(bar, "visual_slider_host"):
+            bar.visual_slider_host.setParent(self._row2_host)
+            self._row2_host_layout.addWidget(bar.visual_slider_host, 0)
+        if hasattr(bar, "visibility_changed"):
+            bar.visibility_changed.connect(self._sync_row2_and_height)
+        self._sync_row2_and_height()
+
+    def _sync_row2_and_height(self) -> None:
+        has_persistent = bool(self._has_scope_label or self._has_chips or self._has_sim_controls)
+        has_interp = bool(self._interp_bar is not None and not self._interp_bar.isHidden())
+        row2_vis = bool(has_persistent or has_interp)
+        if hasattr(self, "_row2_vsep"):
+            self._row2_vsep.setVisible(bool(has_persistent and has_interp))
+        if hasattr(self, "_row2_host"):
+            self._row2_host.setVisible(row2_vis)
+        if self._interp_divider is not None:
+            self._interp_divider.setVisible(row2_vis)
+        h = 38 + (33 if row2_vis else 0)
+        self.setFixedHeight(h)
+        self.updateGeometry()
 
     def _prefix_label_style(self) -> str:
         color = "#94A3B8" if self._dark_mode else "#55687C"
@@ -884,16 +991,19 @@ class SearchScopeBar(QFrame):
     def set_scope_label(self, desc: str | None) -> None:
         """Updates the 'Folder: Pictures' label, or hides folder scope if no folder is active."""
         if not desc:
+            self._has_scope_label = False
             self.lbl_scope_label.setVisible(False)
             self.lbl_scope_value.setVisible(False)
             self.btn_search_all.setVisible(False)
             self.sep_folder.setVisible(False)
+            self._sync_row2_and_height()
             return
 
         desc_str = str(desc).strip()
         if desc_str.lower().startswith("folder:"):
             _, val = desc_str.split(":", 1)
             folder_name = val.strip()
+            self._has_scope_label = True
             self.lbl_scope_label.setText("Folder:")
             self.lbl_scope_value.setText(folder_name)
             self.lbl_scope_label.setVisible(True)
@@ -901,11 +1011,12 @@ class SearchScopeBar(QFrame):
             self.btn_search_all.setVisible(True)
             self.sep_folder.setVisible(True)
         else:
-            # If not an actual folder filter, do not display as folder scope
+            self._has_scope_label = False
             self.lbl_scope_label.setVisible(False)
             self.lbl_scope_value.setVisible(False)
             self.btn_search_all.setVisible(False)
             self.sep_folder.setVisible(False)
+        self._sync_row2_and_height()
 
     def update_active_filter_chips(
         self,
@@ -1158,6 +1269,9 @@ class SearchScopeBar(QFrame):
                 chip.remove_clicked.connect(lambda c=str(cid): self.color_clear_requested.emit(c))
                 self.chips_layout.addWidget(chip)
 
+        self._has_chips = self.chips_layout.count() > 0
+        self._sync_row2_and_height()
+
     def _resolve_person_name(self, person_id: int, catalog_repo: CatalogRepository) -> str:
         conn = catalog_repo.engine.catalog_conn()
         row = conn.execute("SELECT name FROM people WHERE id = ?;", (person_id,)).fetchone()
@@ -1203,16 +1317,39 @@ class SearchScopeBar(QFrame):
     def clear_search_input(self) -> None:
         self.txt_search.clear()
 
+    def set_search_text(self, text: str, *, force: bool = False) -> None:
+        """Set search box text safely without swallowing trailing spaces while focused."""
+        incoming = str(text or "")
+        if not force:
+            if self.txt_search.hasFocus():
+                return
+            if self.txt_search.text().strip() == incoming.strip():
+                return
+        if self.txt_search.text() == incoming:
+            return
+        self.txt_search.blockSignals(True)
+        self.txt_search.setText(incoming)
+        self.txt_search.blockSignals(False)
+
     def search_text(self) -> str:
         return self.txt_search.text()
 
-    def _on_search_text_edited(self, _text: str) -> None:
+    def _on_search_text_edited(self, text: str) -> None:
+        self.search_typing.emit(str(text or ""))
         self._debounce_timer.start()
 
     def _emit_search_text(self) -> None:
         self.search_text_changed.emit(self.txt_search.text().strip())
 
+    def _on_search_return_pressed(self) -> None:
+        if self._debounce_timer.isActive():
+            self._debounce_timer.stop()
+        txt = self.txt_search.text().strip()
+        self.search_text_changed.emit(txt)
+        self.search_return_pressed.emit(txt)
+
     def set_similarity_controls(self, visible: bool, threshold_pct: int = 81) -> None:
+        self._has_sim_controls = bool(visible)
         if hasattr(self, "similar_controls_widget"):
             self.similar_controls_widget.setVisible(bool(visible))
         if not visible and hasattr(self, "similar_progress_widget"):
@@ -1224,6 +1361,7 @@ class SearchScopeBar(QFrame):
             self.slider_similarity.blockSignals(False)
             if hasattr(self, "lbl_similarity_val"):
                 self.lbl_similarity_val.setText(f"{pct}%")
+        self._sync_row2_and_height()
 
     def set_similar_scan_progress(
         self,
@@ -1273,7 +1411,7 @@ class SearchScopeBar(QFrame):
         btn.setText(label)
         btn.setIcon(_make_scope_pill_icon(icon_kind, self._dark_mode, 14))
         btn.setIconSize(QSize(14, 14))
-        btn.setFixedHeight(22)
+        btn.setFixedHeight(24)
         btn.setCursor(Qt.PointingHandCursor)
         btn.setToolTip(tooltip)
         self._apply_single_pill_style(btn, self._dark_mode)
@@ -1405,11 +1543,24 @@ class SearchScopeBar(QFrame):
         menu._submenus = submenus
         self.btn_quick_filter.setMenu(menu)
 
+    def set_ai_relevance_available(self, available: bool) -> None:
+        val = bool(available)
+        if val != self._ai_relevance_available:
+            self._ai_relevance_available = val
+            self._rebuild_quick_sort_menu()
+
     def _rebuild_quick_sort_menu(self) -> None:
         menu = QMenu(self.btn_quick_sort)
         menu.setFont(QFont("Segoe UI", 9))
         grp = QActionGroup(menu)
         grp.setExclusive(True)
+        if getattr(self, "_ai_relevance_available", False):
+            act_rel = menu.addAction("✨ Relevance (AI)")
+            act_rel.setCheckable(True)
+            act_rel.setChecked(self._quick_sort_by == "relevance")
+            grp.addAction(act_rel)
+            act_rel.triggered.connect(lambda _c=False: self.quick_sort_selected.emit("relevance", False))
+            menu.addSeparator()
         for label, key in SORT_BY_CRITERIA:
             act = menu.addAction(make_wlpg_icon(_SORT_ICON_KIND.get(key, "calendar"), 16), label)
             act.setCheckable(True)
@@ -1471,6 +1622,7 @@ class SearchScopeBar(QFrame):
         self._quick_sort_by = str(sort_by or "date").lower()
         self._quick_sort_rev = bool(reverse)
         label_map = {k: lbl for lbl, k in SORT_BY_CRITERIA}
+        label_map["relevance"] = "✨ Relevance"
         if hasattr(self, "btn_quick_sort"):
             self.btn_quick_sort.setText(label_map.get(self._quick_sort_by, "Date taken"))
             self._rebuild_quick_sort_menu()
@@ -1479,6 +1631,7 @@ class SearchScopeBar(QFrame):
         self._quick_group_by = str(group_by or "month").lower()
         self._quick_group_rev = bool(reverse)
         label_map = {k: lbl for lbl, k in GROUP_BY_CRITERIA}
+        label_map["none"] = "None"
         if hasattr(self, "btn_quick_group"):
             self.btn_quick_group.setText(label_map.get(self._quick_group_by, "Month taken"))
             self._rebuild_quick_group_menu()

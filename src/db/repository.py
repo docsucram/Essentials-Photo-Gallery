@@ -261,6 +261,7 @@ class FilterQuerySpec:
     dates: tuple[tuple[int, int | None, int | None], ...] = ()
     date_from: int | None = None
     date_to: int | None = None
+    days_of_week: tuple[int, ...] = ()
     include_tag_ids: tuple[int, ...] = ()
     tag_boolean_mode: Literal["AND", "OR"] = "AND"
     exclude_tag_ids: tuple[int, ...] = ()
@@ -273,7 +274,7 @@ class FilterQuerySpec:
     edited_only: bool = False
     edited_filter: int | None = None  # 1 = edited only, 0 = unedited only, None = all
     media_type: Literal["all", "image", "video", "raw", "motion", "screenshots", "hide_screenshots"] = "all"
-    orientation_filter: Literal["all", "landscape", "portrait"] = "all"
+    orientation_filter: Literal["all", "landscape", "portrait", "panorama"] = "all"
     search_text: str = ""
     bbox: tuple[float, float, float, float] | None = None  # (min_lat, max_lat, min_lon, max_lon)
     media_ids: tuple[int, ...] | None = None  # Explicit media ID filtering (e.g. from map cluster clicks)
@@ -922,43 +923,14 @@ class CatalogRepository:
             return media_ids
 
     def relocate_folder_tree(self, folder_id: int, new_root_path: str) -> int:
-        """
-        Updates a root folder and all its descendant subfolders to a new disk path,
-        preserving all media IDs, tags, faces, albums, and thumbnails.
-        Returns the number of folder rows updated.
-        """
-        norm_new = os.path.normpath(str(new_root_path))
-        new_name = os.path.basename(norm_new) or norm_new
-        with self.engine.write_lock:
-            conn = self.engine.catalog_conn()
-            row = conn.execute("SELECT id, path FROM folders WHERE id = ?;", (folder_id,)).fetchone()
-            if row is None:
-                return 0
-            old_root = os.path.normpath(str(row["path"]))
-            old_prefix_slash = (old_root.rstrip("/\\") + "/").lower()
-            old_prefix_bslash = (old_root.rstrip("/\\") + "\\").lower()
+        from src.db.folder_tree_ops import relocate_folder_tree_paths
+        return relocate_folder_tree_paths(self.engine, folder_id, new_root_path)
 
-            all_folders = conn.execute("SELECT id, path FROM folders;").fetchall()
-            updates: list[tuple[str, str, int]] = []
-            for f in all_folders:
-                fid = int(f["id"])
-                f_path = str(f["path"])
-                if fid == folder_id:
-                    updates.append((norm_new, new_name, fid))
-                    continue
-                f_lower = os.path.normpath(f_path).lower()
-                if f_lower.startswith(old_prefix_slash) or f_lower.startswith(old_prefix_bslash):
-                    rel = os.path.normpath(f_path)[len(old_root.rstrip("/\\")) + 1:]
-                    updated_path = os.path.normpath(os.path.join(norm_new, rel))
-                    updates.append((updated_path, os.path.basename(updated_path) or updated_path, fid))
-
-            if updates:
-                conn.executemany(
-                    "UPDATE folders SET path = ?, name = ? WHERE id = ?;",
-                    updates,
-                )
-                conn.commit()
-            return len(updates)
+    def move_folder_tree(
+        self, folder_id: int, target_parent_id: int | None, new_root_path: str
+    ) -> int:
+        from src.db.folder_tree_ops import move_folder_tree_paths
+        return move_folder_tree_paths(self.engine, folder_id, target_parent_id, new_root_path)
 
     def delete_media(self, media_ids: Sequence[int]) -> int:
         """Deletes media records from catalog.db and associated thumbnails from thumbnails.db."""
@@ -1321,6 +1293,13 @@ class CatalogRepository:
                 if date_subclauses:
                     where_clauses.append(f"({' OR '.join(date_subclauses)})")
 
+        dows = [str(int(d)) for d in (getattr(spec, "days_of_week", ()) or ()) if 0 <= int(d) <= 6 or int(d) == -1]
+        if dows:
+            where_clauses.append(
+                f"strftime('%w', COALESCE(m.date_taken, m.mtime, 0), 'unixepoch', 'localtime') IN ({','.join('?' for _ in dows)})"
+            )
+            params.extend(dows)
+
         # 3. Hierarchical Descriptive Tags (Boolean AND / OR / NOT via tag_closure)
         if spec.untagged_only:
             where_clauses.append(
@@ -1421,17 +1400,14 @@ class CatalogRepository:
             from src.core.screenshot_detector import screenshot_doc_sql_clause
             where_clauses.append(screenshot_doc_sql_clause("m", include=(spec.media_type == "screenshots")))
 
-        # 6b. Orientation filter (landscape vs portrait)
-        # media.width and media.height are already stored in upright display dimensions.
+        # 6b. Orientation filter (landscape, portrait, panorama)
         orient_val = getattr(spec, "orientation_filter", "all")
         if orient_val == "landscape":
-            where_clauses.append(
-                "(COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND m.width > m.height)"
-            )
+            where_clauses.append("(COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND m.width > m.height)")
         elif orient_val == "portrait":
-            where_clauses.append(
-                "(COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND m.height > m.width)"
-            )
+            where_clauses.append("(COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND m.height > m.width)")
+        elif orient_val == "panorama":
+            where_clauses.append("(COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND CAST(m.width AS REAL) >= CAST(m.height AS REAL) * 2.0)")
 
         # 6b. Explicit media_ids filter (e.g. from World Map cluster click)
         if spec.media_ids is not None:

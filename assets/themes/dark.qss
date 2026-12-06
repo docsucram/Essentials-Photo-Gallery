@@ -224,13 +224,12 @@ QStatusBar QLabel {
 }
 
 QToolTip {
-    background-color: #FFFFFF;
-    color: #1E395B;
-    border: 1px solid #767676;
-    border-radius: 2px;
-    padding: 3px 6px;
+    background-color: #20242C;
+    color: #E2E8F0;
+    border: 1px solid #475569;
+    border-radius: 3px;
+    padding: 4px 8px;
     font-family: "Segoe UI", sans-serif;
-    font-size: 12px;
 }
 
 QCheckBox {

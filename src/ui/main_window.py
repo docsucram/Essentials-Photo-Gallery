@@ -46,6 +46,7 @@ QLoggingCategory.setFilterRules(
 from PySide6.QtGui import (
     QColor,
     QCursor,
+    QFont,
     QImage,
     QKeyEvent,
     QKeySequence,
@@ -1228,9 +1229,27 @@ class PhotoGalleryMainWindow(QMainWindow):
         )
 
         self.scope_bar = SearchScopeBar(self.grid_view)
-        self.scope_bar.setFixedHeight(62)
         self.scope_bar.hide()
         self.grid_view.set_search_scope_bar(self.scope_bar)
+        from src.ui.query_interpretation_bar import HybridSearchController, QueryInterpretationBar
+        self.query_interp_bar = QueryInterpretationBar(self.scope_bar)
+        self.scope_bar.embed_query_interpretation_bar(self.query_interp_bar)
+        self._hybrid_search = HybridSearchController(
+            catalog_repo=self.catalog_repo,
+            interp_bar=self.query_interp_bar,
+            get_semantic_engine=lambda: getattr(self, "semantic_engine", None),
+            get_semantic_repo=lambda: getattr(self, "semantic_repo", None),
+            get_scope_ids=self._visible_non_private_media_ids,
+            get_group_by=lambda: getattr(self, "_group_by", "month"),
+            smart_enabled=self.scope_bar.is_smart_search_enabled(),
+            parent=self,
+        )
+        self._hybrid_search.query_updated.connect(lambda: self.rebuild_and_run_query())
+        self._hybrid_search.stage1_results_ready.connect(self._on_hybrid_stage1_ready)
+        self._hybrid_search.best_match_changed.connect(self._on_hybrid_best_match_changed)
+        self._hybrid_search.ai_visual_active_changed.connect(self.scope_bar.set_ai_relevance_available)
+        self.scope_bar.search_typing.connect(self._hybrid_search.on_typing)
+        self.scope_bar.smart_search_toggled.connect(self._hybrid_search.set_smart_enabled)
         self.grid_view.try_search_all_requested.connect(self._on_search_all_requested)
         self.ribbon.remove_embedded_scope_bar()
         self.ribbon.scope_bar = self.scope_bar
@@ -1818,6 +1837,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             lambda path: self.scan_folder(path, include_subfolders=True)
         )
         self.left_nav_dock.files_dropped_on_folder.connect(self._on_files_dropped_on_folder)
+        self.left_nav_dock.folder_dropped_on_folder.connect(self._on_folder_dropped_on_folder)
+        self.left_nav_dock.folder_paste_requested.connect(self._on_folder_paste_requested)
         self.left_nav_dock.tag_hierarchy_changed.connect(self.refresh_navigation_and_autocomplete)
         self.left_nav_dock.manage_tags_requested.connect(self.open_tag_hierarchy_dialog)
         self.left_nav_dock.place_selected.connect(self._on_place_selected)
@@ -2003,6 +2024,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         # Central Search Scope Bar Signals
         self.scope_bar.search_text_changed.connect(self._on_search_text_changed)
+        self.scope_bar.search_return_pressed.connect(lambda _t: self._hybrid_search.trigger_visual_now())
         self.scope_bar.search_all_requested.connect(self._on_search_all_requested)
         self.scope_bar.location_clear_requested.connect(self._on_clear_location_filter)
         self.scope_bar.similarity_threshold_changed.connect(self._on_similar_threshold_changed)
@@ -2577,6 +2599,25 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.rebuild_and_run_query()
         self.statusBar().showMessage("Moved folder to Recycle Bin.", 4000)
 
+    def _on_folder_dropped_on_folder(
+        self,
+        source_folder_id: int,
+        source_folder_path: str,
+        target_folder_id: int,
+        target_folder_path: str,
+        is_copy: bool = False,
+    ) -> bool:
+        from src.ui.folder_clipboard_ops import handle_folder_dropped_on_folder
+
+        return handle_folder_dropped_on_folder(
+            self,
+            source_folder_id,
+            source_folder_path,
+            target_folder_id,
+            target_folder_path,
+            is_copy=is_copy,
+        )
+
     def _on_files_dropped_on_folder(
         self,
         target_folder_id: int,
@@ -2584,215 +2625,16 @@ class PhotoGalleryMainWindow(QMainWindow):
         file_paths: list[str],
         is_copy: bool = False,
     ) -> None:
-        if not file_paths:
-            return
+        from src.ui.folder_clipboard_ops import handle_files_dropped_on_folder
 
-        if not target_folder_path and target_folder_id:
-            frow = self.catalog_repo.get_folder_by_id(target_folder_id)
-            if frow:
-                target_folder_path = str(frow["path"])
-        if not target_folder_path:
-            return
-
-        target_dir = os.path.normpath(target_folder_path)
-        if not os.path.exists(target_dir):
-            try:
-                os.makedirs(target_dir, exist_ok=True)
-            except Exception:
-                pass
-
-        target_folder_name = os.path.basename(target_dir) or "folder"
-
-        if is_copy:
-            copied_count = 0
-            upsert_batch: list[dict[str, Any]] = []
-            for fpath in file_paths:
-                norm_fpath = os.path.normpath(fpath)
-                if not os.path.exists(norm_fpath):
-                    continue
-                src_fname = os.path.basename(norm_fpath)
-                dst_fname = src_fname
-                dst_path = os.path.join(target_dir, dst_fname)
-                counter = 1
-                stem, ext = os.path.splitext(src_fname)
-                while os.path.exists(dst_path):
-                    dst_fname = f"{stem} ({counter}){ext}"
-                    dst_path = os.path.join(target_dir, dst_fname)
-                    counter += 1
-                try:
-                    shutil.copy2(norm_fpath, dst_path)
-                    st = os.stat(dst_path)
-                    upsert_batch.append(
-                        {
-                            "folder_id": target_folder_id,
-                            "filename": dst_fname,
-                            "ext": ext.lower().lstrip("."),
-                            "size": int(st.st_size),
-                            "mtime": int(st.st_mtime),
-                            "date_taken": None,
-                        }
-                    )
-                    copied_count += 1
-                except Exception:
-                    pass
-            if copied_count > 0:
-                if upsert_batch:
-                    try:
-                        self.catalog_repo.bulk_upsert_media(upsert_batch)
-                    except Exception:
-                        pass
-                self._media_meta_lookup.clear()
-                self.refresh_navigation_and_autocomplete()
-                self.rebuild_and_run_query()
-                self.scan_folder(target_dir, include_subfolders=False)
-                item_word = "item" if copied_count == 1 else "items"
-                self.statusBar().showMessage(
-                    f"Copied {copied_count} {item_word} to {target_folder_name}", 4000
-                )
-            return
-
-        moves: list[dict[str, Any]] = []
-        external_count = 0
-
-        # Build fast O(1) normalized folder path -> (folder_id, raw_path) map
-        # so looking up dropped files uses the SQLite (folder_id, filename) index instead of a full-table scan.
-        folder_lookup: dict[str, tuple[int, str]] = {}
-        for f in self.catalog_repo.get_folders():
-            fid = int(f["id"])
-            f_raw = str(f["path"])
-            norm_key = f_raw.replace("\\", "/").rstrip("/").lower()
-            folder_lookup[norm_key] = (fid, f_raw)
-
-        conn = self.catalog_repo.engine.catalog_conn()
-
-        # Expand any dragged collapsed stack heads (e.g. RAW+JPEG pairs or Burst groups)
-        # so hidden stack members are not accidentally stranded in the old folder.
-        initial_mids: list[int] = []
-        seen_initial_paths: set[str] = set()
-        for fpath in file_paths:
-            p = Path(fpath)
-            seen_initial_paths.add(os.path.normcase(str(p)))
-            parent_posix = p.parent.as_posix().rstrip("/").lower()
-            folder_match = folder_lookup.get(parent_posix)
-            if folder_match is not None:
-                row_m = conn.execute(
-                    "SELECT id FROM media WHERE folder_id = ? AND filename = ? COLLATE NOCASE;",
-                    (folder_match[0], p.name),
-                ).fetchone()
-                if row_m is not None:
-                    initial_mids.append(int(row_m["id"]))
-        if initial_mids:
-            expanded_move_ids = self.expand_stack_targets_if_collapsed(initial_mids, action_label="move")
-            if expanded_move_ids is None:
-                return
-            extra_ids = [m for m in expanded_move_ids if m not in set(initial_mids)]
-            if extra_ids:
-                file_paths = list(file_paths)
-                for ex_mid in extra_ids:
-                    det = self.catalog_repo.get_media_detail(ex_mid)
-                    if det and det.get("folder_path") and det.get("filename"):
-                        ex_p = os.path.normpath(os.path.join(str(det["folder_path"]), str(det["filename"])))
-                        if os.path.normcase(ex_p) not in seen_initial_paths:
-                            seen_initial_paths.add(os.path.normcase(ex_p))
-                            file_paths.append(ex_p)
-
-        for fpath in file_paths:
-            p = Path(fpath)
-            if not p.exists():
-                continue
-            parent_posix = p.parent.as_posix().rstrip("/").lower()
-            fname = p.name
-
-            row = None
-            folder_match = folder_lookup.get(parent_posix)
-            if folder_match is not None:
-                matched_fid, matched_fpath = folder_match
-                row_m = conn.execute(
-                    """
-                    SELECT id, folder_id, filename
-                    FROM media
-                    WHERE folder_id = ? AND filename = ? COLLATE NOCASE;
-                    """,
-                    (matched_fid, fname),
-                ).fetchone()
-                if row_m is not None:
-                    row = {
-                        "id": row_m["id"],
-                        "folder_id": row_m["folder_id"],
-                        "filename": row_m["filename"],
-                        "folder_path": matched_fpath,
-                    }
-            else:
-                row = conn.execute(
-                    """
-                    SELECT m.id, m.folder_id, m.filename, f.path AS folder_path
-                    FROM media m
-                    JOIN folders f ON f.id = m.folder_id
-                    WHERE RTRIM(REPLACE(LOWER(f.path), '\\', '/'), '/') = ? AND LOWER(m.filename) = LOWER(?);
-                    """,
-                    (parent_posix, fname),
-                ).fetchone()
-
-            if row is None:
-                # File dragged from external Explorer or other folder not yet indexed!
-                dst_path = os.path.join(target_dir, fname)
-                counter = 1
-                stem, ext = os.path.splitext(fname)
-                while os.path.exists(dst_path) and dst_path.lower() != str(p).lower():
-                    dst_path = os.path.join(target_dir, f"{stem} ({counter}){ext}")
-                    counter += 1
-                try:
-                    shutil.move(str(p), dst_path)
-                    external_count += 1
-                except Exception:
-                    pass
-                continue
-
-            mid = int(row["id"])
-            src_fid = int(row["folder_id"])
-            src_fname = str(row["filename"])
-            src_path = os.path.normpath(os.path.join(str(row["folder_path"]), src_fname))
-
-            # If already in the target folder, skip
-            if src_fid == target_folder_id or os.path.dirname(src_path).lower() == target_dir.lower():
-                continue
-
-            # Check if destination filename collides
-            dst_fname = src_fname
-            dst_path = os.path.join(target_dir, dst_fname)
-            counter = 1
-            stem, ext = os.path.splitext(src_fname)
-            while os.path.exists(dst_path) and dst_path.lower() != src_path.lower():
-                dst_fname = f"{stem} ({counter}){ext}"
-                dst_path = os.path.join(target_dir, dst_fname)
-                counter += 1
-
-            moves.append({
-                "media_id": mid,
-                "src_path": src_path,
-                "dst_path": dst_path,
-                "src_folder_id": src_fid,
-                "dst_folder_id": target_folder_id,
-                "src_filename": src_fname,
-                "dst_filename": dst_fname,
-            })
-
-        if moves:
-            cmd = _MoveFilesUndoCommand(self, moves, target_folder_name)
-            self.undo_stack.push(cmd)
-            count = len(moves)
-            item_word = "item" if count == 1 else "items"
-            self.statusBar().showMessage(
-                f"Moved {count} {item_word} to {target_folder_name}", 4000
-            )
-
-        if external_count > 0:
-            self._media_meta_lookup.clear()
-            self.scan_folder(target_dir, include_subfolders=False)
-            item_word = "item" if external_count == 1 else "items"
-            self.statusBar().showMessage(
-                f"Moved {external_count} external {item_word} to {target_folder_name}", 4000
-            )
+        handle_files_dropped_on_folder(
+            self,
+            target_folder_id,
+            target_folder_path,
+            file_paths,
+            is_copy=is_copy,
+            move_cmd_cls=_MoveFilesUndoCommand,
+        )
 
     def scan_folder(
         self,
@@ -3100,6 +2942,21 @@ class PhotoGalleryMainWindow(QMainWindow):
             return {int(r[0]) for r in rows}
         except Exception:
             return None
+
+    def _on_semantic_addon_updated(self) -> None:
+        """Reload ONNX sessions, isolate DB vector space, sync slider bounds, and re-index thumbnails cleanly."""
+        eng = getattr(self, "semantic_engine", None)
+        rep = getattr(self, "semantic_repo", None)
+        if eng is not None and hasattr(eng, "reload"):
+            eng.reload()
+        if hasattr(self, "_hybrid_search") and hasattr(self._hybrid_search, "sync_model_bounds"):
+            self._hybrid_search.sync_model_bounds()
+        if eng is not None and rep is not None and hasattr(eng, "active_model_id"):
+            active_id = eng.active_model_id()
+            if active_id and hasattr(rep, "is_model_compatible") and not rep.is_model_compatible(active_id):
+                rep.reset_for_model_upgrade(active_id)
+        self._start_semantic_worker(force=True)
+        self._refresh_subjects_nav_counts()
 
     def _start_semantic_worker(self, *, force: bool = False) -> None:
         """Launch background MobileCLIP-S1 semantic indexing from cached thumbnails.db BLOBs."""
@@ -3754,6 +3611,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             if sections is not None
             else None
         )
+        if hasattr(self, "_hybrid_search"):
+            self._hybrid_search.invalidate_entity_index()
         if sec_set is None or bool(sec_set & {"places", "folders"}):
             if getattr(self, "_map_view", None) is not None and hasattr(self._map_view, "mark_data_dirty"):
                 self._map_view.mark_data_dirty()
@@ -3813,6 +3672,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.people_directory_view.invalidate_cache()
         if hasattr(self.right_tag_dock, "_people_model"):
             self.right_tag_dock._people_model.setStringList([str(p["name"]) for p in people])
+        if hasattr(self, "_hybrid_search"):
+            self._hybrid_search.invalidate_entity_index()
 
     def _on_ribbon_tag_filter(self, tag_id: int | None, mode: str) -> None:
         if tag_id is None:
@@ -3941,8 +3802,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             else "all"
         )
         self.scope_bar.sync_quick_filter_state(qf_key)
-        self.scope_bar.sync_quick_sort_state(getattr(self, "_sort_by", "date"), bool(getattr(self, "_sort_reverse", False)))
-        self.scope_bar.sync_quick_group_state(getattr(self, "_group_by", "month"), bool(getattr(self, "_group_reverse", False)))
+        is_best = bool(getattr(self, "_hybrid_search", None) and self._hybrid_search.is_best_match())
+        disp_sort = "relevance" if is_best else getattr(self, "_sort_by", "date")
+        disp_group = "none" if is_best else getattr(self, "_group_by", "month")
+        self.scope_bar.sync_quick_sort_state(disp_sort, bool(getattr(self, "_sort_reverse", False)))
+        self.scope_bar.sync_quick_group_state(disp_group, bool(getattr(self, "_group_reverse", False)))
         if (
             self.scope_bar.is_pinned()
             or self._has_active_filter_facets()
@@ -4087,6 +3951,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.scope_bar.txt_search.blockSignals(True)
         self.scope_bar.clear_search_input()
         self.scope_bar.txt_search.blockSignals(False)
+        if hasattr(self, "_hybrid_search"):
+            self._hybrid_search.reset()
         if had_active_filters:
             self.left_nav_dock.clear_search_filter_facets(emit_signal=False)
             if hasattr(self.ribbon, "btn_find_edited"):
@@ -5122,7 +4988,20 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.rebuild_and_run_query()
 
     def set_sort_by(self, mode: str, reverse: bool | None = None) -> None:
-        self._sort_by = str(mode).lower()
+        m_low = str(mode).lower()
+        if m_low == "relevance":
+            if not hasattr(self, "_saved_pre_best_match_mode"):
+                self._saved_pre_best_match_mode = (getattr(self, "_sort_by", "date"), getattr(self, "_group_by", "month"))
+            if hasattr(self, "_hybrid_search"):
+                self._hybrid_search.set_relevance_sort(True)
+            self._update_scope_bar_visibility()
+            self.rebuild_and_run_query()
+            return
+        if hasattr(self, "_hybrid_search"):
+            self._hybrid_search.mark_user_picked_sort()
+            if self._hybrid_search.is_best_match():
+                self._hybrid_search.set_relevance_sort(False)
+        self._sort_by = m_low
         if reverse is not None:
             self._sort_reverse = bool(reverse)
         if hasattr(self, "ribbon") and hasattr(self.ribbon, "sync_group_sort_state"):
@@ -5176,18 +5055,30 @@ class PhotoGalleryMainWindow(QMainWindow):
         toggle = self.ribbon.is_people_and_mode()
         self.left_nav_dock.select_person(person_id, toggle=toggle)
 
+    def _on_hybrid_best_match_changed(self, active: bool) -> None:
+        if active:
+            if not hasattr(self, "_saved_pre_best_match_mode"):
+                self._saved_pre_best_match_mode = (getattr(self, "_sort_by", "date"), getattr(self, "_group_by", "month"))
+        elif hasattr(self, "_saved_pre_best_match_mode"):
+            s_by, g_by = self._saved_pre_best_match_mode
+            self._sort_by, self._group_by = s_by, g_by
+            delattr(self, "_saved_pre_best_match_mode")
+            if hasattr(self, "ribbon") and hasattr(self.ribbon, "sync_group_sort_state"):
+                self.ribbon.sync_group_sort_state(self._group_by, self._group_reverse, self._sort_by, self._sort_reverse)
+        if hasattr(self, "scope_bar"):
+            self._update_scope_bar_visibility()
+
     def _on_search_text_changed(self, text: str) -> None:
         self._search_text = text
-        if hasattr(self, "scope_bar") and self.scope_bar.search_text() != text:
-            self.scope_bar.txt_search.blockSignals(True)
-            self.scope_bar.txt_search.setText(text)
-            self.scope_bar.txt_search.blockSignals(False)
+        if hasattr(self, "scope_bar"):
+            self.scope_bar.set_search_text(text)
+        if hasattr(self, "_hybrid_search"):
+            self._hybrid_search.on_search_text_changed(text)
         self.rebuild_and_run_query()
 
     def rebuild_and_run_query(self, preserve_selection: bool = True) -> list[MediaItemRecord]:
         """Builds FilterQuerySpec, queries catalog.db in <10ms, and updates CatalogListModel."""
         prev_ids = list(self._selected_ids)
-        headers_enabled = (self._group_by != "none")
         spec: FilterQuerySpec = self.left_nav_dock.build_filter_spec(
             arrange_by="date",
             reverse_sort=self._reverse_sort,
@@ -5228,53 +5119,59 @@ class PhotoGalleryMainWindow(QMainWindow):
             from dataclasses import replace as _dc_replace
 
             spec = _dc_replace(spec, expanded_stack_ids=exp_stack, favourites_only=fav_only)
-        records = self.catalog_repo.query_media_records(spec)
+        visual_ranked = False
+        if not sim_order and subj_order is None and self._search_text.strip() and hasattr(self, "_hybrid_search"):
+            if self._hybrid_search.can_run_async_stage1(spec):
+                self._hybrid_search.start_async_stage1(
+                    spec, preserve_selection=preserve_selection, prev_ids=prev_ids
+                )
+                return []
+            self._hybrid_search.cancel_pending_stage1()
+            records, visual_ranked = self._hybrid_search.execute_hybrid_query(spec)
+        else:
+            if hasattr(self, "_hybrid_search"):
+                self._hybrid_search.cancel_pending_stage1()
+            records = self.catalog_repo.query_media_records(spec)
+        return self._apply_query_records(
+            spec,
+            records,
+            visual_ranked=visual_ranked,
+            preserve_selection=preserve_selection,
+            prev_ids=prev_ids,
+            sim_order=sim_order,
+            subj_order=subj_order,
+        )
+
+    def _on_hybrid_stage1_ready(
+        self,
+        spec: FilterQuerySpec,
+        records: list[MediaItemRecord],
+        visual_ranked: bool,
+        preserve_selection: bool,
+        prev_ids: list[int] | None,
+    ) -> None:
+        self._apply_query_records(
+            spec,
+            records,
+            visual_ranked=visual_ranked,
+            preserve_selection=preserve_selection,
+            prev_ids=prev_ids,
+        )
+
+    def _apply_query_records(
+        self,
+        spec: FilterQuerySpec,
+        records: list[MediaItemRecord],
+        *,
+        visual_ranked: bool = False,
+        preserve_selection: bool = True,
+        prev_ids: list[int] | None = None,
+        sim_order: Any = None,
+        subj_order: Any = None,
+    ) -> list[MediaItemRecord]:
+        headers_enabled = (self._group_by != "none")
         if spec.media_type == "motion" and "PYTEST_CURRENT_TEST" not in os.environ:
             self._maybe_start_motion_photo_backfill(folder_ids=spec.folder_ids)
-
-        # Fuse semantic text matches with FTS5 keyword matches when MobileCLIP-S1 is installed
-        if (
-            not sim_order
-            and subj_order is None
-            and self._search_text
-            and self._search_text.strip()
-            and getattr(self, "semantic_engine", None) is not None
-            and getattr(self, "semantic_repo", None) is not None
-            and self.semantic_engine.is_available()
-        ):
-            try:
-                from dataclasses import replace as _dc_replace
-                from src.core.semantic_engine import fuse_semantic_and_fts_scores
-
-                qvec = self.semantic_engine.encode_text(self._search_text.strip())
-                if qvec is not None:
-                    sem_hits = self.semantic_engine.query_by_vector(
-                        self.semantic_repo,
-                        qvec,
-                        threshold=0.22,
-                        limit=400,
-                        scope_ids=self._visible_non_private_media_ids(),
-                    )
-                    if sem_hits:
-                        fts_ids = [int(r.id) for r in records]
-                        fused_ids = fuse_semantic_and_fts_scores(fts_ids, sem_hits)
-                        fts_set = set(fts_ids)
-                        missing_ids = [mid for mid in fused_ids if mid not in fts_set]
-                        if spec.media_ids is not None:
-                            allowed_ids = set(spec.media_ids)
-                            missing_ids = [mid for mid in missing_ids if mid in allowed_ids]
-                        if missing_ids:
-                            scoped_extra = _dc_replace(
-                                spec,
-                                search_text=None,
-                                media_ids=tuple(missing_ids),
-                                group_by="none",
-                            )
-                            extra_recs = self.catalog_repo.query_media_records(scoped_extra)
-                            rec_by_id = {int(r.id): r for r in (records + extra_recs)}
-                            records = [rec_by_id[mid] for mid in fused_ids if mid in rec_by_id]
-            except Exception:
-                pass
 
         if sim_order:
             rank_map = {int(mid): idx for idx, mid in enumerate(sim_order)}
@@ -5283,6 +5180,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         elif subj_order:
             rank_map = {int(mid): idx for idx, mid in enumerate(subj_order)}
             records.sort(key=lambda r: rank_map.get(int(r.id), len(rank_map)))
+            headers_enabled = False
+        elif visual_ranked:
             headers_enabled = False
         if getattr(self, "_stacks_only", False):
             records = [r for r in records if int(getattr(r, "stack_count", 1) or 1) > 1]
@@ -9356,94 +9255,24 @@ class PhotoGalleryMainWindow(QMainWindow):
             item_w = "file" if len(urls) == 1 else "files"
             self.show_status_message(f"✓ {action_name} {len(urls)} {item_w} to clipboard", 3500)
 
-    def paste_from_clipboard(self) -> None:
-        """Pastes markup item in Markup mode, or files from clipboard into the currently active folder."""
-        focus_w = QApplication.focusWidget()
-        if isinstance(focus_w, (QLineEdit, QTextEdit, QPlainTextEdit)):
-            focus_w.paste()
-            return
-        if getattr(self.media_viewer, "is_markup_mode", False):
-            if self.media_viewer.paste_markup_element() is not None:
-                return
-        clipboard = QApplication.clipboard()
-        mime = clipboard.mimeData()
-        if not mime or not mime.hasUrls():
-            mime = getattr(self, "_clipboard_mime", None)
-        if not mime or not mime.hasUrls():
-            self.statusBar().showMessage("Clipboard is empty or does not contain files.", 3000)
-            return
-
-        file_paths: list[str] = []
-        for u in mime.urls():
-            if u.isLocalFile():
-                p = u.toLocalFile()
-                if os.path.exists(p):
-                    file_paths.append(p)
-        if not file_paths:
-            self.statusBar().showMessage("No valid local files in clipboard.", 3000)
-            return
-
-        # Determine target folder
-        target_folder_id = getattr(self.left_nav_dock, "_folder_id", None)
-        target_folder_path: str | None = None
-
-        if target_folder_id is not None:
-            folder_row = self.catalog_repo.get_folder_by_id(target_folder_id)
-            if folder_row:
-                target_folder_path = folder_row["path"]
-
-        # If no folder selected in left dock, check lead or selected media's folder
-        if not target_folder_path:
-            sel = self.grid_view.selected_media_ids() or list(self._selected_ids)
-            if sel:
-                detail = self.catalog_repo.get_media_detail(sel[0])
-                target_folder_id = detail.get("folder_id")
-                target_folder_path = detail.get("folder_path")
-
-        # If still none, fallback to first folder in catalog
-        if not target_folder_path:
-            all_f = self.catalog_repo.get_folders()
-            if all_f:
-                target_folder_id = all_f[0]["id"]
-                target_folder_path = all_f[0]["path"]
-
-        if not target_folder_path or target_folder_id is None:
-            self.statusBar().showMessage("Please select a target folder to paste into.", 3000)
-            return
-
-        # Check Preferred DropEffect: 0x02 = Move/Cut, 0x05 = Copy
-        effect = bytes(mime.data("Preferred DropEffect"))
-        if not effect:
-            effect = bytes(mime.data('application/x-qt-windows-mime;value="Preferred DropEffect"'))
-        is_copy = True
-        if effect.startswith(b"\x02"):
-            is_copy = False
-
-        self._on_files_dropped_on_folder(
+    def _on_folder_paste_requested(self, target_folder_id: int, target_folder_path: str) -> None:
+        self.paste_from_clipboard(
             target_folder_id=target_folder_id,
             target_folder_path=target_folder_path,
-            file_paths=file_paths,
-            is_copy=is_copy,
         )
 
-        # If cut/move, reset clipboard drop effect to copy so subsequent pastes copy
-        if not is_copy:
-            self.grid_view.set_cut_media_ids(set())
-            def _make_copy_mime() -> QMimeData:
-                nm = QMimeData()
-                nm.setUrls([QUrl.fromLocalFile(p) for p in file_paths if os.path.exists(p)])
-                nm.setData("Preferred DropEffect", QByteArray(b"\x05\x00\x00\x00"))
-                nm.setData(
-                    'application/x-qt-windows-mime;value="Preferred DropEffect"',
-                    QByteArray(b"\x05\x00\x00\x00"),
-                )
-                return nm
+    def paste_from_clipboard(
+        self,
+        target_folder_id: int | None = None,
+        target_folder_path: str | None = None,
+    ) -> None:
+        from src.ui.folder_clipboard_ops import handle_paste_from_clipboard
 
-            self._clipboard_mime = _make_copy_mime()
-            try:
-                clipboard.setMimeData(_make_copy_mime())
-            except Exception:
-                pass
+        handle_paste_from_clipboard(
+            self,
+            target_folder_id=target_folder_id,
+            target_folder_path=target_folder_path,
+        )
 
     def delete_selection_to_recycle_bin(self) -> int:
         in_viewer = (
@@ -12031,7 +11860,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         dlg.settings_applied.connect(_apply_dlg_settings)
         dlg.picasa_import_requested.connect(self.open_picasa_import_dialog)
         dlg.picasa_folders_requested.connect(self.open_picasa_folders_dialog)
-        dlg.semantic_addon_downloaded.connect(lambda: self._start_semantic_worker(force=True))
+        dlg.semantic_addon_downloaded.connect(self._on_semantic_addon_updated)
         if dlg.exec() == AppSettingsDialog.Accepted:
             _apply_dlg_settings()
 
@@ -13779,6 +13608,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             from src.ui.theme_tokens import (
                 build_shared_roles_qss,
                 get_theme_tokens,
+                popup_chrome_qss,
+                install_universal_tooltip_filter,
                 status_bar_qss,
             )
 
@@ -13814,14 +13645,18 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.setPalette(win_pal)
                 app = QApplication.instance()
                 if app:
+                    app._active_theme_name = tok.name
                     pal = app.palette()
                     pal.setColor(QPalette.ColorRole.Window, QColor(tok.bg_surface))
                     pal.setColor(QPalette.ColorRole.Base, QColor(tok.bg_elevated))
                     pal.setColor(QPalette.ColorRole.WindowText, QColor(tok.text_primary))
-                    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor("#FFFFFF"))
-                    pal.setColor(QPalette.ColorRole.ToolTipText, QColor("#1E395B"))
+                    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(tok.bg_elevated))
+                    pal.setColor(QPalette.ColorRole.ToolTipText, QColor(tok.text_primary))
                     app.setPalette(pal)
+                    QToolTip.setFont(QFont("Segoe UI", 9))
                     QToolTip.setPalette(pal)
+                    app.setStyleSheet(popup_chrome_qss(tok))
+                    install_universal_tooltip_filter(app)
 
             # Propagate theme mode to ribbon and panels
             for w in (
@@ -13834,6 +13669,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 getattr(self, "_active_create_workspace", None),
                 getattr(self, "person_header_bar", None),
                 getattr(self, "scope_bar", None),
+                getattr(self, "query_interp_bar", None),
                 getattr(self, "people_directory_view", None),
                 getattr(self, "albums_view", None),
                 getattr(self, "batch_people_view", None),
@@ -14010,9 +13846,18 @@ class PhotoGalleryMainWindow(QMainWindow):
                     event.accept()
                     return
 
-        # Single Media Viewer: Left and Right arrow navigation
+        # Single Media Viewer: Ctrl+Left / Ctrl+Right video skip (±5s), Left / Right arrow navigation
         if self.central_stack.currentWidget() == self.media_viewer:
             if not is_text_entry and not self.media_viewer.is_crop_mode:
+                if (
+                    getattr(self.media_viewer, "current_is_video", False)
+                    and event.key() in (Qt.Key_Left, Qt.Key_Right)
+                    and (event.modifiers() & Qt.ControlModifier)
+                    and not (event.modifiers() & (Qt.AltModifier | Qt.ShiftModifier))
+                ):
+                    if self.media_viewer.seek_video_relative(-5000 if event.key() == Qt.Key_Left else 5000):
+                        event.accept()
+                        return
                 if event.key() == Qt.Key_Left and event.modifiers() in (Qt.NoModifier, Qt.KeypadModifier):
                     self.navigate_single_viewer(-1)
                     event.accept()
@@ -14702,6 +14547,18 @@ class PhotoGalleryMainWindow(QMainWindow):
                                 self.media_viewer.request_close()
                             event.accept()
                             return True
+                        if (
+                            not is_input_w
+                            and getattr(self.media_viewer, "current_is_video", False)
+                            and event.key() in (Qt.Key_Left, Qt.Key_Right)
+                            and (event.modifiers() & Qt.ControlModifier)
+                            and not (event.modifiers() & (Qt.AltModifier | Qt.ShiftModifier))
+                        ):
+                            if self.media_viewer.seek_video_relative(
+                                -5000 if event.key() == Qt.Key_Left else 5000
+                            ):
+                                event.accept()
+                                return True
                         if (
                             not is_input_w
                             and not getattr(self.media_viewer, "is_crop_mode", False)

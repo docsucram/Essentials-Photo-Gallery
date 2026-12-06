@@ -1,5 +1,5 @@
 """
-Background Semantic Embedding Index Worker for MobileCLIP-S1 ONNX Add-on.
+Background Semantic Embedding Index Worker for MobileCLIP2-S2 ONNX Add-on.
 
 Strictly reads cached WebP thumbnails from `thumbnails.db` (never reads original
 full-res files on disk or triggers cloud OneDrive placeholder downloads).
@@ -13,7 +13,11 @@ from typing import Any, Sequence
 from PySide6.QtCore import QObject, QRunnable, Signal, Slot
 
 from legacy_reference.imgBrowserv13 import CancellationFlag
-from src.core.semantic_engine import MODEL_VERSION_ID, SemanticEngine, SemanticVectorRepository
+from src.core.semantic_engine import (
+    DEFAULT_SEMANTIC_MODEL_ID,
+    SemanticEngine,
+    SemanticVectorRepository,
+)
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import ThumbnailRepository
 
@@ -37,7 +41,7 @@ class SemanticIndexWorker(QRunnable):
         cancel_flag: CancellationFlag | None = None,
         is_paused_cb: Any | None = None,
         batch_size: int = 32,
-        model_ver: str = MODEL_VERSION_ID,
+        model_ver: str | None = None,
     ) -> None:
         super().__init__()
         self.db_engine = db_engine
@@ -49,15 +53,25 @@ class SemanticIndexWorker(QRunnable):
         self.cancel_flag = cancel_flag or CancellationFlag()
         self.is_paused_cb = is_paused_cb
         self.batch_size = max(4, int(batch_size))
-        self.model_ver = str(model_ver)
+        self.model_ver = str(model_ver) if model_ver else ""
         self.signals = SemanticIndexWorkerSignals()
 
     @Slot()
     def run(self) -> None:
+        active_id = (
+            self.semantic_engine.active_model_id()
+            if hasattr(self.semantic_engine, "active_model_id")
+            else None
+        ) or DEFAULT_SEMANTIC_MODEL_ID
+        eff_ver = self.model_ver or (
+            self.semantic_engine.active_model_ver()
+            if hasattr(self.semantic_engine, "active_model_ver")
+            else DEFAULT_SEMANTIC_MODEL_ID
+        )
         if self.cancel_flag.is_set or not self.semantic_engine.is_available():
             try:
                 self.signals.finished_stats.emit(
-                    0, self.semantic_repo.count_indexed(model_ver=self.model_ver)
+                    0, self.semantic_repo.count_indexed(model_ver=eff_ver)
                 )
             except Exception:
                 pass
@@ -65,11 +79,15 @@ class SemanticIndexWorker(QRunnable):
 
         thumb_repo = ThumbnailRepository(self.db_engine)
         try:
-            # Precompute SUBJECT_PRESETS text vectors on this background thread so the 64 MB
+            # Never mix incompatible S1 / S2 vector spaces in semantic_vectors.db
+            if hasattr(self.semantic_repo, "is_model_compatible") and not self.semantic_repo.is_model_compatible(active_id):
+                self.semantic_repo.reset_for_model_upgrade(active_id)
+
+            # Precompute SUBJECT_PRESETS text vectors on this background thread so the
             # text ONNX encoder is never loaded synchronously on the main GUI thread.
             if hasattr(self.semantic_engine, "ensure_subject_vectors"):
                 self.semantic_engine.ensure_subject_vectors(
-                    self.semantic_repo, model_ver=self.model_ver
+                    self.semantic_repo, model_ver=eff_ver
                 )
             if self.candidates is None:
                 rows = self.db_engine.catalog_conn().execute(
@@ -85,7 +103,7 @@ class SemanticIndexWorker(QRunnable):
                 candidates = self.candidates
 
             existing = self.semantic_repo.get_indexed_mtimes(
-                [m for m, _ in candidates], model_ver=self.model_ver
+                [m for m, _ in candidates], model_ver=eff_ver
             )
             todo = [(m, mt) for m, mt in candidates if existing.get(m) != mt]
             total = len(todo)
@@ -108,7 +126,7 @@ class SemanticIndexWorker(QRunnable):
                         continue
                     vec = self.semantic_engine.encode_image_bytes(blob)
                     if vec is not None:
-                        to_upsert.append((mid, mtime, self.model_ver, vec))
+                        to_upsert.append((mid, mtime, eff_ver, vec))
                         indexed_now += 1
                     time.sleep(0.012)
                 if to_upsert:
@@ -116,7 +134,7 @@ class SemanticIndexWorker(QRunnable):
                 done = min(total, start + len(chunk))
                 self.signals.progress.emit(done, total, f"Indexing semantic subjects ({done}/{total})...")
 
-            total_cnt = self.semantic_repo.count_indexed(model_ver=self.model_ver)
+            total_cnt = self.semantic_repo.count_indexed(model_ver=eff_ver)
             self.signals.finished_stats.emit(indexed_now, total_cnt)
         except Exception as exc:
             self.signals.error.emit(str(exc))
