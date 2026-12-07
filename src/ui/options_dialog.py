@@ -781,3 +781,701 @@ class OptionsDialog(AppSettingsDialog):
 
 
 FaceOptionsDialog = OptionsDialog
+
+
+def run_refresh_offline_places(dialog: QWidget) -> None:
+    """
+    Confirm and run offline place-name re-matching across all geotagged catalog rows
+    in a cancellable background worker thread, then refresh the Places nav tree.
+    """
+    engine = getattr(dialog, "engine", None)
+    if engine is None:
+        QMessageBox.information(dialog, "Refresh Place Names", "Database engine is unavailable.")
+        return
+
+    ans = QMessageBox.question(
+        dialog,
+        "Refresh Place Names (Offline)",
+        "Re-match place names for all geotagged photos and videos using the built-in "
+        "offline gazetteer (cities, towns, landmarks, and parks)?\n\n"
+        "No network connection is used, and files on disk are not modified.",
+        QMessageBox.Yes | QMessageBox.No,
+        QMessageBox.Yes,
+    )
+    if ans != QMessageBox.Yes:
+        return
+
+    from PySide6.QtCore import QEventLoop, QThread
+    from PySide6.QtWidgets import QProgressDialog
+
+    from src.core.geotag_resolver import refresh_offline_place_names
+
+    class _RefreshPlacesWorker(QThread):
+        progress = Signal(int, int, int)
+        finished_ok = Signal(int, int, bool)
+        failed = Signal(str)
+
+        def run(self) -> None:
+            try:
+                scanned, updated = refresh_offline_place_names(
+                    engine,
+                    progress_cb=lambda d, t, u: self.progress.emit(int(d), int(t), int(u)),
+                    cancel_check=self.isInterruptionRequested,
+                )
+                self.finished_ok.emit(int(scanned), int(updated), bool(self.isInterruptionRequested()))
+            except Exception as exc:
+                self.failed.emit(str(exc))
+            finally:
+                try:
+                    engine.close_thread_connections()
+                except Exception:
+                    pass
+
+    btn = getattr(dialog, "btn_refresh_places", None)
+    if btn is not None:
+        btn.setEnabled(False)
+
+    progress_dlg = QProgressDialog(
+        "Matching coordinates against the offline gazetteer...",
+        "Cancel",
+        0,
+        0,
+        dialog,
+    )
+    progress_dlg.setWindowTitle("Refresh Place Names")
+    progress_dlg.setWindowModality(Qt.WindowModal)
+    progress_dlg.setAutoClose(False)
+    progress_dlg.setAutoReset(False)
+    progress_dlg.setMinimumDuration(0)
+
+    worker = _RefreshPlacesWorker(dialog)
+    loop = QEventLoop(dialog)
+    result: dict[str, Any] = {}
+
+    def _on_progress(done: int, total: int, updated: int) -> None:
+        if total > 0:
+            if progress_dlg.maximum() != total:
+                progress_dlg.setMaximum(total)
+            progress_dlg.setValue(min(done, total))
+            progress_dlg.setLabelText(
+                f"Checked {done:,} / {total:,} geotagged items ({updated:,} updated)..."
+            )
+
+    def _on_ok(scanned: int, updated: int, cancelled: bool) -> None:
+        result["scanned"] = scanned
+        result["updated"] = updated
+        result["cancelled"] = cancelled
+
+    def _on_err(msg: str) -> None:
+        result["error"] = msg
+
+    worker.progress.connect(_on_progress)
+    worker.finished_ok.connect(_on_ok)
+    worker.failed.connect(_on_err)
+    worker.finished.connect(loop.quit)
+    progress_dlg.canceled.connect(worker.requestInterruption)
+
+    try:
+        progress_dlg.show()
+        worker.start()
+        loop.exec()
+        worker.wait(5000)
+    finally:
+        progress_dlg.close()
+        progress_dlg.deleteLater()
+        if btn is not None:
+            btn.setEnabled(True)
+
+    if "error" in result:
+        QMessageBox.warning(
+            dialog,
+            "Refresh Place Names",
+            f"Could not refresh place names:\n{result['error']}",
+        )
+        return
+
+    scanned = int(result.get("scanned", 0))
+    updated = int(result.get("updated", 0))
+    cancelled = bool(result.get("cancelled", False))
+
+    lbl_status = getattr(dialog, "lbl_maint_status", None)
+    if lbl_status is not None:
+        lbl_status.setVisible(True)
+        if cancelled:
+            lbl_status.setText(
+                f"Cancelled after checking {scanned:,} geotagged items ({updated:,} updated)."
+            )
+        else:
+            lbl_status.setText(
+                f"✓ Refreshed place names: {updated:,} updated across {scanned:,} geotagged items."
+            )
+
+    owner = dialog.parent().window() if dialog.parent() is not None else None
+    if owner is not None and updated > 0:
+        if hasattr(owner, "refresh_navigation_and_autocomplete"):
+            try:
+                owner.refresh_navigation_and_autocomplete({"places"})
+            except Exception:
+                pass
+        if (
+            hasattr(owner, "get_active_target_ids")
+            and hasattr(owner, "catalog_repo")
+            and hasattr(owner, "right_tag_dock")
+        ):
+            try:
+                active_ids = owner.get_active_target_ids()
+                if active_ids:
+                    summary = owner.catalog_repo.get_selection_summary(active_ids)
+                    owner.right_tag_dock.bind_selection(active_ids, summary)
+            except Exception:
+                pass
+
+
+def build_face_addon_card(dialog: QWidget, parent: QWidget) -> QGroupBox:
+    """Create the unified Face Recognition (InsightFace) card inside Add-ons."""
+    is_dark = bool(getattr(dialog, "_is_dark", False))
+    grp_face = QGroupBox("Face Recognition (InsightFace buffalo_l)", parent)
+    v_face = QVBoxLayout(grp_face)
+    v_face.setContentsMargins(12, 8, 12, 8)
+    v_face.setSpacing(6)
+
+    dialog.lbl_face_addon_desc = QLabel(
+        "Detects faces and groups people automatically offline on your PC (InsightFace ONNX, ~281 MB).",
+        grp_face,
+    )
+    dialog.lbl_face_addon_desc.setWordWrap(True)
+    dialog.lbl_face_addon_desc.setStyleSheet(
+        f"color: {'#94A3B8' if is_dark else '#55687D'}; font-size: 8.5pt;"
+    )
+    v_face.addWidget(dialog.lbl_face_addon_desc)
+
+    dialog.lbl_opt_face_status = QLabel("Checking Face Recognition add-on...", grp_face)
+    dialog.lbl_opt_face_status.setWordWrap(True)
+    dialog.lbl_opt_face_status.setStyleSheet("font-weight: 600;")
+    v_face.addWidget(dialog.lbl_opt_face_status)
+
+    face_btn_row = QHBoxLayout()
+    dialog.btn_opt_face_download = QPushButton("Download Face Models (~281 MB)", grp_face)
+    dialog.btn_opt_face_download.setToolTip(
+        "Downloads InsightFace buffalo_l face detection and recognition models for offline people tagging (~281 MB)."
+    )
+    dialog.btn_opt_face_uninstall = QPushButton("Uninstall", grp_face)
+    dialog.btn_opt_face_uninstall.setToolTip(
+        "Removes cached InsightFace models from your PC (confirmed people tags are kept)."
+    )
+    dialog.btn_opt_face_download.clicked.connect(lambda: on_opt_face_download(dialog))
+    dialog.btn_opt_face_uninstall.clicked.connect(lambda: on_opt_face_uninstall(dialog))
+    face_btn_row.addWidget(dialog.btn_opt_face_download)
+    face_btn_row.addWidget(dialog.btn_opt_face_uninstall)
+    face_btn_row.addStretch(1)
+    v_face.addLayout(face_btn_row)
+
+    dialog._opt_face_dl_thread = None
+    dialog._face_addon_installed = False
+    return grp_face
+
+
+def probe_face_addon_status(res: dict[str, Any]) -> None:
+    """Populate `res['face_st']` / `res['face_err']` for the Add-ons tab."""
+    try:
+        from src.core.face_engine import FaceEngine
+
+        res["face_st"] = FaceEngine.probe_status()
+    except Exception as exc:
+        res["face_err"] = str(exc)
+
+
+def apply_face_addon_status(dialog: QWidget, res: dict[str, Any]) -> None:
+    """Update the Face Recognition add-on card from probe status dict."""
+    if not hasattr(dialog, "lbl_opt_face_status"):
+        return
+    is_dark = bool(getattr(dialog, "_is_dark", False))
+    green_col = "#4ADE80" if is_dark else "#1B6E2D"
+    muted_col = "#94A3B8" if is_dark else "#55687D"
+
+    if "face_err" in res:
+        dialog._face_addon_installed = False
+        dialog.lbl_opt_face_status.setText(f"Face Recognition status unavailable: {res['face_err']}")
+        dialog.lbl_opt_face_status.setStyleSheet(f"color: {muted_col}; font-size: 8.5pt;")
+        dialog.btn_opt_face_uninstall.setVisible(False)
+        dialog.btn_opt_face_uninstall.setEnabled(False)
+        return
+
+    face_st = res.get("face_st")
+    if not isinstance(face_st, dict):
+        return
+    installed = bool(face_st.get("available", False))
+    dialog._face_addon_installed = installed
+    if installed:
+        m_name = str(face_st.get("model_name") or "buffalo_l")
+        p_name = str(face_st.get("active_provider") or "CPUExecutionProvider")
+        dialog.lbl_opt_face_status.setText(
+            f"InsightFace ({m_name}) Add-on: Installed ({p_name})"
+        )
+        dialog.lbl_opt_face_status.setStyleSheet(f"color: {green_col}; font-size: 8.5pt; font-weight: 600;")
+        dialog.btn_opt_face_download.setText("Reinstall / Repair")
+        dialog.btn_opt_face_uninstall.setVisible(True)
+        dialog.btn_opt_face_uninstall.setEnabled(True)
+    else:
+        dialog.lbl_opt_face_status.setText(
+            "InsightFace (buffalo_l) Add-on: Not installed (~281 MB optional download)"
+        )
+        dialog.lbl_opt_face_status.setStyleSheet(f"color: {muted_col}; font-size: 8.5pt;")
+        dialog.btn_opt_face_download.setText("Download Face Models (~281 MB)")
+        dialog.btn_opt_face_uninstall.setVisible(False)
+        dialog.btn_opt_face_uninstall.setEnabled(False)
+    dialog.btn_opt_face_download.setEnabled(bool(face_st.get("insightface_installed", True)))
+
+    owner = dialog.parent().window() if dialog.parent() is not None else None
+    if owner is not None and hasattr(owner, "get_active_addon_download"):
+        face_dl = owner.get_active_addon_download("face")
+        if face_dl is not None and hasattr(dialog, "_attach_addon_dl_thread"):
+            dialog._attach_addon_dl_thread(
+                "face",
+                face_dl,
+                dialog.btn_opt_face_download,
+                dialog.btn_opt_face_uninstall,
+                dialog.lbl_opt_face_status,
+            )
+
+
+def on_opt_face_download(dialog: QWidget) -> None:
+    """Download, repair, or cancel the InsightFace add-on from the unified Add-ons tab."""
+    from PySide6.QtWidgets import QApplication
+    from src.workers.addon_download_worker import AddonDownloadThread
+
+    active = getattr(dialog, "_opt_face_dl_thread", None)
+    if active is not None and active.isRunning():
+        active.cancel()
+        return
+
+    force_reinstall = bool(getattr(dialog, "_face_addon_installed", False))
+    owner = dialog.parent().window() if dialog.parent() is not None else None
+    if owner is not None and hasattr(owner, "start_background_addon_download"):
+        worker = owner.start_background_addon_download("face", force_reinstall=force_reinstall)
+    else:
+        worker = AddonDownloadThread("face", QApplication.instance(), force_reinstall=force_reinstall)
+        worker.start()
+
+    if hasattr(dialog, "_attach_addon_dl_thread"):
+        dialog._attach_addon_dl_thread(
+            "face",
+            worker,
+            dialog.btn_opt_face_download,
+            dialog.btn_opt_face_uninstall,
+            dialog.lbl_opt_face_status,
+        )
+        if hasattr(dialog, "face_tab") and hasattr(dialog.face_tab, "_attach_face_dl_thread"):
+            dialog.face_tab._attach_face_dl_thread(worker)
+
+
+def on_opt_face_uninstall(dialog: QWidget) -> None:
+    """Uninstall cached InsightFace models from the unified Add-ons tab."""
+    reply = QMessageBox.question(
+        dialog,
+        "Uninstall Face Models",
+        "Remove cached InsightFace recognition models from this PC?\n\n"
+        "Existing confirmed people and face tags in your catalog are kept.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    if reply != QMessageBox.StandardButton.Yes:
+        return
+    from src.core.face_engine import FaceEngine
+
+    if FaceEngine.uninstall_models():
+        QMessageBox.information(dialog, "Uninstalled", "InsightFace models removed from AppData.")
+    if hasattr(dialog, "_refresh_ai_downloads_tab"):
+        dialog._refresh_ai_downloads_tab()
+    if hasattr(dialog, "face_tab") and hasattr(dialog.face_tab, "_refresh_engine_status"):
+        dialog.face_tab._refresh_engine_status()
+
+
+def _db_footprint_bytes(engine: DualDatabaseEngine) -> int:
+    from pathlib import Path
+
+    total = 0
+    for attr in ("catalog_path", "thumbnails_path"):
+        p = getattr(engine, attr, None)
+        if p:
+            fp = Path(p)
+            for candidate in (fp, fp.with_name(fp.name + "-wal"), fp.with_name(fp.name + "-shm")):
+                try:
+                    if candidate.exists():
+                        total += candidate.stat().st_size
+                except OSError:
+                    pass
+    return total
+
+
+def run_optimize_databases(dialog: QWidget) -> None:
+    """Compact face storage, vacuum, and analyze `catalog.db` & `thumbnails.db` immediately."""
+    engine = getattr(dialog, "engine", None)
+    lbl_status = getattr(dialog, "lbl_maint_status", None)
+    if engine is None:
+        dialog.compact_requested = True
+        if lbl_status is not None:
+            lbl_status.setVisible(True)
+            lbl_status.setText("✓ Database optimization queued on close.")
+        return
+
+    ans = QMessageBox.question(
+        dialog,
+        "Optimize Databases",
+        "Compact face embeddings to float16, clean ignored face crops, and vacuum "
+        "catalog.db and thumbnails.db now?\n\n"
+        "On large libraries this may take a few seconds.",
+        QMessageBox.Yes | QMessageBox.No,
+        QMessageBox.Yes,
+    )
+    if ans != QMessageBox.Yes:
+        return
+
+    from PySide6.QtCore import QEventLoop, QThread
+    from PySide6.QtWidgets import QProgressDialog
+
+    class _CompactWorker(QThread):
+        finished_ok = Signal(dict, int, int)
+        failed = Signal(str)
+
+        def run(self) -> None:
+            try:
+                before = _db_footprint_bytes(engine)
+                stats = engine.compact_catalog() or {}
+                engine.compact_thumbnails()
+                after = _db_footprint_bytes(engine)
+                self.finished_ok.emit(dict(stats), before, after)
+            except Exception as exc:
+                self.failed.emit(str(exc))
+            finally:
+                try:
+                    engine.close_thread_connections()
+                except Exception:
+                    pass
+
+    btn = getattr(dialog, "btn_compact_db", None)
+    if btn is not None:
+        btn.setEnabled(False)
+
+    prog = QProgressDialog("Optimizing catalog and thumbnail databases...", None, 0, 0, dialog)
+    prog.setWindowTitle("Optimize Databases")
+    prog.setWindowModality(Qt.WindowModal)
+    prog.setCancelButton(None)
+    prog.setMinimumDuration(0)
+
+    worker = _CompactWorker(dialog)
+    loop = QEventLoop(dialog)
+    out: dict[str, Any] = {}
+
+    def _on_ok(stats: dict[str, Any], before: int, after: int) -> None:
+        out["stats"] = stats
+        out["saved_mb"] = max(0.0, (before - after) / (1024.0 * 1024.0))
+
+    def _on_err(msg: str) -> None:
+        out["error"] = msg
+
+    worker.finished_ok.connect(_on_ok)
+    worker.failed.connect(_on_err)
+    worker.finished.connect(loop.quit)
+
+    try:
+        prog.show()
+        worker.start()
+        loop.exec()
+        worker.wait(10000)
+    finally:
+        prog.close()
+        prog.deleteLater()
+        if btn is not None:
+            btn.setEnabled(True)
+
+    if "error" in out:
+        QMessageBox.warning(dialog, "Optimize Databases", f"Optimization failed:\n{out['error']}")
+        return
+
+    dialog.compact_requested = False
+    stats = out.get("stats", {})
+    saved_mb = float(out.get("saved_mb", 0.0))
+    details: list[str] = [f"{saved_mb:.1f} MB reclaimed"]
+    emb_n = int(stats.get("embeddings_compacted", 0))
+    ign_n = int(stats.get("ignored_cleaned", 0)) + int(stats.get("crops_deleted", 0))
+    if emb_n > 0:
+        details.append(f"{emb_n:,} face vectors compacted to float16")
+    if ign_n > 0:
+        details.append(f"{ign_n:,} ignored face items cleaned")
+    if lbl_status is not None:
+        lbl_status.setVisible(True)
+        lbl_status.setText(f"✓ Databases optimized ({'; '.join(details)}).")
+    if hasattr(dialog, "_refresh_db_stats"):
+        dialog._refresh_db_stats()
+
+
+def run_prune_edit_originals(dialog: QWidget) -> None:
+    """Clean expired pre-edit copies inside `.OriginalFiles` immediately when engine is present."""
+    from pathlib import Path
+
+    engine = getattr(dialog, "engine", None)
+    lbl_status = getattr(dialog, "lbl_orig_status", None) or getattr(dialog, "lbl_maint_status", None)
+    if engine is None:
+        dialog.prune_backups_requested = True
+        if lbl_status is not None:
+            lbl_status.setVisible(True)
+            lbl_status.setText("✓ Expired edit-original cleanup (.OriginalFiles) queued on close.")
+        return
+
+    days = int(dialog.retention_days()) if hasattr(dialog, "retention_days") else 180
+    if days >= 99999:
+        QMessageBox.information(
+            dialog,
+            "Clean Up Edit Originals",
+            "Retention is currently set to 'Never', so no edit originals are marked expired.",
+        )
+        return
+
+    ans = QMessageBox.question(
+        dialog,
+        "Clean Up Edit Originals",
+        f"Delete pre-edit image copies in .OriginalFiles older than {days} day(s)?\n\n"
+        "This does not affect your edited photos or SQLite catalog backups.",
+        QMessageBox.Yes | QMessageBox.No,
+        QMessageBox.Yes,
+    )
+    if ans != QMessageBox.Yes:
+        return
+
+    expired = CatalogRepository(engine).prune_expired_backups(days)
+    removed = 0
+    for p in expired:
+        try:
+            Path(p).unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            pass
+    dialog.prune_backups_requested = False
+    if lbl_status is not None:
+        lbl_status.setVisible(True)
+        if removed > 0:
+            lbl_status.setText(f"✓ Removed {removed:,} expired edit original(s) from .OriginalFiles.")
+        else:
+            lbl_status.setText("✓ No expired edit originals found past your retention period.")
+
+
+def run_backup_catalog_now(dialog: QWidget) -> None:
+    """Run an online SQLite catalog snapshot immediately (falls back to queued flag when engine is None)."""
+    import datetime
+    from pathlib import Path
+    from PySide6.QtWidgets import QFileDialog
+
+    engine = getattr(dialog, "engine", None)
+    lbl_status = getattr(dialog, "lbl_maint_status", None)
+    if engine is None:
+        dialog.backup_requested = True
+        if lbl_status is not None:
+            lbl_status.setVisible(True)
+            lbl_status.setText("✓ Catalog backup queued on close.")
+        return
+
+    default_name = f"catalog_backup_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
+    dest_path, _ = QFileDialog.getSaveFileName(
+        dialog,
+        "Backup Catalog Database",
+        str(Path.home() / "Documents" / default_name),
+        "SQLite Database (*.db);;All Files (*)",
+    )
+    if not dest_path:
+        return
+    try:
+        engine.backup_catalog(dest_path)
+        dialog.backup_requested = False
+        if lbl_status is not None:
+            lbl_status.setVisible(True)
+            lbl_status.setText(f"✓ Catalog backed up to {Path(dest_path).name}.")
+    except Exception as exc:
+        QMessageBox.critical(dialog, "Backup Error", f"Failed to create database backup:\n{exc}")
+
+
+def run_rebuild_thumbnails_now(dialog: QWidget) -> None:
+    """Clear preview thumbnail cache immediately so visible thumbnails regenerate sharply."""
+    engine = getattr(dialog, "engine", None)
+    lbl_status = getattr(dialog, "lbl_maint_status", None)
+    if engine is None:
+        dialog.rebuild_thumbs_requested = True
+        if lbl_status is not None:
+            lbl_status.setVisible(True)
+            lbl_status.setText("✓ Thumbnail cache rebuild queued on close (regenerates preview thumbnails).")
+        return
+
+    ans = QMessageBox.question(
+        dialog,
+        "Rebuild Thumbnails",
+        "Clear all cached preview thumbnails in thumbnails.db so they regenerate freshly?\n\n"
+        "Your original photos and edits are never modified.",
+        QMessageBox.Yes | QMessageBox.No,
+        QMessageBox.Yes,
+    )
+    if ans != QMessageBox.Yes:
+        return
+
+    owner = dialog.parent().window() if dialog.parent() is not None else None
+    if owner is not None and hasattr(owner, "rebuild_thumbnail_cache"):
+        owner.rebuild_thumbnail_cache()
+    else:
+        with engine.thumbnails_transaction() as conn:
+            conn.execute("DELETE FROM thumbnails;")
+    dialog.rebuild_thumbs_requested = False
+    if lbl_status is not None:
+        lbl_status.setVisible(True)
+        lbl_status.setText("✓ Preview thumbnail cache cleared; regenerating visible thumbnails.")
+    if hasattr(dialog, "_refresh_db_stats"):
+        dialog._refresh_db_stats()
+
+
+def run_fresh_start_extra_cleanup(main_win: Any) -> None:
+    """
+    Perform complete Fresh Start wipe on MainWindow:
+    close semantic_repo before deleting semantic_vectors.db / catalog.db / thumbnails.db,
+    clear QSettings (preserving db/custom_dir), remove settings/breadcrumb JSON files,
+    and clear secondary view & delegate caches.
+    """
+    from pathlib import Path
+    from PySide6.QtCore import QSettings
+
+    sem_repo = getattr(main_win, "semantic_repo", None)
+    if sem_repo is not None:
+        try:
+            sem_repo.close()
+        except Exception:
+            pass
+        main_win.semantic_repo = None
+    if hasattr(main_win, "_semantic_engine"):
+        main_win._semantic_engine = None
+    if hasattr(main_win, "subj_vecs"):
+        main_win.subj_vecs = {}
+
+    main_win.engine.reset_all_databases()
+
+    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    custom_db = settings.value("db/custom_dir", None)
+    settings.clear()
+    if custom_db:
+        settings.setValue("db/custom_dir", custom_db)
+    settings.sync()
+
+    try:
+        from src.utils.paths import get_app_data_dir
+
+        app_dir = Path(get_app_data_dir())
+        for fname in ("settings.json", "scan_breadcrumb.json"):
+            try:
+                (app_dir / fname).unlink(missing_ok=True)
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+    delegate = getattr(main_win, "card_delegate", None)
+    if delegate is not None and hasattr(delegate, "_scaled_pixmap_cache"):
+        try:
+            delegate._scaled_pixmap_cache.clear()
+        except Exception:
+            pass
+
+    if getattr(main_win, "_people_directory_view", None) is not None:
+        try:
+            pv = main_win._people_directory_view
+            pv._all_named_people = []
+            pv._all_unnamed_clusters = []
+            pv.refresh_directory(recluster_unnamed=False, force=True)
+        except Exception:
+            pass
+
+    if getattr(main_win, "_batch_people_view", None) is not None:
+        try:
+            main_win._batch_people_view.refresh_suggestions(debounce=False)
+        except Exception:
+            pass
+
+    dock = getattr(main_win, "right_tag_dock", None)
+    if dock is not None and hasattr(dock, "bind_selection"):
+        try:
+            dock.bind_selection([], {})
+        except Exception:
+            pass
+
+
+def build_wizard_addons_page(
+    wizard: QWidget,
+    stack: QWidget,
+    *,
+    find_people_enabled: bool,
+    face_installed: bool,
+    semantic_installed: bool,
+    lama_installed: bool,
+) -> QWidget:
+    """Build Step 3 (`3. Add-ons`) of FirstRunSetupWizard covering Face, Semantic Search, and LaMa."""
+    from PySide6.QtWidgets import QCheckBox
+
+    page3 = QWidget(stack)
+    p3 = QVBoxLayout(page3)
+    p3.setContentsMargins(4, 8, 4, 8)
+    p3.setSpacing(8)
+
+    lbl_p3 = QLabel("Optional Offline AI Add-ons (100% Local on This PC):", page3)
+    lbl_p3.setObjectName("WizardSectionLabel")
+    p3.addWidget(lbl_p3)
+
+    # 1. Face Recognition
+    wizard.chk_find_people = QCheckBox(
+        "Find and group people in my photos (Face Recognition)", page3
+    )
+    wizard.chk_find_people.setChecked(bool(find_people_enabled))
+    p3.addWidget(wizard.chk_find_people)
+
+    wizard.chk_download_face_models = QCheckBox(
+        "Download Face Recognition models now (~281 MB) in the background", page3
+    )
+    wizard.chk_download_face_models.setStyleSheet("padding-left: 20px;")
+    wizard.chk_download_face_models.setChecked(bool(find_people_enabled) and not face_installed)
+    wizard.chk_download_face_models.setVisible(not face_installed)
+    wizard.chk_download_face_models.setEnabled(wizard.chk_find_people.isChecked())
+    wizard.chk_find_people.toggled.connect(wizard.chk_download_face_models.setEnabled)
+    p3.addWidget(wizard.chk_download_face_models)
+
+    if face_installed:
+        lbl_face_ok = QLabel("✓ Face recognition models are already installed on this PC.", page3)
+        lbl_face_ok.setStyleSheet("color: #16A34A; font-size: 9pt; padding-left: 20px;")
+        p3.addWidget(lbl_face_ok)
+
+    # 2. Semantic Search & Subjects
+    wizard.chk_download_semantic_models = QCheckBox(
+        "Download Semantic Search & Subjects (~162 MB) for plain-English search", page3
+    )
+    wizard.chk_download_semantic_models.setChecked(False)
+    wizard.chk_download_semantic_models.setVisible(not semantic_installed)
+    p3.addWidget(wizard.chk_download_semantic_models)
+    if semantic_installed:
+        lbl_sem_ok = QLabel("✓ Semantic Search & Subjects models are already installed.", page3)
+        lbl_sem_ok.setStyleSheet("color: #16A34A; font-size: 9pt;")
+        p3.addWidget(lbl_sem_ok)
+
+    # 3. AI Object Eraser & Expand (LaMa)
+    wizard.chk_download_lama_model = QCheckBox(
+        "Download AI Object Eraser & Expand (~208 MB) for cleaner inpainting", page3
+    )
+    wizard.chk_download_lama_model.setChecked(False)
+    wizard.chk_download_lama_model.setVisible(not lama_installed)
+    p3.addWidget(wizard.chk_download_lama_model)
+    if lama_installed:
+        lbl_lama_ok = QLabel("✓ AI Object Eraser (LaMa) model is already installed.", page3)
+        lbl_lama_ok.setStyleSheet("color: #16A34A; font-size: 9pt;")
+        p3.addWidget(lbl_lama_ok)
+
+    lbl_addons_note = QLabel(
+        "All models run offline and stay optional. You can also manage these add-ons and OCR engines anytime in Options -> Add-ons.",
+        page3,
+    )
+    lbl_addons_note.setObjectName("WizardSub")
+    lbl_addons_note.setWordWrap(True)
+    p3.addWidget(lbl_addons_note)
+    p3.addStretch(1)
+    return page3

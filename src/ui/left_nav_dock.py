@@ -10,8 +10,11 @@ LeftNavigationDock (QDockWidget) implementing Windows Live Photo Gallery's Unifi
 from __future__ import annotations
 
 import calendar
+import logging
 import os
 import time
+
+logger = logging.getLogger(__name__)
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -21,7 +24,10 @@ from PySide6.QtCore import (
     QEvent,
     QItemSelectionModel,
     QMimeData,
+    QModelIndex,
     QPoint,
+    QPointF,
+    QRect,
     QSettings,
     QSize,
     Qt,
@@ -39,6 +45,7 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDragMoveEvent,
     QDropEvent,
+    QFocusEvent,
     QFont,
     QFontMetrics,
     QGuiApplication,
@@ -46,8 +53,10 @@ from PySide6.QtGui import (
     QKeyEvent,
     QMouseEvent,
     QPainter,
+    QPalette,
     QPen,
     QPixmap,
+    QPolygonF,
 )
 from PySide6.QtWidgets import (
     QAbstractItemDelegate,
@@ -62,7 +71,11 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QMessageBox,
+    QProxyStyle,
     QPushButton,
+    QStyle,
+    QStyleOptionViewItem,
+    QStyledItemDelegate,
     QToolTip,
     QTreeWidget,
     QTreeWidgetItem,
@@ -75,6 +88,7 @@ from src.db.repository import ArrangeMode, CatalogRepository, FilterQuerySpec
 from src.ui import icon_provider
 from src.ui.dialogs import TagMergeConfirmDialog
 from src.ui.icon_provider import make_person_avatar_pixmap, make_wlpg_icon
+from src.ui.theme_tokens import ThemeTokens, get_theme_tokens, left_nav_qss
 
 _NODE_TYPE_ROLE = Qt.UserRole + 10
 _NODE_PAYLOAD_ROLE = Qt.UserRole + 11
@@ -82,6 +96,76 @@ _TAG_FILTER_STATE_ROLE = Qt.UserRole + 12  # "neutral" | "include" | "exclude"
 _OLD_NAME_ROLE = Qt.UserRole + 13
 _OLD_PATH_ROLE = Qt.UserRole + 14
 _HAS_AVATAR_ROLE = Qt.UserRole + 15
+_DESCENDANT_SELECTED_ROLE = Qt.UserRole + 16
+
+
+class _NoRowIndicatorStyle(QProxyStyle):
+    """Suppresses Windows 11 PE_PanelItemViewRow so no x=0 vertical bar paints on tree rows."""
+
+    def drawPrimitive(
+        self,
+        element: QStyle.PrimitiveElement,
+        option: Any,
+        painter: QPainter,
+        widget: QWidget | None = None,
+    ) -> None:
+        if element == QStyle.PrimitiveElement.PE_PanelItemViewRow:
+            return
+        super().drawPrimitive(element, option, painter, widget)
+
+
+class _LeftNavItemDelegate(QStyledItemDelegate):
+    """Paints calm borderless selection pills distinguishing primary vs. auto-included rows."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._tokens: ThemeTokens = get_theme_tokens("wlpg_aero")
+
+    def set_tokens(self, tokens: ThemeTokens) -> None:
+        self._tokens = tokens
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: Any) -> None:
+        tree = self.parent()
+        sel_model = tree.selectionModel() if isinstance(tree, QTreeWidget) else None
+        is_sel = bool(option.state & QStyle.StateFlag.State_Selected) or (
+            sel_model is not None and bool(sel_model.isSelected(index))
+        )
+        if not is_sel:
+            super().paint(painter, option, index)
+            return
+
+        tok = self._tokens
+        has_focus = bool(tree.hasFocus()) if isinstance(tree, QWidget) else bool(
+            option.state & QStyle.StateFlag.State_Active
+        )
+        is_desc = bool(index.data(_DESCENDANT_SELECTED_ROLE))
+
+        if not has_focus:
+            bg_col = QColor(tok.nav_sel_unfocused_bg or tok.bg_card)
+            if is_desc:
+                bg_col.setAlpha(165)
+            fg_col = QColor(tok.nav_sel_unfocused_text or tok.text_primary)
+        elif is_desc:
+            bg_col = QColor(tok.nav_sel_sub_bg or tok.selection_bg)
+            fg_col = QColor(tok.nav_sel_sub_text or tok.text_primary)
+        else:
+            bg_col = QColor(tok.nav_sel_bg or tok.selection_bg)
+            fg_col = QColor(tok.nav_sel_text or tok.text_primary)
+
+        radius = 4.0 if tok.style_family == "modern" else 2.0
+        pill = option.rect.adjusted(1, 1, -2, -1)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(bg_col)
+        painter.drawRoundedRect(pill, radius, radius)
+        painter.restore()
+
+        opt = QStyleOptionViewItem(option)
+        opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
+        opt.palette.setColor(QPalette.ColorRole.Text, fg_col)
+        opt.palette.setColor(QPalette.ColorRole.HighlightedText, fg_col)
+        super().paint(painter, opt, index)
 
 
 class _LeftNavTree(QTreeWidget):
@@ -94,6 +178,7 @@ class _LeftNavTree(QTreeWidget):
     media_dropped_on_album = Signal(int, str, list, list)  # album_id, album_name, media_ids, file_paths
     media_dropped_on_tag = Signal(int, str, list, list)    # tag_id, tag_name, media_ids, file_paths
     f2_rename_requested = Signal()
+    delete_selected_requested = Signal()
 
     _active_drag_button: Qt.MouseButton = Qt.LeftButton
 
@@ -200,6 +285,19 @@ class _LeftNavTree(QTreeWidget):
             cur = self.currentItem()
             if cur is not None and cur.data(0, _NODE_TYPE_ROLE) in ("folder", "tag", "album"):
                 self.f2_rename_requested.emit()
+                event.accept()
+                return
+        if (
+            event.key() == Qt.Key.Key_Delete
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and self.state() != QAbstractItemView.State.EditingState
+        ):
+            has_alb = any(
+                it.data(0, _NODE_TYPE_ROLE) in ("album", "smart_album")
+                for it in self.selectedItems()
+            )
+            if has_alb:
+                self.delete_selected_requested.emit()
                 event.accept()
                 return
         super().keyPressEvent(event)
@@ -783,6 +881,41 @@ class _LeftNavTree(QTreeWidget):
         self._last_drag_buttons = Qt.NoButton
         event.ignore()
 
+    def focusInEvent(self, event: QFocusEvent) -> None:
+        super().focusInEvent(event)
+        self.viewport().update()
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:
+        super().focusOutEvent(event)
+        self.viewport().update()
+
+    def drawRow(self, painter: QPainter, options: QStyleOptionViewItem, index: QModelIndex) -> None:
+        """Clear row-level selection before drawRow so Windows 11 never paints an x=0 vertical indicator bar."""
+        opt = QStyleOptionViewItem(options)
+        opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
+        super().drawRow(painter, opt, index)
+
+    def drawBranches(self, painter: QPainter, rect: QRect, index: QModelIndex) -> None:
+        """Paint only the native platform disclosure chevron beside nodes with children."""
+        model = self.model()
+        if not index.isValid() or model is None or not model.hasChildren(index):
+            return
+        indent = max(12, self.indentation())
+        chev_rect = QRect(rect.right() - indent + 1, rect.top(), indent, rect.height())
+        opt = QStyleOptionViewItem()
+        opt.rect = chev_rect
+        opt.state = QStyle.StateFlag.State_Enabled | QStyle.StateFlag.State_Children
+        if self.isExpanded(index):
+            opt.state |= QStyle.StateFlag.State_Open
+        pal = self.palette()
+        chev_col = QColor("#CBD5E1") if getattr(self, "_is_dark", False) else QColor("#475569")
+        pal.setColor(QPalette.ColorRole.Text, chev_col)
+        pal.setColor(QPalette.ColorRole.WindowText, chev_col)
+        opt.palette = pal
+        base_style = QApplication.style()
+        if base_style is not None:
+            base_style.drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorBranch, opt, painter, self)
+
 
 class LeftNavigationDock(QDockWidget):
     """
@@ -815,10 +948,12 @@ class LeftNavigationDock(QDockWidget):
     new_album_requested = Signal()
     rename_album_requested = Signal(int, str)
     delete_album_requested = Signal(int, str)
+    delete_albums_requested = Signal(list)  # list[(album_id, name)]
     new_smart_album_requested = Signal()
     edit_smart_album_requested = Signal(int)
     rename_smart_album_requested = Signal(int, str)
     delete_smart_album_requested = Signal(int, str)
+    delete_smart_albums_requested = Signal(list)  # list[(smart_album_id, name)]
     save_filter_as_smart_album_requested = Signal()
     folder_options_requested = Signal(int)  # folder_id
     private_mode_toggled = Signal(bool)  # include_private
@@ -878,9 +1013,13 @@ class LeftNavigationDock(QDockWidget):
         self._active_subject_keys: list[str] = []
         self._active_subject_labels: list[str] = []
         self._album_id: int | None = None
+        self._album_ids: list[int] = []
         self._album_name: str = ""
+        self._album_names: list[str] = []
         self._smart_album_id: int | None = None
+        self._smart_album_ids: list[int] = []
         self._smart_album_name: str = ""
+        self._smart_album_names: list[str] = []
         self._smart_album_rules: str | None = None
         self._dates_section_active: bool = False
 
@@ -926,6 +1065,12 @@ class LeftNavigationDock(QDockWidget):
         self._current_theme_mode: str = "wlpg_aero"
         self._updating_tree: bool = False
         self._checkbox_just_changed: bool = False
+        self._descendant_selected_items: list[QTreeWidgetItem] = []
+        self._folder_expansion_restored: bool = False
+        self._expand_save_timer = QTimer(self)
+        self._expand_save_timer.setSingleShot(True)
+        self._expand_save_timer.setInterval(200)
+        self._expand_save_timer.timeout.connect(self._persist_expanded_folders)
 
         # Build UI
         container = QFrame(self)
@@ -957,6 +1102,7 @@ class LeftNavigationDock(QDockWidget):
         self.tree.itemSelectionChanged.connect(self._on_tree_selection_changed)
         self.tree.itemClicked.connect(self._on_item_clicked)
         self.tree.itemExpanded.connect(self._on_tree_item_expanded)
+        self.tree.itemCollapsed.connect(self._on_tree_item_collapsed)
         self.tree.itemChanged.connect(self._on_item_changed)
         self.tree.customContextMenuRequested.connect(self._on_context_menu)
         self.tree.files_dropped.connect(self.files_dropped_on_folder)
@@ -965,6 +1111,7 @@ class LeftNavigationDock(QDockWidget):
         self.tree.media_dropped_on_album.connect(self._on_media_dropped_on_album)
         self.tree.media_dropped_on_tag.connect(self._on_media_dropped_on_tag)
         self.tree.f2_rename_requested.connect(self._on_f2_rename_current_item)
+        self.tree.delete_selected_requested.connect(self._on_tree_delete_requested)
         self._creating_tag_item: QTreeWidgetItem | None = None
         self._creating_tag_parent_id: int | None = None
         self._renaming_item: QTreeWidgetItem | None = None
@@ -974,9 +1121,13 @@ class LeftNavigationDock(QDockWidget):
         self._renaming_display_text: str = ""
         self._context_menu_keep_scroll: bool = False
         self._clipboard_mime: QMimeData | None = None
-        delegate = self.tree.itemDelegate()
-        if delegate is not None:
-            delegate.closeEditor.connect(self._on_tree_close_editor)
+        self._nav_delegate = _LeftNavItemDelegate(self.tree)
+        self.tree.setItemDelegate(self._nav_delegate)
+        self._nav_delegate.closeEditor.connect(self._on_tree_close_editor)
+        app_style = QApplication.style()
+        style_key = app_style.objectName() if app_style is not None else ""
+        self._tree_proxy_style = _NoRowIndicatorStyle(style_key) if style_key else _NoRowIndicatorStyle()
+        self.tree.setStyle(self._tree_proxy_style)
         layout.addWidget(self.tree, 1)
 
         # Clean bottom footer with only the Subfolders toggle (matching WLPG style)
@@ -1007,169 +1158,31 @@ class LeftNavigationDock(QDockWidget):
         self.refresh_icons()
 
     def apply_theme_mode(self, theme_name: str) -> None:
-        from src.ui.theme_tokens import get_theme_tokens
-
         tok = get_theme_tokens(theme_name)
         self._current_theme_mode = tok.name
-        is_dark = tok.is_dark
-        self._dark_mode = is_dark
-        self._is_dark = is_dark
-        if is_dark:
-            self.set_dark_mode(True)
-        elif tok.style_family == "modern":
-            self.setStyleSheet(
-                """
-                QFrame#LeftNavContainer {
-                    background: #FAFAFA;
-                    border-right: 1px solid #E5E7EB;
-                }
-                QTreeWidget#LeftNavTree {
-                    background: #FAFAFA;
-                    border: none;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    color: #1F2937;
-                    outline: none;
-                }
-                QTreeWidget#LeftNavTree::item {
-                    padding: 0px 4px;
-                    min-height: 18px;
-                    border: 1px solid transparent;
-                    border-radius: 3px;
-                    color: #1F2937;
-                }
-                QTreeWidget#LeftNavTree QLineEdit {
-                    padding: 0px 2px;
-                    margin: 0px;
-                    border: 1px solid #60A5FA;
-                    border-radius: 2px;
-                    background: #FFFFFF;
-                    color: #1F2937;
-                }
-                QTreeWidget#LeftNavTree::item:hover {
-                    background: #EFF6FF;
-                    border: 1px solid #BFDBFE;
-                }
-                QTreeWidget#LeftNavTree::item:selected {
-                    background: #DBEAFE;
-                    border: 1px solid #60A5FA;
-                    color: #1E3A8A;
-                }
-                QFrame#LeftNavFooter {
-                    background: #F3F4F6;
-                    border-top: 1px solid #E5E7EB;
-                }
-                """
-            )
-            self.tree._apply_drag_badge_style(False)
-            self._sync_tree_item_colors()
-        else:
-            self.set_dark_mode(False)
+        self._dark_mode = tok.is_dark
+        self._is_dark = tok.is_dark
+        if hasattr(self, "_nav_delegate"):
+            self._nav_delegate.set_tokens(tok)
+        self.setStyleSheet(left_nav_qss(tok))
+        if hasattr(self, "tree") and hasattr(self.tree, "_apply_drag_badge_style"):
+            self.tree._apply_drag_badge_style(tok.is_dark)
+        self._sync_tree_item_colors()
         self.refresh_icons()
 
     def _apply_stylesheet(self) -> None:
-        self.setStyleSheet(
-            """
-            QFrame#LeftNavContainer {
-                background: #FFFFFF;
-                border-right: 1px solid #C5D5E6;
-            }
-            QTreeWidget#LeftNavTree {
-                background: #FFFFFF;
-                border: none;
-                font-family: 'Segoe UI';
-                font-size: 9pt;
-                color: #1E395B;
-                outline: none;
-            }
-            QTreeWidget#LeftNavTree::item {
-                padding: 0px 4px;
-                min-height: 18px;
-                border: 1px solid transparent;
-                border-radius: 2px;
-            }
-            QTreeWidget#LeftNavTree QLineEdit {
-                padding: 0px 2px;
-                margin: 0px;
-                border: 1px solid #5B9BD5;
-                border-radius: 2px;
-                background: #FFFFFF;
-                color: #1E395B;
-            }
-            QTreeWidget#LeftNavTree::item:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #F4F9FE, stop:1 #E4F0FC);
-                border: 1px solid #B8D6F5;
-            }
-            QTreeWidget#LeftNavTree::item:selected {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #DCEBFC, stop:1 #C1DCFA);
-                border: 1px solid #84ACDD;
-                color: #1E395B;
-            }
-            QFrame#LeftNavFooter {
-                background: #F3F7FC;
-                border-top: 1px solid #D5E1F0;
-            }
-            """
-        )
+        tok = get_theme_tokens(getattr(self, "_current_theme_mode", "wlpg_aero"))
+        if hasattr(self, "_nav_delegate"):
+            self._nav_delegate.set_tokens(tok)
+        self.setStyleSheet(left_nav_qss(tok))
 
     def set_dark_mode(self, is_dark: bool) -> None:
-        self._dark_mode = bool(is_dark)
-        self._is_dark = self._dark_mode
-        if not self._dark_mode:
-            self._apply_stylesheet()
+        cur = get_theme_tokens(getattr(self, "_current_theme_mode", None), is_dark=bool(is_dark))
+        if cur.is_dark != bool(is_dark):
+            target = "dark" if is_dark else ("modern" if cur.style_family == "modern" else "wlpg_aero")
         else:
-            self.setStyleSheet(
-                """
-                QFrame#LeftNavContainer {
-                    background: #1B1E24;
-                    border-right: 1px solid #2E3440;
-                }
-                QTreeWidget#LeftNavTree {
-                    background: #1B1E24;
-                    border: none;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    color: #E2E8F0;
-                    outline: none;
-                }
-                QTreeWidget#LeftNavTree::item {
-                    padding: 0px 4px;
-                    min-height: 18px;
-                    border: 1px solid transparent;
-                    border-radius: 2px;
-                    color: #E2E8F0;
-                }
-                QTreeWidget#LeftNavTree QLineEdit {
-                    padding: 0px 2px;
-                    margin: 0px;
-                    border: 1px solid #3B82F6;
-                    border-radius: 2px;
-                    background: #0F172A;
-                    color: #F8FAFC;
-                }
-                QTreeWidget#LeftNavTree::item:hover {
-                    background: #262C36;
-                    border: 1px solid #3E4756;
-                }
-                QTreeWidget#LeftNavTree::item:selected {
-                    background: #1E3A5F;
-                    border: 1px solid #3B82F6;
-                    color: #FFFFFF;
-                }
-                QFrame#LeftNavFooter {
-                    background: #16191E;
-                    border-top: 1px solid #2E3440;
-                }
-                QFrame#LeftNavFooter QCheckBox {
-                    color: #D8E0EA;
-                }
-                """
-            )
-        if hasattr(self, "tree") and hasattr(self.tree, "_apply_drag_badge_style"):
-            self.tree._apply_drag_badge_style(self._dark_mode)
-        self._sync_tree_item_colors()
+            target = cur.name
+        self.apply_theme_mode(target)
 
     def _sync_tree_item_colors(self) -> None:
         is_dark = getattr(self, "_dark_mode", False)
@@ -1603,6 +1616,7 @@ class LeftNavigationDock(QDockWidget):
         selected: bool = True,
         *,
         skip_excluded_tags: bool = False,
+        expanded_only: bool = False,
     ) -> None:
         """Recursively marks instantiated child tree nodes selected to match WLPG subtree highlighting."""
         for i in range(item.childCount()):
@@ -1612,11 +1626,25 @@ class LeftNavigationDock(QDockWidget):
             if skip_excluded_tags and child.data(0, _NODE_TYPE_ROLE) == "tag":
                 tid = child.data(0, _NODE_PAYLOAD_ROLE)
                 if tid is not None and int(tid) in self._exclude_tag_ids:
-                    self._mark_descendants_selected(child, selected, skip_excluded_tags=skip_excluded_tags)
+                    if not expanded_only or child.isExpanded():
+                        self._mark_descendants_selected(
+                            child,
+                            selected,
+                            skip_excluded_tags=skip_excluded_tags,
+                            expanded_only=expanded_only,
+                        )
                     continue
+            child.setData(0, _DESCENDANT_SELECTED_ROLE, bool(selected))
+            if selected:
+                self._descendant_selected_items.append(child)
             child.setSelected(selected)
-            if child.childCount() > 0:
-                self._mark_descendants_selected(child, selected, skip_excluded_tags=skip_excluded_tags)
+            if child.childCount() > 0 and (not expanded_only or child.isExpanded()):
+                self._mark_descendants_selected(
+                    child,
+                    selected,
+                    skip_excluded_tags=skip_excluded_tags,
+                    expanded_only=expanded_only,
+                )
 
     @staticmethod
     def _prune_redundant_descendant_items(items: list[QTreeWidgetItem]) -> list[QTreeWidgetItem]:
@@ -1637,11 +1665,36 @@ class LeftNavigationDock(QDockWidget):
                 result.append(it)
         return result
 
+    def _persist_expanded_folders(self) -> None:
+        if not hasattr(self, "_folder_items"):
+            return
+        expanded_paths = sorted(
+            {
+                os.path.normcase(str(itm.data(0, _OLD_PATH_ROLE) or "").rstrip("\\/"))
+                for itm in self._folder_items.values()
+                if itm.isExpanded() and itm.data(0, _OLD_PATH_ROLE)
+            }
+        )
+        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings.setValue("nav/expanded_folder_paths", expanded_paths)
+        if hasattr(self, "root_all") and self.root_all is not None:
+            settings.setValue("nav/root_all_expanded", bool(self.root_all.isExpanded()))
+
+    @Slot(QTreeWidgetItem)
+    def _on_tree_item_collapsed(self, item: QTreeWidgetItem) -> None:
+        if item is None or self._updating_tree:
+            return
+        ntype = item.data(0, _NODE_TYPE_ROLE)
+        if ntype in ("all_media", "folder") and hasattr(self, "_expand_save_timer"):
+            self._expand_save_timer.start()
+
     @Slot(QTreeWidgetItem)
     def _on_tree_item_expanded(self, item: QTreeWidgetItem) -> None:
         if item is None:
             return
         ntype = item.data(0, _NODE_TYPE_ROLE)
+        if not self._updating_tree and ntype in ("all_media", "folder") and hasattr(self, "_expand_save_timer"):
+            self._expand_save_timer.start()
         if ntype == "date":
             self._ensure_date_month_days_populated(item)
         if item.isSelected() and (
@@ -1649,11 +1702,20 @@ class LeftNavigationDock(QDockWidget):
             or (ntype == "folder" and self._include_subfolders)
         ):
             prev_block = self.tree.blockSignals(True)
+            sel_model = self.tree.selectionModel()
+            prev_sel_block = sel_model.blockSignals(True) if sel_model is not None else False
+            self.tree.setUpdatesEnabled(False)
             try:
                 self._mark_descendants_selected(
-                    item, True, skip_excluded_tags=(ntype == "tag")
+                    item,
+                    True,
+                    skip_excluded_tags=(ntype == "tag"),
+                    expanded_only=True,
                 )
             finally:
+                self.tree.setUpdatesEnabled(True)
+                if sel_model is not None:
+                    sel_model.blockSignals(prev_sel_block)
                 self.tree.blockSignals(prev_block)
 
     def refresh_trees(
@@ -1792,11 +1854,32 @@ class LeftNavigationDock(QDockWidget):
                         else:
                             self.root_all.addChild(item)
 
+                saved_expanded_paths: set[str] = set()
+                saved_root_exp: bool | None = None
+                if not getattr(self, "_folder_expansion_restored", False):
+                    st = QSettings("PhotoGallery64", "PhotoGallery64")
+                    raw_paths = st.value("nav/expanded_folder_paths", [])
+                    if isinstance(raw_paths, str):
+                        raw_paths = [raw_paths] if raw_paths else []
+                    saved_expanded_paths = {
+                        os.path.normcase(str(p).rstrip("\\/"))
+                        for p in (raw_paths or [])
+                        if p
+                    }
+                    raw_root = st.value("nav/root_all_expanded", None)
+                    if raw_root is not None:
+                        saved_root_exp = str(raw_root).strip().lower() not in ("false", "0", "")
+                    self._folder_expansion_restored = True
+
                 for fid, item in self._folder_items.items():
-                    if fid in expanded_folder_ids:
+                    fpath_norm = os.path.normcase(str(item.data(0, _OLD_PATH_ROLE) or "").rstrip("\\/"))
+                    if fid in expanded_folder_ids or (fpath_norm and fpath_norm in saved_expanded_paths):
                         item.setExpanded(True)
                 if hasattr(self, "root_all") and self.root_all is not None:
-                    self.root_all.setExpanded(was_all_expanded if had_existing_tree else True)
+                    if saved_root_exp is not None:
+                        self.root_all.setExpanded(saved_root_exp)
+                    else:
+                        self.root_all.setExpanded(was_all_expanded if had_existing_tree else True)
 
             # 2. Populate Date Taken hierarchy (Year -> Month, with Day nodes lazily populated on expand)
             if "dates" in target_sections:
@@ -2446,32 +2529,51 @@ class LeftNavigationDock(QDockWidget):
         """Synchronizes tree node visual selection (.setSelected) with internal filter state."""
         prev_block = self.tree.blockSignals(True)
         try:
+            for d_it in getattr(self, "_descendant_selected_items", []):
+                try:
+                    d_it.setData(0, _DESCENDANT_SELECTED_ROLE, False)
+                except RuntimeError:
+                    pass
+            self._descendant_selected_items.clear()
             self.tree.clearSelection()
 
-            # 0. Albums & Smart Albums
+            # 0. Albums & Smart Albums (single or multi-selection)
             has_album = False
-            if self._album_id is not None and self._album_id in self._album_items:
-                a_item = self._album_items[self._album_id]
+            eff_album_ids = list(self._album_ids) if self._album_ids else (
+                [self._album_id] if self._album_id is not None else []
+            )
+            eff_smart_ids = list(self._smart_album_ids) if self._smart_album_ids else (
+                [self._smart_album_id] if self._smart_album_id is not None else []
+            )
+            first_alb_item: QTreeWidgetItem | None = None
+            for aid in eff_album_ids:
+                a_item = self._album_items.get(int(aid))
+                if a_item is None:
+                    continue
                 a_item.setSelected(True)
-                self.tree.setCurrentItem(a_item)
                 p = a_item.parent()
                 while p:
                     p.setExpanded(True)
                     p = p.parent()
-                if scroll_to_selected:
-                    self.tree.scrollToItem(a_item)
+                if first_alb_item is None:
+                    first_alb_item = a_item
                 has_album = True
-            elif self._smart_album_id is not None and self._smart_album_id in self._smart_album_items:
-                s_item = self._smart_album_items[self._smart_album_id]
+            for sid in eff_smart_ids:
+                s_item = self._smart_album_items.get(int(sid))
+                if s_item is None:
+                    continue
                 s_item.setSelected(True)
-                self.tree.setCurrentItem(s_item)
                 p = s_item.parent()
                 while p:
                     p.setExpanded(True)
                     p = p.parent()
-                if scroll_to_selected:
-                    self.tree.scrollToItem(s_item)
+                if first_alb_item is None:
+                    first_alb_item = s_item
                 has_album = True
+            if first_alb_item is not None:
+                self.tree.setCurrentItem(first_alb_item, 0, QItemSelectionModel.NoUpdate)
+                if scroll_to_selected:
+                    self.tree.scrollToItem(first_alb_item)
 
             # 1. Folders (single or multi-selection + descendant subfolder highlight when Subfolders is ON)
             has_folder = False
@@ -2486,6 +2588,7 @@ class LeftNavigationDock(QDockWidget):
                     if f_item is None:
                         continue
                     names.append(f_item.text(0))
+                    f_item.setData(0, _DESCENDANT_SELECTED_ROLE, False)
                     f_item.setSelected(True)
                     if self._include_subfolders:
                         self._mark_descendants_selected(f_item, True)
@@ -2496,6 +2599,10 @@ class LeftNavigationDock(QDockWidget):
                     if first_f_item is None:
                         first_f_item = f_item
                     has_folder = True
+                for fid in eff_folder_ids:
+                    f_item = self._folder_items.get(fid)
+                    if f_item is not None:
+                        f_item.setData(0, _DESCENDANT_SELECTED_ROLE, False)
                 if names:
                     self._folder_names = names
                     self._folder_name = names[0] if len(names) == 1 else f"{len(names)} folders"
@@ -2544,6 +2651,7 @@ class LeftNavigationDock(QDockWidget):
                 for target_payload in eff_dates:
                     matched = find_date_item(self.root_dates, target_payload)
                     if matched is not None:
+                        matched.setData(0, _DESCENDANT_SELECTED_ROLE, False)
                         matched.setSelected(True)
                         self._mark_descendants_selected(matched, True)
                         p = matched.parent()
@@ -2574,8 +2682,13 @@ class LeftNavigationDock(QDockWidget):
             for tid in self._include_tag_ids:
                 t_item = self._tag_items.get(tid)
                 if t_item is not None:
+                    t_item.setData(0, _DESCENDANT_SELECTED_ROLE, False)
                     t_item.setSelected(True)
                     self._mark_descendants_selected(t_item, True, skip_excluded_tags=True)
+            for tid in self._include_tag_ids:
+                t_item = self._tag_items.get(tid)
+                if t_item is not None:
+                    t_item.setData(0, _DESCENDANT_SELECTED_ROLE, False)
 
             # 4. Untagged
             if hasattr(self, "item_untagged") and self.item_untagged is not None:
@@ -2614,6 +2727,7 @@ class LeftNavigationDock(QDockWidget):
                 for target_place in eff_locs:
                     matched_place = find_place_item(self.root_places, target_place)
                     if matched_place is not None:
+                        matched_place.setData(0, _DESCENDANT_SELECTED_ROLE, False)
                         matched_place.setSelected(True)
                         self._mark_descendants_selected(matched_place, True)
                         p = matched_place.parent()
@@ -2729,8 +2843,10 @@ class LeftNavigationDock(QDockWidget):
         folder_items: list[QTreeWidgetItem] = []
         date_items: list[QTreeWidgetItem] = []
         place_items: list[QTreeWidgetItem] = []
-        album_tuple: tuple[int, str] | None = None
-        smart_album_tuple: tuple[int, str] | None = None
+        album_tuples: list[tuple[int, str]] = []
+        smart_album_tuples: list[tuple[int, str]] = []
+        seen_aids: set[int] = set()
+        seen_sids: set[int] = set()
         camera_vals: list[str] = []
         subject_tuples: list[tuple[str, str]] = []
         all_media = False
@@ -2751,9 +2867,15 @@ class LeftNavigationDock(QDockWidget):
             elif ntype == "place" and isinstance(payload, tuple):
                 place_items.append(it)
             elif ntype == "album" and isinstance(payload, tuple):
-                album_tuple = (int(payload[0]), str(payload[1]))
+                aid = int(payload[0])
+                if aid not in seen_aids:
+                    seen_aids.add(aid)
+                    album_tuples.append((aid, str(payload[1])))
             elif ntype == "smart_album" and isinstance(payload, tuple):
-                smart_album_tuple = (int(payload[0]), str(payload[1]))
+                sid = int(payload[0])
+                if sid not in seen_sids:
+                    seen_sids.add(sid)
+                    smart_album_tuples.append((sid, str(payload[1])))
             elif ntype == "camera_item" and payload is not None:
                 cam_s = str(payload)
                 if cam_s not in camera_vals:
@@ -2805,8 +2927,8 @@ class LeftNavigationDock(QDockWidget):
         ]
 
         if all_media and (
-            album_tuple is not None
-            or smart_album_tuple is not None
+            bool(album_tuples)
+            or bool(smart_album_tuples)
             or folder_tuples
             or date_tuples
             or place_tuples
@@ -2826,13 +2948,11 @@ class LeftNavigationDock(QDockWidget):
             self.clear_all_filters()
             return
 
-        if album_tuple is not None:
-            aid, aname = album_tuple
-            self._select_album_scope(album_id=aid, album_name=aname)
-            return
-        if smart_album_tuple is not None:
-            sid, sname = smart_album_tuple
-            self._select_smart_album_scope(smart_album_id=sid, smart_album_name=sname)
+        if album_tuples or smart_album_tuples:
+            self._select_albums_scope(
+                album_tuples=album_tuples,
+                smart_album_tuples=smart_album_tuples,
+            )
             return
 
         if subject_tuples:
@@ -2872,12 +2992,7 @@ class LeftNavigationDock(QDockWidget):
             self._active_subject_keys = []
             self._active_subject_labels = []
             changed = True
-        if self._album_id is not None or self._smart_album_id is not None or self._smart_album_rules is not None:
-            self._album_id = None
-            self._album_name = ""
-            self._smart_album_id = None
-            self._smart_album_name = ""
-            self._smart_album_rules = None
+        if self._clear_album_fields():
             changed = True
         ctrl_held = bool(QGuiApplication.keyboardModifiers() & Qt.ControlModifier)
 
@@ -3013,6 +3128,7 @@ class LeftNavigationDock(QDockWidget):
         ntype = item.data(0, _NODE_TYPE_ROLE)
         payload = item.data(0, _NODE_PAYLOAD_ROLE)
         ctrl_held = bool(QGuiApplication.keyboardModifiers() & Qt.ControlModifier)
+        shift_held = bool(QGuiApplication.keyboardModifiers() & Qt.ShiftModifier)
 
         if ntype == "all_media":
             if (
@@ -3036,9 +3152,13 @@ class LeftNavigationDock(QDockWidget):
             self.albums_section_requested.emit("smart")
             return
         if ntype == "album" and isinstance(payload, tuple):
+            if ctrl_held or shift_held or (len(self._album_ids) + len(self._smart_album_ids) > 1):
+                return
             self._select_album_scope(album_id=int(payload[0]), album_name=str(payload[1]))
             return
         if ntype == "smart_album" and isinstance(payload, tuple):
+            if ctrl_held or shift_held or (len(self._album_ids) + len(self._smart_album_ids) > 1):
+                return
             self._select_smart_album_scope(smart_album_id=int(payload[0]), smart_album_name=str(payload[1]))
             return
         if ntype == "section_folders":
@@ -3054,11 +3174,7 @@ class LeftNavigationDock(QDockWidget):
         if ntype == "section_dates":
             self._updating_tree = True
             try:
-                self._album_id = None
-                self._album_name = ""
-                self._smart_album_id = None
-                self._smart_album_name = ""
-                self._smart_album_rules = None
+                self._clear_album_fields()
                 self._reset_non_album_facets()
                 self._dates_section_active = True
                 if item.childCount() > 0:
@@ -3098,7 +3214,6 @@ class LeftNavigationDock(QDockWidget):
             item.setExpanded(not item.isExpanded())
             self.subjects_section_clicked.emit()
             return
-        shift_held = bool(QGuiApplication.keyboardModifiers() & Qt.ShiftModifier)
         if ntype == "place":
             if ctrl_held or shift_held or len(self._locations) > 1:
                 return
@@ -3635,27 +3750,48 @@ class LeftNavigationDock(QDockWidget):
             act_cust_subj = QAction(make_wlpg_icon("subjects", 16), "Customize Subjects...", menu)
             act_cust_subj.triggered.connect(self.customize_subjects_requested.emit)
             menu.addAction(act_cust_subj)
-        elif ntype == "album" and isinstance(payload, tuple):
-            aid, aname = int(payload[0]), str(payload[1])
-            act_ren = QAction(make_wlpg_icon("rename", 16), "Rename", menu)
-            act_ren.setShortcut("F2")
-            act_ren.triggered.connect(lambda _c=False, it=item: self._start_album_inline_rename(it))
-            menu.addAction(act_ren)
-            act_del = QAction("Delete Album", menu)
-            act_del.triggered.connect(lambda _c=False, i=aid, n=aname: self.delete_album_requested.emit(i, n))
-            menu.addAction(act_del)
-        elif ntype == "smart_album" and isinstance(payload, tuple):
-            sid, sname = int(payload[0]), str(payload[1])
-            act_edit = QAction("Edit Rules...", menu)
-            act_edit.triggered.connect(lambda _c=False, i=sid: self.edit_smart_album_requested.emit(i))
-            menu.addAction(act_edit)
-            act_ren = QAction("Rename Smart Album...", menu)
-            act_ren.triggered.connect(lambda _c=False, i=sid, n=sname: self.rename_smart_album_requested.emit(i, n))
-            menu.addAction(act_ren)
-            menu.addSeparator()
-            act_del = QAction("Delete Smart Album", menu)
-            act_del.triggered.connect(lambda _c=False, i=sid, n=sname: self.delete_smart_album_requested.emit(i, n))
-            menu.addAction(act_del)
+        elif ntype in ("album", "smart_album") and isinstance(payload, tuple):
+            sel_albums, sel_smart = self._selected_album_tuples(anchor_item=item)
+            total_alb = len(sel_albums) + len(sel_smart)
+            if total_alb > 1:
+                if sel_albums and not sel_smart:
+                    act_del = QAction(f"Delete {len(sel_albums)} Albums", menu)
+                    act_del.triggered.connect(lambda _c=False, items=list(sel_albums): self.delete_albums_requested.emit(items))
+                    menu.addAction(act_del)
+                elif sel_smart and not sel_albums:
+                    act_del = QAction(f"Delete {len(sel_smart)} Smart Albums", menu)
+                    act_del.triggered.connect(lambda _c=False, items=list(sel_smart): self.delete_smart_albums_requested.emit(items))
+                    menu.addAction(act_del)
+                else:
+                    act_del = QAction(f"Delete {total_alb} Selected Albums", menu)
+                    act_del.triggered.connect(
+                        lambda _c=False, albs=list(sel_albums), smts=list(sel_smart): (
+                            self.delete_albums_requested.emit(albs),
+                            self.delete_smart_albums_requested.emit(smts),
+                        )
+                    )
+                    menu.addAction(act_del)
+            elif ntype == "album":
+                aid, aname = int(payload[0]), str(payload[1])
+                act_ren = QAction(make_wlpg_icon("rename", 16), "Rename", menu)
+                act_ren.setShortcut("F2")
+                act_ren.triggered.connect(lambda _c=False, it=item: self._start_album_inline_rename(it))
+                menu.addAction(act_ren)
+                act_del = QAction("Delete Album", menu)
+                act_del.triggered.connect(lambda _c=False, i=aid, n=aname: self.delete_album_requested.emit(i, n))
+                menu.addAction(act_del)
+            else:
+                sid, sname = int(payload[0]), str(payload[1])
+                act_edit = QAction("Edit Rules...", menu)
+                act_edit.triggered.connect(lambda _c=False, i=sid: self.edit_smart_album_requested.emit(i))
+                menu.addAction(act_edit)
+                act_ren = QAction("Rename Smart Album...", menu)
+                act_ren.triggered.connect(lambda _c=False, i=sid, n=sname: self.rename_smart_album_requested.emit(i, n))
+                menu.addAction(act_ren)
+                menu.addSeparator()
+                act_del = QAction("Delete Smart Album", menu)
+                act_del.triggered.connect(lambda _c=False, i=sid, n=sname: self.delete_smart_album_requested.emit(i, n))
+                menu.addAction(act_del)
 
         if ntype in self._section_order:
             if not menu.isEmpty():
@@ -4023,7 +4159,7 @@ class LeftNavigationDock(QDockWidget):
         sb = self.tree.verticalScrollBar()
         prev_scroll = sb.value() if sb is not None else 0
         new_tid = self._repo.create_tag(full_path)
-        self.refresh_trees(self._repo)
+        self.refresh_trees(self._repo, sections={"tags"})
 
         if hasattr(self, "root_tags") and self.root_tags is not None:
             self.root_tags.setExpanded(True)
@@ -4055,7 +4191,7 @@ class LeftNavigationDock(QDockWidget):
         if not hasattr(self, "_repo") or self._repo is None:
             return
         deleted = self._repo.delete_unused_tags()
-        self.refresh_trees(self._repo)
+        self.refresh_trees(self._repo, sections={"tags", "albums"})
         self.filter_changed.emit()
         QMessageBox.information(
             self,
@@ -4078,7 +4214,7 @@ class LeftNavigationDock(QDockWidget):
         )
         if reply == QMessageBox.StandardButton.Yes:
             self._repo.delete_tag(tag_id)
-            self.refresh_trees(self._repo)
+            self.refresh_trees(self._repo, sections={"tags", "albums"})
             self.filter_changed.emit()
 
     def _on_tag_dropped(self, source_tag_id: int, target_tag_id: int | None) -> None:
@@ -4129,7 +4265,7 @@ class LeftNavigationDock(QDockWidget):
             self._repo.move_tag(source_tag_id, target_tag_id)
 
         # Refresh navigation tree and notify application
-        self.refresh_trees(self._repo)
+        self.refresh_trees(self._repo, sections={"tags"})
         self.tag_hierarchy_changed.emit()
 
         # Keep target tag (and ancestors) expanded so the moved/merged tag is visible
@@ -4384,11 +4520,7 @@ class LeftNavigationDock(QDockWidget):
     ) -> None:
         """Filters the gallery to a place from the Places hierarchy."""
         if clear_scope:
-            self._album_id = None
-            self._album_name = ""
-            self._smart_album_id = None
-            self._smart_album_name = ""
-            self._smart_album_rules = None
+            self._clear_album_fields()
             self._folder_id = None
             self._folder_ids = []
             self._folder_name = "All folders"
@@ -4716,11 +4848,81 @@ class LeftNavigationDock(QDockWidget):
         if emit_signal:
             self.filter_changed.emit()
 
-    def _select_album_scope(self, album_id: int, album_name: str = "") -> None:
-        """Select a Static Album as the active gallery scope."""
+    def _clear_album_fields(self) -> bool:
+        had = bool(
+            self._album_id is not None
+            or self._album_ids
+            or self._smart_album_id is not None
+            or self._smart_album_ids
+            or self._smart_album_rules is not None
+        )
+        self._album_id = None
+        self._album_ids = []
+        self._album_name = ""
+        self._album_names = []
+        self._smart_album_id = None
+        self._smart_album_ids = []
+        self._smart_album_name = ""
+        self._smart_album_names = []
+        self._smart_album_rules = None
+        return had
+
+    def _selected_album_tuples(
+        self, anchor_item: QTreeWidgetItem | None = None
+    ) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+        selected = self.tree.selectedItems()
+        if anchor_item is not None and anchor_item not in selected:
+            items = [anchor_item]
+        else:
+            items = selected or ([anchor_item] if anchor_item is not None else [])
+        albums: list[tuple[int, str]] = []
+        smart_albums: list[tuple[int, str]] = []
+        seen_a: set[int] = set()
+        seen_s: set[int] = set()
+        for it in items:
+            ntype = it.data(0, _NODE_TYPE_ROLE)
+            pl = it.data(0, _NODE_PAYLOAD_ROLE)
+            if not isinstance(pl, tuple):
+                continue
+            if ntype == "album":
+                aid = int(pl[0])
+                if aid not in seen_a:
+                    seen_a.add(aid)
+                    albums.append((aid, str(pl[1])))
+            elif ntype == "smart_album":
+                sid = int(pl[0])
+                if sid not in seen_s:
+                    seen_s.add(sid)
+                    smart_albums.append((sid, str(pl[1])))
+        return albums, smart_albums
+
+    def _on_tree_delete_requested(self) -> None:
+        albums, smart_albums = self._selected_album_tuples()
+        if len(albums) == 1 and not smart_albums:
+            self.delete_album_requested.emit(albums[0][0], albums[0][1])
+        elif albums:
+            self.delete_albums_requested.emit(albums)
+        if len(smart_albums) == 1 and not albums:
+            self.delete_smart_album_requested.emit(smart_albums[0][0], smart_albums[0][1])
+        elif smart_albums:
+            self.delete_smart_albums_requested.emit(smart_albums)
+
+    def _select_albums_scope(
+        self,
+        *,
+        album_tuples: Sequence[tuple[int, str]] = (),
+        smart_album_tuples: Sequence[tuple[int, str]] = (),
+    ) -> None:
+        """Select one or more Static Albums and/or Smart Albums (union scope)."""
+        new_aids = [int(a[0]) for a in album_tuples]
+        new_anames = [str(a[1]) for a in album_tuples]
+        new_sids = [int(s[0]) for s in smart_album_tuples]
+        new_snames = [str(s[1]) for s in smart_album_tuples]
         if (
-            self._album_id == album_id
-            and self._smart_album_id is None
+            self._album_ids == new_aids
+            and self._smart_album_ids == new_sids
+            and self._album_id == (new_aids[0] if new_aids else None)
+            and self._smart_album_id == (new_sids[0] if new_sids else None)
             and not self._folder_id
             and not self._include_tag_ids
             and not self._person_ids
@@ -4729,49 +4931,33 @@ class LeftNavigationDock(QDockWidget):
         self._updating_tree = True
         try:
             self._reset_non_album_facets()
-            self._smart_album_id = None
-            self._smart_album_name = ""
+            self._album_ids = new_aids
+            self._album_names = new_anames
+            self._album_id = new_aids[0] if new_aids else None
+            self._album_name = ", ".join(new_anames) if len(new_anames) > 1 else (new_anames[0] if new_anames else "")
+            self._smart_album_ids = new_sids
+            self._smart_album_names = new_snames
+            self._smart_album_id = new_sids[0] if new_sids else None
+            self._smart_album_name = ", ".join(new_snames) if len(new_snames) > 1 else (new_snames[0] if new_snames else "")
             self._smart_album_rules = None
-            self._album_id = int(album_id)
-            self._album_name = album_name
             self._sync_tree_selection()
         finally:
             self._updating_tree = False
         self._update_summary_label()
         self.filter_changed.emit()
 
+    def _select_album_scope(self, album_id: int, album_name: str = "") -> None:
+        """Select a Static Album as the active gallery scope."""
+        self._select_albums_scope(album_tuples=[(int(album_id), str(album_name))])
+
     def _select_smart_album_scope(self, smart_album_id: int, smart_album_name: str = "") -> None:
         """Select a Smart Album as the active gallery scope."""
-        if (
-            self._smart_album_id == smart_album_id
-            and self._album_id is None
-            and not self._folder_id
-            and not self._include_tag_ids
-            and not self._person_ids
-        ):
-            return
-        self._updating_tree = True
-        try:
-            self._reset_non_album_facets()
-            self._album_id = None
-            self._album_name = ""
-            self._smart_album_id = int(smart_album_id)
-            self._smart_album_name = smart_album_name
-            self._smart_album_rules = None
-            self._sync_tree_selection()
-        finally:
-            self._updating_tree = False
-        self._update_summary_label()
-        self.filter_changed.emit()
+        self._select_albums_scope(smart_album_tuples=[(int(smart_album_id), str(smart_album_name))])
 
     def clear_all_filters(self, *, emit_signal: bool = True) -> None:
         self._updating_tree = True
         try:
-            self._album_id = None
-            self._album_name = ""
-            self._smart_album_id = None
-            self._smart_album_name = ""
-            self._smart_album_rules = None
+            self._clear_album_fields()
             self._reset_non_album_facets()
 
             self._sync_tree_selection()
@@ -4783,9 +4969,13 @@ class LeftNavigationDock(QDockWidget):
 
     def selected_scope_description(self) -> str:
         parts: list[str] = []
-        if self._album_id is not None:
+        if len(self._album_ids) > 1:
+            parts.append(f"Albums: {len(self._album_ids)}")
+        elif self._album_id is not None:
             parts.append(f"Album: {self._album_name or self._album_id}")
-        if self._smart_album_id is not None:
+        if len(self._smart_album_ids) > 1:
+            parts.append(f"Smart Albums: {len(self._smart_album_ids)}")
+        elif self._smart_album_id is not None:
             parts.append(f"Smart Album: {self._smart_album_name or self._smart_album_id}")
         if len(self._folder_ids) > 1:
             parts.append(f"Folders: {len(self._folder_ids)}")
@@ -4857,8 +5047,10 @@ class LeftNavigationDock(QDockWidget):
     def current_filter_state(self) -> dict[str, Any]:
         return {
             "album_id": self._album_id,
+            "album_ids": tuple(self._album_ids),
             "album_name": self._album_name,
             "smart_album_id": self._smart_album_id,
+            "smart_album_ids": tuple(self._smart_album_ids),
             "smart_album_name": self._smart_album_name,
             "smart_album_rules": self._smart_album_rules,
             "folder_id": self._folder_id,
@@ -4901,9 +5093,19 @@ class LeftNavigationDock(QDockWidget):
     def restore_filter_state(self, state: dict[str, Any]) -> None:
         """Restores filter state from a dictionary (used for back/forward navigation history and startup restore)."""
         self._album_id = state.get("album_id")
+        rest_aids = list(state.get("album_ids") or ())
+        if not rest_aids and self._album_id is not None:
+            rest_aids = [int(self._album_id)]
+        self._album_ids = [int(x) for x in rest_aids]
         self._album_name = str(state.get("album_name") or "")
+        self._album_names = []
         self._smart_album_id = state.get("smart_album_id")
+        rest_sids = list(state.get("smart_album_ids") or ())
+        if not rest_sids and self._smart_album_id is not None:
+            rest_sids = [int(self._smart_album_id)]
+        self._smart_album_ids = [int(x) for x in rest_sids]
         self._smart_album_name = str(state.get("smart_album_name") or "")
+        self._smart_album_names = []
         self._smart_album_rules = state.get("smart_album_rules")
         self._folder_id = state.get("folder_id")
         rest_fids = list(state.get("folder_ids") or ())
@@ -4996,7 +5198,9 @@ class LeftNavigationDock(QDockWidget):
         """Constructs an immutable FilterQuerySpec ready for CatalogRepository.query_media_records."""
         return FilterQuerySpec(
             album_id=self._album_id,
+            album_ids=tuple(self._album_ids),
             smart_album_id=self._smart_album_id,
+            smart_album_ids=tuple(self._smart_album_ids),
             smart_album_rules=self._smart_album_rules,
             folder_id=self._folder_id,
             folder_ids=tuple(self._folder_ids),
@@ -5039,3 +5243,9 @@ class LeftNavigationDock(QDockWidget):
             sort_reverse=sort_reverse,
             group_reverse=group_reverse,
         )
+
+    def closeEvent(self, event: Any) -> None:
+        if hasattr(self, "_expand_save_timer") and self._expand_save_timer.isActive():
+            self._expand_save_timer.stop()
+            self._persist_expanded_folders()
+        super().closeEvent(event)

@@ -375,10 +375,10 @@ class SearchScopeBar(QFrame):
             make_wlpg_icon("text_search", 14), QLineEdit.ActionPosition.LeadingPosition
         )
         self.txt_search.setPlaceholderText(
-            'Search photos… e.g. "sunset beach", "John in Dover 5 stars", "videos 2024"'
+            'Search photos… e.g. "sunset 2024"'
         )
         self.txt_search.setClearButtonEnabled(True)
-        self.txt_search.setMinimumWidth(280)
+        self.txt_search.setMinimumWidth(120)
         self.txt_search.setMaximumWidth(380)
         self.txt_search.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.txt_search.setFixedHeight(26)

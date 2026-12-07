@@ -97,7 +97,7 @@ def create_app(argv: list[str] | None = None, *, defer_startup_hooks: bool = Fal
     if ico_path.exists():
         from PySide6.QtGui import QIcon
         app.setWindowIcon(QIcon(str(ico_path)))
-    from src.ui.theme_tokens import get_theme_tokens, popup_chrome_qss
+    from src.ui.theme_tokens import get_theme_tokens
 
     init_theme = "wlpg_aero"
     if "PYTEST_CURRENT_TEST" not in os.environ:
@@ -110,12 +110,11 @@ def create_app(argv: list[str] | None = None, *, defer_startup_hooks: bool = Fal
         except Exception:
             pass
     tok = get_theme_tokens(init_theme)
+    app._active_theme_name = tok.name
     palette = app.palette()
     palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(tok.bg_elevated))
     palette.setColor(QPalette.ColorRole.ToolTipText, QColor(tok.text_primary))
     app.setPalette(palette)
-    app.setStyleSheet(popup_chrome_qss(tok))
-    app._last_popup_qss = popup_chrome_qss(tok)
     if not defer_startup_hooks:
         install_universal_tooltip_filter(app)
     return app

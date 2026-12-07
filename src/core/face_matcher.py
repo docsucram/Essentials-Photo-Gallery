@@ -10,7 +10,7 @@ Provides zero-latency face similarity search, centroid tracking, and rejection f
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import NamedTuple, Sequence
+from typing import Any, NamedTuple, Sequence
 
 import numpy as np
 
@@ -43,20 +43,27 @@ def normalize_vector(v: np.ndarray) -> np.ndarray:
 
 
 def serialize_embedding(embedding: np.ndarray) -> bytes:
-    """Converts a (512,) or (K, 512) float32 embedding into raw bytes for SQLite BLOB storage."""
+    """Converts a (512,) or (K, 512) float32 embedding/centroid into float32 bytes for SQLite BLOB storage."""
     arr = np.ascontiguousarray(embedding, dtype=np.float32)
     return arr.tobytes()
+
+
+def serialize_face_embedding(embedding: np.ndarray) -> bytes:
+    """Converts a single (512,) face vector into L2-normalized float16 bytes (1,024 B) for `media_people`."""
+    vec = normalize_vector(np.asarray(embedding, dtype=np.float32))
+    return np.ascontiguousarray(vec, dtype=np.float16).tobytes()
 
 
 def deserialize_embedding(blob: bytes, allow_multi: bool = False) -> np.ndarray:
     """
     Converts raw bytes from SQLite BLOB into an L2-normalized float32 NumPy array.
-    If blob contains multiple packed centroids (K*2048 bytes), returns:
-    - (K, 512) array if allow_multi=True
-    - (512,) unit vector (primary centroid) if allow_multi=False
+    Supports both 1,024-byte float16 face vectors and K*2,048-byte float32 embeddings/centroids.
     """
     if not blob or len(blob) < 4:
         return np.zeros((512,), dtype=np.float32)
+    if len(blob) == 1024:
+        arr = np.frombuffer(blob, dtype=np.float16).astype(np.float32)
+        return normalize_vector(arr)
     arr = np.frombuffer(blob, dtype=np.float32).copy()
     if arr.size % 512 == 0 and arr.size > 512:
         mat = normalize_vector(arr.reshape(-1, 512))
@@ -84,6 +91,82 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
     if norm_a < 1e-9 or norm_b < 1e-9:
         return 0.0
     return float(np.dot(a, b) / (norm_a * norm_b))
+
+
+def centroid_similarity(
+    centroid_blob: bytes | memoryview | None,
+    face_embedding: bytes | memoryview | np.ndarray | None,
+) -> float | None:
+    """
+    Returns max cosine similarity between a person's packed centroid blob and a face
+    embedding (raw bytes or normalized 1D float32 array), or None if either is missing.
+    """
+    if not centroid_blob or face_embedding is None:
+        return None
+    if isinstance(face_embedding, (bytes, memoryview)):
+        raw_face = bytes(face_embedding)
+        if len(raw_face) < 4:
+            return None
+        emb = deserialize_embedding(raw_face)
+    else:
+        emb = normalize_vector(np.asarray(face_embedding, dtype=np.float32))
+    c_mat = deserialize_embedding(bytes(centroid_blob), allow_multi=True)
+    if c_mat.ndim == 1:
+        c_mat = c_mat.reshape(1, -1)
+    if c_mat.shape[0] == 0:
+        return None
+    return float(np.max(c_mat @ emb))
+
+
+def classify_duplicate_face_rows(
+    rows: Sequence[Any], iou_threshold: float = 0.30
+) -> tuple[list[int], list[int]]:
+    """
+    Classify duplicate confirmed `media_people` rows (best-first) for the same
+    `(media_id, person_id)` into `(delete_ids, unassign_ids)`:
+    - Boxless rows or rows overlapping `rows[0]` (`IoU >= iou_threshold`) -> delete.
+    - Non-overlapping real face boxes (`IoU < iou_threshold`) -> unassign instead of deleting.
+    """
+    if len(rows) <= 1:
+        return ([], [])
+
+    def _box(r: Any) -> tuple[float, float, float, float]:
+        return (
+            float(r["rect_x"] or 0.0),
+            float(r["rect_y"] or 0.0),
+            float(r["rect_w"] or 0.0),
+            float(r["rect_h"] or 0.0),
+        )
+
+    def _has_box(b: tuple[float, float, float, float]) -> bool:
+        return b[2] > 0.001 and b[3] > 0.001
+
+    def _iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+        ax1, ay1, aw, ah = a
+        bx1, by1, bw, bh = b
+        ax2, ay2 = ax1 + aw, ay1 + ah
+        bx2, by2 = bx1 + bw, by1 + bh
+        ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+        ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+        iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
+        inter = iw * ih
+        if inter <= 0.0:
+            return 0.0
+        union = (aw * ah) + (bw * bh) - inter
+        return (inter / union) if union > 0.0 else 0.0
+
+    keep_box = _box(rows[0])
+    keep_has_box = _has_box(keep_box)
+    delete_ids: list[int] = []
+    unassign_ids: list[int] = []
+    for r in rows[1:]:
+        rid = int(r["id"])
+        rbox = _box(r)
+        if not _has_box(rbox) or (keep_has_box and _iou(keep_box, rbox) >= iou_threshold):
+            delete_ids.append(rid)
+        else:
+            unassign_ids.append(rid)
+    return (delete_ids, unassign_ids)
 
 
 class FaceVectorMatcher:

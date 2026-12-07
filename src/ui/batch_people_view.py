@@ -34,6 +34,7 @@ from PySide6.QtCore import (
     QRect,
     QRectF,
     QRunnable,
+    QSettings,
     QSize,
     Qt,
     QThreadPool,
@@ -60,6 +61,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QCompleter,
     QDialog,
     QFrame,
@@ -1552,6 +1554,10 @@ class BatchPeopleView(QWidget):
         self._all_outliers_unfiltered: list[FaceCardRecord] = []
         self._scan_current: int = 0
         self._scan_total: int = 0
+        self._sort_mode: str = str(
+            QSettings("PhotoGallery64", "PhotoGallery64").value("people/review_sort", "count_desc")
+            or "count_desc"
+        )
         self._last_render_signature: Any = None
 
         # Debounce timer to prevent multiple rapid re-clustering passes
@@ -1622,6 +1628,32 @@ class BatchPeopleView(QWidget):
         self.btn_face_options.setStyleSheet("padding: 5px 10px; font-size: 11px;")
         self.btn_face_options.clicked.connect(self._open_face_options_dialog)
         h_bar.addWidget(self.btn_face_options)
+
+        self.lbl_sort = QLabel("Sort:", self.action_bar)
+        self.lbl_sort.setStyleSheet("color: #334155; font-size: 11px; background: transparent;")
+        h_bar.addWidget(self.lbl_sort)
+
+        self.cmb_sort = QComboBox(self.action_bar)
+        self.cmb_sort.setObjectName("cmbReviewSort")
+        self.cmb_sort.setMinimumWidth(140)
+        self.cmb_sort.setStyleSheet(
+            "QComboBox#cmbReviewSort { background-color: #FFFFFF; color: #1E293B; border: 1px solid #CBD5E1; "
+            "border-radius: 3px; padding: 4px 8px; font-size: 11px; }"
+        )
+        for label, key in (
+            ("Most suggestions", "count_desc"),
+            ("Fewest suggestions", "count_asc"),
+            ("Name (A-Z)", "name_asc"),
+            ("Name (Z-A)", "name_desc"),
+        ):
+            self.cmb_sort.addItem(label, key)
+        sort_idx = self.cmb_sort.findData(self._sort_mode)
+        if sort_idx >= 0:
+            self.cmb_sort.setCurrentIndex(sort_idx)
+        else:
+            self._sort_mode = "count_desc"
+        self.cmb_sort.currentIndexChanged.connect(self._on_sort_changed)
+        h_bar.addWidget(self.cmb_sort)
 
         h_bar.addStretch(1)
 
@@ -1833,6 +1865,15 @@ class BatchPeopleView(QWidget):
         self._is_dark = bool(is_dark)
         if is_dark:
             self.action_bar.setStyleSheet("background-color: #1B1E24; border-bottom: 1px solid #2D323B;")
+            if hasattr(self, "lbl_sort"):
+                self.lbl_sort.setStyleSheet("color: #CBD5E1; font-size: 11px; background: transparent;")
+            if hasattr(self, "cmb_sort"):
+                self.cmb_sort.setStyleSheet(
+                    "QComboBox#cmbReviewSort { background-color: #252A34; color: #E2E8F0; border: 1px solid #3E4756; "
+                    "border-radius: 3px; padding: 4px 8px; font-size: 11px; }"
+                    "QComboBox#cmbReviewSort QAbstractItemView { background-color: #1F242D; color: #E2E8F0; "
+                    "selection-background-color: #2563EB; selection-color: #FFFFFF; }"
+                )
             if hasattr(self, "banner"):
                 self.banner.setStyleSheet(
                     "QFrame { background-color: #1E2430; border-bottom: 1px solid #2E3646; padding: 4px; }"
@@ -1879,6 +1920,15 @@ class BatchPeopleView(QWidget):
             )
         else:
             self.action_bar.setStyleSheet("background-color: #F0F4F8; border-bottom: 1px solid #D0DBE5;")
+            if hasattr(self, "lbl_sort"):
+                self.lbl_sort.setStyleSheet("color: #334155; font-size: 11px; background: transparent;")
+            if hasattr(self, "cmb_sort"):
+                self.cmb_sort.setStyleSheet(
+                    "QComboBox#cmbReviewSort { background-color: #FFFFFF; color: #1E293B; border: 1px solid #CBD5E1; "
+                    "border-radius: 3px; padding: 4px 8px; font-size: 11px; }"
+                    "QComboBox#cmbReviewSort QAbstractItemView { background-color: #FFFFFF; color: #1E293B; "
+                    "selection-background-color: #0078D4; selection-color: #FFFFFF; }"
+                )
             if hasattr(self, "banner"):
                 self.banner.setStyleSheet(
                     "QFrame { background-color: #FFF9DB; border-bottom: 1px solid #F5E79E; padding: 4px; }"
@@ -2267,6 +2317,27 @@ class BatchPeopleView(QWidget):
         has_overlap_dups = bool(self._find_overlapping_duplicate_pairs(records))
         self.btn_auto_clean_double.setVisible(has_overlap_dups)
 
+    def _on_sort_changed(self, _idx: int = -1) -> None:
+        key = str(self.cmb_sort.currentData() or "count_desc")
+        self._sort_mode = key
+        QSettings("PhotoGallery64", "PhotoGallery64").setValue("people/review_sort", key)
+        self.refresh_suggestions(debounce=False)
+
+    def _sort_person_ids(
+        self,
+        person_names: dict[int, str],
+        person_counts: dict[int, int],
+    ) -> list[int]:
+        mode = getattr(self, "_sort_mode", "count_desc")
+        pids = list(person_names.keys())
+        if mode == "count_asc":
+            return sorted(pids, key=lambda pid: (person_counts.get(pid, 0), person_names[pid].lower()))
+        if mode == "name_asc":
+            return sorted(pids, key=lambda pid: (person_names[pid].lower(), -person_counts.get(pid, 0)))
+        if mode == "name_desc":
+            return sorted(pids, key=lambda pid: (person_names[pid].lower(), person_counts.get(pid, 0)), reverse=True)
+        return sorted(pids, key=lambda pid: (-person_counts.get(pid, 0), person_names[pid].lower()))
+
     def _do_refresh_suggestions(self) -> None:
         """Internal execution of suggestion reload."""
         mode = getattr(self, "_current_view_mode", "suggestions")
@@ -2408,16 +2479,22 @@ class BatchPeopleView(QWidget):
                 confirmed_counts[int(r["id"])] = int(r["confirmed_count"] or 0)
                 person_thumbs[int(r["id"])] = bytes(r["thumbnail_blob"]) if r["thumbnail_blob"] else None
 
+        # Sort named people according to active sort option
+        person_counts: dict[int, int] = {}
+        for pid in person_names:
+            if mode == "outliers":
+                person_counts[pid] = len([r for r in grouped.get(pid, []) if getattr(r, "outlier_reason", None)])
+            elif mode == "boxless":
+                person_counts[pid] = len([r for r in grouped.get(pid, []) if getattr(r, "is_boxless_match", False)])
+            else:
+                person_counts[pid] = len([r for r in grouped.get(pid, []) if not r.is_confirmed])
+
+        ordered_pids = self._sort_person_ids(person_names, person_counts)
+
         # Populate Avatar Picker Strip
         picker_data: list[tuple[int | None, str, int, bytes | None]] = []
-        for pid, p_name in sorted(person_names.items(), key=lambda x: x[1].lower()):
-            if mode == "outliers":
-                cnt = len([r for r in grouped.get(pid, []) if getattr(r, "outlier_reason", None)])
-            elif mode == "boxless":
-                cnt = len([r for r in grouped.get(pid, []) if getattr(r, "is_boxless_match", False)])
-            else:
-                cnt = len([r for r in grouped.get(pid, []) if not r.is_confirmed])
-            picker_data.append((pid, p_name, cnt, person_thumbs.get(pid)))
+        for pid in ordered_pids:
+            picker_data.append((pid, person_names[pid], person_counts.get(pid, 0), person_thumbs.get(pid)))
 
         if None in grouped and grouped[None]:
             unnamed_cnt = len([r for r in grouped[None] if not r.is_confirmed])
@@ -2436,10 +2513,12 @@ class BatchPeopleView(QWidget):
 
         strip_sig = (
             mode,
+            self._sort_mode,
             tuple((pid, p_name, cnt) for pid, p_name, cnt, _ in picker_data),
         )
         section_sig = (
             mode,
+            self._sort_mode,
             self._filter_person_id,
             getattr(self, "_active_outlier_filter", "all"),
             bool(getattr(self, "_show_tagged_faces", False)),
@@ -2450,7 +2529,8 @@ class BatchPeopleView(QWidget):
                     person_names.get(pid, ""),
                     confirmed_counts.get(pid, 0),
                 )
-                for pid in sorted({r.suggested_person_id for r in visible_records if r.suggested_person_id is not None})
+                for pid in ordered_pids
+                if any(r.suggested_person_id == pid for r in visible_records)
             ),
             tuple(
                 (
@@ -2478,16 +2558,20 @@ class BatchPeopleView(QWidget):
         v_scroll = self.scroll_area.verticalScrollBar().value() if hasattr(self, "scroll_area") else 0
         self.scroll_content.setUpdatesEnabled(False)
         try:
-            # Clear existing section widgets (hide first to avoid visual flash before deleteLater)
+            # Clear existing section widgets immediately so layout ordering stays exact
             for sec in self._sections.values():
+                self.scroll_layout.removeWidget(sec)
                 sec.hide()
                 sec.deleteLater()
             self._sections.clear()
             self._sections_filtered_at_build = self._filter_person_id
 
-            # 1. Populate Named Person Sections
+            # 1. Populate Named Person Sections in chosen sort order
             named_grouped = {pid: recs for pid, recs in grouped.items() if pid is not None}
-            for pid, records in named_grouped.items():
+            for pid in ordered_pids:
+                records = named_grouped.get(pid)
+                if not records:
+                    continue
                 if self._filter_person_id is not None:
                     target_pid = None if self._filter_person_id == -1 else self._filter_person_id
                     if pid != target_pid:
@@ -2539,7 +2623,7 @@ class BatchPeopleView(QWidget):
                     ).fetchall()
                     for row in rows:
                         raw_emb = bytes(row["embedding"]) if row["embedding"] else None
-                        if raw_emb and len(raw_emb) >= 2048:
+                        if raw_emb and len(raw_emb) >= 1024:
                             valid_fids.append(int(row["id"]))
                             emb_list.append(deserialize_embedding(raw_emb))
 

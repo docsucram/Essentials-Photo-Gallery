@@ -9,6 +9,7 @@ and deletions instantly in catalog.db and thumbnails.db.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from collections.abc import Sequence
@@ -37,6 +38,7 @@ from src.workers.scanner_thumb_worker import (
     _assign_tags_and_people_for_media,
 )
 from src.workers.xmp_sync_worker import is_recently_written
+from src.workers.win32_dir_watcher import Win32SubtreeWatcher, compute_minimal_watch_roots
 
 
 class DeltaSyncSignals(QObject):
@@ -271,11 +273,14 @@ class DeltaSyncWorker(QRunnable):
         engine: DualDatabaseEngine,
         folder_path: str,
         cancel_flag: CancellationFlag | None = None,
+        close_connections: bool = True,
     ) -> None:
         super().__init__()
         self.engine = engine
         self.folder_path = os.path.normpath(folder_path)
         self.cancel_flag = cancel_flag or CancellationFlag()
+        self._close_connections = bool(close_connections)
+        self.last_result: tuple[int, int, int, int] = (0, 0, 0, 0)
         self.signals = DeltaSyncSignals()
 
     @Slot()
@@ -452,7 +457,9 @@ class DeltaSyncWorker(QRunnable):
             if to_update_enrich:
                 _enrich_and_upsert_media(self.engine, repo, folder_id, to_update_enrich, self.cancel_flag)
 
-            # 6. Check subdirectories: recursively ingest brand-new ones, update existing mtimes
+            # 6. Check subdirectories: recursively ingest brand-new ones.
+            # Do NOT overwrite existing child folders' mtimes here without scanning them,
+            # so StartupReconciliationWorker and overflow checks keep seeing child mtime deltas.
             for sdir in new_subdirs:
                 if self.cancel_flag.is_set:
                     break
@@ -464,17 +471,6 @@ class DeltaSyncWorker(QRunnable):
                     )
                     added_count += sub_added
                     folders_changed += sub_folders
-                else:
-                    try:
-                        s_stat = Path(s_path).stat()
-                        repo.upsert_folder(
-                            path=s_path,
-                            name=Path(s_path).name or s_path,
-                            parent_id=folder_id,
-                            mtime=int(s_stat.st_mtime),
-                        )
-                    except OSError:
-                        pass
 
             # Update this folder's mtime in catalog.db to match disk
             try:
@@ -488,6 +484,7 @@ class DeltaSyncWorker(QRunnable):
             except Exception:
                 pass
 
+            self.last_result = (added_count, modified_count, deleted_count, folders_changed)
             if not self.cancel_flag.is_set:
                 self.signals.delta_completed.emit(
                     self.folder_path, added_count, modified_count, deleted_count, folders_changed
@@ -497,7 +494,7 @@ class DeltaSyncWorker(QRunnable):
             if not self.cancel_flag.is_set:
                 self.signals.error.emit(self.folder_path, str(exc))
         finally:
-            if threading.current_thread() is not threading.main_thread():
+            if self._close_connections and threading.current_thread() is not threading.main_thread():
                 self.engine.close_thread_connections()
             try:
                 self.signals.finished.emit(self.folder_path)
@@ -634,10 +631,19 @@ class StartupReconciliationWorker(QRunnable):
                     disk_st = os.stat(f_path)
                     disk_mtime = int(disk_st.st_mtime)
                     if disk_mtime != int(f_data.get("mtime") or 0):
-                        # Folder mtime changed: run DeltaSyncWorker
-                        worker = DeltaSyncWorker(self.engine, f_path, cancel_flag=self.cancel_flag)
+                        # Folder mtime changed: run DeltaSyncWorker inline without closing shared thread conn
+                        worker = DeltaSyncWorker(
+                            self.engine,
+                            f_path,
+                            cancel_flag=self.cancel_flag,
+                            close_connections=False,
+                        )
                         worker.run()
-                        folders_changed += 1
+                        a, m, d, fc = worker.last_result
+                        total_added += a
+                        total_modified += m
+                        total_deleted += d
+                        folders_changed += max(1, fc)
                 except OSError:
                     pass
 
@@ -656,9 +662,18 @@ class StartupReconciliationWorker(QRunnable):
                     return
                 u_path = f_row["path"]
                 if os.path.exists(u_path) and os.path.isdir(u_path):
-                    worker = DeltaSyncWorker(self.engine, u_path, cancel_flag=self.cancel_flag)
+                    worker = DeltaSyncWorker(
+                        self.engine,
+                        u_path,
+                        cancel_flag=self.cancel_flag,
+                        close_connections=False,
+                    )
                     worker.run()
-                    folders_changed += 1
+                    a, m, d, fc = worker.last_result
+                    total_added += a
+                    total_modified += m
+                    total_deleted += d
+                    folders_changed += max(1, fc)
 
             if not self.cancel_flag.is_set:
                 if missing_roots:
@@ -678,6 +693,110 @@ class StartupReconciliationWorker(QRunnable):
                 pass
 
 
+class _SubtreeOverflowReconcileWorker(QRunnable):
+    """
+    Targeted subtree delta reconciliation dispatched when ReadDirectoryChangesW
+    reports a buffer overflow (ERROR_NOTIFY_ENUM_DIR or 0-byte transfer) during
+    large external Explorer moves/deletions.
+    """
+
+    def __init__(
+        self,
+        engine: DualDatabaseEngine,
+        root_path: str,
+        cancel_flag: CancellationFlag | None = None,
+    ) -> None:
+        super().__init__()
+        self.engine = engine
+        self.root_path = os.path.normpath(root_path)
+        self.cancel_flag = cancel_flag or CancellationFlag()
+        self.signals = DeltaSyncSignals()
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            if self.cancel_flag.is_set:
+                return
+            if not os.path.isdir(self.root_path):
+                # Root itself is offline/unavailable: never delete catalog rows.
+                return
+
+            repo = CatalogRepository(self.engine)
+            thumb_repo = ThumbnailRepository(self.engine)
+            conn = self.engine.catalog_conn()
+
+            root_nc = os.path.normcase(self.root_path)
+            root_prefix = root_nc if root_nc.endswith(os.sep) else (root_nc + os.sep)
+            rows = conn.execute(
+                """
+                SELECT id, path, parent_id, mtime
+                FROM folders
+                WHERE COALESCE(monitor_mode, 'always') = 'always'
+                ORDER BY path ASC;
+                """
+            ).fetchall()
+
+            matching: list[tuple[int, str, int | None, int]] = []
+            for r in rows:
+                p_norm = os.path.normpath(str(r["path"]))
+                p_nc = os.path.normcase(p_norm)
+                if p_nc == root_nc or p_nc.startswith(root_prefix):
+                    matching.append((int(r["id"]), p_norm, r["parent_id"], int(r["mtime"] or 0)))
+
+            total_added = 0
+            total_modified = 0
+            total_deleted = 0
+            total_folders_changed = 0
+            removed_prefixes: list[str] = []
+
+            for fid, f_path, parent_id, f_mtime in matching:
+                if self.cancel_flag.is_set:
+                    return
+                f_nc = os.path.normcase(f_path)
+                if any(f_nc.startswith(rp) for rp in removed_prefixes):
+                    continue
+                if not os.path.isdir(f_path):
+                    if parent_id is not None:
+                        removed_mids = repo.remove_folder_tree(fid)
+                        thumb_repo.invalidate(removed_mids)
+                        total_deleted += len(removed_mids)
+                        total_folders_changed += 1
+                        removed_prefixes.append(f_nc if f_nc.endswith(os.sep) else (f_nc + os.sep))
+                    continue
+                try:
+                    disk_mtime = int(os.stat(f_path).st_mtime)
+                except OSError:
+                    continue
+                if disk_mtime != f_mtime:
+                    worker = DeltaSyncWorker(
+                        self.engine,
+                        f_path,
+                        cancel_flag=self.cancel_flag,
+                        close_connections=False,
+                    )
+                    worker.run()
+                    a, m, d, fc = worker.last_result
+                    total_added += a
+                    total_modified += m
+                    total_deleted += d
+                    total_folders_changed += fc
+
+            if not self.cancel_flag.is_set:
+                self.signals.delta_completed.emit(
+                    self.root_path, total_added, total_modified, total_deleted, total_folders_changed
+                )
+        except Exception as exc:
+            if not self.cancel_flag.is_set:
+                self.signals.error.emit(self.root_path, str(exc))
+        finally:
+            if threading.current_thread() is not threading.main_thread():
+                self.engine.close_thread_connections()
+            try:
+                self.signals.finished.emit(self.root_path)
+            except RuntimeError:
+                pass
+
+
 class FolderWatcherDaemon(QObject):
     """
     High-performance real-time directory watcher daemon using QFileSystemWatcher.
@@ -688,6 +807,8 @@ class FolderWatcherDaemon(QObject):
     delta_completed = Signal(str, int, int, int, int)  # folder_path, added, modified, deleted, folders_changed
     reconciliation_completed = Signal(int, int, int, int)  # added, modified, deleted, folders_changed
     missing_roots_detected = Signal(list)                  # list[{"id": int, "path": str, "name": str}]
+    _win32_dir_changed_sig = Signal(str)
+    _win32_overflow_sig = Signal(str)
 
     def __init__(
         self,
@@ -700,18 +821,35 @@ class FolderWatcherDaemon(QObject):
         self.debounce_interval_ms = debounce_interval_ms
         self.watcher = QFileSystemWatcher(self)
         self.watcher.directoryChanged.connect(self._on_directory_changed)
+        self._monitored_paths: set[str] = set()
+        self._win32_dir_changed_sig.connect(self._on_directory_changed)
+        self._win32_overflow_sig.connect(self._on_win32_overflow)
+        self._win32_watcher: Win32SubtreeWatcher | None = (
+            Win32SubtreeWatcher(self._emit_win32_dir_changed, on_overflow=self._emit_win32_overflow)
+            if Win32SubtreeWatcher.is_supported()
+            else None
+        )
 
         self._pending_changed_paths: set[str] = set()
         self._debounce_timer = QTimer(self)
         self._debounce_timer.setSingleShot(True)
         self._debounce_timer.timeout.connect(self._flush_pending_changes)
 
+        self._pending_overflow_roots: set[str] = set()
+        self._overflow_timer = QTimer(self)
+        self._overflow_timer.setSingleShot(True)
+        self._overflow_timer.timeout.connect(self._flush_overflow_roots)
+
         self._cancel_flag = CancellationFlag()
         self._active_workers: list[DeltaSyncWorker] = []
         self._active_worker_map: dict[str, DeltaSyncWorker] = {}
+        self._active_overflow_workers: dict[str, _SubtreeOverflowReconcileWorker] = {}
+        self._inflight_overflow_roots: set[str] = set()
         self._reconcile_worker: StartupReconciliationWorker | None = None
         self._sync_pool = QThreadPool(self)
         self._sync_pool.setMaxThreadCount(1)
+        self._reconcile_pool = QThreadPool(self)
+        self._reconcile_pool.setMaxThreadCount(1)
         self._inflight_paths: set[str] = set()
         self._requeue_paths: dict[str, str] = {}  # normcase_path -> original normpath
 
@@ -724,7 +862,7 @@ class FolderWatcherDaemon(QObject):
         worker.signals.missing_roots_detected.connect(self.missing_roots_detected.emit)
         worker.signals.reconciliation_completed.connect(self._on_reconciliation_completed)
         worker.signals.finished.connect(self._on_reconciliation_finished)
-        self._sync_pool.start(worker)
+        self._reconcile_pool.start(worker)
 
     @Slot()
     def _on_reconciliation_finished(self) -> None:
@@ -743,11 +881,95 @@ class FolderWatcherDaemon(QObject):
         self.update_watched_paths()
         self.reconciliation_completed.emit(added, modified, deleted, folders_changed)
 
+    def _emit_win32_dir_changed(self, path: str) -> None:
+        try:
+            self._win32_dir_changed_sig.emit(path)
+        except RuntimeError:
+            pass
+
+    def _emit_win32_overflow(self, root_path: str) -> None:
+        try:
+            self._win32_overflow_sig.emit(root_path)
+        except RuntimeError:
+            pass
+
+    def request_folder_sync(self, folder_path: str) -> None:
+        """Schedules a debounced DeltaSyncWorker pass for an existing folder on disk."""
+        if not folder_path or self._cancel_flag.is_set:
+            return
+        norm_p = os.path.normpath(folder_path)
+        if os.path.isdir(norm_p):
+            self._on_directory_changed(norm_p)
+
+    @Slot(str)
+    def _on_win32_overflow(self, root_path: str) -> None:
+        if not root_path or self._cancel_flag.is_set:
+            return
+        self._pending_overflow_roots.add(os.path.normpath(root_path))
+        self._overflow_timer.start(1000)
+
+    @Slot()
+    def _flush_overflow_roots(self) -> None:
+        if not self._pending_overflow_roots or self._cancel_flag.is_set:
+            return
+        roots = list(self._pending_overflow_roots)
+        self._pending_overflow_roots.clear()
+        for root_p in roots:
+            if not os.path.isdir(root_p):
+                continue
+            key = os.path.normcase(os.path.normpath(root_p))
+            if key in self._inflight_overflow_roots:
+                continue
+            self._inflight_overflow_roots.add(key)
+            worker = _SubtreeOverflowReconcileWorker(
+                self.engine,
+                root_p,
+                cancel_flag=self._cancel_flag,
+            )
+            worker.setAutoDelete(False)
+            worker.signals.setParent(self)
+            self._active_overflow_workers[key] = worker
+            worker.signals.delta_completed.connect(self._on_worker_delta_completed)
+            worker.signals.finished.connect(self._on_overflow_worker_finished)
+            self._sync_pool.start(worker)
+
+    @Slot(str)
+    def _on_overflow_worker_finished(self, root_path: str) -> None:
+        key = os.path.normcase(os.path.normpath(root_path))
+        self._inflight_overflow_roots.discard(key)
+        w = self._active_overflow_workers.pop(key, None)
+        if w is not None:
+            try:
+                w.signals.deleteLater()
+            except RuntimeError:
+                pass
+
+    def watched_os_roots(self) -> list[str]:
+        """Return directories that actually hold OS kernel watch handles."""
+        if self._win32_watcher is not None:
+            roots = set(self._win32_watcher.watched_roots())
+            roots.update(os.path.normpath(p) for p in self.watcher.directories())
+            return sorted(roots)
+        return sorted(os.path.normpath(p) for p in self.watcher.directories())
+
     def update_watched_paths(self) -> list[str]:
         """Synchronizes watcher directories with currently registered library folders in catalog.db."""
         repo = CatalogRepository(self.engine)
         monitored_paths = repo.get_monitored_folder_paths()
         monitored_norm: set[str] = {os.path.normpath(p) for p in monitored_paths if p}
+
+        if self._win32_watcher is not None:
+            existing_roots = compute_minimal_watch_roots(sorted(monitored_norm))
+            fallback_roots = set(self._win32_watcher.sync_roots(existing_roots))
+            self._monitored_paths = set(monitored_norm)
+            cur_qt = set(self.watcher.directories())
+            to_rem = [p for p in cur_qt if p not in fallback_roots]
+            if to_rem:
+                self.watcher.removePaths(to_rem)
+            to_add_fb = [p for p in fallback_roots if p not in cur_qt and os.path.isdir(p)]
+            if to_add_fb:
+                self.watcher.addPaths(to_add_fb)
+            return sorted(self._monitored_paths)
 
         current_watched = set(self.watcher.directories())
 
@@ -764,22 +986,39 @@ class FolderWatcherDaemon(QObject):
         if to_add:
             self.watcher.addPaths(to_add)
 
+        self._monitored_paths = set(self.watcher.directories())
         return self.watcher.directories()
 
     def add_watched_path(self, folder_path: str) -> bool:
         """Adds a single folder path to the active directory watcher."""
         norm_p = os.path.normpath(folder_path)
         if os.path.exists(norm_p) and os.path.isdir(norm_p):
+            if self._win32_watcher is not None:
+                if norm_p in self._monitored_paths:
+                    return False
+                self._monitored_paths.add(norm_p)
+                self._win32_watcher.sync_roots(sorted(self._monitored_paths))
+                return True
             if norm_p not in self.watcher.directories():
                 self.watcher.addPath(norm_p)
+                self._monitored_paths.add(norm_p)
                 return True
         return False
 
     def remove_watched_path(self, folder_path: str) -> bool:
         """Removes a single folder path from the active directory watcher."""
         norm_p = os.path.normpath(folder_path)
+        if self._win32_watcher is not None:
+            had = norm_p in self._monitored_paths
+            self._monitored_paths.discard(norm_p)
+            self._win32_watcher.sync_roots(sorted(self._monitored_paths))
+            if norm_p in self.watcher.directories():
+                self.watcher.removePath(norm_p)
+                had = True
+            return had
         if norm_p in self.watcher.directories():
             self.watcher.removePath(norm_p)
+            self._monitored_paths.discard(norm_p)
             return True
         return False
 
@@ -788,6 +1027,17 @@ class FolderWatcherDaemon(QObject):
         norm_root = os.path.normpath(folder_path)
         norm_root_ci = os.path.normcase(norm_root)
         prefix_ci = norm_root_ci.rstrip("\\/") + os.sep
+        removed: list[str] = []
+        if self._win32_watcher is not None:
+            removed.extend(self._win32_watcher.remove_subtree(norm_root))
+            self._monitored_paths = {
+                p
+                for p in self._monitored_paths
+                if not (
+                    os.path.normcase(os.path.normpath(p)) == norm_root_ci
+                    or os.path.normcase(os.path.normpath(p)).startswith(prefix_ci)
+                )
+            }
         to_remove = [
             d
             for d in self.watcher.directories()
@@ -796,7 +1046,8 @@ class FolderWatcherDaemon(QObject):
         ]
         if to_remove:
             self.watcher.removePaths(to_remove)
-        return to_remove
+            removed.extend(to_remove)
+        return removed
 
     def _on_directory_changed(self, path: str) -> None:
         """Invoked by QFileSystemWatcher whenever kernel detects a file change."""
@@ -866,8 +1117,16 @@ class FolderWatcherDaemon(QObject):
         """Halts pending timers and cancels active background sync tasks."""
         self._cancel_flag.set()
         self._debounce_timer.stop()
+        self._overflow_timer.stop()
+        self._pending_overflow_roots.clear()
         self._sync_pool.clear()
+        self._reconcile_pool.clear()
         self._requeue_paths.clear()
+        self._monitored_paths.clear()
+        if self._win32_watcher is not None:
+            self._win32_watcher.stop()
         dirs = self.watcher.directories()
         if dirs:
             self.watcher.removePaths(dirs)
+        self._sync_pool.waitForDone(1500)
+        self._reconcile_pool.waitForDone(1500)

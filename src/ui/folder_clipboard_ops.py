@@ -9,6 +9,11 @@ from typing import Any
 from PySide6.QtCore import QByteArray, QMimeData, QUrl
 from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit
 
+from src.ui.video_playback_helper import (
+    release_window_media_handles,
+    safe_filesystem_op_with_retry,
+)
+
 
 def handle_folder_dropped_on_folder(
     win: Any,
@@ -79,8 +84,9 @@ def handle_folder_dropped_on_folder(
 
     if hasattr(win, "folder_watcher") and win.folder_watcher is not None:
         win.folder_watcher.release_watched_subtree(src_dir)
+    release_window_media_handles(win, None)
     try:
-        shutil.move(src_dir, dst_dir)
+        safe_filesystem_op_with_retry(lambda: shutil.move(src_dir, dst_dir))
     except Exception:
         if hasattr(win, "folder_watcher") and win.folder_watcher is not None:
             win.folder_watcher.update_watched_paths()
@@ -286,7 +292,8 @@ def handle_files_dropped_on_folder(
                 dst_path = os.path.join(target_dir, f"{stem} ({counter}){ext}")
                 counter += 1
             try:
-                shutil.move(str(p), dst_path)
+                release_window_media_handles(win, [p])
+                safe_filesystem_op_with_retry(lambda src_p=str(p), dst_p=dst_path: shutil.move(src_p, dst_p))
                 external_count += 1
             except Exception:
                 pass

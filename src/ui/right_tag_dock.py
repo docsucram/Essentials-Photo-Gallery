@@ -100,6 +100,7 @@ from src.core.geotag_resolver import (
     search_places_online,
 )
 from src.db.repository import _epoch_to_datetime_utc
+from src.ui.geotag_input import _GeotagInput, _make_cross_icon, _make_pin_icon
 from src.ui.icon_provider import make_person_avatar_pixmap, make_symbol_icon, make_wlpg_icon
 from src.ui.theme_tokens import set_ui_role
 
@@ -2185,288 +2186,7 @@ class _DescriptiveTagInput(QLineEdit):
         super().keyPressEvent(event)
 
 
-def _make_cross_icon(size: int = 16) -> QIcon:
-    """Creates a clean subtle '✕' icon matching DescriptiveTagRowWidget."""
-    icon = QIcon()
-    for mode, col in [(QIcon.Normal, "#4C4C4C"), (QIcon.Active, "#C50F1F"), (QIcon.Selected, "#C50F1F")]:
-        pm = QPixmap(size, size)
-        pm.fill(Qt.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        p.setPen(QPen(QColor(col), 1.25, Qt.SolidLine, Qt.RoundCap))
-        m = size * 0.30
-        p.drawLine(QPointF(m, m), QPointF(size - m, size - m))
-        p.drawLine(QPointF(size - m, m), QPointF(m, size - m))
-        p.end()
-        icon.addPixmap(pm, mode)
-    return icon
-
-
-def _make_pin_icon(size: int = 16, color: str = "#0066CC") -> QIcon:
-    """Creates a subtle map pin icon shown while editing a geotag."""
-    icon = QIcon()
-    for mode, col in [(QIcon.Normal, color), (QIcon.Active, "#004D99"), (QIcon.Selected, "#004D99")]:
-        pm = QPixmap(size, size)
-        pm.fill(Qt.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        cx = size * 0.5
-        top_y = size * 0.14
-        r = size * 0.27
-        tip_y = size * 0.88
-        path = QPainterPath()
-        path.moveTo(cx, tip_y)
-        path.quadTo(cx - r * 1.15, size * 0.54, cx - r, top_y + r)
-        path.arcTo(QRectF(cx - r, top_y, r * 2.0, r * 2.0), 180.0, -180.0)
-        path.quadTo(cx + r * 1.15, size * 0.54, cx, tip_y)
-        path.closeSubpath()
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(QColor(col)))
-        p.drawPath(path)
-        p.setBrush(QBrush(QColor("#FFFFFF")))
-        p.drawEllipse(QPointF(cx, top_y + r), r * 0.42, r * 0.42)
-        p.end()
-        icon.addPixmap(pm, mode)
-    return icon
-
-
-class _GeotagInput(QLineEdit):
-    """
-    WLPG-style Geotag input field featuring sub-2ms gazetteer autocomplete,
-    a 'Searching...' status indicator, background Nominatim lookup,
-    [✕] clear action on hover, and a focus-only map pin action for adjusting coordinates.
-    """
-
-    place_selected = Signal(str, float, float)  # formatted_name, lat, lon
-    geotag_cleared = Signal()
-    adjust_pin_requested = Signal()
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("InlineEdit")
-        self.setPlaceholderText("Add geotag")
-        self.lbl_status: QLabel | None = None
-        self._db_engine: Any = None
-        self._current_places: list[dict[str, Any]] = []
-
-        self._model = QStringListModel(self)
-        self._completer = QCompleter(self._model, self)
-        self._completer.setCaseSensitivity(Qt.CaseInsensitive)
-        self._completer.setFilterMode(Qt.MatchContains)
-        self._completer.setCompletionMode(QCompleter.PopupCompletion)
-        self._completer.activated[str].connect(self._on_completer_activated)
-        self.setCompleter(self._completer)
-
-        popup = self._completer.popup()
-        if popup is not None:
-            popup.setStyleSheet("""
-                QListView {
-                    border: 1px solid #0066CC;
-                    background-color: #FFFFFF;
-                    color: #1E395B;
-                    font-size: 11px;
-                    padding: 2px;
-                    outline: none;
-                }
-                QListView::item {
-                    padding: 5px 8px;
-                    border-radius: 2px;
-                }
-                QListView::item:hover {
-                    background-color: #EBF3FB;
-                    color: #0066CC;
-                }
-                QListView::item:selected {
-                    background-color: #0066CC;
-                    color: #FFFFFF;
-                }
-            """)
-
-        self.act_pin = self.addAction(
-            _make_pin_icon(16),
-            QLineEdit.TrailingPosition,
-        )
-        self.act_pin.setToolTip("Adjust location on map...")
-        self.act_pin.setVisible(False)
-        self.act_pin.triggered.connect(self.adjust_pin_requested.emit)
-
-        self.act_clear = self.addAction(
-            _make_cross_icon(16),
-            QLineEdit.TrailingPosition,
-        )
-        self.act_clear.setToolTip("Remove geotag")
-        self.act_clear.setVisible(False)
-        self.act_clear.triggered.connect(self.clear_geotag)
-
-        self.textEdited.connect(self._on_text_edited)
-        self.textChanged.connect(self._on_text_changed)
-
-        self._online_timer = QTimer(self)
-        self._online_timer.setSingleShot(True)
-        self._online_timer.setInterval(350)
-        self._online_timer.timeout.connect(self._trigger_online_search)
-
-    def setText(self, text: str) -> None:
-        super().setText(text)
-        self.setCursorPosition(0)
-        self.setToolTip(text if text.strip() else "")
-
-    def focusInEvent(self, event: Any) -> None:
-        super().focusInEvent(event)
-        self.act_pin.setVisible(True)
-
-    def focusOutEvent(self, event: Any) -> None:
-        super().focusOutEvent(event)
-        self.act_pin.setVisible(False)
-        self.setCursorPosition(0)
-
-    def enterEvent(self, event: Any) -> None:
-        super().enterEvent(event)
-        if bool(self.text().strip()):
-            self.act_clear.setVisible(True)
-
-    def leaveEvent(self, event: Any) -> None:
-        super().leaveEvent(event)
-        self.act_clear.setVisible(False)
-
-    def _on_text_changed(self, text: str) -> None:
-        if not text.strip():
-            self.act_clear.setVisible(False)
-        elif self.underMouse():
-            self.act_clear.setVisible(True)
-
-    def _on_text_edited(self, text: str) -> None:
-        clean = text.strip()
-        if not clean:
-            if self.lbl_status is not None:
-                self.lbl_status.setVisible(False)
-            self._model.setStringList([])
-            if self._completer.popup() is not None:
-                self._completer.popup().hide()
-            return
-
-        if self.lbl_status is not None:
-            self.lbl_status.setText("Searching...")
-            self.lbl_status.setVisible(True)
-
-        places = search_places_offline(clean, limit=12, db_engine=self._db_engine)
-        self._current_places = places
-        items = [p["formatted_address"] for p in places]
-        self._model.setStringList(items)
-
-        if items:
-            self._completer.complete()
-
-        # If few local results and query >= 3 chars, trigger background Nominatim
-        if len(places) < 3 and len(clean) >= 3:
-            self._online_timer.start(350)
-        else:
-            if self.lbl_status is not None:
-                self.lbl_status.setVisible(False)
-
-    def _trigger_online_search(self) -> None:
-        query = self.text().strip()
-        if len(query) < 3:
-            if self.lbl_status is not None:
-                self.lbl_status.setVisible(False)
-            return
-
-        import threading
-
-        def _fetch() -> None:
-            results: list[dict[str, Any]] = []
-            try:
-                results = search_places_online(query, db_engine=self._db_engine, timeout=4.0, limit=6)
-            except Exception:
-                results = []
-            self._pending_online_search = (query, results)
-            QMetaObject.invokeMethod(self, "_finish_online_search", Qt.QueuedConnection)
-
-        threading.Thread(target=_fetch, daemon=True).start()
-
-    @Slot()
-    def _finish_online_search(self) -> None:
-        payload = getattr(self, "_pending_online_search", None)
-        if not payload:
-            if self.lbl_status is not None:
-                self.lbl_status.setVisible(False)
-            return
-        self._pending_online_search = None
-        query, results = payload
-        if results and self.text().strip().lower() == query.lower():
-            self._apply_online_results(results)
-        elif self.lbl_status is not None:
-            self.lbl_status.setVisible(False)
-
-    def _apply_online_results(self, new_places: list[dict[str, Any]]) -> None:
-        if self.lbl_status is not None:
-            self.lbl_status.setVisible(False)
-        existing_fmts = {p["formatted_address"] for p in self._current_places}
-        added = False
-        for p in new_places:
-            fmt = p["formatted_address"]
-            if fmt not in existing_fmts:
-                self._current_places.append(p)
-                existing_fmts.add(fmt)
-                added = True
-        if added:
-            items = [p["formatted_address"] for p in self._current_places]
-            self._model.setStringList(items)
-            self._completer.complete()
-
-    def _on_completer_activated(self, text: str) -> None:
-        val = text.strip()
-        if self.lbl_status is not None:
-            self.lbl_status.setVisible(False)
-        matched = next((p for p in self._current_places if p["formatted_address"].lower() == val.lower()), None)
-        if matched is None:
-            lat, lon, fmt = resolve_location_query(val, allow_network=False, db_engine=self._db_engine)
-        else:
-            lat, lon, fmt = matched["lat"], matched["lon"], matched["formatted_address"]
-
-        self.setText(fmt or val)
-        if lat is not None and lon is not None:
-            self.place_selected.emit(fmt or val, float(lat), float(lon))
-
-    def clear_geotag(self) -> None:
-        self.clear()
-        self.act_clear.setVisible(False)
-        if self.lbl_status is not None:
-            self.lbl_status.setVisible(False)
-        self.geotag_cleared.emit()
-
-    def contextMenuEvent(self, event: Any) -> None:
-        menu = self.createStandardContextMenu()
-        coords = str(getattr(self, "_current_coords_str", "") or "").strip()
-        if coords or self.text().strip():
-            menu.addSeparator()
-        if coords:
-            act_copy_coords = menu.addAction(make_wlpg_icon("copy", 16), "Copy coordinates")
-            act_copy_coords.triggered.connect(self._copy_coordinates)
-        if self.text().strip():
-            act_rm = menu.addAction(make_wlpg_icon("delete", 16), "Remove geotag")
-            act_rm.triggered.connect(self.clear_geotag)
-        mw_ref = self.window()
-        if hasattr(mw_ref, "ribbon") and hasattr(mw_ref.ribbon, "_apply_menu_polish"):
-            mw_ref.ribbon._apply_menu_polish(menu)
-        menu.exec(event.globalPos())
-
-    def _copy_coordinates(self) -> None:
-        coords = str(getattr(self, "_current_coords_str", "") or "").strip()
-        if not coords:
-            return
-        cb = QApplication.clipboard()
-        if cb is not None:
-            cb.setText(coords)
-        if self.lbl_status is not None:
-            self.lbl_status.setText("✓ Copied")
-            self.lbl_status.setVisible(True)
-            QTimer.singleShot(
-                1800,
-                lambda: self.lbl_status.setVisible(False)
-                if self.lbl_status is not None and self.lbl_status.text() == "✓ Copied"
-                else None,
-            )
+# _make_cross_icon, _make_pin_icon, and _GeotagInput extracted to src/ui/geotag_input.py (v0.27.0)
 
 
 class _FineTuneGroup(QFrame):
@@ -2896,6 +2616,8 @@ class TagAndCaptionDock(QDockWidget):
     mask_preview_toggled = Signal(bool)                      # live ruby mask overlay
     map_location_selected = Signal(list, str, float, float)  # media_ids, label, lat, lon
     adjust_geotag_requested = Signal()
+    adjust_geotag_with_query_requested = Signal(str)
+    custom_geotag_selected = Signal(str)
     ocr_rescan_requested = Signal(str)                       # preferred backend key
     ocr_text_edited = Signal(str)                            # edited or cleared OCR text
 
@@ -3378,8 +3100,10 @@ class TagAndCaptionDock(QDockWidget):
         self.txt_geotag.lbl_status = self.lbl_geotag_status
         self.txt_geotag.returnPressed.connect(self._on_geotag_committed)
         self.txt_geotag.place_selected.connect(self._on_place_selected)
+        self.txt_geotag.custom_place_selected.connect(self._on_custom_place_selected)
         self.txt_geotag.geotag_cleared.connect(self._on_geotag_cleared)
         self.txt_geotag.adjust_pin_requested.connect(self.adjust_geotag_requested.emit)
+        self.txt_geotag.adjust_pin_with_query_requested.connect(self.adjust_geotag_with_query_requested.emit)
         top_vbox.addWidget(self.txt_geotag)
 
         self._current_coords_str: str = ""
@@ -7709,6 +7433,7 @@ class TagAndCaptionDock(QDockWidget):
                 self._current_coords_str = coord_txt
                 if hasattr(self, "txt_geotag"):
                     self.txt_geotag._current_coords_str = coord_txt
+                    self.txt_geotag.set_bias_coords(float(lat), float(lon))
                     self.txt_geotag.setToolTip(
                         f"Coordinates: {coord_txt}\nRight-click to copy coordinates"
                     )
@@ -7718,6 +7443,7 @@ class TagAndCaptionDock(QDockWidget):
         self._current_coords_str = ""
         if hasattr(self, "txt_geotag"):
             self.txt_geotag._current_coords_str = ""
+            self.txt_geotag.set_bias_coords(None, None)
             self.txt_geotag.setToolTip("Add a geotag location (city, landmark, or address)")
 
     def _on_geotag_coords_clicked(self) -> None:
@@ -7913,8 +7639,13 @@ class TagAndCaptionDock(QDockWidget):
             QTimer.singleShot(0, self.txt_geotag.clearFocus)
             return
 
+        bias_lat, bias_lon = self.txt_geotag._effective_bias()
         lat, lon, fmt = resolve_location_query(
-            raw, allow_network=False, db_engine=getattr(self.txt_geotag, "_db_engine", None)
+            raw,
+            allow_network=False,
+            db_engine=getattr(self.txt_geotag, "_db_engine", None),
+            bias_lat=bias_lat,
+            bias_lon=bias_lon,
         )
         if lat is not None and lon is not None and fmt:
             self.txt_geotag.setText(fmt)
@@ -7927,25 +7658,48 @@ class TagAndCaptionDock(QDockWidget):
             QTimer.singleShot(0, self.txt_geotag.clearFocus)
             return
 
-        # No offline match: let MainWindow try online lookup asynchronously (and reject if invalid)
+        # No offline match: let MainWindow try online lookup asynchronously (and resolve status cleanly)
         if self.lbl_geotag_status is not None:
             self.lbl_geotag_status.setText("Searching...")
             self.lbl_geotag_status.setVisible(True)
         self.geotag_edited.emit(raw)
         QTimer.singleShot(0, self.txt_geotag.clearFocus)
 
-    def revert_invalid_geotag(self, invalid_query: str = "") -> None:
-        """Restores the previous valid geotag and shows a non-blocking invalid-location indicator."""
+    def revert_invalid_geotag(self, invalid_query: str = "", *, status: str = "empty") -> None:
+        """Restores the previous valid geotag and resolves the status indicator cleanly."""
         self.txt_geotag.setText(getattr(self, "_last_valid_geotag", ""))
         if self.lbl_geotag_status is not None:
-            self.lbl_geotag_status.setText("Location not found")
+            msg = (
+                "Offline — cities only"
+                if status == "offline"
+                else "Lookup failed"
+                if status == "error"
+                else "No matches found"
+            )
+            self.lbl_geotag_status.setText(msg)
+            self.lbl_geotag_status.setToolTip("Try adding a town, or click the pin to pick on map")
             self.lbl_geotag_status.setVisible(True)
             QTimer.singleShot(
-                3000,
-                lambda: self.lbl_geotag_status.setVisible(False)
-                if self.lbl_geotag_status is not None and self.lbl_geotag_status.text() == "Location not found"
+                3500,
+                lambda expected=msg: self.lbl_geotag_status.setVisible(False)
+                if self.lbl_geotag_status is not None and self.lbl_geotag_status.text() == expected
                 else None,
             )
+
+    def _on_custom_place_selected(self, custom_label: str) -> None:
+        if self._updating_ui or not self._selected_ids:
+            return
+        clean = str(custom_label or "").strip()
+        if not clean:
+            return
+        self._ignore_next_geotag_return = True
+        QTimer.singleShot(0, lambda: setattr(self, "_ignore_next_geotag_return", False))
+        self._last_valid_geotag = clean
+        self.txt_geotag.setText(clean)
+        if self.lbl_geotag_status is not None:
+            self.lbl_geotag_status.setVisible(False)
+        self.custom_geotag_selected.emit(clean)
+        QTimer.singleShot(0, self.txt_geotag.clearFocus)
 
     def _on_place_selected(self, place_name: str, lat: float, lon: float) -> None:
         if self._updating_ui or not self._selected_ids:

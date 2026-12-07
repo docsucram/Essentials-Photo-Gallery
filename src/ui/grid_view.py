@@ -1953,6 +1953,8 @@ class EmptyStateWidget(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WA_StyledBackground, False)
+        self.setAutoFillBackground(False)
+        self.setFocusPolicy(Qt.NoFocus)
         self.setStyleSheet("background: transparent;")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 10, 10, 10)
@@ -1975,9 +1977,10 @@ class EmptyStateWidget(QWidget):
         """
 
         self.btn_try_all = QPushButton("Try searching all photos and videos", self)
+        self.btn_try_all.setFocusPolicy(Qt.NoFocus)
         self.btn_try_all.setCursor(Qt.PointingHandCursor)
         self.btn_try_all.setStyleSheet(link_css)
-        self.btn_try_all.clicked.connect(self.search_all_clicked.emit)
+        self.btn_try_all.clicked.connect(self._on_try_all_clicked)
         layout.addWidget(self.btn_try_all, 0, Qt.AlignCenter)
 
         self.btn_add_folder = QPushButton("Add a folder to your library...", self)
@@ -1993,7 +1996,12 @@ class EmptyStateWidget(QWidget):
             "color: #555555; font-family: 'Segoe UI', sans-serif; font-size: 9.5pt; border: none; background: transparent;"
         )
         layout.addWidget(self.lbl_message, 0, Qt.AlignCenter)
+        self.adjustSize()
         self.hide()
+
+    def _on_try_all_clicked(self) -> None:
+        QToolTip.hideText()
+        self.search_all_clicked.emit()
 
     def set_dark_mode(self, is_dark: bool) -> None:
         link_col = "#60A5FA" if is_dark else "#0066CC"
@@ -2041,15 +2049,18 @@ class EmptyStateWidget(QWidget):
         elif is_search and not is_scoped:
             self.btn_add_folder.hide()
             self.btn_try_all.hide()
-            self.lbl_message.setText("No items match your current search.")
+            self.lbl_message.setText(
+                "Sorry, no items matched your search\nTry removing filters to expand your search."
+            )
         else:
             self.btn_add_folder.hide()
             self.btn_try_all.hide()
             self.lbl_message.setText("There are no pictures or videos in this view.")
 
         self.adjustSize()
-        self.show()
-        self.raise_()
+        if self.parentWidget() is None:
+            self.show()
+            self.raise_()
 
 
 class _ScrollGroupIndicator(QFrame):
@@ -2690,7 +2701,7 @@ class ThumbnailGridView(QListView):
                 sb.setValue(max(sb.minimum(), min(sb.maximum(), target_y)))
 
     def set_thumbnail_size(self, size_px: int) -> None:
-        new_size = max(72, min(320, int(size_px)))
+        new_size = max(72, min(420, int(size_px)))
         if getattr(self, "_thumb_size", None) == new_size:
             return
         anchor_mid, anchor_rel_y = self._capture_viewport_anchor()
@@ -2760,8 +2771,8 @@ class ThumbnailGridView(QListView):
         finally:
             self._in_resize_event = False
 
-    def _reposition_empty_state(self) -> None:
-        if hasattr(self, "empty_state_overlay") and self.empty_state_overlay.isVisible():
+    def _reposition_empty_state(self, *, force: bool = False) -> None:
+        if hasattr(self, "empty_state_overlay") and (force or self.empty_state_overlay.isVisible()):
             vp = self.viewport()
             ow = max(360, self.empty_state_overlay.sizeHint().width())
             oh = max(70, self.empty_state_overlay.sizeHint().height())
@@ -2779,7 +2790,10 @@ class ThumbnailGridView(QListView):
     ) -> None:
         """Configures and displays the WLPG empty search/filter/fresh-start state."""
         self.empty_state_overlay.set_state(is_empty, is_search, is_scoped, is_library_empty=is_library_empty)
-        self._reposition_empty_state()
+        if is_empty:
+            self._reposition_empty_state(force=True)
+            self.empty_state_overlay.show()
+            self.empty_state_overlay.raise_()
 
     # -------------------------------------------------------------------------
     # Custom 2D Virtualized Painting & Hit-Testing Overrides
@@ -3030,17 +3044,20 @@ class ThumbnailGridView(QListView):
             if sel_model is not None:
                 is_already_selected = sel_model.isSelected(idx)
                 if event.button() == Qt.LeftButton:
-                    if event.modifiers() & Qt.ControlModifier:
-                        sel_model.select(idx, QItemSelectionModel.Toggle)
-                        sel_model.setCurrentIndex(idx, QItemSelectionModel.NoUpdate)
-                        self._selection_anchor_vrow = idx.row()
-                        self._pending_single_select = None
-                    elif event.modifiers() & Qt.ShiftModifier:
+                    mods = event.modifiers()
+                    has_ctrl = bool(mods & Qt.ControlModifier)
+                    has_shift = bool(mods & Qt.ShiftModifier)
+                    if has_shift:
                         anchor_vrow = getattr(self, "_selection_anchor_vrow", None)
                         anchor = (
                             self.catalog_model.index(anchor_vrow, 0)
                             if anchor_vrow is not None
                             else sel_model.currentIndex()
+                        )
+                        sel_flag = (
+                            QItemSelectionModel.Select
+                            if has_ctrl
+                            else QItemSelectionModel.ClearAndSelect
                         )
                         if anchor.isValid():
                             r1, r2 = min(anchor.row(), idx.row()), max(anchor.row(), idx.row())
@@ -3048,12 +3065,17 @@ class ThumbnailGridView(QListView):
                                 self.catalog_model.index(r1, 0),
                                 self.catalog_model.index(r2, 0),
                             )
-                            sel_model.select(sel, QItemSelectionModel.ClearAndSelect)
+                            sel_model.select(sel, sel_flag)
                             sel_model.setCurrentIndex(idx, QItemSelectionModel.NoUpdate)
                         else:
-                            sel_model.select(idx, QItemSelectionModel.ClearAndSelect)
+                            sel_model.select(idx, sel_flag)
                             sel_model.setCurrentIndex(idx, QItemSelectionModel.NoUpdate)
                             self._selection_anchor_vrow = idx.row()
+                        self._pending_single_select = None
+                    elif has_ctrl:
+                        sel_model.select(idx, QItemSelectionModel.Toggle)
+                        sel_model.setCurrentIndex(idx, QItemSelectionModel.NoUpdate)
+                        self._selection_anchor_vrow = idx.row()
                         self._pending_single_select = None
                     else:
                         self._selection_anchor_vrow = idx.row()
@@ -4204,6 +4226,23 @@ class ThumbnailGridView(QListView):
             if is_mw and hasattr(main_win, "scan_ocr_for_selection"):
                 act_ocr.triggered.connect(lambda checked=False, t_ids=list(target_mids): main_win.scan_ocr_for_selection(t_ids))
 
+            record = (
+                self.catalog_model.record_by_id(int(media_id))
+                if (self.catalog_model is not None and hasattr(self.catalog_model, "record_by_id"))
+                else None
+            )
+            act_refine_geo = scan_menu.addAction(make_wlpg_icon("geotag", 16), "Refine location (Online)")
+            has_gps = bool(
+                (record is not None and getattr(record, "lat", None) is not None and getattr(record, "lon", None) is not None)
+                or (record is not None and bool(getattr(record, "has_geotag", 0)))
+                or len(target_mids) > 1
+            )
+            act_refine_geo.setEnabled(has_gps)
+            if is_mw and hasattr(main_win, "refine_selected_locations_online"):
+                act_refine_geo.triggered.connect(
+                    lambda checked=False, t_ids=list(target_mids): main_win.refine_selected_locations_online(t_ids)
+                )
+
             from src.ui.ribbon_menus_helper import add_doc_override_to_context_menu
 
             add_doc_override_to_context_menu(
@@ -4213,7 +4252,7 @@ class ThumbnailGridView(QListView):
                 repo=getattr(main_win, "catalog_repo", None) if is_mw else None,
                 media_id=int(media_id),
                 target_ids=target_mids,
-                record=record,
+                record=None,
                 on_set_override=lambda ov, t_ids=list(target_mids): self.doc_override_requested.emit(t_ids, ov),
             )
 
@@ -4731,19 +4770,40 @@ class ThumbnailGridView(QListView):
             self.viewport().update()
 
     def set_selected_media_ids(self, media_ids: Sequence[int], scroll_lead: bool = False) -> None:
-        """Restores or sets selection to multiple media_ids without clearing unless requested."""
+        """Restores or sets selection to multiple media_ids using coalesced contiguous ranges."""
         if self.catalog_model is None or self.selectionModel() is None:
             return
         sel_model = self.selectionModel()
         sel_model.blockSignals(True)
         sel_model.clearSelection()
         first_valid: QModelIndex | None = None
+        vrows: list[int] = []
         for mid in media_ids:
             idx = self.catalog_model.index_for_media_id(mid)
             if idx.isValid():
                 if first_valid is None:
                     first_valid = idx
-                sel_model.select(idx, sel_model.SelectionFlag.Select)
+                vrows.append(idx.row())
+        if vrows:
+            sorted_rows = sorted(set(vrows))
+            sel = QItemSelection()
+            run_start = sorted_rows[0]
+            run_prev = run_start
+            for row in sorted_rows[1:]:
+                if row == run_prev + 1:
+                    run_prev = row
+                else:
+                    sel.select(
+                        self.catalog_model.index(run_start, 0),
+                        self.catalog_model.index(run_prev, 0),
+                    )
+                    run_start = row
+                    run_prev = row
+            sel.select(
+                self.catalog_model.index(run_start, 0),
+                self.catalog_model.index(run_prev, 0),
+            )
+            sel_model.select(sel, sel_model.SelectionFlag.Select)
         if first_valid is not None and first_valid.isValid():
             sel_model.setCurrentIndex(first_valid, sel_model.SelectionFlag.NoUpdate)
         sel_model.blockSignals(False)

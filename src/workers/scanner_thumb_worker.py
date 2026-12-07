@@ -675,6 +675,7 @@ class ThumbnailDecodeWorkerSignals(QObject):
 
     thumbnail_ready = Signal(int, QImage)   # media_id, 256x256 QImage
     error = Signal(int, str)                # media_id, error_message
+    file_missing = Signal(int, str)         # media_id, parent_folder_path
     finished = Signal(int)                  # media_id (always emitted on run exit)
 
 
@@ -729,6 +730,20 @@ class ThumbnailDecodeWorker(QRunnable):
                         return
 
             if self.cancel_flag.is_set:
+                return
+
+            if not self.file_path.exists():
+                parent_dir = self.file_path.parent
+                if not self.cancel_flag.is_set:
+                    if parent_dir.is_dir():
+                        self.signals.file_missing.emit(
+                            self.media_id, os.path.normpath(str(parent_dir))
+                        )
+                    else:
+                        self.signals.error.emit(
+                            self.media_id,
+                            f"File unavailable (offline path): {self.file_path}",
+                        )
                 return
 
             # Never open online-only cloud placeholders (e.g. OneDrive Files On-Demand)

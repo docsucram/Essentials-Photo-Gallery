@@ -23,6 +23,7 @@ from src.core.face_matcher import (
     deserialize_embedding,
     normalize_vector,
     serialize_embedding,
+    serialize_face_embedding,
 )
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository, ThumbnailRepository, _iter_id_chunks
@@ -336,7 +337,7 @@ class FaceDetectionWorker(QRunnable):
                         "rect_y": df.rect_y,
                         "rect_w": df.rect_w,
                         "rect_h": df.rect_h,
-                        "embedding": serialize_embedding(df.embedding),
+                        "embedding": serialize_face_embedding(df.embedding),
                         "similarity_score": None,
                     }
                     for df in unclaimed_faces
@@ -523,7 +524,7 @@ class FaceDetectionWorker(QRunnable):
                             "rect_y": df.rect_y,
                             "rect_w": df.rect_w,
                             "rect_h": df.rect_h,
-                            "embedding": serialize_embedding(df.embedding),
+                            "embedding": serialize_face_embedding(df.embedding),
                             "similarity_score": None,
                         }
                         for df in unclaimed_faces
@@ -617,6 +618,13 @@ class FaceDetectionWorker(QRunnable):
             return detected_faces
 
         claimed_d_indices: set[int] = set()
+        already_boxed_pids: set[int] = {
+            int(r["person_id"])
+            for r in confirmed_rows
+            if r["person_id"] is not None
+            and float(r["rect_w"] or 0.0) > 0.005
+            and float(r["rect_h"] or 0.0) > 0.005
+        }
         unmatched_rows: list[dict[str, Any]] = []
         boxless_rows: list[dict[str, Any]] = []
 
@@ -654,7 +662,7 @@ class FaceDetectionWorker(QRunnable):
                     conn.execute(
                         "UPDATE media_people SET embedding = ? WHERE id = ?;",
                         (
-                            serialize_embedding(matched_d.embedding),
+                            serialize_face_embedding(matched_d.embedding),
                             mp_id,
                         ),
                     )
@@ -674,15 +682,20 @@ class FaceDetectionWorker(QRunnable):
 
         # Pass 2: Heal boxless person tags (rect_w <= 0.005) against unclaimed detected faces
         if boxless_rows and detected_faces:
-            remaining_boxless: list[dict[str, Any]] = []
+            remaining_boxless: list[tuple[dict[str, Any], bool]] = []
             for b_row in boxless_rows:
                 mp_id = int(b_row["id"])
+                pid_raw = b_row.get("person_id")
+                pid_val = int(pid_raw) if pid_raw is not None else None
+                if pid_val is not None and pid_val in already_boxed_pids:
+                    remaining_boxless.append((b_row, True))
+                    continue
                 c_blob = b_row.get("centroid_embedding")
-                if not c_blob and b_row.get("person_id"):
-                    pid_val = int(b_row["person_id"])
+                if not c_blob and pid_val is not None:
                     c_row = conn.execute("SELECT centroid_embedding FROM people WHERE id = ?;", (pid_val,)).fetchone()
                     if c_row and c_row["centroid_embedding"]:
                         c_blob = c_row["centroid_embedding"]
+                has_centroid = bool(c_blob)
                 best_sim = -1.0
                 best_d_idx = -1
                 if c_blob:
@@ -701,6 +714,8 @@ class FaceDetectionWorker(QRunnable):
                         pass
                 if best_sim >= 0.38 and best_d_idx >= 0:
                     claimed_d_indices.add(best_d_idx)
+                    if pid_val is not None:
+                        already_boxed_pids.add(pid_val)
                     matched_d = detected_faces[best_d_idx]
                     self._delete_overlapping_unassigned(
                         conn, media_id, (matched_d.rect_x, matched_d.rect_y, matched_d.rect_w, matched_d.rect_h)
@@ -717,68 +732,91 @@ class FaceDetectionWorker(QRunnable):
                                 matched_d.rect_y,
                                 matched_d.rect_w,
                                 matched_d.rect_h,
-                                serialize_embedding(matched_d.embedding),
+                                serialize_face_embedding(matched_d.embedding),
                                 mp_id,
                             ),
                         )
                         conn.commit()
                     if matched_d.crop_webp:
                         self.thumb_repo.put_face_thumbnail(mp_id, matched_d.crop_webp)
-                        pid = b_row["person_id"]
-                        if pid:
+                        if pid_val is not None:
                             with self.engine.write_lock:
                                 conn.execute(
                                     "UPDATE people SET thumbnail_blob = ? WHERE id = ? AND thumbnail_blob IS NULL;",
-                                    (matched_d.crop_webp, int(pid)),
+                                    (matched_d.crop_webp, pid_val),
                                 )
                                 conn.commit()
-                            self.repo.recalculate_person_centroid(int(pid))
+                            self.repo.recalculate_person_centroid(pid_val)
                 else:
-                    remaining_boxless.append(b_row)
+                    remaining_boxless.append((b_row, has_centroid))
 
-            # If exactly 1 boxless person tag remains and 1 unclaimed detected face remains on this photo, snap it!
+            # If exactly 1 boxless tag remains and 1 unclaimed face remains, only snap if safe:
+            # - person does NOT already have a confirmed face box on this photo
+            # - person has NO existing centroid that just rejected this face (< 0.38)
+            # - face does NOT strongly match another known person (>= 0.48)
             unclaimed_d_indices = [
                 idx for idx in range(len(detected_faces)) if idx not in claimed_d_indices
             ]
             if len(remaining_boxless) == 1 and len(unclaimed_d_indices) == 1:
-                b_row = remaining_boxless.pop(0)
-                mp_id = int(b_row["id"])
+                b_row, had_centroid = remaining_boxless[0]
+                pid_raw = b_row.get("person_id")
+                pid_val = int(pid_raw) if pid_raw is not None else None
                 d_idx = unclaimed_d_indices[0]
-                claimed_d_indices.add(d_idx)
                 matched_d = detected_faces[d_idx]
-                self._delete_overlapping_unassigned(
-                    conn, media_id, (matched_d.rect_x, matched_d.rect_y, matched_d.rect_w, matched_d.rect_h)
+                allow_snap = (
+                    not had_centroid
+                    and (pid_val is None or pid_val not in already_boxed_pids)
                 )
-                with self.engine.write_lock:
-                    conn.execute(
-                        """
-                        UPDATE media_people
-                        SET rect_x = ?, rect_y = ?, rect_w = ?, rect_h = ?, embedding = ?
-                        WHERE id = ?;
-                        """,
-                        (
-                            matched_d.rect_x,
-                            matched_d.rect_y,
-                            matched_d.rect_w,
-                            matched_d.rect_h,
-                            serialize_embedding(matched_d.embedding),
-                            mp_id,
-                        ),
-                    )
-                    conn.commit()
-                if matched_d.crop_webp:
-                    self.thumb_repo.put_face_thumbnail(mp_id, matched_d.crop_webp)
-                    pid = b_row["person_id"]
-                    if pid:
-                        with self.engine.write_lock:
-                            conn.execute(
-                                "UPDATE people SET thumbnail_blob = ? WHERE id = ? AND thumbnail_blob IS NULL;",
-                                (matched_d.crop_webp, int(pid)),
-                            )
-                            conn.commit()
-                        self.repo.recalculate_person_centroid(int(pid))
+                if allow_snap and getattr(matched_d, "embedding", None) is not None:
+                    from src.core.face_matcher import centroid_similarity
 
-            unmatched_rows.extend(remaining_boxless)
+                    other_rows = conn.execute(
+                        "SELECT id, centroid_embedding FROM people WHERE centroid_embedding IS NOT NULL;"
+                    ).fetchall()
+                    for o_row in other_rows:
+                        if pid_val is not None and int(o_row["id"]) == pid_val:
+                            continue
+                        other_sim = centroid_similarity(o_row["centroid_embedding"], matched_d.embedding)
+                        if other_sim is not None and other_sim >= 0.48:
+                            allow_snap = False
+                            break
+
+                if allow_snap:
+                    remaining_boxless.pop(0)
+                    mp_id = int(b_row["id"])
+                    claimed_d_indices.add(d_idx)
+                    self._delete_overlapping_unassigned(
+                        conn, media_id, (matched_d.rect_x, matched_d.rect_y, matched_d.rect_w, matched_d.rect_h)
+                    )
+                    with self.engine.write_lock:
+                        conn.execute(
+                            """
+                            UPDATE media_people
+                            SET rect_x = ?, rect_y = ?, rect_w = ?, rect_h = ?, embedding = ?
+                            WHERE id = ?;
+                            """,
+                            (
+                                matched_d.rect_x,
+                                matched_d.rect_y,
+                                matched_d.rect_w,
+                                matched_d.rect_h,
+                                serialize_face_embedding(matched_d.embedding),
+                                mp_id,
+                            ),
+                        )
+                        conn.commit()
+                    if matched_d.crop_webp:
+                        self.thumb_repo.put_face_thumbnail(mp_id, matched_d.crop_webp)
+                        if pid_val is not None:
+                            with self.engine.write_lock:
+                                conn.execute(
+                                    "UPDATE people SET thumbnail_blob = ? WHERE id = ? AND thumbnail_blob IS NULL;",
+                                    (matched_d.crop_webp, pid_val),
+                                )
+                                conn.commit()
+                            self.repo.recalculate_person_centroid(pid_val)
+
+            unmatched_rows.extend(item for item, _ in remaining_boxless)
         else:
             unmatched_rows.extend(boxless_rows)
 
@@ -887,7 +925,7 @@ class FaceDetectionWorker(QRunnable):
                 vectors = [
                     deserialize_embedding(bytes(r["embedding"]))
                     for r in emb_rows
-                    if r["embedding"] and len(bytes(r["embedding"])) >= 2048
+                    if r["embedding"] and len(bytes(r["embedding"])) >= 1024
                 ]
                 if vectors:
                     if len(vectors) >= 10:
@@ -1018,7 +1056,7 @@ class FaceDetectionWorker(QRunnable):
                             "rect_y": df.rect_y,
                             "rect_w": df.rect_w,
                             "rect_h": df.rect_h,
-                            "embedding": serialize_embedding(df.embedding),
+                            "embedding": serialize_face_embedding(df.embedding),
                             "similarity_score": None,
                         }
                         for df in unclaimed_faces

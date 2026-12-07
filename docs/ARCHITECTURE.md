@@ -12,7 +12,7 @@
 ## 0. Executive System Goals & Scale Requirements
 
 - **Library Scale:** Manage **500,000+ photos and videos** with sub-10ms catalog query/filtering and sustained **60 FPS** scrolling via `QListView` (`IconMode`) virtualization (`CatalogListModel` lightweight tuple store + asynchronous `QPixmap` LRU cache).
-- **Zero Cloud / 100% Local Privacy:** Local SCRFD + ArcFace ONNX face recognition, local offline gazetteer (12,800+ settlements), and local WAL-mode SQLite databases.
+- **Zero Cloud / 100% Local Privacy:** Local SCRFD + ArcFace ONNX face recognition, lazy two-tier offline gazetteer (`275,630` populated places + `48,985` landmarks/parks), and local WAL-mode SQLite databases.
 - **Non-Destructive Lifecycle:** Originals stashed into `<folder>/.OriginalFiles/` before on-disk writes; proprietary camera RAW containers remain untouched with `.xmp` sidecar sync.
 - **Zero Main-Thread Blocking I/O:** Background worker pools handle directory scanning, thumbnail generation, live folder watching, face clustering, and XMP write-back.
 
@@ -34,11 +34,12 @@ Gallery/
 │   ├── CODE_HEALTH_AUDIT.md                     # Read-only AST maintainability, coupling & complexity audit baseline
 │   ├── editing_engine.md                        # Unified Edit & Create engine spec (math, LUTs, Depth & Light, markup UX)
 │   ├── BENCHMARKS.md                            # Verified 100k & 500k synthetic catalog benchmark report
-│   ├── futureideas.md                           # Forward-looking roadmap (CLIP search, OCR, GPX tracks, LUTs)
+│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.27 backlog & feature concepts)
 │   └── images/                                  # Screenshots referenced by README.md (excluded from PyInstaller dist)
 ├── db/
 │   └── schema.sql                               # Complete SQLite DDL: WAL, R*Tree, closure tables, albums, indexes, triggers
 ├── assets/ & resources/
+│   ├── gazetteer/                               # Lazy-loaded two-tier offline gazetteer (places.tsv.gz + landmarks.tsv.gz)
 │   ├── icons/ & resources/icons/                # High-DPI UI icons, SVG vectors, app icon
 │   ├── leaflet/                                 # Bundled Leaflet 1.9.4 + map_clusters_worker.js (zero-CDN offline map)
 │   └── themes/                                  # wlpg_aero.qss, dark.qss, modern.qss
@@ -51,8 +52,8 @@ Gallery/
 │   │   ├── duplicate_finder.py                  # Exact hashing, pHash/dHash, 10-colour bitmask, progressive + semantic Find Similar, Preferred Folder keep rules
 │   │   ├── face_engine.py                       # InsightFace SCRFD + ArcFace ONNX wrapper (session-cached, detection+recognition) & OpenCV fallback
 │   │   ├── face_matcher.py                      # NumPy N×512 BLAS cosine similarity & incremental cluster centroids
-│   │   ├── gazetteer_data.py                    # Built-in offline gazetteer (12,800+ world cities & UK settlements)
-│   │   ├── geotag_resolver.py                   # Offline reverse geocoding, KD-tree nearest search & Nominatim SQLite cache
+│   │   ├── gazetteer_data.py                    # Fallback built-in offline gazetteer (12,800+ world cities & UK settlements)
+│   │   ├── geotag_resolver.py                   # Two-tier offline gazetteer, cos(lat) KD-tree + landmark radius matching, Photon/Nominatim hybrid search & 100 m reverse cache
 │   │   ├── gps_matcher.py                       # Companion phone/GPX timestamp-to-GPS correlation & Δt clock-drift calibration
 │   │   ├── ocr_engine.py                        # Multi-backend offline OCR (Tesseract, RapidOCR, Windows OCR)
 │   │   ├── picasa_importer.py                   # Auto-detecting .picasa.ini album, star, face & caption importer
@@ -64,8 +65,10 @@ Gallery/
 │   │   └── trip_clustering.py                   # O(N) temporal & geographic trip/event clustering engine
 │   ├── db/
 │   │   ├── __init__.py
+│   │   ├── album_filter_ops.py                  # Union SQL builder for single and multi-selected Static Albums & Smart Albums
 │   │   ├── connection.py                        # DualDatabaseEngine: WAL connections, schema migrations, relocatable DBs & PRAGMA quick_check
 │   │   ├── folder_tree_ops.py                   # Extracted Navigation Pane folder move/copy/tree DB helpers
+│   │   ├── geotag_ops.py                        # Library-place suggestions, home-centroid proximity bias & 100 m reverse_geocode_cache DB helpers
 │   │   └── repository.py                        # CatalogRepository & ThumbnailRepository: faceted EXIF/Colour queries, Smart Albums, map cells, stacks
 │   ├── imaging/
 │   │   ├── __init__.py
@@ -79,6 +82,7 @@ Gallery/
 │   │   └── creative_effects.py                  # Depth & Light 2.0 (3D normals, virtual lights, bokeh, haze), Color Pop, 3D Cinematic Motion MP4
 │   ├── ui/
 │   │   ├── __init__.py
+│   │   ├── album_delete_helper.py               # Multi-album and Smart Album confirmation & delete helpers extracted from main_window
 │   │   ├── albums_view.py                       # AlbumsView: Stack preview cards for static & smart albums
 │   │   ├── batch_people_view.py                 # Virtualised face confirmation grid & Spacebar full-photo preview popover
 │   │   ├── batch_rename_dialog.py               # Token-driven Batch Rename dialog with Windows validation, XMP sync & atomic rollback
@@ -91,6 +95,8 @@ Gallery/
 │   │   ├── duplicate_finder_dialog.py           # Side-by-side comparison workspace, auto-select & preferred-folder rules, Recycle Bin delete
 │   │   ├── folder_clipboard_ops.py              # Extracted Navigation Pane folder drag-and-drop & clipboard Paste handlers
 │   │   ├── folder_manager_dialog.py             # Picasa-style Folder Manager (Scan Always/Once/Exclude, Faces/OCR, Private PIN)
+│   │   ├── geotag_input.py                      # Extracted WLPG Geotag input with library/Photon autocomplete, terminal statuses & fallback actions
+│   │   ├── geotag_refine_helper.py              # Non-blocking undoable batch 'Refine location (Online)' helper (~100 m grid deduplicated)
 │   │   ├── gps_match_dialog.py                  # Companion Phone & GPX Track GPS Matching dialog
 │   │   ├── grid_model.py                        # CatalogListModel (O(log G) binary-searched collapsible section headers)
 │   │   ├── grid_view.py                         # ThumbnailGridView (QListView IconMode), MediaCardDelegate (WLPG chevrons, Flags, Favourites, optional monochrome badges, stacks)
@@ -106,6 +112,7 @@ Gallery/
 │   │   ├── options_dialog.py                    # FaceRecognitionOptionsTab & Add-ons lifecycle controls
 │   │   ├── people_directory_view.py             # PeopleDirectoryView: Immich-style 130px circular cards, unnamed clusters & missing-model notice banner
 │   │   ├── person_header_bar.py                 # Timeline strip with 1-click [Confirm all] verification
+│   │   ├── picasa_auto_prompt.py                # Non-blocking background Picasa .picasa.ini folder scan & import prompt controller
 │   │   ├── picasa_import_dialog.py              # Interactive .picasa.ini import preview & confirmation dialog
 │   │   ├── print_dialog.py                      # Photo print layout & contact sheet dialog
 │   │   ├── query_interpretation_bar.py          # Interactive Smart Search pill strip, strictness slider & async two-stage controller
@@ -122,6 +129,7 @@ Gallery/
 │   │   ├── tag_hierarchy_dialog.py              # Interactive 2-column tag tree editor, Alt+1..9 shortcut badges, Delete tag & Duplicate Root Tags merger
 │   │   ├── tag_someone_dialog.py                # Autocomplete face-tagging dialog with fade-out & click-outside dismissal
 │   │   ├── theme_tokens.py                      # Centralized ThemeTokens (Light Aero, Light Modern, Dark Studio, Dark Modern), universal tooltip filter & shared uiRole popup/chrome QSS
+│   │   ├── video_playback_helper.py             # BoundedVideoWidget sizing guard, QMediaPlayer/hover handle release for safe Windows delete/rename & video_playback.log diagnostics
 │   │   ├── welcome_overlay.py                   # Theme-aware 3-card WelcomeEmptyOverlay for empty libraries
 │   │   ├── win32_frame.py                       # Windows 11 DWM frameless window & custom title bar integration
 │   │   ├── wlpg_icons.py                        # Pure-leaf procedural WLPG Aero vector icon painter, stickers & avatar helpers
@@ -141,12 +149,13 @@ Gallery/
 │       ├── addon_download_worker.py             # Shared non-blocking background Add-on downloader (LaMa, RapidOCR, InsightFace buffalo_l)
 │       ├── face_worker.py                       # 3-stage ONNX face detector, 96x96 WebP crop extractor & backfill
 │       ├── focal35_backfill_worker.py           # Asynchronous background backfill for media.focal_length_35mm 35mm-equivalent focal length
-│       ├── folder_watcher.py                    # QFileSystemWatcher & startup delta reconciliation
+│       ├── folder_watcher.py                    # Startup delta reconciliation & QFileSystemWatcher fallback (Windows delegates to Win32SubtreeWatcher in win32_dir_watcher.py)
 │       ├── ocr_worker.py                        # Background OCR FTS5 indexing worker respecting per-folder policies
 │       ├── scanner_thumb_worker.py              # FolderSyncWorker & ThumbnailDecodeWorker (QImageReader, Tier-0 RAW, Next-Gen, OpenCV, signatures & color_mask)
 │       ├── semantic_worker.py                   # Background MobileCLIP2-S2 worker embedding cached thumbnails.db BLOBs into semantic_vectors.db
 │       ├── signature_backfill_worker.py         # Low-priority zero-disk-read backfill of media_signatures (pHash/dHash/LAB Haar/color_mask) from thumbnails.db
 │       ├── thumb_scheduler.py                   # Two-tier viewport-center priority scheduler & ThumbnailWriteCoalescer
+│       ├── win32_dir_watcher.py                 # Minimal-root Windows ReadDirectoryChangesW subtree watcher (zero subfolder handles)
 │       └── xmp_sync_worker.py                   # MetadataSyncDaemon: Non-destructive XML-patching XMP/EXIF write-back & mtime preservation
 └── tests/                                       # Automated pytest regression suites (163 suites incl. test_architecture_boundaries.py) & scale benchmark harness
 ```
@@ -171,11 +180,12 @@ SQLite WAL mode (`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA
 | - media (incl. EXIF/geo)  |       |   (384px HiDPI / 768px pano)|       |   (512-d float16 embeddings)  |
 | - albums & album_items    |       | - face_thumbnails           |       | - subject_vectors             |
 | - smart_albums            |       |   (96x96 portrait crops)    |       |   (calibrated concept cache)  |
-| - tags & tag_closure      |       | - media_signatures          |       +-------------------------------+
-| - media_tags              |       |   (pHash/dHash/Haar/color)  |
-| - people & media_people   |       +-----------------------------+
+| - tags & tag_closure      |       | - media_signatures          |       | - semantic_meta               |
+| - media_tags              |       |   (pHash/dHash/Haar/color)  |       |   (model_id & embedding_dim)  |
+| - people & media_people   |       +-----------------------------+       +-------------------------------+
 | - face_rejected_sugg.     |
 | - saved_places            |
+| - reverse_geocode_cache   |
 | - media_rtree (Spatial)   |
 +---------------------------+
 ```
@@ -190,7 +200,9 @@ SQLite WAL mode (`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA
 - **`media_tags`**: Composite primary key `(media_id, tag_id)` without rowid.
 - **`people` & `media_people`**: Biometric identity clusters storing 512-d ArcFace centroid embeddings (`2048` bytes), normalized face rectangles, and `state` (`-2` = ignored, `-1` = rejected, `0` = suggestion, `1` = confirmed).
 - **`face_rejected_suggestions` / `face_rejections`**: Persistent suggestion exclusions.
-- **`saved_places`**: Cached geocoding entries from offline lookup and OpenStreetMap Nominatim (`lat, lon, formatted_address, country, admin1, admin2`).
+- **`saved_places`**: Cached geocoding entries from offline lookup and Photon / OpenStreetMap Nominatim (`lat, lon, formatted_address, country, admin1, admin2`).
+- **`reverse_geocode_cache`**: Persistent `~100 m` SQLite grid cache (`grid_lat, grid_lon`) storing online reverse-geocoding results so revisited coordinates resolve offline with zero network traffic.
+- **`semantic_meta` (`semantic_vectors.db`)**: Key-value table stamping `model_id` (e.g., `mobileclip2_s2`, `mobileclip_s1`) and `embedding_dim` alongside `semantic_vectors` and `subject_vectors` so incompatible vector spaces never mix.
 - **`media_rtree`**: SQLite R*Tree virtual table `(id, min_lat, max_lat, min_lon, max_lon)` synced by triggers for $<5\text{ms}$ map viewport queries.
 
 #### Optimized Partial & Composite Indexes
@@ -258,7 +270,7 @@ CREATE INDEX idx_album_items_media ON album_items(media_id);
 - **Date Taken & Places:** `Year -> Month -> Day` counts and `Country -> State / County -> City / Town` hierarchy.
 - **Descriptive Tags:** Drag-and-drop reparenting, inline **Add new tag** creation (top-level tags and nested subtags), scroll-preserving context menus, live counts, 3-state Boolean checkboxes (`Checked = Include`, `Right-click/Alt = Exclude`), and *Clean Up Duplicate Root Tags*.
 - **People & Ratings:** Circular person avatars with counts, plus 5-star to 1-star and Unrated filters.
-- **Optional Sections (Default Off in `File → Options → General`):** Collapsible **Cameras** tree (deduplicated camera models with unrecorded `"No Camera Recorded"` filter via `FilterQuerySpec.camera_model`) and AI **Subjects** section (64 customizable visual concepts + custom topics scored against cached `MobileCLIP2-S2` embeddings, with legacy `MobileCLIP-S1` read compatibility).
+- **Optional Sections (Default Off in `File → Options → General`):** Collapsible **Cameras** tree (deduplicated camera models with unrecorded `"No Camera Recorded"` filter via `FilterQuerySpec.camera_model`) and AI **Subjects** section (70 customizable visual concepts, including 6 Documents presets, + custom topics scored against cached `MobileCLIP2-S2` embeddings, with legacy `MobileCLIP-S1` read compatibility).
 
 ### 3.3 Center Area (`QStackedWidget`)
 1. **Thumbnail Grid View (`grid_view.py`, `grid_model.py`):** Virtualized `QListView` in `IconMode`, $O(\log G)$ binary-searched collapsible section headers (all 23 `Group by` / `Arrange by` modes), four layout modes (**Grid** `"wlpg_grid"`, uniform 4px-rounded **Tiles** `"tiles"`, row-justified landscape **Mosaic** `"mosaic"`, and portrait-priority shortest-first column **Masonry** `"masonry"` waterfall) with top-right **Flag** squircles, bottom-right `[♥/★ N]` squircle pills, optional default-off monochrome vector tag badges (**Geotagged**, **Descriptive tagged**, **People tagged**, annotated lazily via `CatalogRepository.annotate_tag_badges()` only when enabled), unified photo right-click menu (`Flag ▸`, `Add to Album ▸`, `Create ▸`, `Edit ▸`, `Scan ▸`, `Find Similar Photos...`), stack-aware Delete/Move/Rename for RAW+JPEG pairs & bursts, wider inset vertical scrollbar (`10px`), self-healing paint queue, and browser-style `Alt+Left`/`Alt+Right` navigation history.
@@ -276,9 +288,9 @@ CREATE INDEX idx_album_items_media ON album_items(media_id);
 - **`KeyboardShortcutsDialog` (`src/ui/shortcuts_dialog.py`):** Searchable modal opened via `F1` or the Ribbon corner **`?`** help button (adjacent to the Options cog) grouping navigation, culling, viewer, Compare Mode, and face confirmation hotkeys alongside interactive type-to-filter **`Alt+1` .. `Alt+9` Quick-Tag** comboboxes working in Grid View, Single Media Viewer, and Spacebar Quick Preview.
 - **`AppSettingsDialog`:** Theme & icon set pairing, Safe Mode write-back toggle, optional **Cameras** / **Subjects** left-nav toggles, dark/light-themed `ImportSettingsCard`, face sensitivity sliders & InsightFace model lifecycle controls (`Download` / `Verify & Repair` / `Remove`), `.OriginalFiles` retention, online catalog backups, **Fresh Start** catalog/thumbnail reset (`DualDatabaseEngine.reset_all_databases()` with empty-library `EmptyStateWidget` folder prompt), Save/Copy naming presets, and the **Add-ons** manager (`File → Options → Add-ons`) for optional AI/CV models (`Depth & Light`, `LaMa Generative Inpainting`, `RapidOCR`, `LightGlue`, and **`MobileCLIP2-S2`** semantic search with one-click upgrade from legacy `MobileCLIP-S1` via HTTP `Range` resumable downloads).
 - **`FolderManagerDialog` & Private Mode:** Per-folder scan & privacy matrix (`Scan Faces`, `Scan OCR Text`, `Private Folder`) inheritable down subfolder trees, optimized with grouped `media_count` queries, `update_folders_policy_batch`, cached icons, in-place tree updates, and deferred main-window refresh on close. Paired with `View → Show Private Folders` (`Ctrl+Shift+P`), PBKDF2-HMAC-SHA256 PIN lock (`120,000` iterations), and automatic idle lock timer (`QTimer` on `QEvent.UserInput`). When locked, private folders are excluded from the folder tree, Grid/Mosaic views, search results, Smart Albums, People faces, and World Map pins.
-- **`AdjustLocationDialog`:** Interactive Leaflet / offline fallback map pin-picker for single or multi-photo selections (`Home → Geotag ▾ → Adjust Location on Map...` or the focus-only pin icon in the Tag & Caption pane), supporting place search, click/drag pin placement, English-normalized reverse geocoding, and custom place labels.
+- **`AdjustLocationDialog`:** Interactive Leaflet / offline fallback map pin-picker for single or multi-photo selections (`Home → Map ▾ → Adjust Location on Map...` or the focus-only pin icon in the Tag & Caption pane), supporting Photon/Nominatim place search with proximity bias, click/drag pin placement, English-normalized reverse geocoding, on-demand `Refine (Online)`, `Apply to N without geotag` on mixed selections, and custom place labels.
 - **`GpsMatchDialog` (`src/ui/gps_match_dialog.py`, `src/core/gps_matcher.py`):** Companion Phone GPS Matching workflow accessible from **Home → Geotag ▾ → Match Locations from Timed Photos...** and the contextual **Map** Ribbon tab. Features in-dialog bounded Scope selection (**Selected Photos**, **Current Folder / View**, **Map Area**), `.gpx` track loading (`parse_gpx_file`), side-by-side **Destination ← GPS Source** `96×96` thumbnails with `260×195` hover preview cards (`_HoverPhotoPreviewPopup`), sortable columns, collapsible **Clock & Time Window** controls (`_CalibrateClockDialog` + optional `apply_relative_time_shift`), `15 min` same-spot clamping, speed-guarded (`<= 250 km/h`) linear interpolation, offline reverse geocoding (`resolve_missing_place_names`), and single-step `Ctrl+Z` undo (`_BatchGpsMatchUndoCommand`).
-- **`DuplicateFinderView` & Find Similar (`duplicate_finder.py`, `duplicate_finder_dialog.py`, `search_scope_bar.py`):** Contextual **`Duplicates`** Ribbon workspace (`Compare Selected` opening Light Table Compare Mode, `Zoom In/Out`, `Info Pane`, `Sort & Group`, `Auto-Pick` with cached sharpness tie-break, `Metadata` merge mode, `Move Duplicates...`, and `Delete All Duplicates`) plus per-card `Show Card Details ▸` toggles (`QSettings`), exact hashing, multi-index pHash/dHash, and cached `media_signatures` burst sharpness reuse. **Find Similar** (`find_similar_to_photo`) is non-blocking and progressive: it immediately displays already-cached matches using NumPy-vectorized LAB Haar + 8-cell palette + pHash/dHash scoring (optionally blended `0.45` with MobileCLIP-S1 semantic cosine similarity, releasing the GIL) while streaming uncached photo indexing via a slim inline `SearchScopeBar` progress bar + **Stop** button and live `70%–98%` threshold slider.
+- **`DuplicateFinderView` & Find Similar (`duplicate_finder.py`, `duplicate_finder_dialog.py`, `search_scope_bar.py`):** Contextual **`Duplicates`** Ribbon workspace (`Compare Selected` opening Light Table Compare Mode, `Zoom In/Out`, `Info Pane`, `Sort & Group`, `Auto-Pick` with cached sharpness tie-break, `Metadata` merge mode, `Move Duplicates...`, and `Delete All Duplicates`) plus per-card `Show Card Details ▸` toggles (`QSettings`), exact hashing, multi-index pHash/dHash, and cached `media_signatures` burst sharpness reuse. **Find Similar** (`find_similar_to_photo`) is non-blocking and progressive: it immediately displays already-cached matches using NumPy-vectorized LAB Haar + 8-cell palette + pHash/dHash scoring (optionally blended `0.45` with `MobileCLIP2-S2` semantic cosine similarity, releasing the GIL) while streaming uncached photo indexing via a slim inline `SearchScopeBar` progress bar + **Stop** button and live `70%–98%` threshold slider.
 - **`TagAndCaptionDock` (`right_tag_dock.py`) & `TagSomeoneDialog`:** Info pane shows `(All)` when every selected photo shares a people/descriptive tag, suppresses `(no box - add)` on multi-selection, and dismisses `TagSomeoneDialog` with a quick fade-out when clicking into the dock or elsewhere.
 - **`ChangeTimeTakenDialog`:** Relative $\Delta t = T_{\text{lead\_new}} - T_{\text{lead\_orig}}$ multi-selection timestamp shifting.
 - **`TagHierarchyDialog` & `PrintDialog`:** Drag-and-drop tag tree cleanup and Windows printing / contact sheets.

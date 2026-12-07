@@ -49,6 +49,8 @@ _FLUENT_MAP: dict[str, tuple[str, str]] = {
     "qat_menu": ("ri.arrow-down-s-line", "#555555"),
     # Manage
     "delete": ("msc.trash", "#D83B01"),
+    "recycle_bin": ("msc.trash", "#D83B01"),
+    "trash": ("msc.trash", "#D83B01"),
     "copy": ("msc.copy", "#0078D4"),
     "duplicates": ("msc.files", "#0078D4"),
     "find_duplicates": ("msc.files", "#0078D4"),

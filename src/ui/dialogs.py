@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
     QProgressDialog,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QTabWidget,
@@ -926,84 +927,16 @@ class AppSettingsDialog(QDialog):
         # -------------------------------------------------------------
         # Tab 3: Originals (docs: screenshot 4)
         # -------------------------------------------------------------
-        tab_originals = QWidget()
-        v_orig = QVBoxLayout(tab_originals)
-        v_orig.setContentsMargins(14, 14, 14, 14)
-        v_orig.setSpacing(12)
-
-        orig_group = QGroupBox("Original photos", tab_originals)
-        orig_layout = QVBoxLayout(orig_group)
-        orig_layout.setContentsMargins(12, 12, 12, 12)
-        orig_layout.setSpacing(10)
-
-        lbl_orig_desc = QLabel(
-            "When you edit photos, Photo Gallery saves a copy of the originals\n"
-            "in your original photos folder so you can revert the changes you've\n"
-            "made at a later time. To save hard drive space, set Photo Gallery to\n"
-            "periodically move your original photos to the Recycle Bin.",
-            orig_group,
-        )
-        lbl_orig_desc.setWordWrap(True)
-        orig_layout.addWidget(lbl_orig_desc)
-
-        self.lbl_go_orig = QLabel(
-            f"<a href='open_originals' style='color: {'#60A5FA' if self._is_dark else '#0066CC'}; text-decoration: underline;'>Go to original photos folder</a>",
-            orig_group,
-        )
-        self.lbl_go_orig.setOpenExternalLinks(False)
-        self.lbl_go_orig.setToolTip(
-            "Opens the hidden backup folder where untouched pre-edit copies of your photos are kept (.OriginalFiles)."
-        )
-        self.lbl_go_orig.linkActivated.connect(self._on_open_originals_link)
-        orig_layout.addWidget(self.lbl_go_orig)
-
-        h_ret_row = QHBoxLayout()
-        h_ret_row.setSpacing(10)
-        lbl_recycle_after = QLabel("Move originals to Recycle Bin after:", orig_group)
-        h_ret_row.addWidget(lbl_recycle_after)
-
-        self.cmb_retention = QComboBox(orig_group)
-        self.cmb_retention.setMinimumWidth(160)
-        self.cmb_retention.addItem("Never", 99999)
-        self.cmb_retention.addItem("One day", 1)
-        self.cmb_retention.addItem("One week", 7)
-        self.cmb_retention.addItem("One month", 30)
-        self.cmb_retention.addItem("Six months", 180)
-        self.cmb_retention.addItem("One year", 365)
-        self.cmb_retention.setToolTip(
-            "Automatically cleans up old pre-edit backups after this time to save drive space; choose 'Never' if you always want to be able to revert edits (moves files from .OriginalFiles to Recycle Bin)."
-        )
-
-        # Select matching or closest preset
-        best_idx = 4  # default: Six months
-        for i in range(self.cmb_retention.count()):
-            if self.cmb_retention.itemData(i) == retention_days:
-                best_idx = i
-                break
-        self.cmb_retention.setCurrentIndex(best_idx)
-        self.cmb_retention.currentIndexChanged.connect(self._on_retention_cmb_changed)
-        h_ret_row.addWidget(self.cmb_retention)
-        h_ret_row.addStretch(1)
-        orig_layout.addLayout(h_ret_row)
-
-        v_orig.addWidget(orig_group)
-
-        # Retained compatibility widget for tests
-        self.spin_retention = QSpinBox(tab_originals)
-        self.spin_retention.setRange(1, 99999)
-        self.spin_retention.setValue(max(1, int(retention_days)))
-        self.spin_retention.setVisible(False)
-        self.spin_retention.valueChanged.connect(self._on_spin_retention_changed)
-        v_orig.addWidget(self.spin_retention)
-        v_orig.addStretch(1)
-
-        self.tab_widget.addTab(tab_originals, "Originals")
-        self.originals_tab = tab_originals
-
+        # Tab 4: Save & Originals (merged from Originals + Save)
         # -------------------------------------------------------------
-        # Tab 4: Edit (docs: screenshot 5)
-        # -------------------------------------------------------------
+        tab_save_scroll = QScrollArea()
+        tab_save_scroll.setFrameShape(QFrame.NoFrame)
+        tab_save_scroll.setWidgetResizable(True)
+        tab_save_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
         tab_edit = QWidget()
+        tab_edit.setObjectName("saveScrollContent")
+        tab_edit.setStyleSheet("#saveScrollContent { background: transparent; border: none; }")
         v_edit = QVBoxLayout(tab_edit)
         v_edit.setContentsMargins(14, 14, 14, 14)
         v_edit.setSpacing(12)
@@ -1152,21 +1085,99 @@ class AppSettingsDialog(QDialog):
         v_unsaved.addWidget(self.cmb_unsaved_action)
 
         v_edit.addWidget(self.grp_unsaved)
+
+        orig_group = QGroupBox("Original photos", tab_edit)
+        orig_layout = QVBoxLayout(orig_group)
+        orig_layout.setContentsMargins(12, 10, 12, 10)
+        orig_layout.setSpacing(8)
+        lbl_orig_desc = QLabel(
+            "Edited photos keep untouched pre-edit copies inside .OriginalFiles so you can revert later. Clean up expired copies below to free disk space.",
+            orig_group,
+        )
+        lbl_orig_desc.setWordWrap(True)
+        orig_layout.addWidget(lbl_orig_desc)
+
+        self.lbl_go_orig = QLabel(
+            f"<a href='open_originals' style='color: {'#60A5FA' if self._is_dark else '#0066CC'}; text-decoration: underline;'>Go to original photos folder</a>",
+            orig_group,
+        )
+        self.lbl_go_orig.setOpenExternalLinks(False)
+        self.lbl_go_orig.setToolTip(
+            "Opens the hidden backup folder where untouched pre-edit copies of your photos are kept (.OriginalFiles)."
+        )
+        self.lbl_go_orig.linkActivated.connect(self._on_open_originals_link)
+        orig_layout.addWidget(self.lbl_go_orig)
+
+        h_ret_row = QHBoxLayout()
+        h_ret_row.setSpacing(10)
+        h_ret_row.addWidget(QLabel("Move originals to Recycle Bin after:", orig_group))
+        self.cmb_retention = QComboBox(orig_group)
+        self.cmb_retention.setMinimumWidth(160)
+        for _rlbl, _rdays in (("Never", 99999), ("One day", 1), ("One week", 7), ("One month", 30), ("Six months", 180), ("One year", 365)):
+            self.cmb_retention.addItem(_rlbl, _rdays)
+        self.cmb_retention.setToolTip(
+            "Automatically cleans up old pre-edit backups after this time to save drive space; choose 'Never' to keep revert originals indefinitely."
+        )
+        best_idx = 4
+        for i in range(self.cmb_retention.count()):
+            if self.cmb_retention.itemData(i) == retention_days:
+                best_idx = i
+                break
+        self.cmb_retention.setCurrentIndex(best_idx)
+        self.cmb_retention.currentIndexChanged.connect(self._on_retention_cmb_changed)
+        h_ret_row.addWidget(self.cmb_retention)
+        h_ret_row.addStretch(1)
+        orig_layout.addLayout(h_ret_row)
+
+        h_prune_row = QHBoxLayout()
+        h_prune_row.setSpacing(10)
+        self.btn_prune_backups = QPushButton("Clean Up Edit Originals", orig_group)
+        self.btn_prune_backups.setToolTip(
+            "Immediately removes expired pre-edit copies inside .OriginalFiles past your retention period (does not affect catalog backups)."
+        )
+        self.btn_prune_backups.clicked.connect(self._on_prune_clicked)
+        h_prune_row.addWidget(self.btn_prune_backups)
+        h_prune_row.addStretch(1)
+        orig_layout.addLayout(h_prune_row)
+
+        self.lbl_orig_status = QLabel("", orig_group)
+        self.lbl_orig_status.setWordWrap(True)
+        self.lbl_orig_status.setStyleSheet("color: #3B82F6; font-weight: 600;")
+        self.lbl_orig_status.setVisible(False)
+        orig_layout.addWidget(self.lbl_orig_status)
+        v_edit.addWidget(orig_group)
+
+        self.spin_retention = QSpinBox(tab_edit)
+        self.spin_retention.setRange(1, 99999)
+        self.spin_retention.setValue(max(1, int(retention_days)))
+        self.spin_retention.setVisible(False)
+        self.spin_retention.valueChanged.connect(self._on_spin_retention_changed)
+        v_edit.addWidget(self.spin_retention)
         v_edit.addStretch(1)
 
-        self.tab_widget.addTab(tab_edit, "Edit")
-        self.edit_tab = tab_edit
+        tab_save_scroll.setWidget(tab_edit)
+        self.tab_widget.addTab(tab_save_scroll, "Save && Originals")
+        self.save_tab = tab_save_scroll
+        self.edit_tab = tab_save_scroll
+        self.originals_tab = tab_save_scroll
 
         # -------------------------------------------------------------
-        # Tab 5: AI & Downloads (Optional Models & OCR Engines)
+        # Tab 5: Unified Add-ons (Scrollable Optional AI & OCR Models)
         # -------------------------------------------------------------
+        tab_ai_scroll = QScrollArea()
+        tab_ai_scroll.setFrameShape(QFrame.NoFrame)
+        tab_ai_scroll.setWidgetResizable(True)
+        tab_ai_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
         tab_ai = QWidget()
+        tab_ai.setObjectName("addonsScrollContent")
+        tab_ai.setStyleSheet("#addonsScrollContent { background: transparent; border: none; }")
         v_ai = QVBoxLayout(tab_ai)
         v_ai.setContentsMargins(14, 12, 14, 12)
         v_ai.setSpacing(9)
 
         self.lbl_ai_intro = QLabel(
-            "Download or remove optional AI models and text-recognition (OCR) engines. Everything runs offline on your PC and can be uninstalled anytime.",
+            "Manage optional offline AI and text-recognition (OCR) add-ons from one place. Everything runs locally on your PC and can be uninstalled anytime.",
             tab_ai,
         )
         self.lbl_ai_intro.setWordWrap(True)
@@ -1174,6 +1185,9 @@ class AppSettingsDialog(QDialog):
             f"color: {'#94A3B8' if self._is_dark else '#55687D'}; font-size: 8.5pt;"
         )
         v_ai.addWidget(self.lbl_ai_intro)
+
+        from src.ui.options_dialog import build_face_addon_card
+        v_ai.addWidget(build_face_addon_card(self, tab_ai))
 
         # 1. AI Neural Inpainting (LaMa)
         grp_lama = QGroupBox("AI Neural Inpainting (LaMa)", tab_ai)
@@ -1371,9 +1385,10 @@ class AppSettingsDialog(QDialog):
         self._opt_semantic_dl_thread = None
         self._refresh_ai_downloads_tab()
 
-        self.addons_tab = tab_ai
-        self.tab_widget.addTab(tab_ai, "Add-ons")
-        self.ai_downloads_tab = tab_ai
+        tab_ai_scroll.setWidget(tab_ai)
+        self.addons_tab = tab_ai_scroll
+        self.tab_widget.addTab(tab_ai_scroll, "Add-ons")
+        self.ai_downloads_tab = tab_ai_scroll
 
         # -------------------------------------------------------------
         # Tab 6: Database
@@ -1401,7 +1416,7 @@ class AppSettingsDialog(QDialog):
         maint_layout.setSpacing(8)
 
         lbl_maint_desc = QLabel(
-            "Keep your gallery fast, refresh blurry thumbnails, back up your catalog, or check for database issues.",
+            "Keep your gallery fast, regenerate preview thumbnails, refresh offline place names, back up your catalog, or check for database issues.",
             maint_frame,
         )
         lbl_maint_desc.setWordWrap(True)
@@ -1423,7 +1438,7 @@ class AppSettingsDialog(QDialog):
 
         self.btn_rebuild_thumbs = QPushButton("Rebuild Thumbnails", maint_frame)
         self.btn_rebuild_thumbs.setToolTip(
-            "Regenerates all preview images so blurry, outdated, or cropped thumbnails look sharp again (rebuilds thumbnails.db at HiDPI and panorama resolution)."
+            "Regenerate all preview thumbnails to fix broken, blurry, or outdated thumbnails (rebuilds thumbnails.db)."
         )
         self.btn_rebuild_thumbs.clicked.connect(self._on_rebuild_thumbs_clicked)
         maint_grid.addWidget(self.btn_rebuild_thumbs, 0, 1)
@@ -1435,12 +1450,12 @@ class AppSettingsDialog(QDialog):
         self.btn_backup_catalog.clicked.connect(self._on_backup_clicked)
         maint_grid.addWidget(self.btn_backup_catalog, 1, 0)
 
-        self.btn_prune_backups = QPushButton("Clean Up Backups", maint_frame)
-        self.btn_prune_backups.setToolTip(
-            "Frees up disk space by removing old pre-edit backups that are past your Originals retention period (prunes expired copies in .OriginalFiles)."
+        self.btn_refresh_places = QPushButton("Refresh Place Names (Offline)", maint_frame)
+        self.btn_refresh_places.setToolTip(
+            "Re-matches place names for already-indexed geotagged photos using the built-in offline gazetteer (towns, villages, landmarks, and parks). Does not use the internet or edit files on disk."
         )
-        self.btn_prune_backups.clicked.connect(self._on_prune_clicked)
-        maint_grid.addWidget(self.btn_prune_backups, 1, 1)
+        self.btn_refresh_places.clicked.connect(self._on_refresh_places_clicked)
+        maint_grid.addWidget(self.btn_refresh_places, 1, 1)
 
         maint_layout.addLayout(maint_grid)
 
@@ -1578,7 +1593,7 @@ class AppSettingsDialog(QDialog):
         # Initial tab routing
         if initial_tab:
             itab = str(initial_tab).lower()
-            if itab in ("edit", "editing", "edits"):
+            if itab in ("save", "saving", "edit", "editing", "edits"):
                 self.tab_widget.setCurrentWidget(self.edit_tab)
             elif itab in ("face_recognition", "face", "faces"):
                 self.tab_widget.setCurrentWidget(self.face_tab)
@@ -1762,7 +1777,7 @@ class AppSettingsDialog(QDialog):
             self.lbl_unsaved_desc.setStyleSheet(
                 f"color: {'#94A3B8' if self._is_dark else '#1E395B'}; font-size: 9pt;"
             )
-        for attr_name in ("lbl_ai_intro", "lbl_lama_desc", "lbl_ocr_desc", "lbl_sem_desc"):
+        for attr_name in ("lbl_ai_intro", "lbl_face_addon_desc", "lbl_lama_desc", "lbl_ocr_desc", "lbl_sem_desc"):
             lbl = getattr(self, attr_name, None)
             if lbl is not None:
                 lbl.setStyleSheet(f"color: {muted}; font-size: 8.5pt;")
@@ -1850,6 +1865,8 @@ class AppSettingsDialog(QDialog):
             res["sem_st"] = get_semantic_addon_status()
         except Exception as exc:
             res["sem_err"] = str(exc)
+        from src.ui.options_dialog import probe_face_addon_status
+        probe_face_addon_status(res)
         return res
 
     def _start_ai_downloads_probe_async(self) -> None:
@@ -1985,6 +2002,8 @@ class AppSettingsDialog(QDialog):
                 rapid_dl = owner.get_active_addon_download("rapidocr")
                 if rapid_dl is not None:
                     self._attach_addon_dl_thread("rapidocr", rapid_dl, self.btn_opt_rapid_download, self.btn_opt_rapid_uninstall, self.lbl_opt_rapid_status)
+        from src.ui.options_dialog import apply_face_addon_status
+        apply_face_addon_status(self, res)
 
     def _refresh_ai_downloads_tab(self) -> None:
         self._apply_ai_downloads_probe_result(self._collect_ai_downloads_status())
@@ -2398,24 +2417,29 @@ class AppSettingsDialog(QDialog):
         self.grp_jpeg.setTitle(f"JPEG quality: {val}%")
 
     def _on_compact_clicked(self) -> None:
-        self.compact_requested = True
-        self.lbl_maint_status.setVisible(True)
-        self.lbl_maint_status.setText("✓ Database optimization queued on close.")
+        from src.ui.options_dialog import run_optimize_databases
+
+        run_optimize_databases(self)
 
     def _on_rebuild_thumbs_clicked(self) -> None:
-        self.rebuild_thumbs_requested = True
-        self.lbl_maint_status.setVisible(True)
-        self.lbl_maint_status.setText("✓ Thumbnail cache rebuild queued on close (regenerates visible thumbnails at HiDPI quality).")
+        from src.ui.options_dialog import run_rebuild_thumbnails_now
+
+        run_rebuild_thumbnails_now(self)
 
     def _on_prune_clicked(self) -> None:
-        self.prune_backups_requested = True
-        self.lbl_maint_status.setVisible(True)
-        self.lbl_maint_status.setText("✓ Expired backup cleanup queued on close.")
+        from src.ui.options_dialog import run_prune_edit_originals
+
+        run_prune_edit_originals(self)
+
+    def _on_refresh_places_clicked(self) -> None:
+        from src.ui.options_dialog import run_refresh_offline_places
+
+        run_refresh_offline_places(self)
 
     def _on_backup_clicked(self) -> None:
-        self.backup_requested = True
-        self.lbl_maint_status.setVisible(True)
-        self.lbl_maint_status.setText("✓ Catalog backup queued on close.")
+        from src.ui.options_dialog import run_backup_catalog_now
+
+        run_backup_catalog_now(self)
 
     def _on_check_integrity_clicked(self) -> None:
         if self.engine is None:
@@ -2577,10 +2601,10 @@ class AppSettingsDialog(QDialog):
         box.setWindowTitle("Fresh Start — Reset Catalog?")
         box.setText("Delete the photo catalog and start completely fresh?")
         box.setInformativeText(
-            "This will permanently delete your catalog database (catalog.db) and cached "
-            "thumbnails (thumbnails.db), clearing all indexed folders, tags, people, albums, "
-            "and face matches.\n\n"
-            "Your original photo and video files on disk will NOT be deleted."
+            "This permanently deletes your catalog database (catalog.db), cached thumbnails "
+            "(thumbnails.db), semantic search index (semantic_vectors.db), and saved app "
+            "preferences, clearing all indexed folders, tags, people, albums, and face matches.\n\n"
+            "Your original photo and video files on disk and downloaded AI add-on models will NOT be deleted."
         )
         btn_reset = box.addButton("Reset && Fresh Start", QMessageBox.DestructiveRole)
         btn_cancel = box.addButton("Cancel", QMessageBox.RejectRole)
@@ -4361,7 +4385,7 @@ class UnsavedChangesDialog(QDialog):
 
 
 class FirstRunSetupWizard(QDialog):
-    """3-step onboarding wizard for Theme, Library & File Safety, and Optional AI Face Recognition."""
+    """3-step onboarding wizard for Theme, Library & File Safety, and Optional AI Add-ons."""
 
     theme_preview_changed = Signal(str)
 
@@ -4372,17 +4396,33 @@ class FirstRunSetupWizard(QDialog):
         write_to_files: bool = False,
         find_people_enabled: bool = True,
         face_models_installed: bool = False,
+        semantic_models_installed: bool | None = None,
+        lama_model_installed: bool | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FirstRunSetupWizard")
         self.setWindowTitle("Welcome to Essentials Photo Gallery")
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-        self.setMinimumSize(580, 420)
-        self.resize(610, 445)
+        self.setMinimumSize(580, 440)
+        self.resize(610, 465)
 
         self._theme: str = get_theme_tokens(current_theme).name
         self._face_models_installed: bool = bool(face_models_installed)
+        if semantic_models_installed is None:
+            try:
+                from src.core.semantic_engine import get_semantic_addon_status
+                semantic_models_installed = bool(get_semantic_addon_status().get("installed", False))
+            except Exception:
+                semantic_models_installed = False
+        if lama_model_installed is None:
+            try:
+                from src.imaging.creative_effects import get_lama_model_status
+                lama_model_installed = bool(get_lama_model_status().get("installed", False))
+            except Exception:
+                lama_model_installed = False
+        self._semantic_models_installed: bool = bool(semantic_models_installed)
+        self._lama_model_installed: bool = bool(lama_model_installed)
         self._step_index: int = 0
 
         from PySide6.QtWidgets import QFileDialog, QListWidget, QRadioButton, QStackedWidget
@@ -4424,7 +4464,7 @@ class FirstRunSetupWizard(QDialog):
         step_row = QHBoxLayout()
         step_row.setSpacing(8)
         self._step_pills: list[QLabel] = []
-        for label_txt in ("1. Appearance", "2. Library & Files", "3. Face Recognition"):
+        for label_txt in ("1. Appearance", "2. Library & Files", "3. Add-ons"):
             pill = QLabel(label_txt, self)
             pill.setAlignment(Qt.AlignCenter)
             pill.setFixedHeight(26)
@@ -4536,46 +4576,17 @@ class FirstRunSetupWizard(QDialog):
         p2.addStretch(1)
         self.stack.addWidget(page2)
 
-        # --- Page 3: Optional AI Face Recognition ---
-        page3 = QWidget(self.stack)
-        p3 = QVBoxLayout(page3)
-        p3.setContentsMargins(4, 8, 4, 8)
-        p3.setSpacing(10)
+        # --- Page 3: Optional Offline AI Add-ons ---
+        from src.ui.options_dialog import build_wizard_addons_page
 
-        lbl_p3 = QLabel("Offline AI Face Recognition:", page3)
-        lbl_p3.setObjectName("WizardSectionLabel")
-        p3.addWidget(lbl_p3)
-
-        self.chk_find_people = QCheckBox(
-            "Find and group people in my photos (runs 100% locally on this PC)", page3
+        page3 = build_wizard_addons_page(
+            self,
+            self.stack,
+            find_people_enabled=bool(find_people_enabled),
+            face_installed=self._face_models_installed,
+            semantic_installed=self._semantic_models_installed,
+            lama_installed=self._lama_model_installed,
         )
-        self.chk_find_people.setChecked(bool(find_people_enabled))
-        p3.addWidget(self.chk_find_people)
-
-        self.chk_download_face_models = QCheckBox(
-            "Download face recognition models now (~281 MB) in the background", page3
-        )
-        self.chk_download_face_models.setStyleSheet("padding-left: 20px;")
-        self.chk_download_face_models.setChecked(bool(find_people_enabled) and not self._face_models_installed)
-        self.chk_download_face_models.setVisible(not self._face_models_installed)
-        self.chk_download_face_models.setEnabled(self.chk_find_people.isChecked())
-        self.chk_find_people.toggled.connect(self.chk_download_face_models.setEnabled)
-        p3.addWidget(self.chk_download_face_models)
-
-        if self._face_models_installed:
-            lbl_ready = QLabel("✓ Face recognition models are already installed on this PC.", page3)
-            lbl_ready.setStyleSheet("color: #16A34A; font-size: 9pt; padding-left: 20px;")
-            p3.addWidget(lbl_ready)
-
-        lbl_addons_note = QLabel(
-            "Other optional local AI add-ons (OCR text search, Semantic Subjects, and LaMa Object Eraser) "
-            "stay on-demand and can be managed anytime in Options → Add-ons.",
-            page3,
-        )
-        lbl_addons_note.setObjectName("WizardSub")
-        lbl_addons_note.setWordWrap(True)
-        p3.addWidget(lbl_addons_note)
-        p3.addStretch(1)
         self.stack.addWidget(page3)
 
         # Footer divider + navigation buttons
@@ -4717,6 +4728,14 @@ class FirstRunSetupWizard(QDialog):
             and (not self._face_models_installed)
             and bool(self.chk_download_face_models.isChecked())
         )
+
+    def download_semantic_models_requested(self) -> bool:
+        chk = getattr(self, "chk_download_semantic_models", None)
+        return (not self._semantic_models_installed) and bool(chk is not None and chk.isChecked())
+
+    def download_lama_model_requested(self) -> bool:
+        chk = getattr(self, "chk_download_lama_model", None)
+        return (not self._lama_model_installed) and bool(chk is not None and chk.isChecked())
 
 
 class PasteAdjustmentsDialog(QDialog):

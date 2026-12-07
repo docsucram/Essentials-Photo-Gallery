@@ -50,6 +50,13 @@ class ThemeTokens:
     scrollbar_handle: str = ""
     scrollbar_handle_hover: str = ""
     base_qss_name: str = ""
+    nav_sel_bg: str = ""
+    nav_sel_text: str = ""
+    nav_sel_sub_bg: str = ""
+    nav_sel_sub_text: str = ""
+    nav_sel_unfocused_bg: str = ""
+    nav_sel_unfocused_text: str = ""
+    nav_sel_accent_bar: str = ""
 
 
 AERO_TOKENS = ThemeTokens(
@@ -86,6 +93,13 @@ AERO_TOKENS = ThemeTokens(
     scrollbar_handle="#CBD5E1",
     scrollbar_handle_hover="#94A3B8",
     base_qss_name="wlpg_aero",
+    nav_sel_bg="#BDDDFB",
+    nav_sel_text="#0F172A",
+    nav_sel_sub_bg="#E2EFFD",
+    nav_sel_sub_text="#1E395B",
+    nav_sel_unfocused_bg="#E4E9F0",
+    nav_sel_unfocused_text="#1E293B",
+    nav_sel_accent_bar="#7BAEE3",
 )
 
 MODERN_TOKENS = ThemeTokens(
@@ -122,6 +136,13 @@ MODERN_TOKENS = ThemeTokens(
     scrollbar_handle="#CBD5E1",
     scrollbar_handle_hover="#94A3B8",
     base_qss_name="modern",
+    nav_sel_bg="#D6E6F6",
+    nav_sel_text="#0F172A",
+    nav_sel_sub_bg="#EBF2FB",
+    nav_sel_sub_text="#1E3A5F",
+    nav_sel_unfocused_bg="#E3ECF6",
+    nav_sel_unfocused_text="#1E293B",
+    nav_sel_accent_bar="#0067C0",
 )
 
 DARK_TOKENS = ThemeTokens(
@@ -158,6 +179,13 @@ DARK_TOKENS = ThemeTokens(
     scrollbar_handle="#334155",
     scrollbar_handle_hover="#475569",
     base_qss_name="dark",
+    nav_sel_bg="#2F4A6D",
+    nav_sel_text="#FFFFFF",
+    nav_sel_sub_bg="#233144",
+    nav_sel_sub_text="#E2E8F0",
+    nav_sel_unfocused_bg="#2D323D",
+    nav_sel_unfocused_text="#E2E8F0",
+    nav_sel_accent_bar="#60A5FA",
 )
 
 DARK_MODERN_TOKENS = ThemeTokens(
@@ -194,6 +222,13 @@ DARK_MODERN_TOKENS = ThemeTokens(
     scrollbar_handle="#334155",
     scrollbar_handle_hover="#475569",
     base_qss_name="dark",
+    nav_sel_bg="#273C56",
+    nav_sel_text="#FFFFFF",
+    nav_sel_sub_bg="#1F2A3A",
+    nav_sel_sub_text="#E2E8F0",
+    nav_sel_unfocused_bg="#232E3E",
+    nav_sel_unfocused_text="#E2E8F0",
+    nav_sel_accent_bar="#60A5FA",
 )
 
 _REGISTERED_THEMES: tuple[ThemeTokens, ...] = (
@@ -678,6 +713,104 @@ def contrast_ratio(fg_hex: str, bg_hex: str) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
+def left_nav_qss(tokens: ThemeTokens | None = None, *, theme_name: str | None = None, is_dark: bool = False) -> str:
+    """
+    Cohesive QTreeWidget/container stylesheet for LeftNavigationDock across all 4 themes.
+    Keeps `::branch` transparent (no stepped gutter seam) and uses calm, borderless
+    selection pills with an unfocused neutral fallback when focus leaves the pane.
+    """
+    tok = tokens or get_theme_tokens(theme_name, is_dark=is_dark)
+    is_modern = tok.style_family == "modern"
+    radius = 4 if is_modern else 2
+    if tok.is_dark:
+        cont_bg = tok.bg_surface
+        cont_brd = tok.border_subtle
+        tree_fg = tok.text_primary
+        hover_bg = "#2B3647" if is_modern else "#313B4B"
+        footer_bg = tok.bg_header or "#16191E"
+        footer_brd = tok.border_subtle
+        edit_brd = tok.accent
+        edit_bg = tok.bg_input
+        edit_fg = "#F8FAFC"
+    elif is_modern:
+        cont_bg = "#FAFAFA"
+        cont_brd = "#E5E7EB"
+        tree_fg = "#1F2937"
+        hover_bg = "#DFEBFA"
+        footer_bg = "#F3F4F6"
+        footer_brd = "#E5E7EB"
+        edit_brd = "#60A5FA"
+        edit_bg = "#FFFFFF"
+        edit_fg = "#1F2937"
+    else:
+        cont_bg = "#FFFFFF"
+        cont_brd = "#C5D5E6"
+        tree_fg = "#1E395B"
+        hover_bg = "#DCECFB"
+        footer_bg = "#F3F7FC"
+        footer_brd = "#D5E1F0"
+        edit_brd = "#5B9BD5"
+        edit_bg = "#FFFFFF"
+        edit_fg = "#1E395B"
+
+    return f"""
+        QFrame#LeftNavContainer {{
+            background: {cont_bg};
+            border-right: 1px solid {cont_brd};
+        }}
+        QTreeWidget#LeftNavTree {{
+            background: {cont_bg};
+            border: none;
+            font-family: 'Segoe UI';
+            font-size: 9pt;
+            color: {tree_fg};
+            outline: none;
+            show-decoration-selected: 0;
+        }}
+        QTreeWidget#LeftNavTree::branch,
+        QTreeWidget#LeftNavTree::branch:hover,
+        QTreeWidget#LeftNavTree::branch:selected,
+        QTreeWidget#LeftNavTree::branch:selected:active,
+        QTreeWidget#LeftNavTree::branch:selected:!active {{
+            background: transparent;
+            border: none;
+            image: none;
+        }}
+        QTreeWidget#LeftNavTree::item {{
+            padding: 0px 4px;
+            min-height: 20px;
+            border: none;
+            border-radius: {radius}px;
+            color: {tree_fg};
+        }}
+        QTreeWidget#LeftNavTree QLineEdit {{
+            padding: 0px 2px;
+            margin: 0px;
+            border: 1px solid {edit_brd};
+            border-radius: 2px;
+            background: {edit_bg};
+            color: {edit_fg};
+        }}
+        QTreeWidget#LeftNavTree::item:hover:!selected {{
+            background: {hover_bg};
+            border: none;
+        }}
+        QTreeWidget#LeftNavTree::item:selected,
+        QTreeWidget#LeftNavTree::item:selected:active,
+        QTreeWidget#LeftNavTree::item:selected:!active {{
+            background: transparent;
+            border: none;
+        }}
+        QFrame#LeftNavFooter {{
+            background: {footer_bg};
+            border-top: 1px solid {footer_brd};
+        }}
+        QFrame#LeftNavFooter QCheckBox {{
+            color: {tree_fg};
+        }}
+    """
+
+
 def popup_chrome_qss(tokens: ThemeTokens | None = None, *, theme_name: str | None = None, is_dark: bool = False) -> str:
     """
     Theme-aware QToolTip and QMenu stylesheet applied at the QApplication level so
@@ -742,12 +875,25 @@ def install_universal_tooltip_filter(app: object = None) -> object:
     """
     from PySide6.QtCore import QEvent, QObject, Qt
     from PySide6.QtGui import QColor, QPalette
-    from PySide6.QtWidgets import QApplication, QWidget
+    from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
     class _ToolTipFilter(QObject):
         def eventFilter(self, obj: QObject, event: QEvent) -> bool:
             ev_type = event.type()
             if ev_type not in (QEvent.Type.Show, QEvent.Type.Polish):
+                return False
+            if isinstance(obj, QMenu):
+                if not obj.styleSheet() or getattr(obj, "_popup_chrome_managed", False):
+                    cur_app = QApplication.instance()
+                    t_name = getattr(cur_app, "_active_theme_name", None) if cur_app is not None else None
+                    tok = get_theme_tokens(t_name)
+                    if getattr(obj, "_popup_chrome_theme", None) != tok.name:
+                        try:
+                            obj.setStyleSheet(popup_chrome_qss(tok))
+                            obj._popup_chrome_managed = True
+                            obj._popup_chrome_theme = tok.name
+                        except Exception:
+                            pass
                 return False
             if getattr(obj, "objectName", lambda: "")() == "qtooltip_label" or (
                 isinstance(obj, QWidget) and obj.windowType() == Qt.WindowType.ToolTip

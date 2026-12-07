@@ -714,39 +714,41 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
             import cv2
 
             cap = cv2.VideoCapture(str(file_path))
-            if cap.isOpened():
-                w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                rot_meta = float(cap.get(cv2.CAP_PROP_ORIENTATION_META) or 0.0)
-                orient = {0: 1, 90: 6, 180: 3, 270: 8}.get(int(round(rot_meta)) % 360, 1)
-                if orient == 1:
-                    orient = _extract_mp4_orientation(file_path)
-                meta["orientation"] = orient
-                if w > 0 and h > 0:
-                    if orient in (5, 6, 7, 8):
-                        meta["width"] = h
-                        meta["height"] = w
-                    else:
-                        meta["width"] = w
-                        meta["height"] = h
-                fps = float(cap.get(cv2.CAP_PROP_FPS))
-                frame_count = float(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                duration_sec = (frame_count / fps) if fps > 0 and frame_count > 0 else 0.0
-                if fps > 0:
-                    meta["video_fps"] = round(fps, 2)
-                    meta["fps"] = round(fps, 2)
-                if duration_sec > 0:
-                    meta["duration_ms"] = int(duration_sec * 1000)
-                    meta["duration"] = duration_sec
-                    try:
-                        size_bytes = os.path.getsize(file_path)
-                        meta["bitrate_kbps"] = int((size_bytes * 8) / (duration_sec * 1000))
-                    except OSError:
-                        pass
-                fourcc = int(cap.get(cv2.CAP_PROP_FOURCC))
-                codec = "".join(chr((fourcc >> (8 * i)) & 0xFF) for i in range(4)).strip("\x00 ")
-                if codec:
-                    meta["video_codec"] = codec
+            try:
+                if cap.isOpened():
+                    w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                    h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                    rot_meta = float(cap.get(cv2.CAP_PROP_ORIENTATION_META) or 0.0)
+                    orient = {0: 1, 90: 6, 180: 3, 270: 8}.get(int(round(rot_meta)) % 360, 1)
+                    if orient == 1:
+                        orient = _extract_mp4_orientation(file_path)
+                    meta["orientation"] = orient
+                    if w > 0 and h > 0:
+                        if orient in (5, 6, 7, 8):
+                            meta["width"] = h
+                            meta["height"] = w
+                        else:
+                            meta["width"] = w
+                            meta["height"] = h
+                    fps = float(cap.get(cv2.CAP_PROP_FPS))
+                    frame_count = float(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                    duration_sec = (frame_count / fps) if fps > 0 and frame_count > 0 else 0.0
+                    if fps > 0:
+                        meta["video_fps"] = round(fps, 2)
+                        meta["fps"] = round(fps, 2)
+                    if duration_sec > 0:
+                        meta["duration_ms"] = int(duration_sec * 1000)
+                        meta["duration"] = duration_sec
+                        try:
+                            size_bytes = os.path.getsize(file_path)
+                            meta["bitrate_kbps"] = int((size_bytes * 8) / (duration_sec * 1000))
+                        except OSError:
+                            pass
+                    fourcc = int(cap.get(cv2.CAP_PROP_FOURCC))
+                    codec = "".join(chr((fourcc >> (8 * i)) & 0xFF) for i in range(4)).strip("\x00 ")
+                    if codec:
+                        meta["video_codec"] = codec
+            finally:
                 cap.release()
         except Exception:
             pass

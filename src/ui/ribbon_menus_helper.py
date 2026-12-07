@@ -117,6 +117,8 @@ def build_media_type_menu(
     """Build the Find -> Media type ▾ dropdown mirroring SearchScopeBar's 3-way Docs/Screenshots split."""
     menu = QMenu(btn)
     menu.setFont(QFont("Segoe UI", 9))
+    menu.addAction(make_wlpg_icon("media_type", 16), "All", lambda _c=False: on_select("all"))
+    menu.addSeparator()
     for ico, lbl, key in (
         ("pictures_library", "Photos", "image"),
         ("camera", "RAW", "raw"),
@@ -229,7 +231,12 @@ def add_doc_override_to_context_menu(
         except Exception:
             rec_obj = None
     if rec_obj is not None:
-        rec_dict = dict(rec_obj) if not isinstance(rec_obj, dict) else rec_obj
+        if isinstance(rec_obj, dict):
+            rec_dict = rec_obj
+        else:
+            from dataclasses import asdict, is_dataclass
+
+            rec_dict = asdict(rec_obj) if is_dataclass(rec_obj) else dict(rec_obj)
         if cur_override is not None and "doc_override" not in rec_dict:
             rec_dict["doc_override"] = cur_override
         is_doc = bool(is_screenshot_or_document(rec_dict))

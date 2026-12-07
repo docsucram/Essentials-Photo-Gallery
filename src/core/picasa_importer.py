@@ -267,6 +267,20 @@ def apply_picasa_import(
 
         if import_faces and entry.faces:
             with repo.engine.catalog_transaction() as tx:
+                existing_rows = tx.execute(
+                    """
+                    SELECT person_id, rect_x, rect_y, rect_w, rect_h
+                    FROM media_people
+                    WHERE media_id = ? AND state = 1;
+                    """,
+                    (mid,),
+                ).fetchall()
+                existing_pids = {int(r[0]) for r in existing_rows if r[0] is not None}
+                existing_boxes = [
+                    (float(r[1] or 0.0), float(r[2] or 0.0), float(r[3] or 0.0), float(r[4] or 0.0))
+                    for r in existing_rows
+                    if float(r[3] or 0.0) > 0.005 and float(r[4] or 0.0) > 0.005
+                ]
                 for face in entry.faces:
                     prow = tx.execute(
                         "SELECT id FROM people WHERE LOWER(name) = ?;",
@@ -280,6 +294,28 @@ def apply_picasa_import(
                             (face.person_name,),
                         )
                         pid = int(cur.lastrowid)
+
+                    # Skip duplicate person tag or overlapping already-confirmed face box on the same photo
+                    if pid in existing_pids:
+                        continue
+                    fw, fh = float(face.rect_w or 0.0), float(face.rect_h or 0.0)
+                    if fw > 0.005 and fh > 0.005:
+                        fx, fy = float(face.rect_x or 0.0), float(face.rect_y or 0.0)
+                        overlaps_existing = False
+                        for ex, ey, ew, eh in existing_boxes:
+                            ix1, iy1 = max(fx, ex), max(fy, ey)
+                            ix2, iy2 = min(fx + fw, ex + ew), min(fy + fh, ey + eh)
+                            inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+                            if inter > 0.0:
+                                union = (fw * fh) + (ew * eh) - inter
+                                if union > 0.0 and (inter / union) >= 0.45:
+                                    overlaps_existing = True
+                                    break
+                        if overlaps_existing:
+                            continue
+                        existing_boxes.append((fx, fy, fw, fh))
+                    existing_pids.add(pid)
+
                     tx.execute(
                         """
                         INSERT INTO media_people (media_id, person_id, state, rect_x, rect_y, rect_w, rect_h, is_manual)

@@ -15,6 +15,8 @@ decoding stalls):
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Sequence
+import os
 from pathlib import Path
 from typing import Any
 
@@ -49,8 +51,9 @@ def _extract_video_preview_frames(
     max_edge: int = 320,
     cancel_check: Any = None,
 ) -> list[QImage]:
-    """Extract evenly spaced RGB QImages from a video file using OpenCV."""
+    """Extract evenly spaced filmstrip-bordered RGB QImages from a video file using OpenCV."""
     import cv2
+    from src.workers.scanner_thumb_worker import create_filmstrip_for_qimage
 
     frames: list[QImage] = []
     cap = cv2.VideoCapture(str(file_path))
@@ -61,7 +64,8 @@ def _extract_video_preview_frames(
         if total <= 1:
             ok, bgr = cap.read()
             if ok and bgr is not None:
-                frames.append(_bgr_to_scaled_qimage(bgr, max_edge))
+                qimg = _bgr_to_scaled_qimage(bgr, max_edge)
+                frames.append(create_filmstrip_for_qimage(qimg, target_size=max_edge))
             return frames
 
         # Skip initial 5% fade-in and trailing 5% fade-out when possible
@@ -79,7 +83,8 @@ def _extract_video_preview_frames(
             ok, bgr = cap.read()
             if not ok or bgr is None:
                 continue
-            frames.append(_bgr_to_scaled_qimage(bgr, max_edge))
+            qimg = _bgr_to_scaled_qimage(bgr, max_edge)
+            frames.append(create_filmstrip_for_qimage(qimg, target_size=max_edge))
     finally:
         cap.release()
     return frames
@@ -241,6 +246,57 @@ class HoverPreviewController(QObject):
         self._generation += 1
         self._stop_playback(emit_clear=had_active)
 
+    def release_handles(
+        self,
+        target_paths: Sequence[Path | str] | None = None,
+        *,
+        wait_ms: int = 600,
+    ) -> bool:
+        """Cancel and wait for active/retired hover decoders holding *target_paths*."""
+        norm_targets: set[str] | None = None
+        if target_paths is not None:
+            norm_targets = {
+                os.path.normcase(os.path.abspath(str(p)))
+                for p in target_paths
+                if p
+            }
+
+        def _matches(p: Path | str | None) -> bool:
+            if norm_targets is None:
+                return True
+            if not p:
+                return False
+            return os.path.normcase(os.path.abspath(str(p))) in norm_targets
+
+        released = False
+        movie_file = ""
+        if self._movie is not None:
+            try:
+                movie_file = self._movie.fileName()
+            except Exception:
+                movie_file = ""
+
+        worker_file = getattr(self._worker, "_file_path", None) if self._worker is not None else None
+        if _matches(self._active_path) or (movie_file and _matches(movie_file)) or _matches(worker_file):
+            if self._active_media_id is not None or self._movie is not None or self._worker is not None:
+                released = True
+            self.clear()
+
+        for w in list(self._retired_workers):
+            if _matches(getattr(w, "_file_path", None)):
+                released = True
+                w.cancel()
+                if w.isRunning():
+                    w.wait(max(0, int(wait_ms)))
+                if not w.isRunning():
+                    self._retired_workers.discard(w)
+                    try:
+                        w.deleteLater()
+                    except RuntimeError:
+                        pass
+
+        return released
+
     def _stop_playback(self, *, emit_clear: bool = False) -> None:
         prev_row = self._active_row
         prev_mid = self._active_media_id
@@ -251,6 +307,10 @@ class HoverPreviewController(QObject):
             try:
                 self._movie.stop()
                 self._movie.frameChanged.disconnect(self._on_movie_frame)
+            except Exception:
+                pass
+            try:
+                self._movie.setFileName("")
             except Exception:
                 pass
             self._movie.deleteLater()

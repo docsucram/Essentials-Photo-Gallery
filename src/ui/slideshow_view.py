@@ -995,6 +995,7 @@ class FullscreenSlideshowDialog(QDialog):
         self.anim_timer.stop()
         self.slide_timer.stop()
         self.music_player.stop()
+        self.music_player.setSource(QUrl())
         self._preload_pool.waitForDone(300)
         super().accept()
 
@@ -1002,6 +1003,7 @@ class FullscreenSlideshowDialog(QDialog):
         self.anim_timer.stop()
         self.slide_timer.stop()
         self.music_player.stop()
+        self.music_player.setSource(QUrl())
         self._preload_pool.waitForDone(300)
         super().reject()
 
@@ -1009,6 +1011,7 @@ class FullscreenSlideshowDialog(QDialog):
         self.anim_timer.stop()
         self.slide_timer.stop()
         self.music_player.stop()
+        self.music_player.setSource(QUrl())
         self._preload_pool.waitForDone(300)
         super().closeEvent(event)
 

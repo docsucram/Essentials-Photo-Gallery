@@ -742,13 +742,13 @@ class FaceEngine:
 
         # Convert RGB to BGR for cv2 WebP encoding
         crop_bgr = cv2.cvtColor(crop, cv2.COLOR_RGB2BGR)
-        ok, buf = cv2.imencode(".webp", crop_bgr, [cv2.IMWRITE_WEBP_QUALITY, 85])
+        ok, buf = cv2.imencode(".webp", crop_bgr, [cv2.IMWRITE_WEBP_QUALITY, 74])
         if ok:
             return buf.tobytes()
 
         # Fallback to PIL WebP save
         bio = io.BytesIO()
-        Image.fromarray(crop).save(bio, format="WEBP", quality=85)
+        Image.fromarray(crop).save(bio, format="WEBP", quality=74)
         return bio.getvalue()
 
     # -------------------------------------------------------------------------

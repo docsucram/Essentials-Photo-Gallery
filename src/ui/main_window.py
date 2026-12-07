@@ -101,6 +101,12 @@ from src.ui.win32_frame import (
     handle_win32_native_event,
     is_win32_frameless_supported,
 )
+from src.ui.video_playback_helper import (
+    log_video_window_anomaly,
+    release_window_media_handles,
+    release_window_media_handles_for_ids,
+    safe_filesystem_op_with_retry,
+)
 from src.ui.bottom_filmstrip_dock import BottomFilmstripDock
 if TYPE_CHECKING:
     from src.ui.albums_view import AlbumsView
@@ -489,20 +495,10 @@ class _MoveFilesUndoCommand(QUndoCommand):
         self.main_win = main_win
         self.moves = moves
 
-    @staticmethod
-    def _safe_move(src: str, dst: str) -> None:
-        import gc
-        import time
+    def _safe_move(self, src: str, dst: str) -> None:
+        release_window_media_handles(self.main_win, [src])
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        for attempt in range(6):
-            try:
-                shutil.move(src, dst)
-                return
-            except PermissionError:
-                gc.collect()
-                if attempt == 5:
-                    raise
-                time.sleep(0.04 * (attempt + 1))
+        safe_filesystem_op_with_retry(lambda: shutil.move(src, dst))
 
     def redo(self) -> None:
         if not self.moves:
@@ -1255,7 +1251,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._hybrid_search.ai_visual_active_changed.connect(self.scope_bar.set_ai_relevance_available)
         self.scope_bar.search_typing.connect(self._hybrid_search.on_typing)
         self.scope_bar.smart_search_toggled.connect(self._hybrid_search.set_smart_enabled)
-        self.grid_view.try_search_all_requested.connect(self._on_search_all_requested)
+        self.grid_view.try_search_all_requested.connect(self._on_try_search_all_photos_requested)
         self.ribbon.remove_embedded_scope_bar()
         self.ribbon.scope_bar = self.scope_bar
         self.ribbon.txt_search = self.scope_bar.txt_search
@@ -1656,7 +1652,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         r_hbox.addWidget(self.btn_status_rot_cw)
 
         self.btn_status_delete = QPushButton(right_ctrl)
-        self.btn_status_delete.setIcon(make_wlpg_icon("delete", 16))
+        self.btn_status_delete.setIcon(make_wlpg_icon("recycle_bin", 16))
         self.btn_status_delete.setIconSize(QSize(16, 16))
         self.btn_status_delete.setFixedSize(22, 22)
         self.btn_status_delete.setToolTip("Delete selected items to Recycle Bin (Del)")
@@ -1724,7 +1720,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         self.slider_status_zoom = QSlider(Qt.Horizontal, right_ctrl)
         self.slider_status_zoom.setCursor(Qt.PointingHandCursor)
-        self.slider_status_zoom.setRange(72, 320)
+        self.slider_status_zoom.setRange(72, 420)
         self.slider_status_zoom.setValue(150)
         self.slider_status_zoom.setFixedWidth(95)
         self.slider_status_zoom.setToolTip("Thumbnail / Viewer zoom")
@@ -1788,10 +1784,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.left_nav_dock.new_album_requested.connect(self._on_new_album_requested)
         self.left_nav_dock.rename_album_requested.connect(self._on_rename_album_requested)
         self.left_nav_dock.delete_album_requested.connect(self._on_delete_album_requested)
+        self.left_nav_dock.delete_albums_requested.connect(self._on_delete_albums_requested)
         self.left_nav_dock.new_smart_album_requested.connect(self._on_new_smart_album_requested)
         self.left_nav_dock.edit_smart_album_requested.connect(self._on_edit_smart_album_requested)
         self.left_nav_dock.rename_smart_album_requested.connect(self._on_rename_smart_album_requested)
         self.left_nav_dock.delete_smart_album_requested.connect(self._on_delete_smart_album_requested)
+        self.left_nav_dock.delete_smart_albums_requested.connect(self._on_delete_smart_albums_requested)
         self.left_nav_dock.save_filter_as_smart_album_requested.connect(
             self._on_save_filter_as_smart_album_requested
         )
@@ -1976,7 +1974,11 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.right_tag_dock.favourite_edited.connect(self.apply_favourite_to_selection)
         self.right_tag_dock.caption_committed.connect(self.apply_caption_to_selection)
         self.right_tag_dock.geotag_edited.connect(self.apply_geotag_to_selection)
+        self.right_tag_dock.custom_geotag_selected.connect(self.apply_custom_geotag_label)
         self.right_tag_dock.adjust_geotag_requested.connect(self.open_adjust_location_dialog)
+        self.right_tag_dock.adjust_geotag_with_query_requested.connect(
+            lambda q: self.open_adjust_location_dialog(initial_search=q)
+        )
         self.right_tag_dock.tag_added.connect(self.on_selection_tag_added)
         self.right_tag_dock.tag_removed.connect(self.on_selection_tag_removed)
         self.right_tag_dock.tag_assign_to_all_requested.connect(self.on_selection_tag_assign_to_all)
@@ -3034,12 +3036,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         if getattr(getattr(self, "xmp_daemon", None), "_is_flushing", False):
             self._watcher_delta_timer.start(3000)
             return
-        # Rate-limit heavy full nav+grid refreshes to at most once every 5s during sustained bursts
+        # Rate-limit heavy full nav+grid refreshes to at most once every 2s during sustained bursts
         import time
         now = time.monotonic()
         last_flush = getattr(self, "_last_watcher_delta_flush_ts", 0.0)
-        if last_flush > 0.0 and (now - last_flush) < 5.0 and "PYTEST_CURRENT_TEST" not in os.environ:
-            remaining_ms = max(600, int((5.0 - (now - last_flush)) * 1000))
+        if last_flush > 0.0 and (now - last_flush) < 2.0 and "PYTEST_CURRENT_TEST" not in os.environ:
+            remaining_ms = max(600, int((2.0 - (now - last_flush)) * 1000))
             self._watcher_delta_timer.start(remaining_ms)
             return
 
@@ -3061,7 +3063,10 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._last_watcher_delta_flush_ts = now
         self._media_meta_lookup.clear()
         if added > 0 or deleted > 0 or folders_changed > 0:
-            self.refresh_navigation_and_autocomplete()
+            if hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden():
+                self._deferred_nav_refresh_pending = True
+            else:
+                self.refresh_navigation_and_autocomplete()
             self.rebuild_and_run_query()
         else:
             # Modify-only delta (e.g. metadata/XMP touch): skip 8-tree full-catalog nav rebuild
@@ -3345,11 +3350,26 @@ class PhotoGalleryMainWindow(QMainWindow):
     def _flush_face_suggestions_updated(self) -> None:
         if getattr(self, "_is_shutting_down", False):
             return
-        if hasattr(self.left_nav_dock, "refresh_people_only"):
-            people = self.left_nav_dock.refresh_people_only(self.catalog_repo)
-            self.ribbon.populate_face_carousel(people)
+        if hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden():
+            self._deferred_nav_refresh_pending = True
         else:
-            self.refresh_navigation_and_autocomplete({"people", "albums"})
+            import time
+            now = time.monotonic()
+            last_f = getattr(self, "_last_face_nav_refresh_ts", 0.0)
+            if (
+                last_f > 0.0
+                and (now - last_f) < 4.0
+                and "PYTEST_CURRENT_TEST" not in os.environ
+                and getattr(self, "_face_worker", None) is not None
+            ):
+                self._deferred_nav_refresh_pending = True
+            elif hasattr(self.left_nav_dock, "refresh_people_only"):
+                self._last_face_nav_refresh_ts = now
+                people = self.left_nav_dock.refresh_people_only(self.catalog_repo)
+                self.ribbon.populate_face_carousel(people)
+            else:
+                self._last_face_nav_refresh_ts = now
+                self.refresh_navigation_and_autocomplete({"people", "albums"})
         bpv = getattr(self, "_batch_people_view", None)
         if bpv is not None and self.central_stack.currentWidget() == bpv:
             bpv.refresh_suggestions(debounce=True)
@@ -3559,9 +3579,33 @@ class PhotoGalleryMainWindow(QMainWindow):
             or self._search_scope_bar_explicitly_opened
         )
 
+    def _schedule_deferred_nav_refresh(self, delay_ms: int = 350) -> None:
+        self._deferred_nav_refresh_pending = True
+        t = getattr(self, "_deferred_nav_refresh_timer", None)
+        if t is None:
+            t = QTimer(self)
+            t.setSingleShot(True)
+            t.timeout.connect(self._flush_deferred_nav_refresh)
+            self._deferred_nav_refresh_timer = t
+        t.start(max(0, int(delay_ms)))
+
+    def _flush_deferred_nav_refresh(self) -> None:
+        if getattr(self, "_is_shutting_down", False) or not getattr(self, "_deferred_nav_refresh_pending", False):
+            return
+        if hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden():
+            return
+        self._deferred_nav_refresh_pending = False
+        self.refresh_navigation_and_autocomplete()
+
     def _active_scope_label(self, state: dict[str, Any]) -> str | None:
+        aids = list(state.get("album_ids") or ())
+        if len(aids) > 1:
+            return f"Albums: {len(aids)}"
         if state.get("album_id") is not None:
             return f"Album: {state.get('album_name') or state.get('album_id')}"
+        sids = list(state.get("smart_album_ids") or ())
+        if len(sids) > 1:
+            return f"Smart Albums: {len(sids)}"
         if state.get("smart_album_id") is not None:
             return f"Smart Album: {state.get('smart_album_name') or state.get('smart_album_id')}"
         folder_name = self.left_nav_dock.selected_folder_name()
@@ -3652,6 +3696,34 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._preserving_similar_on_nav_change = had_similar
         try:
             self.left_nav_dock.clear_folder_filter()
+        finally:
+            self._preserving_similar_on_nav_change = False
+        if had_similar and getattr(self, "_active_similar_seed_id", None) is not None:
+            self._on_similar_threshold_changed(getattr(self, "_active_similar_pct", 81))
+        self.scope_bar.show()
+        if not had_similar:
+            self.scope_bar.focus_search_input()
+
+    def _on_try_search_all_photos_requested(self) -> None:
+        """Clears all Left Nav filters and scope overrides, moving to 'All photos and videos' while keeping search text."""
+        self._search_scope_bar_explicitly_opened = True
+        had_similar = getattr(self, "_active_similar_seed_id", None) is not None
+        self._preserving_similar_on_nav_change = had_similar
+        self._favourites_only = False
+        self._stacks_only = False
+        self._active_bbox = None
+        self._active_map_media_ids = None
+        self._active_map_location_label = None
+        self._active_subject_ids = None
+        self._active_subject_label = ""
+        self._active_date_range = None
+        self._active_date_label = None
+        self._active_special_people_filter = None
+        self._active_special_people_label = None
+        if hasattr(self.grid_view, "empty_state_overlay"):
+            self.grid_view.empty_state_overlay.hide()
+        try:
+            self.left_nav_dock.clear_all_filters()
         finally:
             self._preserving_similar_on_nav_change = False
         if had_similar and getattr(self, "_active_similar_seed_id", None) is not None:
@@ -3991,8 +4063,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                     if self.media_viewer.has_unsaved_adjustments():
                         self.media_viewer.save_current_image_with_backup()
                         self.rebuild_and_run_query()
-                    if self.media_viewer.media_player is not None:
-                        self.media_viewer.media_player.stop()
+                    self.media_viewer.release_video_source()
                 self.open_batch_people_view(person_id=state.get("person_id"))
             elif view == "map":
                 if hasattr(self, "media_viewer") and self.central_stack.currentWidget() == self.media_viewer:
@@ -4097,6 +4168,14 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self._active_date_range = None
                 self._active_date_label = None
         state = self.left_nav_dock.current_filter_state()
+        cur_folder_key = (state.get("folder_id"), tuple(state.get("folder_ids") or ()))
+        prev_folder_key = getattr(self, "_last_nav_folder_key", None)
+        self._last_nav_folder_key = cur_folder_key
+        folder_changed = (
+            not self._is_navigating_history
+            and prev_folder_key is not None
+            and cur_folder_key != prev_folder_key
+        )
         scope_desc = self._active_scope_label(state) or ""
         self.scope_bar.set_scope_label(scope_desc)
         self.ribbon.set_scope_label(scope_desc or "All photos and videos")
@@ -4143,7 +4222,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.grid_view.set_person_header(None)
             self.card_delegate.set_face_crop_person_id(None)
 
+        self._scroll_to_top_pending = bool(folder_changed)
         self.rebuild_and_run_query()
+        if getattr(self, "_scroll_to_top_pending", False):
+            self._scroll_to_top_pending = False
+            self.grid_view.scrollToTop()
 
     def _restore_docks_after_batch_people(self) -> None:
         """Restores left navigation and right tag docks when leaving BatchPeopleView."""
@@ -4157,6 +4240,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.left_nav_dock.show()
             self.left_nav_dock.setMinimumWidth(190)
             self.resizeDocks([self.left_nav_dock], [230], Qt.Horizontal)
+            if getattr(self, "_deferred_nav_refresh_pending", False):
+                self._deferred_nav_refresh_pending = False
+                self.refresh_navigation_and_autocomplete()
         if hasattr(self, "ribbon") and hasattr(self.ribbon, "btn_toggle_nav_pane"):
             self.ribbon.btn_toggle_nav_pane.setChecked(is_nav_vis)
         self.right_tag_dock.show()
@@ -5086,7 +5172,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         is_empty = (len(records) == 0)
         is_search = bool(self._search_text and self._search_text.strip())
         is_scoped = bool(
-            spec.folder_id
+            spec.album_id
+            or spec.album_ids
+            or spec.smart_album_id
+            or spec.smart_album_ids
+            or spec.smart_album_rules
+            or spec.folder_id
             or spec.folder_ids
             or (hasattr(self, "left_nav_dock") and self.left_nav_dock.selected_folder_name() is not None)
             or spec.include_tag_ids
@@ -5095,6 +5186,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             or spec.person_ids
             or spec.date_year
             or spec.dates
+            or spec.date_from is not None
+            or spec.date_to is not None
             or spec.ratings
             or spec.flagged_only
             or (spec.flag_filter is not None)
@@ -5110,6 +5203,13 @@ class PhotoGalleryMainWindow(QMainWindow):
             or spec.locations
             or spec.camera_model
             or spec.camera_models
+            or spec.iso_bucket
+            or spec.focal_bucket
+            or spec.aperture_bucket
+            or spec.lens_model
+            or spec.color_ids
+            or getattr(self, "_active_special_people_filter", None) is not None
+            or getattr(self, "_active_map_media_ids", None) is not None
             or (subj_order is not None)
         )
         is_library_empty = False
@@ -5134,6 +5234,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.grid_view.set_selected_media_ids(prev_ids)
         else:
             self._update_status_counts()
+        if getattr(self, "_scroll_to_top_pending", False):
+            self._scroll_to_top_pending = False
+            self.grid_view.scrollToTop()
         self.enqueue_visible_thumbnails(self.grid_view.visible_media_ids(buffer_rows=2))
         return records
 
@@ -5366,6 +5469,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._retain_pool_worker(worker)
             worker.signals.thumbnail_ready.connect(self.on_thumbnail_decoded)
             worker.signals.error.connect(self.on_thumbnail_decode_error)
+            worker.signals.file_missing.connect(self._on_thumbnail_file_missing)
             worker.signals.finished.connect(
                 lambda mid_done, w=worker: self._on_thumb_decode_finished(mid_done, w)
             )
@@ -5400,6 +5504,14 @@ class PhotoGalleryMainWindow(QMainWindow):
         """Handles thumbnail decode failures cleanly without wedging active flags or stalling the queue."""
         self._active_thumb_flags.pop(media_id, None)
         self._failed_thumb_ids.add(media_id)
+        self._pump_visible_thumbnail_queue()
+
+    def _on_thumbnail_file_missing(self, media_id: int, folder_path: str) -> None:
+        """Requests debounced folder delta reconciliation when an uncached file is missing on disk."""
+        self._active_thumb_flags.pop(media_id, None)
+        self._failed_thumb_ids.add(media_id)
+        if getattr(self, "folder_watcher", None) is not None and folder_path:
+            self.folder_watcher.request_folder_sync(folder_path)
         self._pump_visible_thumbnail_queue()
 
     def on_thumbnail_decoded(self, media_id: int, qimage: QImage) -> None:
@@ -5783,9 +5895,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         if self._favourites_only:
             # Clear folder/album/flag scope so the permanent Favourites smart album shows all favourites
             self.left_nav_dock._folder_id = None
-            self.left_nav_dock._album_id = None
-            self.left_nav_dock._smart_album_id = None
-            self.left_nav_dock._smart_album_rules = None
+            self.left_nav_dock._clear_album_fields()
             self.left_nav_dock._flag_filter = None
             self.left_nav_dock._flagged_only = False
         self._update_scope_bar_visibility()
@@ -5795,9 +5905,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         if flag_val is not None:
             self._favourites_only = False
             self.left_nav_dock._folder_id = None
-            self.left_nav_dock._album_id = None
-            self.left_nav_dock._smart_album_id = None
-            self.left_nav_dock._smart_album_rules = None
+            self.left_nav_dock._clear_album_fields()
         self.left_nav_dock.set_flag_filter(flag_val)
 
     def _save_builtin_smart_albums_prefs(self) -> None:
@@ -5837,75 +5945,13 @@ class PhotoGalleryMainWindow(QMainWindow):
         """Auto-detect .picasa.ini files in newly scanned/added folders and offer 1-click import."""
         if "PYTEST_CURRENT_TEST" in os.environ or getattr(self, "_is_shutting_down", False):
             return
-        try:
-            rp = Path(root_path)
-            if not rp.is_dir():
-                return
-            norm = os.path.normcase(os.path.normpath(str(rp)))
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
-            raw_seen = settings.value("picasa_prompted_roots", [])
-            seen: list[str] = list(raw_seen) if isinstance(raw_seen, (list, tuple)) else ([str(raw_seen)] if raw_seen else [])
-            if norm in seen:
-                return
+        ctrl = getattr(self, "_picasa_auto_prompt_ctrl", None)
+        if ctrl is None:
+            from src.ui.picasa_auto_prompt import PicasaAutoPromptController
 
-            from src.core.picasa_importer import apply_picasa_import, scan_picasa_tree
-            from src.ui.theme_tokens import is_dark_theme as _is_dark_theme, get_theme_tokens
-
-            plan = scan_picasa_tree(rp)
-            if plan.ini_files == 0 or not plan.entries:
-                return
-
-            seen.append(norm)
-            settings.setValue("picasa_prompted_roots", seen)
-
-            parts: list[str] = []
-            if plan.stars_count:
-                parts.append(f"{plan.stars_count} starred")
-            if plan.captions_count:
-                parts.append(f"{plan.captions_count} captions")
-            if plan.tags_count:
-                parts.append(f"{plan.tags_count} tags")
-            if plan.faces_count:
-                parts.append(f"{plan.faces_count} face regions")
-            if plan.albums:
-                parts.append(f"{len(plan.albums)} album(s)")
-            detail_line = ", ".join(parts) if parts else "metadata entries"
-
-            tok = get_theme_tokens(getattr(self, "current_theme", "wlpg_aero"))
-            msg = QMessageBox(self)
-            msg.setWindowTitle("Google Picasa Metadata Found")
-            msg.setIcon(QMessageBox.Information)
-            msg.setText(f"Found Google Picasa metadata for {len(plan.entries)} photo(s) in folder '{rp.name}'.")
-            msg.setInformativeText(f"Includes: {detail_line}.\n\nImport into your library now?")
-            msg.setStyleSheet(
-                f"QMessageBox {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }} "
-                f"QMessageBox QLabel {{ color: {tok.text_primary}; background: transparent; }} "
-                f"QMessageBox QPushButton {{ background-color: {tok.bg_elevated}; color: {tok.text_primary}; "
-                f"border: 1px solid {tok.border_subtle}; border-radius: 4px; padding: 5px 14px; min-width: 76px; }} "
-                f"QMessageBox QPushButton:hover {{ background-color: {tok.bg_hover}; border-color: {tok.accent}; }}"
-            )
-            btn_import = msg.addButton("Import Now", QMessageBox.AcceptRole)
-            btn_custom = msg.addButton("Customize...", QMessageBox.ActionRole)
-            msg.addButton("Not Now", QMessageBox.RejectRole)
-            msg.exec()
-
-            clicked = msg.clickedButton()
-            if clicked == btn_import:
-                from src.ui.picasa_import_dialog import mark_picasa_folders_imported
-
-                stats = apply_picasa_import(self.catalog_repo, plan)
-                mark_picasa_folders_imported({e.folder_path for e in plan.entries} | {rp})
-                self.refresh_navigation_and_autocomplete()
-                self.rebuild_and_run_query()
-                self.show_status_message(
-                    f"✓ Picasa import: {stats['matched']} matched "
-                    f"({stats['stars']} ♥, {stats['tags']} tags, {stats['faces']} faces, {stats['albums']} albums)",
-                    6000,
-                )
-            elif clicked == btn_custom:
-                self.open_picasa_import_dialog(initial_dir=str(rp))
-        except Exception:
-            logger.debug("Picasa auto-detect check failed for %s", root_path, exc_info=True)
+            ctrl = PicasaAutoPromptController(self)
+            self._picasa_auto_prompt_ctrl = ctrl
+        ctrl.maybe_prompt(root_path)
 
     def open_picasa_import_dialog(self, initial_dir: str = "") -> None:
         from src.ui.picasa_import_dialog import PicasaImportDialog
@@ -6570,6 +6616,24 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.undo_stack.push(cmd)
         self.show_status_message(f"✓ Updated caption on {len(target_ids)} item(s)", 3000)
 
+    def apply_custom_geotag_label(self, custom_label: str) -> None:
+        """Applies a user-chosen custom place label (preserving existing coords or leaving ungeotagged)."""
+        target_ids = self.get_active_target_ids()
+        clean = str(custom_label or "").strip()
+        if not target_ids or not clean:
+            return
+        geotag_map = self.catalog_repo.get_geotag_map(target_ids)
+        keep_lat: float | None = None
+        keep_lon: float | None = None
+        for mid in target_ids:
+            info = geotag_map.get(mid)
+            if info and info[0] is not None and info[1] is not None:
+                keep_lat, keep_lon = float(info[0]), float(info[1])
+                break
+        cmd = _GeotagUndoCommand(self, target_ids, keep_lat, keep_lon, clean)
+        self.undo_stack.push(cmd)
+        self.show_status_message(f"✓ Set custom location '{clean}' on {len(target_ids)} item(s)", 3500)
+
     def apply_geotag_to_selection(self, location_name: str) -> None:
         target_ids = self.get_active_target_ids()
         if not target_ids:
@@ -6581,8 +6645,13 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.show_status_message(f"✓ Cleared geotag on {len(target_ids)} item(s)", 3000)
             return
 
+        bias_lat, bias_lon = self.right_tag_dock.txt_geotag._effective_bias()
         lat, lon, loc_label = resolve_location_query(
-            clean_query, allow_network=False, db_engine=self.engine
+            clean_query,
+            allow_network=False,
+            db_engine=self.engine,
+            bias_lat=bias_lat,
+            bias_lon=bias_lon,
         )
         if lat is not None and lon is not None:
             cmd = _GeotagUndoCommand(self, target_ids, lat, lon, loc_label)
@@ -6591,20 +6660,39 @@ class PhotoGalleryMainWindow(QMainWindow):
             return
 
         import threading
+        from src.core.geotag_resolver import search_places_online_status
+
+        gen = int(getattr(self, "_async_geotag_gen", 0)) + 1
+        self._async_geotag_gen = gen
 
         def _bg_resolve() -> None:
+            rlat: float | None = None
+            rlon: float | None = None
+            rlabel = clean_query
+            status = "error"
             try:
-                rlat, rlon, rlabel = resolve_location_query(
-                    clean_query, allow_network=True, db_engine=self.engine
+                hits, status = search_places_online_status(
+                    clean_query,
+                    db_engine=self.engine,
+                    timeout=4.0,
+                    limit=1,
+                    bias_lat=bias_lat,
+                    bias_lon=bias_lon,
                 )
+                if hits:
+                    rlat = float(hits[0]["lat"])
+                    rlon = float(hits[0]["lon"])
+                    rlabel = str(hits[0].get("formatted_address") or clean_query)
             except Exception:
-                rlat, rlon, rlabel = None, None, clean_query
+                status = "error"
             self._pending_async_geotag_result = (
+                gen,
                 list(target_ids),
                 clean_query,
                 rlat,
                 rlon,
                 str(rlabel or ""),
+                status,
             )
             QMetaObject.invokeMethod(self, "_finish_async_geotag", Qt.QueuedConnection)
 
@@ -6616,7 +6704,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         if not res:
             return
         self._pending_async_geotag_result = None
-        target_ids, clean_query, rlat, rlon, rlabel = res
+        gen, target_ids, clean_query, rlat, rlon, rlabel, status = res
+        if gen != getattr(self, "_async_geotag_gen", gen):
+            return
         if rlat is not None and rlon is not None:
             final_label = rlabel or clean_query
             cmd = _GeotagUndoCommand(self, target_ids, rlat, rlon, final_label)
@@ -6627,9 +6717,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                 f"✓ Tagged location '{final_label}' on {len(target_ids)} item(s)", 3500
             )
         else:
-            self.right_tag_dock.revert_invalid_geotag(clean_query)
+            self.right_tag_dock.revert_invalid_geotag(clean_query, status=status)
             self.show_status_message(
-                f"Invalid location: '{clean_query}' was not found — click the pin icon to set on map",
+                f"Location '{clean_query}' not found ({status}) — click the pin icon to set on map",
                 4500,
             )
 
@@ -6757,7 +6847,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 4500,
             )
 
-    def open_adjust_location_dialog(self) -> None:
+    def open_adjust_location_dialog(self, *, initial_search: str = "") -> None:
         """Opens interactive map pin adjustment dialog for the active single or group selection."""
         target_ids = self.get_active_target_ids()
         if not target_ids:
@@ -6781,6 +6871,13 @@ class PhotoGalleryMainWindow(QMainWindow):
             if loc_txt and not init_name:
                 init_name = loc_txt
 
+        ungeotagged_ids = [
+            int(mid)
+            for mid in target_ids
+            if not before_map.get(mid)
+            or before_map[mid][0] is None
+            or before_map[mid][1] is None
+        ]
         dlg = AdjustLocationDialog(
             self,
             db_engine=self.engine,
@@ -6788,10 +6885,17 @@ class PhotoGalleryMainWindow(QMainWindow):
             initial_lon=init_lon,
             initial_name=init_name,
             item_count=len(target_ids),
+            ungeotagged_count=len(ungeotagged_ids),
+            initial_search=initial_search,
         )
         if dlg.exec() == QDialog.Accepted:
             new_lat, new_lon, new_name = dlg.result_geotag()
-            self.apply_adjusted_geotag(target_ids, new_lat, new_lon, new_name)
+            apply_ids = (
+                ungeotagged_ids
+                if (dlg.apply_only_ungeotagged() and ungeotagged_ids)
+                else target_ids
+            )
+            self.apply_adjusted_geotag(apply_ids, new_lat, new_lon, new_name)
 
     def apply_adjusted_geotag(
         self,
@@ -6822,6 +6926,32 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.right_tag_dock.lbl_geotag_status.setVisible(False)
         self.show_status_message(
             f"✓ Updated location '{final_label}' on {len(ids)} item(s)", 3500
+        )
+
+    def refine_selected_locations_online(self, target_ids: Sequence[int] | None = None) -> None:
+        """Refines GPS coordinates of selected photo(s) into exact parks/landmarks via online lookup."""
+        from src.ui.geotag_refine_helper import start_refine_locations_online
+
+        ids = list(target_ids) if target_ids is not None else self.get_active_target_ids()
+        if not ids:
+            self.show_status_message("Select one or more geotagged photos to refine location", 3000)
+            return
+
+        def _refresh_after(affected_ids: list[int]) -> None:
+            active_ids = self.get_active_target_ids()
+            if any(mid in active_ids for mid in affected_ids):
+                summary = self.catalog_repo.get_selection_summary(active_ids)
+                self.right_tag_dock.bind_selection(active_ids, summary)
+            self._schedule_tag_nav_refresh({"places", "albums"})
+
+        self._refine_loc_worker = start_refine_locations_online(
+            parent=self,
+            db_engine=self.engine,
+            catalog_repo=self.catalog_repo,
+            undo_stack=self.undo_stack,
+            target_ids=ids,
+            status_cb=self.show_status_message,
+            refresh_cb=_refresh_after,
         )
 
     def _schedule_tag_nav_refresh(self, sections: set[str] | None = None) -> None:
@@ -7657,8 +7787,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                     except OSError:
                         pass
 
+        release_window_media_handles(self, [old_path] + [c[1] for c in paired_companions])
         if old_path.exists():
-            old_path.rename(new_path)
+            safe_filesystem_op_with_retry(lambda: old_path.rename(new_path))
             _rename_sidecars(old_path, new_path)
         self.catalog_repo.rename_media(mid, new_fname)
         self._media_meta_lookup.pop(mid, None)
@@ -7666,7 +7797,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         renamed_exts = [Path(new_fname).suffix]
         for comp_id, c_old_p, c_new_p, c_new_fname in paired_companions:
             if c_old_p.exists():
-                c_old_p.rename(c_new_p)
+                safe_filesystem_op_with_retry(lambda p1=c_old_p, p2=c_new_p: p1.rename(p2))
                 _rename_sidecars(c_old_p, c_new_p)
             self.catalog_repo.rename_media(comp_id, c_new_fname)
             self._media_meta_lookup.pop(comp_id, None)
@@ -7946,7 +8077,8 @@ class PhotoGalleryMainWindow(QMainWindow):
 
             self._refresh_effects_gallery_thumbnails()
             self._update_revert_button_state()
-            self.media_viewer.graphics_view.setFocus()
+            focus_target = self.media_viewer.video_widget if is_vid_item else self.media_viewer.graphics_view
+            focus_target.setFocus()
             if not self._is_navigating_history:
                 if 0 <= self._nav_index < len(self._nav_history) and self._nav_history[self._nav_index].get("view") == "viewer":
                     self._nav_history[self._nav_index]["media_id"] = media_id
@@ -8036,8 +8168,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                     if not mv.prompt_save_changes_if_needed("close"):
                         return
                     self.rebuild_and_run_query()
-            if mv.media_player is not None:
-                mv.media_player.stop()
+            mv.release_video_source()
             mv._stop_animated_image()
             mv.set_markup_mode(False)
             mv.set_retouch_mode(False)
@@ -8100,6 +8231,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.left_nav_dock.show()
             self.left_nav_dock.setMinimumWidth(190)
             self.resizeDocks([self.left_nav_dock], [230], Qt.Horizontal)
+            if getattr(self, "_deferred_nav_refresh_pending", False):
+                self._deferred_nav_refresh_pending = False
+                self.refresh_navigation_and_autocomplete()
         if hasattr(self.ribbon, "btn_toggle_nav_pane"):
             self.ribbon.btn_toggle_nav_pane.setChecked(is_nav_vis)
         self.right_tag_dock.show()
@@ -8138,7 +8272,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._update_revert_button_state()
 
         # Sync viewer's current photo back to gallery selection & focus
-        if returning_viewer_mid is not None:
+        if returning_viewer_mid is not None and self.catalog_model.record_by_id(int(returning_viewer_mid)) is not None:
             self.grid_view.select_media_id(int(returning_viewer_mid))
             self._selected_ids = [int(returning_viewer_mid)]
             self._lead_selected_id = int(returning_viewer_mid)
@@ -8282,7 +8416,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                 (
                     st.get("folder_id") is not None,
                     st.get("album_id") is not None,
+                    bool(st.get("album_ids")),
                     st.get("smart_album_id") is not None,
+                    bool(st.get("smart_album_ids")),
                     st.get("include_tags"),
                     st.get("exclude_tags"),
                     st.get("person_ids"),
@@ -9240,6 +9376,9 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         deleted_count = 0
         last_deleted_name = ""
+        deleted_ids: list[int] = []
+        stack_ids_to_reconcile: list[int] = []
+        release_window_media_handles_for_ids(self, target_ids, include_viewer=in_viewer)
         conn = self.engine.catalog_conn()
         for mid in list(target_ids):
             try:
@@ -9247,10 +9386,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                 fpath = Path(detail["folder_path"]) / str(detail["filename"])
                 # 1. Delete original file
                 if fpath.exists():
-                    if send2trash is not None:
-                        send2trash(str(fpath))
-                    else:
-                        fpath.unlink()
+                    safe_filesystem_op_with_retry(
+                        lambda p=fpath: send2trash(str(p)) if send2trash is not None else p.unlink()
+                    )
 
                 # 2. Delete .OriginalFiles backup if present
                 backup_path = detail.get("original_backup_path")
@@ -9278,25 +9416,37 @@ class PhotoGalleryMainWindow(QMainWindow):
                                 xmp_cand.unlink()
                         except OSError:
                             pass
-                with self.engine.write_lock:
-                    conn.execute("DELETE FROM media WHERE id = ?;", (mid,))
-                    conn.commit()
-                self.catalog_repo.reconcile_stack_after_delete(mid)
-                if getattr(self, "semantic_repo", None) is not None:
-                    try:
-                        self.semantic_repo.delete_vectors([mid])
-                    except Exception:
-                        pass
+                deleted_ids.append(int(mid))
+                if detail.get("stack_parent_id") is not None:
+                    stack_ids_to_reconcile.append(int(mid))
                 deleted_count += 1
                 last_deleted_name = str(detail["filename"])
             except Exception:
                 pass
 
+        if deleted_ids:
+            placeholders = ",".join("?" for _ in deleted_ids)
+            with self.engine.write_lock:
+                conn.execute(f"DELETE FROM media WHERE id IN ({placeholders});", deleted_ids)
+                conn.commit()
+            for smid in stack_ids_to_reconcile:
+                self.catalog_repo.reconcile_stack_after_delete(smid)
+            if getattr(self, "semantic_repo", None) is not None:
+                try:
+                    self.semantic_repo.delete_vectors(deleted_ids)
+                except Exception:
+                    pass
+
         self.thumb_repo.invalidate(target_ids)
         self._selected_ids = [m for m in self._selected_ids if m not in target_ids]
         if self._lead_selected_id in target_ids:
             self._lead_selected_id = self._selected_ids[0] if self._selected_ids else None
-        self.refresh_navigation_and_autocomplete()
+        if in_viewer:
+            self._deferred_nav_refresh_pending = True
+        elif "PYTEST_CURRENT_TEST" not in os.environ:
+            self._schedule_deferred_nav_refresh(350)
+        else:
+            self.refresh_navigation_and_autocomplete()
         self.rebuild_and_run_query()
         if in_viewer:
             records = self.catalog_model._records
@@ -9311,6 +9461,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.right_tag_dock.bind_selection([next_id], summary)
                 self.open_single_viewer(next_id)
             else:
+                self.media_viewer.current_media_id = None
+                self.media_viewer.current_file_path = None
                 self.show_grid_view()
         if deleted_count == 1 and last_deleted_name:
             self.show_status_message(f"✓ Moved '{last_deleted_name}' to Recycle Bin", 4000)
@@ -9605,6 +9757,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             plan = dlg.rename_plan()
             if not plan:
                 return
+            release_window_media_handles(self, [row["old_path"] for row in plan])
             renamed, errors = execute_batch_rename_plan(
                 plan,
                 self.catalog_repo,
@@ -10400,6 +10553,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.open_adjust_location_dialog()
         elif action_id == "match_gps_locations":
             self.open_gps_match_dialog()
+        elif action_id == "refine_geotag_online":
+            self.refine_selected_locations_online()
         elif action_id == "close_viewer":
             self.show_grid_view()
         elif action_id == "prev_media":
@@ -11804,8 +11959,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             _apply_dlg_settings()
 
             if dlg.compact_requested:
-                self.catalog_repo.compact_database()
-                self.thumbnail_repo.compact_database()
+                self.engine.compact_catalog()
+                self.engine.compact_thumbnails()
 
             if getattr(dlg, "rebuild_thumbs_requested", False):
                 self.rebuild_thumbnail_cache()
@@ -11917,7 +12072,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         # 2. Metadata write-to-files
         self.toggle_pause_write_back(not dlg.write_to_files_enabled())
 
-        # 3. Face recognition preference (+ optional background model download)
+        # 3. Face recognition & optional AI add-on downloads
         self.find_people_enabled = dlg.find_people_enabled()
         settings.setValue("find_people_enabled", self.find_people_enabled)
         if not self.find_people_enabled:
@@ -11926,6 +12081,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._download_face_models_in_background()
         elif self._are_face_models_installed():
             self.start_face_detection()
+
+        if dlg.download_semantic_models_requested() and hasattr(self, "start_background_semantic_download"):
+            self.start_background_semantic_download(upgrading=False)
+        if dlg.download_lama_model_requested() and hasattr(self, "start_background_addon_download"):
+            self.start_background_addon_download("lama")
 
         # 4. Initial watched folders
         existing_lower = {p.lower() for p in existing_folders}
@@ -12030,12 +12190,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._active_date_range = None
         self._active_date_label = None
 
-        self.engine.reset_all_databases()
-        if getattr(self, "semantic_repo", None) is not None:
-            try:
-                self.semantic_repo.clear_all()
-            except Exception:
-                pass
+        from src.ui.options_dialog import run_fresh_start_extra_cleanup
+
+        run_fresh_start_extra_cleanup(self)
         if hasattr(self, "_scanner_cancel") and not getattr(self, "_workers_paused", False):
             self._scanner_cancel.clear()
         if hasattr(self, "xmp_daemon"):
@@ -12046,10 +12203,6 @@ class PhotoGalleryMainWindow(QMainWindow):
                 )
             except Exception:
                 pass
-
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
-        for key in ("last_selected_id", "ui/show_private_folders", "first_run_setup_completed"):
-            settings.remove(key)
 
         if hasattr(self, "left_nav_dock"):
             self.left_nav_dock.clear_all_filters()
@@ -12690,12 +12843,21 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.statusBar().showMessage("✓ Background workers resumed", 3000)
         self._update_worker_monitor()
 
-    def _update_worker_monitor(self) -> None:
+    def _update_worker_monitor(self, *, refresh_dirty: bool = False) -> None:
         """Updates the status bar live monitor for active background workers and safe-mode state."""
-        try:
-            dirty_count = self.catalog_repo.count_dirty_media()
-        except Exception:
-            dirty_count = 0
+        import time as _t
+
+        now = _t.monotonic()
+        cached_dirty = getattr(self, "_cached_dirty_media_count", None)
+        last_ts = float(getattr(self, "_cached_dirty_media_ts", 0.0) or 0.0)
+        if refresh_dirty or cached_dirty is None or (now - last_ts) >= 5.0:
+            try:
+                cached_dirty = self.catalog_repo.count_dirty_media()
+            except Exception:
+                cached_dirty = 0
+            self._cached_dirty_media_count = cached_dirty
+            self._cached_dirty_media_ts = now
+        dirty_count = int(cached_dirty)
 
         is_write_paused = self.xmp_daemon.is_paused()
         if is_write_paused:
@@ -13012,7 +13174,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         mv = getattr(self, "_media_viewer", None)
         if mv is not None and self.central_stack.currentWidget() == mv:
-            # Map status slider (72..320) to viewer zoom (0.2x..4.0x, 150 -> 1.0x)
+            # Map status slider (72..420) to viewer zoom (0.2x..4.0x, 150 -> 1.0x)
             factor = (size_px / 150.0) ** 2.0
             zoom_lvl = max(0.2, min(factor, 4.0))
             mv.current_zoom_mode = "custom"
@@ -13021,8 +13183,8 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         dfv = getattr(self, "_duplicate_finder_view", None)
         if dfv is not None and self.central_stack.currentWidget() == dfv:
-            # Map status slider (72..320) to duplicate card width (220..650)
-            t = (size_px - 72) / (320 - 72)
+            # Map status slider (72..420) to duplicate card width (220..650)
+            t = (size_px - 72) / (420 - 72)
             card_w = int(220 + t * (650 - 220))
             dfv.slider_zoom.setValue(card_w)
             return
@@ -13040,7 +13202,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         import math
         zoom_lvl = max(0.2, min(percent / 100.0, 4.0))
         size_px = int(round(150.0 * math.sqrt(zoom_lvl)))
-        clamped = max(72, min(size_px, 320))
+        clamped = max(72, min(size_px, 420))
         self.slider_status_zoom.blockSignals(True)
         self.slider_status_zoom.setValue(clamped)
         self.slider_status_zoom.blockSignals(False)
@@ -13067,7 +13229,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         zoom_lvl = max(0.2, min(float(scale_val), 4.0))
         size_px = int(round(150.0 * math.sqrt(zoom_lvl)))
-        clamped = max(72, min(size_px, 320))
+        clamped = max(72, min(size_px, 420))
         if hasattr(self, "slider_status_zoom"):
             self.slider_status_zoom.blockSignals(True)
             self.slider_status_zoom.setValue(clamped)
@@ -13342,7 +13504,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         if hasattr(self, "btn_status_rot_cw"):
             self.btn_status_rot_cw.setIcon(make_wlpg_icon("rotate_cw", 18))
         if hasattr(self, "btn_status_delete"):
-            self.btn_status_delete.setIcon(make_wlpg_icon("delete", 16))
+            self.btn_status_delete.setIcon(make_wlpg_icon("recycle_bin", 16))
         if hasattr(self, "btn_status_slideshow"):
             self.btn_status_slideshow.setIcon(make_wlpg_icon("slideshow", 18))
         if hasattr(self, "btn_status_zoom_out"):
@@ -13563,7 +13725,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                 icons_dir = get_icons_dir().as_posix()
                 qss = qss.replace("{ICONS_PATH}", icons_dir)
                 qss = qss + "\n" + build_shared_roles_qss(tok)
-                self.setStyleSheet(qss)
+                if getattr(self, "_last_main_qss", None) != qss:
+                    self.setStyleSheet(qss)
+                    self._last_main_qss = qss
                 # Sync native QPalette Window/Base colors so Win32 WM_ERASEBKGND never
                 # flashes white behind modal dialogs in Dark Studio / Dark Modern.
                 win_pal = self.palette()
@@ -13583,10 +13747,6 @@ class PhotoGalleryMainWindow(QMainWindow):
                     app.setPalette(pal)
                     QToolTip.setFont(QFont("Segoe UI", 9))
                     QToolTip.setPalette(pal)
-                    popup_qss = popup_chrome_qss(tok)
-                    if getattr(app, "_last_popup_qss", None) != popup_qss:
-                        app.setStyleSheet(popup_qss)
-                        app._last_popup_qss = popup_qss
                     install_universal_tooltip_filter(app)
 
             # Propagate theme mode to ribbon and panels
@@ -14810,6 +14970,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.left_nav_dock.clear_all_filters()
         self._refresh_albums_ui()
 
+    def _on_delete_albums_requested(self, albums: list[tuple[int, str]]) -> None:
+        from src.ui.album_delete_helper import confirm_and_delete_albums
+
+        confirm_and_delete_albums(self, albums)
+
     def _on_new_smart_album_requested(
         self, initial_name: str = "", initial_rules: dict[str, Any] | None = None
     ) -> None:
@@ -14894,6 +15059,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.left_nav_dock.clear_all_filters()
         self._refresh_albums_ui()
 
+    def _on_delete_smart_albums_requested(self, smart_albums: list[tuple[int, str]]) -> None:
+        from src.ui.album_delete_helper import confirm_and_delete_smart_albums
+
+        confirm_and_delete_smart_albums(self, smart_albums)
+
     def _build_rules_dict_from_current_filter(self) -> dict[str, Any]:
         """Convert active LeftNavDock + search bar facets into a Smart Album rule tree."""
         state = self.left_nav_dock.current_filter_state()
@@ -14976,9 +15146,17 @@ class PhotoGalleryMainWindow(QMainWindow):
         rules_dict = self._build_rules_dict_from_current_filter()
         self._on_new_smart_album_requested(initial_name="", initial_rules=rules_dict)
 
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.WinIdChange:
+            log_video_window_anomaly(self, "WINID_CHANGE", f"state={self.windowState()} geo={self.geometry()}")
+            if self.isVisible() and not getattr(self, "_is_shutting_down", False):
+                apply_win32_frameless_styles(int(self.winId()))
+        return super().event(event)
+
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)
         if event.type() == QEvent.WindowStateChange:
+            log_video_window_anomaly(self, "STATE_CHANGE", f"state={self.windowState()} geo={self.geometry()}")
             if hasattr(self, "ribbon") and hasattr(self.ribbon, "update_window_controls"):
                 self.ribbon.update_window_controls()
 

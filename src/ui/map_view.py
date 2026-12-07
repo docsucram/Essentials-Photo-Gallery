@@ -1011,52 +1011,27 @@ class MapBridge(QObject):
 
 
 def geocode_place_nominatim(
-    query: str, limit: int = 5, timeout: float = 2.0
+    query: str,
+    limit: int = 5,
+    timeout: float = 2.0,
+    *,
+    bias_lat: float | None = None,
+    bias_lon: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Queries OpenStreetMap Nominatim for place candidates, failing silently when offline."""
+    """Queries Photon (with Nominatim fallback) for place/street candidates, failing cleanly when offline."""
     q = (query or "").strip()
     if len(q) < 2 or os.environ.get("PYTEST_CURRENT_TEST"):
         return []
-    url = (
-        "https://nominatim.openstreetmap.org/search?"
-        + urllib.parse.urlencode(
-            {
-                "format": "jsonv2",
-                "addressdetails": "1",
-                "namedetails": "1",
-                "accept-language": "en",
-                "limit": str(limit),
-                "q": q,
-            }
-        )
-    )
-    import urllib.request
-
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "EssentialsPhotoGallery/0.11 (local desktop map search)",
-            "Accept-Language": "en",
-        },
-    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-        if not isinstance(payload, list):
-            return []
-        from src.core.geotag_resolver import _extract_english_nominatim_place
+        from src.core.geotag_resolver import search_places_online
 
-        results: list[dict[str, Any]] = []
-        for entry in payload:
-            if not isinstance(entry, dict):
-                continue
-            try:
-                rec = _extract_english_nominatim_place(entry, q)
-            except (KeyError, TypeError, ValueError):
-                continue
-            label = rec.formatted_address or str(entry.get("display_name") or entry.get("name") or q)
-            results.append({"name": label, "formatted_address": label, "lat": rec.lat, "lon": rec.lon})
-        return results
+        return search_places_online(
+            q,
+            timeout=timeout,
+            limit=limit,
+            bias_lat=bias_lat,
+            bias_lon=bias_lon,
+        )
     except Exception:
         return []
 
@@ -1088,6 +1063,8 @@ class _MapLocationSearchBox(QLineEdit):
 
         self._model = QStandardItemModel(self)
         self._db_engine: Any = None
+        self._bias_lat: float | None = None
+        self._bias_lon: float | None = None
         self._completer = QCompleter(self._model, self)
         self._completer.setCaseSensitivity(Qt.CaseInsensitive)
         self._completer.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
@@ -1113,9 +1090,31 @@ class _MapLocationSearchBox(QLineEdit):
         self._last_query: str = ""
         self._nominatim_timer = QTimer(self)
         self._nominatim_timer.setSingleShot(True)
-        self._nominatim_timer.setInterval(320)
+        self._nominatim_timer.setInterval(450)
         self._nominatim_timer.timeout.connect(self._fetch_nominatim_async)
         self._nominatim_results_ready.connect(self._merge_nominatim_results)
+
+    def set_bias_coords(self, lat: float | None, lon: float | None) -> None:
+        if lat is not None and lon is not None:
+            try:
+                self._bias_lat = float(lat)
+                self._bias_lon = float(lon)
+                return
+            except (TypeError, ValueError):
+                pass
+        self._bias_lat = None
+        self._bias_lon = None
+
+    def _effective_bias(self) -> tuple[float | None, float | None]:
+        if self._bias_lat is not None and self._bias_lon is not None:
+            return self._bias_lat, self._bias_lon
+        if self._db_engine is not None:
+            from src.db.geotag_ops import get_library_home_centroid
+
+            centroid = get_library_home_centroid(self._db_engine)
+            if centroid is not None:
+                return centroid
+        return None, None
 
     def _populate_results(self, results: list[dict[str, Any]], show_popup: bool = True) -> None:
         self._model.clear()
@@ -1142,17 +1141,25 @@ class _MapLocationSearchBox(QLineEdit):
             return
         from src.core.geotag_resolver import search_places_offline
 
-        results = search_places_offline(q, limit=8, db_engine=getattr(self, "_db_engine", None))
+        b_lat, b_lon = self._effective_bias()
+        results = search_places_offline(
+            q,
+            limit=8,
+            db_engine=getattr(self, "_db_engine", None),
+            bias_lat=b_lat,
+            bias_lon=b_lon,
+        )
         self._populate_results(results, show_popup=bool(results))
         self._nominatim_timer.start()
 
     def _fetch_nominatim_async(self) -> None:
         q = self._last_query.strip()
-        if len(q) < 3:
+        if len(q) < 2:
             return
+        b_lat, b_lon = self._effective_bias()
 
         def _worker() -> None:
-            res = geocode_place_nominatim(q, limit=5, timeout=2.0)
+            res = geocode_place_nominatim(q, limit=5, timeout=3.0, bias_lat=b_lat, bias_lon=b_lon)
             if res:
                 self._nominatim_results_ready.emit(q, res)
 
@@ -1163,8 +1170,15 @@ class _MapLocationSearchBox(QLineEdit):
             return
         from src.core.geotag_resolver import search_places_offline
 
+        b_lat, b_lon = self._effective_bias()
         combined = list(
-            search_places_offline(query, limit=6, db_engine=getattr(self, "_db_engine", None))
+            search_places_offline(
+                query,
+                limit=6,
+                db_engine=getattr(self, "_db_engine", None),
+                bias_lat=b_lat,
+                bias_lon=b_lon,
+            )
         ) + list(nom_results)
         self._populate_results(combined, show_popup=self.hasFocus())
 
@@ -1196,9 +1210,16 @@ class _MapLocationSearchBox(QLineEdit):
 
         from src.core.geotag_resolver import search_places_offline
 
-        matches = search_places_offline(q, limit=1, db_engine=getattr(self, "_db_engine", None))
+        b_lat, b_lon = self._effective_bias()
+        matches = search_places_offline(
+            q,
+            limit=1,
+            db_engine=getattr(self, "_db_engine", None),
+            bias_lat=b_lat,
+            bias_lon=b_lon,
+        )
         if not matches:
-            matches = geocode_place_nominatim(q, limit=1, timeout=2.5)
+            matches = geocode_place_nominatim(q, limit=1, timeout=2.5, bias_lat=b_lat, bias_lon=b_lon)
         if matches:
             p = matches[0]
             label = str(p.get("formatted_address") or p.get("name") or q)
@@ -2144,9 +2165,16 @@ class WorldMapView(QWidget):
             return False
         from src.core.geotag_resolver import search_places_offline
 
-        matches = search_places_offline(q, limit=1, db_engine=getattr(self, "_db_engine", None))
+        b_lat, b_lon = self._effective_bias()
+        matches = search_places_offline(
+            q,
+            limit=1,
+            db_engine=getattr(self, "_db_engine", None),
+            bias_lat=b_lat,
+            bias_lon=b_lon,
+        )
         if not matches:
-            matches = geocode_place_nominatim(q, limit=1, timeout=2.5)
+            matches = geocode_place_nominatim(q, limit=1, timeout=2.5, bias_lat=b_lat, bias_lon=b_lon)
         if matches:
             p = matches[0]
             self.fly_to(float(p["lat"]), float(p["lon"]), zoom=zoom)
@@ -2635,6 +2663,8 @@ class AdjustLocationDialog(QDialog):
     inspect/tweak coordinates, and assign an exact village or place name for one or more photos.
     """
 
+    _refine_online_ready = Signal(int, object, str)
+
     def __init__(
         self,
         parent: QWidget | None = None,
@@ -2643,10 +2673,16 @@ class AdjustLocationDialog(QDialog):
         initial_lon: float | None = None,
         initial_name: str = "",
         item_count: int = 1,
+        ungeotagged_count: int = 0,
+        initial_search: str = "",
     ) -> None:
         super().__init__(parent)
         self._db_engine = db_engine
         self._item_count = max(1, int(item_count))
+        self._ungeotagged_count = max(0, int(ungeotagged_count))
+        self._apply_only_ungeotagged = False
+        self._refine_gen = 0
+        self._refine_online_ready.connect(self._on_refine_online_ready)
         self._has_initial_coords = initial_lat is not None and initial_lon is not None
         self._lat = float(initial_lat) if initial_lat is not None else 20.0
         self._lon = float(initial_lon) if initial_lon is not None else 0.0
@@ -2677,10 +2713,16 @@ class AdjustLocationDialog(QDialog):
         top_bar.setSpacing(6)
         self.search_box = _MapLocationSearchBox(self)
         self.search_box._db_engine = db_engine
+        if self._has_initial_coords:
+            self.search_box.set_bias_coords(self._lat, self._lon)
         self.search_box.setMaximumWidth(420)
-        self.search_box.setPlaceholderText("Search town, village, or landmark...")
+        self.search_box.setPlaceholderText("Search town, street, or landmark...")
         self.search_box.location_chosen.connect(self._on_search_location_chosen)
         top_bar.addWidget(self.search_box, 1)
+        clean_init_search = (initial_search or "").strip()
+        if clean_init_search:
+            self.search_box.setText(clean_init_search)
+            QTimer.singleShot(0, self.search_box.trigger_search)
 
         btn_go = QPushButton("Go", self)
         btn_go.setFixedHeight(26)
@@ -2757,6 +2799,11 @@ class AdjustLocationDialog(QDialog):
         self.btn_reverse_lookup = QPushButton("Use nearest town name", self)
         self.btn_reverse_lookup.clicked.connect(self._apply_nearest_town_name)
         name_row.addWidget(self.btn_reverse_lookup)
+
+        self.btn_refine_online = QPushButton("Refine (Online)", self)
+        self.btn_refine_online.setToolTip("Look up exact park, street, or neighbourhood name online for this pin")
+        self.btn_refine_online.clicked.connect(self._refine_name_online)
+        name_row.addWidget(self.btn_refine_online)
         form.addRow("Location label:", name_row)
 
         coords_row = QHBoxLayout()
@@ -2782,6 +2829,20 @@ class AdjustLocationDialog(QDialog):
         form.addRow("Coordinates:", coords_row)
         root.addLayout(form)
 
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        btn_row.addStretch(1)
+        self.btn_apply_ungeotagged: QPushButton | None = None
+        if self._item_count > 1 and 0 < self._ungeotagged_count < self._item_count:
+            self.btn_apply_ungeotagged = QPushButton(
+                f"Apply to {self._ungeotagged_count} without geotag", self
+            )
+            self.btn_apply_ungeotagged.setToolTip(
+                "Apply this location only to selected photos that do not already have GPS coordinates"
+            )
+            self.btn_apply_ungeotagged.clicked.connect(self._accept_ungeotagged_only)
+            btn_row.addWidget(self.btn_apply_ungeotagged)
+
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
         ok_btn = buttons.button(QDialogButtonBox.Ok)
         if ok_btn is not None:
@@ -2790,7 +2851,15 @@ class AdjustLocationDialog(QDialog):
             )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
+        btn_row.addWidget(buttons)
+        root.addLayout(btn_row)
+
+    def _accept_ungeotagged_only(self) -> None:
+        self._apply_only_ungeotagged = True
+        self.accept()
+
+    def apply_only_ungeotagged(self) -> bool:
+        return bool(self._apply_only_ungeotagged)
 
     def _on_web_loaded(self, ok: bool) -> None:
         self._web_loaded = bool(ok)
@@ -2839,10 +2908,46 @@ class AdjustLocationDialog(QDialog):
         self._user_typed_name = False
         self.txt_location_name.setText(label)
 
+    def _refine_name_online(self) -> None:
+        self._refine_gen += 1
+        gen = self._refine_gen
+        lat, lon = float(self._lat), float(self._lon)
+        self.btn_refine_online.setEnabled(False)
+        self.btn_refine_online.setText("Refining...")
+
+        def _worker() -> None:
+            from src.core.geotag_resolver import reverse_geocode_online
+
+            place, status = reverse_geocode_online(lat, lon, db_engine=self._db_engine, timeout=4.0)
+            self._refine_online_ready.emit(gen, place, status)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    @Slot(int, object, str)
+    def _on_refine_online_ready(self, gen: int, place: Any, status: str) -> None:
+        if gen != self._refine_gen:
+            return
+        self.btn_refine_online.setEnabled(True)
+        self.btn_refine_online.setText("Refine (Online)")
+        if isinstance(place, dict):
+            label = str(place.get("formatted_address") or place.get("name") or "").strip()
+            if label:
+                self._last_auto_name = label
+                self._user_typed_name = False
+                self.txt_location_name.setText(label)
+                return
+        if status == "offline":
+            self.btn_refine_online.setToolTip("Offline — could not reach online geocoder")
+        elif status == "error":
+            self.btn_refine_online.setToolTip("Online lookup failed")
+        else:
+            self.btn_refine_online.setToolTip("No more specific place name found online")
+
     def _on_pin_moved_from_map(self, lat: float, lon: float) -> None:
         if self._updating_fields:
             return
         self._set_coords_ui(lat, lon)
+        self.search_box.set_bias_coords(self._lat, self._lon)
         if not self.txt_location_name.text().strip():
             self._maybe_autofill_nearest_name(self._lat, self._lon)
 

@@ -154,10 +154,15 @@ class _MasterRenderRunnable(QRunnable):
                 pass
 
 from legacy_reference.imgBrowserv13 import (
-    ClickableVideoWidget,
     EditCommand,
     ImageGraphicsView,
-    MouseOverlay,
+)
+from src.ui.video_playback_helper import (
+    BoundedVideoWidget,
+    attach_video_player_diagnostics,
+    load_viewer_video_source,
+    release_media_player_source,
+    toggle_viewer_video_playback,
 )
 from src.imaging.image_loader import (
     ALPHA_SAVE_DOT_EXT_SET,
@@ -1982,17 +1987,13 @@ class SingleMediaViewer(QWidget):
         vid_vbox.setContentsMargins(0, 0, 0, 0)
         vid_vbox.setSpacing(0)
 
-        self.video_widget = ClickableVideoWidget(self.video_container)
+        self.video_widget = BoundedVideoWidget(self.video_container)
         pal = self.video_widget.palette()
         pal.setColor(QPalette.Window, QColor("#FFFFFF"))
         self.video_widget.setPalette(pal)
         self.video_widget.setStyleSheet("background-color: #FFFFFF; border: none;")
         self.video_widget.setContextMenuPolicy(Qt.CustomContextMenu)
         self.video_widget.customContextMenuRequested.connect(self._show_video_context_menu)
-
-        self.mouse_overlay = MouseOverlay(self.video_widget)
-        self.mouse_overlay.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.mouse_overlay.customContextMenuRequested.connect(self._show_video_context_menu)
 
         self.media_player: Any = None
         self.audio_output: Any = None
@@ -2289,7 +2290,6 @@ class SingleMediaViewer(QWidget):
         if self.graphics_view.viewport():
             self.graphics_view.viewport().installEventFilter(self)
         self.video_widget.installEventFilter(self)
-        self.mouse_overlay.installEventFilter(self)
 
         # Floating toolbars over graphics_view
         self._init_floating_toolbars()
@@ -3083,6 +3083,8 @@ class SingleMediaViewer(QWidget):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        self.release_video_source()
+        self._stop_animated_image()
         btn = getattr(self, "btn_filmstrip_toggle", None)
         if btn is not None:
             btn.hide()
@@ -3194,7 +3196,17 @@ class SingleMediaViewer(QWidget):
             self.media_player.durationChanged.connect(self._on_video_duration_changed)
             if hasattr(self, "slider_volume"):
                 self.audio_output.setVolume(max(0.0, min(1.0, self.slider_volume.value() / 100.0)))
+        attach_video_player_diagnostics(self, self.media_player)
         return self.media_player
+
+    def release_video_source(self) -> bool:
+        """Stop playback and release QMediaPlayer's open OS/FFmpeg file handle."""
+        self._is_playing_live_motion = False
+        released = release_media_player_source(self.media_player)
+        if hasattr(self, "btn_play_pause"):
+            self.btn_play_pause.setIcon(make_wlpg_icon("play", 16))
+            self.btn_play_pause.setToolTip("Play (Space)")
+        return released
 
     def _on_video_slider_moved(self, pos: int) -> None:
         if self.media_player is not None:
@@ -3203,9 +3215,7 @@ class SingleMediaViewer(QWidget):
     def toggle_live_photo_playback(self) -> bool:
         """Plays or stops the paired Live Photo .MOV or embedded Motion Photo MP4."""
         if getattr(self, "_is_playing_live_motion", False):
-            self._is_playing_live_motion = False
-            if self.media_player is not None:
-                self.media_player.stop()
+            self.release_video_source()
             self.media_stack.setCurrentIndex(0)
             self._update_filmstrip_toggle()
             return False
@@ -3387,6 +3397,7 @@ class SingleMediaViewer(QWidget):
         if movie is not None:
             try:
                 movie.stop()
+                movie.setFileName("")
                 movie.deleteLater()
             except RuntimeError:
                 pass
@@ -3586,17 +3597,9 @@ class SingleMediaViewer(QWidget):
         self._purge_all_transient_scene_items()
 
         if self.current_is_video:
-            self.media_stack.setCurrentIndex(1)
-            self.fix_pane.setVisible(False)
-            mp = self._ensure_media_player()
-            mp.setSource(QUrl.fromLocalFile(str(self.current_file_path)))
-            mp.play()
-            self.btn_play_pause.setIcon(make_wlpg_icon("pause", 16))
-            self.btn_play_pause.setToolTip("Pause (Space)")
-            return True
+            return load_viewer_video_source(self, self.current_file_path)
 
-        if self.media_player is not None:
-            self.media_player.stop()
+        self.release_video_source()
         self.media_stack.setCurrentIndex(0)
         self.fix_pane.setVisible(False)
 
@@ -11494,21 +11497,10 @@ class SingleMediaViewer(QWidget):
                 self._update_filmstrip_toggle()
 
     def toggle_video_playback(self) -> None:
-        mp = self._ensure_media_player()
-        if mp.playbackState() == QMediaPlayer.PlayingState:
-            mp.pause()
-            self.btn_play_pause.setIcon(make_wlpg_icon("play", 16))
-            self.btn_play_pause.setToolTip("Play (Space)")
-        else:
-            mp.play()
-            self.btn_play_pause.setIcon(make_wlpg_icon("pause", 16))
-            self.btn_play_pause.setToolTip("Pause (Space)")
+        toggle_viewer_video_playback(self)
 
     def stop_video_playback(self) -> None:
-        if self.media_player is not None:
-            self.media_player.stop()
-        self.btn_play_pause.setIcon(make_wlpg_icon("play", 16))
-        self.btn_play_pause.setToolTip("Play (Space)")
+        self.release_video_source()
 
     def seek_video_relative(self, delta_ms: int) -> bool:
         """Skips video playback position backward or forward by delta_ms milliseconds."""
@@ -11777,7 +11769,6 @@ class SingleMediaViewer(QWidget):
             self.graphics_view,
             self.graphics_view.viewport(),
             getattr(self, "video_widget", None),
-            getattr(self, "mouse_overlay", None),
             getattr(self, "video_container", None),
             getattr(self, "slider_position", None),
             getattr(self, "slider_crop_straighten", None),

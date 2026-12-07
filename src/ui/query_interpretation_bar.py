@@ -95,29 +95,58 @@ def format_match_count(count: int, *, capped: bool = False, cap: int = 2000) -> 
 
 
 class _SemanticEncodeSignals(QObject):
-    finished = Signal(int, str, object)  # (generation, visual_query, encoded_vec | None)
+    finished = Signal(int, str, object, object, float)  # (generation, visual_query, encoded_vec | None, floor_scored | None, floor_threshold)
 
 
 class _SemanticEncodeRunnable(QRunnable):
-    """Encodes natural-language visual residual phrase off the GUI thread."""
+    """Encodes natural-language visual residual phrase and scores floor vectors off the GUI thread."""
 
-    def __init__(self, generation: int, visual_query: str, semantic_engine: Any) -> None:
+    def __init__(
+        self,
+        generation: int,
+        visual_query: str,
+        semantic_engine: Any,
+        *,
+        semantic_repo: Any = None,
+        get_scope_ids: Any = None,
+        run_floor_query: bool = False,
+    ) -> None:
         super().__init__()
         self.setAutoDelete(True)
         self.generation = int(generation)
         self.visual_query = str(visual_query)
         self.semantic_engine = semantic_engine
+        self.semantic_repo = semantic_repo
+        self.get_scope_ids = get_scope_ids
+        self.run_floor_query = bool(run_floor_query)
         self.signals = _SemanticEncodeSignals()
 
     def run(self) -> None:
         vec = None
+        floor_scored: list[tuple[int, float]] | None = None
+        min_t = _FLOOR_THRESHOLD
         try:
             if self.semantic_engine is not None and self.semantic_engine.is_available():
                 vec = self.semantic_engine.encode_text(self.visual_query)
+                if vec is not None and self.run_floor_query and self.semantic_repo is not None:
+                    mid = (
+                        self.semantic_engine.active_model_id()
+                        if hasattr(self.semantic_engine, "active_model_id")
+                        else get_active_installed_model_id()
+                    )
+                    min_t, _def_t, _max_t = get_model_threshold_bounds(mid)
+                    scope_ids = self.get_scope_ids() if callable(self.get_scope_ids) else None
+                    floor_scored = self.semantic_engine.query_by_vector(
+                        self.semantic_repo,
+                        vec,
+                        threshold=min_t,
+                        limit=2000,
+                        scope_ids=scope_ids,
+                    )
         except Exception as exc:
             logger.debug("Async CLIP encode_text failed: %s", exc)
         try:
-            self.signals.finished.emit(self.generation, self.visual_query, vec)
+            self.signals.finished.emit(self.generation, self.visual_query, vec, floor_scored, float(min_t))
         except RuntimeError:
             pass
 
@@ -945,11 +974,28 @@ class HybridSearchController(QObject):
         gen = self._gen
         self._visual_busy = True
         self._sync_bar()
-        runnable = _SemanticEncodeRunnable(gen, vq, self._get_semantic_engine())
+        cat_path = str(getattr(getattr(self._catalog_repo, "engine", None), "catalog_path", ":memory:") or ":memory:")
+        rep = self._get_semantic_repo()
+        run_floor_async = bool(cat_path != ":memory:" and rep is not None)
+        runnable = _SemanticEncodeRunnable(
+            gen,
+            vq,
+            self._get_semantic_engine(),
+            semantic_repo=rep,
+            get_scope_ids=self._get_scope_ids,
+            run_floor_query=run_floor_async,
+        )
         runnable.signals.finished.connect(self._on_encode_finished)
         QThreadPool.globalInstance().start(runnable)
 
-    def _on_encode_finished(self, generation: int, vq: str, vec: Any) -> None:
+    def _on_encode_finished(
+        self,
+        generation: int,
+        vq: str,
+        vec: Any,
+        floor_scored: Any = None,
+        floor_threshold: float = _FLOOR_THRESHOLD,
+    ) -> None:
         if generation != self._gen:
             return
         self._visual_busy = False
@@ -962,7 +1008,13 @@ class HybridSearchController(QObject):
             return
         self._encoded_query = vq
         self._encoded_vec = vec
-        self._score_floor_vectors()
+        if floor_scored is not None:
+            self._floor_threshold = float(floor_threshold)
+            self._floor_scored_all = list(floor_scored)
+            self._cache_scope_key = None
+            self._visual_evaluated = True
+        else:
+            self._score_floor_vectors()
         if (
             self._floor_scored_all
             and callable(self._get_group_by)

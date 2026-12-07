@@ -1142,6 +1142,84 @@ class DualDatabaseEngine:
             conn.execute("ANALYZE;")
             conn.commit()
 
+    def compact_face_storage(self) -> dict[str, int]:
+        """
+        1. Converts legacy 2,048-byte float32 `media_people.embedding` blobs to 1,024-byte float16.
+        2. Removes leftover embeddings and `face_thumbnails` crops on ignored/dismissed faces (`state IN (-1, -2)`).
+        """
+        from src.core.face_matcher import deserialize_embedding, serialize_face_embedding
+
+        stats = {"embeddings_compacted": 0, "ignored_cleaned": 0, "crops_deleted": 0}
+        with self.write_lock:
+            c_conn = self.catalog_conn()
+            cur = c_conn.execute(
+                "UPDATE media_people SET embedding = NULL WHERE state IN (-1, -2) AND embedding IS NOT NULL;"
+            )
+            stats["ignored_cleaned"] = max(0, int(cur.rowcount or 0))
+            ignored_ids = [
+                int(r[0])
+                for r in c_conn.execute(
+                    "SELECT id FROM media_people WHERE state IN (-1, -2);"
+                ).fetchall()
+            ]
+            while True:
+                rows = c_conn.execute(
+                    """
+                    SELECT id, embedding
+                    FROM media_people
+                    WHERE embedding IS NOT NULL AND LENGTH(embedding) = 2048
+                    LIMIT 5000;
+                    """
+                ).fetchall()
+                if not rows:
+                    break
+                updates: list[tuple[bytes, int]] = []
+                for r in rows:
+                    vec = deserialize_embedding(bytes(r[1]))
+                    updates.append((serialize_face_embedding(vec), int(r[0])))
+                c_conn.executemany(
+                    "UPDATE media_people SET embedding = ? WHERE id = ?;",
+                    updates,
+                )
+                c_conn.commit()
+                stats["embeddings_compacted"] += len(updates)
+            c_conn.commit()
+
+            if ignored_ids:
+                t_conn = self.thumbnails_conn()
+                for start in range(0, len(ignored_ids), 900):
+                    chunk = ignored_ids[start : start + 900]
+                    ph = ",".join("?" for _ in chunk)
+                    t_cur = t_conn.execute(
+                        f"DELETE FROM face_thumbnails WHERE face_id IN ({ph});",
+                        chunk,
+                    )
+                    stats["crops_deleted"] += max(0, int(t_cur.rowcount or 0))
+                t_conn.commit()
+        return stats
+
+    def compact_catalog(self) -> dict[str, int]:
+        """Compacts face storage, then vacuums, analyzes, and truncates WAL for catalog.db."""
+        stats = self.compact_face_storage()
+        with self.write_lock:
+            conn = self.catalog_conn()
+            conn.commit()
+            conn.execute("VACUUM;")
+            conn.execute("ANALYZE;")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.commit()
+        return stats
+
+    def compact_thumbnails(self) -> None:
+        """Vacuums, analyzes, and truncates the WAL journal for thumbnails.db."""
+        with self.write_lock:
+            conn = self.thumbnails_conn()
+            conn.commit()
+            conn.execute("VACUUM;")
+            conn.execute("ANALYZE;")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.commit()
+
     def backup_catalog(
         self,
         destination_path: Path | str,
@@ -1223,12 +1301,21 @@ class DualDatabaseEngine:
             self.close_all()
 
     def reset_all_databases(self) -> None:
-        """Closes all connections, deletes catalog.db & thumbnails.db (+ WAL/SHM), and recreates fresh schemas."""
+        """Closes all connections, deletes catalog, thumbnails, semantic, and stray DB files, and recreates fresh schemas."""
         with self.write_lock, self.thumb_write_lock:
             self.close_all()
+            targets: list[Path] = []
             for db_p in (self.catalog_path, self.thumbnails_path):
                 if str(db_p) == ":memory:":
                     continue
+                targets.append(db_p)
+            if str(self.catalog_path) != ":memory:":
+                db_dir = Path(self.catalog_path).parent
+                for extra in ("semantic_vectors.db", "thumbs.db"):
+                    ep = db_dir / extra
+                    if ep not in targets:
+                        targets.append(ep)
+            for db_p in targets:
                 for suffix in ("", "-wal", "-shm"):
                     p = db_p if not suffix else db_p.with_name(db_p.name + suffix)
                     try:

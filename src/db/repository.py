@@ -301,7 +301,9 @@ class FilterQuerySpec:
     arrange_by: ArrangeMode = "date"
     reverse_sort: bool = False
     album_id: int | None = None
+    album_ids: tuple[int, ...] = ()
     smart_album_id: int | None = None
+    smart_album_ids: tuple[int, ...] = ()
     smart_album_rules: str | None = None
     collapse_stacks: bool = True
     expanded_stack_ids: tuple[int, ...] = ()
@@ -1602,27 +1604,17 @@ class CatalogRepository:
                 where_clauses.append(b_sql)
                 params.extend(b_params)
 
-        # 8b. Static Album & Smart Album filters
-        if getattr(spec, "album_id", None) is not None:
-            where_clauses.append(
-                "m.id IN (SELECT ai.media_id FROM album_items ai WHERE ai.album_id = ?)"
-            )
-            params.append(int(spec.album_id))
+        # 8b. Static Album & Smart Album filters (single or multi-selection union)
+        from src.db.album_filter_ops import build_album_filter_sql
 
-        sa_rules_raw = getattr(spec, "smart_album_rules", None)
-        sa_id = getattr(spec, "smart_album_id", None)
-        if sa_rules_raw is None and sa_id is not None:
-            sa_row = conn.execute(
-                "SELECT rules_json FROM smart_albums WHERE id = ?;", (int(sa_id),)
-            ).fetchone()
-            sa_rules_raw = sa_row[0] if sa_row else None
-        if sa_rules_raw:
-            sa_sql, sa_params = compile_smart_album_where(sa_rules_raw, alias="m")
-            if sa_sql:
-                where_clauses.append(f"({sa_sql})")
-                params.extend(sa_params)
-        elif sa_id is not None:
-            where_clauses.append("1 = 0")
+        alb_clauses, alb_params = build_album_filter_sql(
+            conn,
+            spec,
+            lambda raw_json: compile_smart_album_where(raw_json, alias="m"),
+        )
+        if alb_clauses:
+            where_clauses.extend(alb_clauses)
+            params.extend(alb_params)
 
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
@@ -4958,7 +4950,7 @@ class CatalogRepository:
                 if cancel_flag is not None and getattr(cancel_flag, "is_set", False):
                     return []
                 raw_emb = bytes(r["embedding"]) if r["embedding"] else None
-                if raw_emb and len(raw_emb) >= 2048:
+                if raw_emb and len(raw_emb) >= 1024:
                     fid = int(r["id"])
                     valid_fids.append(fid)
                     emb_list.append(deserialize_embedding(raw_emb))
@@ -5159,77 +5151,66 @@ class CatalogRepository:
         Keeps the highest-quality box (having embedding, valid face dimensions)
         and deletes phantom duplicate tags, then marks metadata_dirty = 1 so the clean metadata is written back.
         """
+        from src.core.face_matcher import classify_duplicate_face_rows
+
         deleted_count = 0
+        all_deleted_crop_ids: list[int] = []
         with self.engine.write_lock:
             conn = self.engine.catalog_conn()
             if media_id is not None:
                 media_ids = [media_id]
             elif person_id is not None:
                 rows = conn.execute(
-                    """
-                    SELECT media_id
-                    FROM media_people
-                    WHERE person_id = ? AND state = 1
-                    GROUP BY media_id
-                    HAVING COUNT(*) > 1;
-                    """,
+                    "SELECT media_id FROM media_people WHERE person_id = ? AND state = 1 GROUP BY media_id HAVING COUNT(*) > 1;",
                     (int(person_id),),
                 ).fetchall()
                 media_ids = [int(r["media_id"]) for r in rows]
             else:
                 rows = conn.execute(
-                    """
-                    SELECT media_id, person_id
-                    FROM media_people
-                    WHERE state = 1 AND person_id IS NOT NULL
-                    GROUP BY media_id, person_id
-                    HAVING COUNT(*) > 1;
-                    """
+                    "SELECT media_id FROM media_people WHERE state = 1 AND person_id IS NOT NULL GROUP BY media_id, person_id HAVING COUNT(*) > 1;"
                 ).fetchall()
                 media_ids = list({int(r["media_id"]) for r in rows})
 
             for mid in media_ids:
                 dup_people = conn.execute(
-                    """
-                    SELECT person_id
-                    FROM media_people
-                    WHERE media_id = ? AND state = 1 AND person_id IS NOT NULL
-                    GROUP BY person_id
-                    HAVING COUNT(*) > 1;
-                    """,
+                    "SELECT person_id FROM media_people WHERE media_id = ? AND state = 1 AND person_id IS NOT NULL GROUP BY person_id HAVING COUNT(*) > 1;",
                     (mid,),
                 ).fetchall()
 
                 for dp in dup_people:
                     pid = int(dp["person_id"])
                     all_rows = conn.execute(
-                        """
-                        SELECT id, rect_x, rect_y, rect_w, rect_h, embedding
-                        FROM media_people
-                        WHERE media_id = ? AND person_id = ? AND state = 1
-                        ORDER BY (embedding IS NOT NULL) DESC,
-                                 (CASE WHEN rect_w > 0.05 AND rect_h > 0.05 THEN 1 ELSE 0 END) DESC,
-                                 id ASC;
-                        """,
+                        "SELECT id, rect_x, rect_y, rect_w, rect_h, embedding FROM media_people WHERE media_id = ? AND person_id = ? AND state = 1 "
+                        "ORDER BY (embedding IS NOT NULL) DESC, (CASE WHEN rect_w > 0.001 AND rect_h > 0.001 THEN 1 ELSE 0 END) DESC, (rect_w * rect_h) DESC, id ASC;",
                         (mid, pid),
                     ).fetchall()
 
                     if len(all_rows) > 1:
-                        # Keep the best row (index 0), remove duplicates
-                        keep_id = int(all_rows[0]["id"])
-                        remove_ids = [int(r["id"]) for r in all_rows[1:]]
-                        placeholders = ",".join("?" for _ in remove_ids)
-                        conn.execute(
-                            f"DELETE FROM media_people WHERE id IN ({placeholders});",
-                            remove_ids,
-                        )
-                        conn.execute(
-                            "UPDATE people SET confirmed_count = MAX(1, confirmed_count - ?) WHERE id = ?;",
-                            (len(remove_ids), pid),
-                        )
-                        conn.execute("UPDATE media SET metadata_dirty = 1 WHERE id = ?;", (mid,))
-                        deleted_count += len(remove_ids)
+                        delete_ids, unassign_ids = classify_duplicate_face_rows(all_rows)
+                        if delete_ids:
+                            ph = ",".join("?" for _ in delete_ids)
+                            conn.execute(f"DELETE FROM media_people WHERE id IN ({ph});", delete_ids)
+                            all_deleted_crop_ids.extend(delete_ids)
+                        if unassign_ids:
+                            ph = ",".join("?" for _ in unassign_ids)
+                            conn.execute(
+                                f"UPDATE media_people SET person_id = NULL, state = 0, suggested_person_id = NULL, similarity_score = 0.0, is_manual = 0 WHERE id IN ({ph});",
+                                unassign_ids,
+                            )
+                        if delete_ids or unassign_ids:
+                            conn.execute(
+                                "UPDATE people SET confirmed_count = (SELECT COUNT(*) FROM media_people WHERE person_id = ? AND state = 1) WHERE id = ?;",
+                                (pid, pid),
+                            )
+                            conn.execute("UPDATE media SET metadata_dirty = 1 WHERE id = ?;", (mid,))
+                            deleted_count += len(delete_ids) + len(unassign_ids)
 
+            if all_deleted_crop_ids:
+                thumb_conn = self.engine.thumbnails_conn()
+                for chunk in _iter_id_chunks(all_deleted_crop_ids, 900):
+                    ph = ",".join("?" for _ in chunk)
+                    thumb_conn.execute(f"DELETE FROM face_thumbnails WHERE face_id IN ({ph});", list(chunk))
+                thumb_conn.commit()
             conn.commit()
         return deleted_count
 
@@ -5488,7 +5469,7 @@ class CatalogRepository:
             vectors = [
                 deserialize_embedding(bytes(r["embedding"]))
                 for r in rows
-                if r["embedding"] and len(bytes(r["embedding"])) >= 2048
+                if r["embedding"] and len(bytes(r["embedding"])) >= 1024
             ]
             if vectors:
                 if len(vectors) >= 10:
@@ -5584,7 +5565,7 @@ class CatalogRepository:
             row = conn.execute("SELECT media_id, person_id FROM media_people WHERE id = ?;", (int(face_id),)).fetchone()
             if row and row["person_id"]:
                 old_pid = int(row["person_id"])
-            conn.execute("UPDATE media_people SET state = -1, person_id = NULL, suggested_person_id = NULL WHERE id = ?;", (int(face_id),))
+            conn.execute("UPDATE media_people SET state = -1, person_id = NULL, suggested_person_id = NULL, embedding = NULL WHERE id = ?;", (int(face_id),))
             if old_pid:
                 conn.execute(
                     """
@@ -5832,7 +5813,7 @@ class CatalogRepository:
                 conn.execute(
                     f"""
                     UPDATE media_people
-                    SET state = -1, person_id = NULL, suggested_person_id = NULL, similarity_score = NULL
+                    SET state = -1, person_id = NULL, suggested_person_id = NULL, similarity_score = NULL, embedding = NULL
                     WHERE id IN ({placeholders});
                     """,
                     list(chunk),
@@ -5980,12 +5961,13 @@ class CatalogRepository:
                 conn.execute(
                     f"""
                     UPDATE media_people
-                    SET state = -2, suggested_person_id = NULL, similarity_score = NULL
+                    SET state = -2, suggested_person_id = NULL, similarity_score = NULL, embedding = NULL
                     WHERE id IN ({placeholders});
                     """,
                     list(chunk),
                 )
             conn.commit()
+        self._invalidate_face_thumbnails_direct(ids)
 
     def mark_face_scan_failed(self, media_ids: Sequence[int] | int) -> None:
         """
@@ -6430,16 +6412,16 @@ class CatalogRepository:
 
     def auto_link_unambiguous_boxless_faces(self) -> int:
         """
-        Auto-links photos that have EXACTLY 1 boxless confirmed person tag and EXACTLY 1 unassigned face box.
-        Consolidates the boxless row and assigns the face box to that person in one transaction.
-        Returns the number of faces linked.
+        Auto-links photos with 1 boxless person tag and 1 unassigned face box when embeddings match.
         """
+        from src.core.face_matcher import centroid_similarity
+
         conn = self.engine.catalog_conn()
         priv_clause = self._private_folder_clause("f")
         rows = conn.execute(
             f"""
             SELECT mp.media_id, mp.id AS boxless_id, mp.person_id, p.name AS person_name,
-                   mp2.id AS face_id
+                   p.centroid_embedding, mp2.id AS face_id, mp2.embedding AS face_embedding
             FROM media_people mp
             JOIN people p ON p.id = mp.person_id
             JOIN media_people mp2 ON mp2.media_id = mp.media_id AND mp2.state = 0 AND mp2.rect_w > 0.005
@@ -6447,18 +6429,20 @@ class CatalogRepository:
             JOIN folders f ON f.id = m.folder_id
             WHERE mp.state = 1 AND (mp.rect_w IS NULL OR mp.rect_w <= 0.005)
               AND COALESCE(m.is_missing, 0) = 0 AND {priv_clause}
+              AND NOT EXISTS (
+                  SELECT 1 FROM media_people mp3
+                  WHERE mp3.media_id = mp.media_id AND mp3.person_id = mp.person_id AND mp3.state = 1 AND mp3.rect_w > 0.005
+              )
             GROUP BY mp.media_id
             HAVING COUNT(DISTINCT mp.id) = 1 AND COUNT(DISTINCT mp2.id) = 1;
             """
         ).fetchall()
-        if not rows:
-            return 0
-
         linked_count = 0
         for r in rows:
-            face_id = int(r["face_id"])
-            p_name = str(r["person_name"])
-            self.assign_face_to_person(face_id, p_name)
+            sim = centroid_similarity(r["centroid_embedding"], r["face_embedding"])
+            if sim is not None and sim < 0.38:
+                continue
+            self.assign_face_to_person(int(r["face_id"]), str(r["person_name"]))
             linked_count += 1
         return linked_count
 

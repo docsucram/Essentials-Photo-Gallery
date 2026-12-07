@@ -866,6 +866,10 @@ class PeopleDirectoryView(QWidget):
         self.thumb_repo = ThumbnailRepository(engine)
         self._all_named_people: list[dict[str, Any]] = []
         self._all_unnamed_clusters: list[dict[str, Any]] = []
+        self._sort_mode: str = str(
+            QSettings("PhotoGallery64", "PhotoGallery64").value("people/directory_sort", "count_desc")
+            or "count_desc"
+        )
         self._cluster_gen_id: int = 0
         self._named_cache_ts: float = 0.0
         self._unnamed_cache_ts: float = 0.0
@@ -917,6 +921,29 @@ class PeopleDirectoryView(QWidget):
         self.txt_search.setFixedWidth(240)
         self.txt_search.textChanged.connect(self._filter_cards)
         h_layout.addWidget(self.txt_search)
+
+        self.lbl_sort = QLabel("Sort:", header_bar)
+        self.lbl_sort.setObjectName("PeopleMuted")
+        h_layout.addWidget(self.lbl_sort)
+
+        self.cmb_sort = QComboBox(header_bar)
+        self.cmb_sort.setObjectName("cmbPeopleSort")
+        self.cmb_sort.setMinimumWidth(145)
+        for label, key in (
+            ("Most photos", "count_desc"),
+            ("Fewest photos", "count_asc"),
+            ("Name (A-Z)", "name_asc"),
+            ("Name (Z-A)", "name_desc"),
+            ("Most suggestions", "suggestions_desc"),
+        ):
+            self.cmb_sort.addItem(label, key)
+        sort_idx = self.cmb_sort.findData(self._sort_mode)
+        if sort_idx >= 0:
+            self.cmb_sort.setCurrentIndex(sort_idx)
+        else:
+            self._sort_mode = "count_desc"
+        self.cmb_sort.currentIndexChanged.connect(self._on_sort_changed)
+        h_layout.addWidget(self.cmb_sort)
 
         h_layout.addStretch(1)
 
@@ -1373,6 +1400,27 @@ class PeopleDirectoryView(QWidget):
         self._render_unnamed_grid()
         self._update_empty_state()
 
+    def _on_sort_changed(self, _idx: int = -1) -> None:
+        key = str(self.cmb_sort.currentData() or "count_desc")
+        self._sort_mode = key
+        QSettings("PhotoGallery64", "PhotoGallery64").setValue("people/directory_sort", key)
+        self._render_named_grid()
+
+    def _sort_named_people(self, people: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        mode = getattr(self, "_sort_mode", "count_desc")
+        if mode == "count_asc":
+            return sorted(people, key=lambda p: (int(p.get("photo_count") or 0), str(p.get("name") or "").lower()))
+        if mode == "name_asc":
+            return sorted(people, key=lambda p: (str(p.get("name") or "").lower(), -int(p.get("photo_count") or 0)))
+        if mode == "name_desc":
+            return sorted(people, key=lambda p: (str(p.get("name") or "").lower(), int(p.get("photo_count") or 0)), reverse=True)
+        if mode == "suggestions_desc":
+            return sorted(
+                people,
+                key=lambda p: (-int(p.get("suggestion_count") or 0), -int(p.get("photo_count") or 0), str(p.get("name") or "").lower()),
+            )
+        return sorted(people, key=lambda p: (-int(p.get("photo_count") or 0), str(p.get("name") or "").lower()))
+
     def _render_named_grid(self) -> None:
         search_filter = self.txt_search.text().strip().lower()
         cols = self._calc_cols()
@@ -1382,11 +1430,11 @@ class PeopleDirectoryView(QWidget):
         try:
             self._clear_layout(self.grid_named)
 
-            filtered_named = [
+            filtered_named = self._sort_named_people([
                 p for p in self._all_named_people
                 if (int(p.get("photo_count") or 0) > 0 or int(p.get("suggestion_count") or 0) > 0)
                 and (not search_filter or search_filter in p["name"].lower())
-            ]
+            ])
             self.lbl_sec1_title.setText(f"Named People ({len(filtered_named)})")
             self.sec1_container.setVisible(bool(filtered_named))
 
@@ -1614,6 +1662,11 @@ class PeopleDirectoryView(QWidget):
             f"QLineEdit {{ border: 1px solid {tok.border_subtle}; border-radius: 16px; padding: 5px 12px; "
             f"background: {tok.bg_input}; color: {tok.text_primary}; }}"
             f"QLineEdit:focus {{ border-color: {tok.accent}; background: {tok.bg_elevated}; }}"
+            f"QComboBox#cmbPeopleSort {{ border: 1px solid {tok.border_subtle}; border-radius: 6px; padding: 4px 10px; "
+            f"background: {tok.bg_input}; color: {tok.text_primary}; font-size: 9pt; }}"
+            f"QComboBox#cmbPeopleSort:hover {{ border-color: {tok.accent}; }}"
+            f"QComboBox#cmbPeopleSort QAbstractItemView {{ background: {tok.bg_elevated}; color: {tok.text_primary}; "
+            f"selection-background-color: {tok.accent}; selection-color: #FFFFFF; }}"
         )
         self.btn_refresh.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))
         self._apply_face_banner_theme(is_dark=tok.is_dark)

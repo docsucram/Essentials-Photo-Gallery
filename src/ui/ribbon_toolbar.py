@@ -6436,6 +6436,11 @@ class RibbonToolbar(QWidget):
             "Copy GPS from Phone Photos / GPX...",
             lambda: self.action_triggered.emit("match_gps_locations"),
         )
+        geotag_menu.addAction(
+            make_wlpg_icon("geotag", 16),
+            "Refine Location (Online)",
+            lambda: self.action_triggered.emit("refine_geotag_online"),
+        )
         geotag_menu.addSeparator()
         geotag_menu.addAction(
             make_wlpg_icon("map_light", 16),
@@ -7754,7 +7759,7 @@ class RibbonToolbar(QWidget):
         # Thumbnail zoom slider kept for API/status bar compatibility, hidden from ribbon to match WLPG
         self.slider_zoom = QSlider(Qt.Horizontal, self)
         self.slider_zoom.setCursor(Qt.PointingHandCursor)
-        self.slider_zoom.setRange(72, 320)
+        self.slider_zoom.setRange(72, 420)
         self.slider_zoom.setValue(150)
         self.slider_zoom.setFixedWidth(80)
         self.slider_zoom.valueChanged.connect(self.zoom_size_changed.emit)

@@ -67,6 +67,7 @@ hiddenimports = [
     "PySide6.QtSvgWidgets",
     "PySide6.QtMultimedia",
     "PySide6.QtMultimediaWidgets",
+    "PySide6.QtQuickWidgets",
     "PySide6.QtXml",
     "PySide6.QtWebEngineWidgets",
     "PySide6.QtWebEngineCore",
