@@ -2167,6 +2167,15 @@ class _DescriptiveTagInput(QLineEdit):
         elif self._completer.popup() is not None:
             self._completer.popup().hide()
 
+    def clear_draft(self) -> None:
+        """Discards uncommitted draft text and dismisses the completer popup without emitting any tag."""
+        popup = self._completer.popup()
+        if popup is not None and popup.isVisible():
+            popup.hide()
+        if self.text():
+            self.clear()
+        self._sync_model_for_text("")
+
     def show_suggestions_popup(self) -> None:
         self._sync_model_for_text(self.text())
         if self._model.rowCount() > 0:
@@ -6908,9 +6917,13 @@ class TagAndCaptionDock(QDockWidget):
     def bind_selection(
         self, media_ids: Sequence[int], summary: dict[str, Any]
     ) -> None:
+        new_ids = [int(mid) for mid in media_ids]
+        if new_ids != list(getattr(self, "_selected_ids", [])):
+            # Selection changed: drop any uncommitted half-typed descriptive tag (never committed to either photo)
+            self.txt_add_tag.clear_draft()
         self._updating_ui = True
         try:
-            self._selected_ids = [int(mid) for mid in media_ids]
+            self._selected_ids = new_ids
             count = int(summary.get("count", len(self._selected_ids)))
 
             self._clear_layout(self.people_chips_layout)

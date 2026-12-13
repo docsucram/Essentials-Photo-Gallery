@@ -360,35 +360,53 @@ BEGIN
     DELETE FROM media_rtree WHERE id = OLD.id;
 END;
 
--- 6d. Mark parent media row metadata_dirty = 1 when tags or people change
+-- 6d. Mark parent media row metadata_dirty = 1 ONLY for writable formats and confirmed (state = 1) people changes
 CREATE TRIGGER IF NOT EXISTS trg_media_tags_dirty_insert
 AFTER INSERT ON media_tags
 BEGIN
-    UPDATE media SET metadata_dirty = 1 WHERE id = NEW.media_id;
+    UPDATE media SET metadata_dirty = 1
+    WHERE id = NEW.media_id
+      AND COALESCE(is_video, 0) = 0
+      AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN ('jpg','jpeg','dng','raf','cr2','cr3','nef','arw','orf','rw2','pef','srw','3fr','iiq','kdc','mrw','nrw','sr2','x3f');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_media_tags_dirty_delete
 AFTER DELETE ON media_tags
 BEGIN
-    UPDATE media SET metadata_dirty = 1 WHERE id = OLD.media_id;
+    UPDATE media SET metadata_dirty = 1
+    WHERE id = OLD.media_id
+      AND COALESCE(is_video, 0) = 0
+      AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN ('jpg','jpeg','dng','raf','cr2','cr3','nef','arw','orf','rw2','pef','srw','3fr','iiq','kdc','mrw','nrw','sr2','x3f');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_media_people_dirty_insert
 AFTER INSERT ON media_people
+WHEN (NEW.state = 1)
 BEGIN
-    UPDATE media SET metadata_dirty = 1 WHERE id = NEW.media_id;
+    UPDATE media SET metadata_dirty = 1
+    WHERE id = NEW.media_id
+      AND COALESCE(is_video, 0) = 0
+      AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN ('jpg','jpeg','dng','raf','cr2','cr3','nef','arw','orf','rw2','pef','srw','3fr','iiq','kdc','mrw','nrw','sr2','x3f');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_media_people_dirty_update
-AFTER UPDATE ON media_people
+AFTER UPDATE OF person_id, rect_x, rect_y, rect_w, rect_h, state ON media_people
+WHEN (NEW.state = 1 OR OLD.state = 1)
 BEGIN
-    UPDATE media SET metadata_dirty = 1 WHERE id = NEW.media_id;
+    UPDATE media SET metadata_dirty = 1
+    WHERE id = NEW.media_id
+      AND COALESCE(is_video, 0) = 0
+      AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN ('jpg','jpeg','dng','raf','cr2','cr3','nef','arw','orf','rw2','pef','srw','3fr','iiq','kdc','mrw','nrw','sr2','x3f');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_media_people_dirty_delete
 AFTER DELETE ON media_people
+WHEN (OLD.state = 1)
 BEGIN
-    UPDATE media SET metadata_dirty = 1 WHERE id = OLD.media_id;
+    UPDATE media SET metadata_dirty = 1
+    WHERE id = OLD.media_id
+      AND COALESCE(is_video, 0) = 0
+      AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN ('jpg','jpeg','dng','raf','cr2','cr3','nef','arw','orf','rw2','pef','srw','3fr','iiq','kdc','mrw','nrw','sr2','x3f');
 END;
 
 

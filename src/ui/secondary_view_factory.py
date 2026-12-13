@@ -114,7 +114,9 @@ def ensure_media_viewer(mw: Any) -> Any:
     mw.ribbon.crop_perspective_h_changed.connect(mv.set_crop_perspective_h)
     mw.ribbon.crop_perspective_drag_started.connect(lambda: mv.set_crop_perspective_dragging(True))
     mw.ribbon.crop_perspective_drag_ended.connect(lambda: mv.set_crop_perspective_dragging(False))
+    from src.ui.guided_upright_controller import toggle_guided_upright_mode
     mw.ribbon.crop_auto_perspective_requested.connect(mv.run_crop_auto_perspective)
+    mw.ribbon.crop_guided_upright_toggled.connect(lambda c: toggle_guided_upright_mode(mv, c))
     mw.ribbon.crop_reset_geometry_requested.connect(mv.reset_crop_geometry)
     mw.ribbon.crop_ai_expand_toggled.connect(mw._on_ribbon_crop_ai_expand_toggled)
     mw.ribbon.crop_apply_requested.connect(mv.apply_crop)

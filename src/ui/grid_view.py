@@ -1207,18 +1207,11 @@ class MediaCardDelegate(QStyledItemDelegate):
             if pixmap is None and key in self._person_face_rects:
                 full_pm = self.pixmap_cache.get(media_id)
                 if full_pm is not None and not full_pm.isNull() and full_pm.width() > 10 and full_pm.height() > 10:
+                    from src.workers.thumb_scheduler import compute_centered_face_crop_rect
                     rx, ry, rw, rh = self._person_face_rects[key]
-                    cx = rx + rw * 0.5
-                    cy = ry + rh * 0.5
-                    side = max(rw, rh) * 1.38
-                    pw, ph = full_pm.width(), full_pm.height()
-                    crop_x = int(max(0, (cx - side * 0.5) * pw))
-                    crop_y = int(max(0, (cy - side * 0.5) * ph))
-                    crop_w = int(min(pw - crop_x, side * pw))
-                    crop_h = int(min(ph - crop_y, side * ph))
-                    crop_side = min(crop_w, crop_h)
-                    if crop_side > 10:
-                        crop_pm = full_pm.copy(crop_x, crop_y, crop_side, crop_side)
+                    cx0, cy0, cw, ch = compute_centered_face_crop_rect(full_pm.width(), full_pm.height(), rx, ry, rw, rh)
+                    if cw > 10 and ch > 10:
+                        crop_pm = full_pm.copy(cx0, cy0, cw, ch)
                         self._face_crop_cache[key] = crop_pm
                         pixmap = crop_pm
 
@@ -1543,18 +1536,11 @@ class MediaCardDelegate(QStyledItemDelegate):
             if pixmap is None and key in self._person_face_rects:
                 full_pm = self.pixmap_cache.get(media_id)
                 if full_pm is not None and not full_pm.isNull() and full_pm.width() > 10 and full_pm.height() > 10:
+                    from src.workers.thumb_scheduler import compute_centered_face_crop_rect
                     rx, ry, rw, rh = self._person_face_rects[key]
-                    cx = rx + rw * 0.5
-                    cy = ry + rh * 0.5
-                    side = max(rw, rh) * 1.38
-                    pw, ph = full_pm.width(), full_pm.height()
-                    crop_x = int(max(0, (cx - side * 0.5) * pw))
-                    crop_y = int(max(0, (cy - side * 0.5) * ph))
-                    crop_w = int(min(pw - crop_x, side * pw))
-                    crop_h = int(min(ph - crop_y, side * ph))
-                    crop_side = min(crop_w, crop_h)
-                    if crop_side > 10:
-                        crop_pm = full_pm.copy(crop_x, crop_y, crop_side, crop_side)
+                    cx0, cy0, cw, ch = compute_centered_face_crop_rect(full_pm.width(), full_pm.height(), rx, ry, rw, rh)
+                    if cw > 10 and ch > 10:
+                        crop_pm = full_pm.copy(cx0, cy0, cw, ch)
                         self._face_crop_cache[key] = crop_pm
                         pixmap = crop_pm
 
@@ -3521,6 +3507,16 @@ class ThumbnailGridView(QListView):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
+            if event.key() == Qt.Key_Escape and self.cut_media_ids():
+                from src.ui.folder_clipboard_ops import clear_cut_state
+
+                main_win = getattr(self, "main_window", None) or self.window()
+                if main_win is not None:
+                    clear_cut_state(main_win)
+                else:
+                    self.set_cut_media_ids(set())
+                event.accept()
+                return
             if event.key() in (Qt.Key_Return, Qt.Key_Enter):
                 sel_ids = self.selected_media_ids()
                 if sel_ids:
@@ -3884,7 +3880,12 @@ class ThumbnailGridView(QListView):
 
         menu.addSeparator()
 
-        # 7. Copy
+        # 7. Cut / Copy
+        act_cut = menu.addAction("Cut")
+        act_cut.setShortcut("Ctrl+X")
+        if hasattr(main_win, "cut_selection_to_clipboard"):
+            act_cut.triggered.connect(main_win.cut_selection_to_clipboard)
+
         act_copy = menu.addAction("Copy")
         act_copy.setShortcut("Ctrl+C")
         if hasattr(main_win, "copy_selection_to_clipboard"):
@@ -4028,7 +4029,12 @@ class ThumbnailGridView(QListView):
 
             menu.addSeparator()
 
-            # 4. Copy
+            # 4. Cut / Copy
+            act_cut = menu.addAction("Cut")
+            act_cut.setShortcut("Ctrl+X")
+            if is_mw and hasattr(main_win, "cut_selection_to_clipboard"):
+                act_cut.triggered.connect(main_win.cut_selection_to_clipboard)
+
             act_copy = menu.addAction("Copy")
             act_copy.setShortcut("Ctrl+C")
             if is_mw:
@@ -4264,6 +4270,11 @@ class ThumbnailGridView(QListView):
             menu.addSeparator()
 
             # 4. File Actions (Classic WLPG Order)
+            act_cut = menu.addAction(make_wlpg_icon("cut", 16), "Cut")
+            act_cut.setShortcut("Ctrl+X")
+            if is_mw and hasattr(main_win, "cut_selection_to_clipboard"):
+                act_cut.triggered.connect(main_win.cut_selection_to_clipboard)
+
             act_copy = menu.addAction(make_wlpg_icon("copy", 16), "Copy")
             act_copy.setShortcut("Ctrl+C")
             if is_mw:
@@ -4605,7 +4616,24 @@ class ThumbnailGridView(QListView):
                 main_win.rebuild_and_run_query()
             act_refresh.triggered.connect(_do_refresh)
 
-        # 6. Select all
+        # 6. Paste (enabled only when clipboard has files AND a single valid folder is active)
+        from src.ui.folder_clipboard_ops import (
+            has_pasteable_clipboard_files,
+            resolve_paste_target_folder,
+        )
+
+        act_paste = menu.addAction(make_wlpg_icon("paste", 16), "Paste")
+        act_paste.setShortcut("Ctrl+V")
+        can_paste = bool(
+            is_mw
+            and has_pasteable_clipboard_files(main_win)
+            and resolve_paste_target_folder(main_win) is not None
+        )
+        act_paste.setEnabled(can_paste)
+        if can_paste and hasattr(main_win, "paste_from_clipboard"):
+            act_paste.triggered.connect(main_win.paste_from_clipboard)
+
+        # 7. Select all
         act_select_all = menu.addAction(make_wlpg_icon("select_all", 16), "Select all")
         act_select_all.setShortcut("Ctrl+A")
         if is_mw and hasattr(main_win, "select_all_items"):

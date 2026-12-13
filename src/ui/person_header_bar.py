@@ -8,10 +8,14 @@ when viewing a specific person:
 
 from __future__ import annotations
 
+import io
 import logging
+import os
+import threading
+from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QByteArray, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QByteArray, QObject, QPoint, QRect, QRunnable, QSize, Qt, QThreadPool, Signal, Slot
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -41,8 +45,123 @@ from PySide6.QtWidgets import (
 
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository, ThumbnailRepository
+from src.utils.paths import is_cloud_only_file
 
 logger = logging.getLogger(__name__)
+
+
+class _FaceCropFallbackSignals(QObject):
+    crop_ready = Signal(int, int, bytes)  # generation, face_id, webp_bytes
+    crop_failed = Signal(int, int)        # generation, face_id
+
+
+def _generate_face_crop_webp(
+    engine: DualDatabaseEngine,
+    item: dict[str, Any],
+) -> bytes | None:
+    """
+    Generates a 96x96 WebP face crop from thumbnails.db first (zero disk/OneDrive I/O),
+    falling back to the local file only if online/present. Returns WebP bytes or None.
+    """
+    from PIL import Image, ImageOps
+
+    mid = int(item.get("media_id") or 0)
+    rx = float(item.get("rect_x") or 0.0)
+    ry = float(item.get("rect_y") or 0.0)
+    rw = float(item.get("rect_w") or 0.0)
+    rh = float(item.get("rect_h") or 0.0)
+    if rw <= 0.001 or rh <= 0.001:
+        return None
+
+    pil_img: Image.Image | None = None
+    try:
+        thumb_repo = ThumbnailRepository(engine)
+        blob = thumb_repo.get_webp_blob(mid) if mid > 0 else None
+        if blob:
+            with Image.open(io.BytesIO(blob)) as im:
+                pil_img = im.convert("RGB")
+    except Exception:
+        pil_img = None
+
+    if pil_img is None:
+        folder_path = str(item.get("folder_path") or "")
+        filename = str(item.get("filename") or "")
+        if folder_path and filename:
+            fpath = Path(os.path.normpath(folder_path)) / filename
+            if fpath.is_file() and not is_cloud_only_file(fpath):
+                try:
+                    with Image.open(fpath) as im:
+                        pil_img = ImageOps.exif_transpose(im).convert("RGB")
+                except Exception:
+                    pil_img = None
+
+    if pil_img is None:
+        return None
+
+    w, h = pil_img.size
+    if w <= 1 or h <= 1:
+        return None
+    pad_x = rw * 0.20
+    pad_y = rh * 0.20
+    x1 = max(0, int(round((rx - pad_x) * w)))
+    y1 = max(0, int(round((ry - pad_y) * h)))
+    x2 = min(w, int(round((rx + rw + pad_x) * w)))
+    y2 = min(h, int(round((ry + rh + pad_y) * h)))
+    if x2 <= x1 or y2 <= y1:
+        return None
+    crop = pil_img.crop((x1, y1, x2, y2)).resize((96, 96), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    crop.save(buf, format="WEBP", quality=74)
+    return buf.getvalue()
+
+
+class _FaceSuggestionCropWorker(QRunnable):
+    """Background worker that generates and caches missing 96x96 WebP face crops."""
+
+    def __init__(
+        self,
+        engine: DualDatabaseEngine,
+        generation: int,
+        items: list[dict[str, Any]],
+        signals: _FaceCropFallbackSignals,
+    ) -> None:
+        super().__init__()
+        self.engine = engine
+        self.generation = int(generation)
+        self.items = list(items)
+        self.signals = signals
+
+    @Slot()
+    def run(self) -> None:
+        cached: list[tuple[int, bytes]] = []
+        try:
+            for item in self.items:
+                fid = int(item.get("face_id") or 0)
+                if fid <= 0:
+                    continue
+                webp = _generate_face_crop_webp(self.engine, item)
+                if webp:
+                    cached.append((fid, webp))
+                    try:
+                        self.signals.crop_ready.emit(self.generation, fid, webp)
+                    except RuntimeError:
+                        return
+                else:
+                    try:
+                        self.signals.crop_failed.emit(self.generation, fid)
+                    except RuntimeError:
+                        return
+            if cached:
+                try:
+                    ThumbnailRepository(self.engine).put_face_thumbnails_batch(cached)
+                except Exception:
+                    pass
+        finally:
+            if threading.current_thread() is not threading.main_thread():
+                try:
+                    self.engine.close_thread_connections()
+                except Exception:
+                    pass
 
 
 def make_circular_avatar(blob: bytes | None, name: str, size: int = 52) -> QPixmap:
@@ -180,6 +299,7 @@ class _QuickFaceSuggestionCard(QFrame):
         self.media_id = media_id
         self.thumb_blob = thumb_blob
         self.confidence = confidence
+        self.crop_failed: bool = False
         self.setFixedSize(66, 66)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click photo to inspect • Click ✓ to confirm or ✕ to reject")
@@ -223,8 +343,20 @@ class _QuickFaceSuggestionCard(QFrame):
         self.btn_yes.move(46, 46)
         self.btn_yes.clicked.connect(self._on_confirm_clicked)
 
+    def set_thumb_blob(self, blob: bytes) -> None:
+        self.thumb_blob = blob
+        self.crop_failed = False
+        self.lbl_avatar.setPixmap(make_square_face_thumbnail(blob, size=60))
+        self.btn_yes.setEnabled(True)
+
+    def mark_crop_failed(self) -> None:
+        self.crop_failed = True
+        self.btn_yes.setEnabled(False)
+        self.setToolTip("Source photo unavailable — cannot confirm blindly")
+
     def _on_confirm_clicked(self) -> None:
-        self.confirmed.emit(self.face_id)
+        if not self.crop_failed:
+            self.confirmed.emit(self.face_id)
 
     def _on_reject_clicked(self) -> None:
         self.rejected.emit(self.face_id)
@@ -266,6 +398,13 @@ class PersonHeaderBar(QFrame):
         self.current_person_name: str = ""
         self.current_unnamed_face_ids: list[int] = []
         self.current_view_mode: str = "photos"
+        self._crop_gen: int = 0
+        self._card_by_face_id: dict[int, _QuickFaceSuggestionCard] = {}
+        self._crop_pool = QThreadPool(self)
+        self._crop_pool.setMaxThreadCount(2)
+        self._crop_signals = _FaceCropFallbackSignals(self)
+        self._crop_signals.crop_ready.connect(self._on_fallback_crop_ready)
+        self._crop_signals.crop_failed.connect(self._on_fallback_crop_failed)
 
         self._setup_ui()
 
@@ -592,23 +731,59 @@ class PersonHeaderBar(QFrame):
         self.show()
 
     def _populate_suggestion_strip(self, suggestions: list[dict[str, Any]]) -> None:
-        """Populates the inline face cards in the suggestions banner."""
+        """Populates the inline face cards in the suggestions banner and backfills missing crops async."""
+        self._crop_gen += 1
+        cur_gen = self._crop_gen
+        self._card_by_face_id.clear()
         # Clear old items (except trailing stretch)
         while self.strip_layout.count() > 1:
             item = self.strip_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
 
-        for s in suggestions[:8]:
+        visible_items = suggestions[:8]
+        fids = [int(s["face_id"]) for s in visible_items]
+        cached_blobs = (
+            self.thumb_repo.get_face_thumbnails_batch(fids)
+            if (self.thumb_repo and fids)
+            else {}
+        )
+        missing_crop_items: list[dict[str, Any]] = []
+        for s in visible_items:
             fid = int(s["face_id"])
             mid = int(s.get("media_id") or 0)
-            thumb_blob = self.thumb_repo.get_face_thumbnail(fid) if self.thumb_repo else None
+            thumb_blob = cached_blobs.get(fid)
             conf = float(s.get("confidence") or 0.0)
             card = _QuickFaceSuggestionCard(fid, thumb_blob, conf, self.strip_content, media_id=mid)
             card.confirmed.connect(self._on_quick_confirm)
             card.rejected.connect(self._on_quick_reject)
             card.preview_requested.connect(self.open_media_requested.emit)
             self.strip_layout.insertWidget(self.strip_layout.count() - 1, card)
+            self._card_by_face_id[fid] = card
+            if not thumb_blob:
+                missing_crop_items.append(dict(s))
+
+        if missing_crop_items and self.engine is not None:
+            worker = _FaceSuggestionCropWorker(
+                self.engine, cur_gen, missing_crop_items, self._crop_signals
+            )
+            self._crop_pool.start(worker)
+
+    @Slot(int, int, bytes)
+    def _on_fallback_crop_ready(self, generation: int, face_id: int, webp_bytes: bytes) -> None:
+        if generation != self._crop_gen:
+            return
+        card = self._card_by_face_id.get(int(face_id))
+        if card is not None:
+            card.set_thumb_blob(webp_bytes)
+
+    @Slot(int, int)
+    def _on_fallback_crop_failed(self, generation: int, face_id: int) -> None:
+        if generation != self._crop_gen:
+            return
+        card = self._card_by_face_id.get(int(face_id))
+        if card is not None:
+            card.mark_crop_failed()
 
     def _on_quick_confirm(self, face_id: int) -> None:
         if self.repo and self.current_person_id:
@@ -650,7 +825,7 @@ class PersonHeaderBar(QFrame):
         fids = []
         for i in range(self.strip_layout.count() - 1):
             w = self.strip_layout.itemAt(i).widget()
-            if isinstance(w, _QuickFaceSuggestionCard):
+            if isinstance(w, _QuickFaceSuggestionCard) and not w.crop_failed:
                 fids.append(w.face_id)
         if fids:
             self.repo.confirm_faces(fids, self.current_person_id)

@@ -749,6 +749,43 @@ def parse_hybrid_query(
                 m_num = _MONTH_NAME_MAP[dict_key]
                 _add_token(ParsedToken(dict_key, span_txt, "month", m_num, calendar.month_name[m_num], s, e, full_alts, is_ambig))
 
+    # --- Pass 2a: Multi-word Person Name Prefix Matching (prevents "Tu May" splitting into "Tu" + "May Sie") ---
+    multi_prefix_people: dict[str, list[tuple[int, str]]] = {}
+    for _k, (pid, pname) in idx.people.items():
+        parts = [w.strip().lower() for w in re.split(r"\s+", pname) if w.strip()]
+        for plen in range(2, len(parts)):
+            pref = " ".join(parts[:plen])
+            lst = multi_prefix_people.setdefault(pref, [])
+            if not any(x[0] == pid for x in lst):
+                lst.append((pid, pname))
+
+    for pref in sorted(multi_prefix_people.keys(), key=lambda x: (-len(x), x)):
+        pat = re.compile(rf"(?<!\w){re.escape(pref)}(?!\w)", re.IGNORECASE)
+        for m in pat.finditer(raw):
+            s, e = m.span()
+            if _span_overlaps(s, e, consumed_spans):
+                continue
+            span_txt = m.group(0)
+            cand_people = multi_prefix_people[pref]
+            ov = _match_override(pref, ov_map)
+            alts_p = [(f"person:{pid}", pname) for pid, pname in cand_people]
+            alts_p.append(("literal", span_txt))
+            full_alts = tuple(alts_p)
+            is_ambig = len(cand_people) > 1
+            if ov == "dismissed":
+                _add_token(ParsedToken(pref, span_txt, "dismissed", None, span_txt, s, e, full_alts, True), consume=True)
+            elif ov == "literal":
+                _add_token(ParsedToken(pref, span_txt, "literal", span_txt, span_txt, s, e, full_alts, True), consume=False)
+            elif ov and ov.startswith("person:"):
+                want_pid = int(ov.split(":", 1)[1])
+                picked = next(((pid, pn) for pid, pn in cand_people if pid == want_pid), None)
+                if picked is not None:
+                    _add_token(ParsedToken(pref, span_txt, "person", picked, picked[1], s, e, full_alts, True))
+                    continue
+            else:
+                best_p = cand_people[0]
+                _add_token(ParsedToken(pref, span_txt, "person", best_p, best_p[1], s, e, full_alts, is_ambig))
+
     # --- Pass 2b: First-Name Matching Strictly for Confirmed People ---
     for wm in re.finditer(r"\b([A-Za-z][A-Za-z'-]{1,})\b", raw):
         s, e = wm.span()

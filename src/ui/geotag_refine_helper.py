@@ -48,10 +48,12 @@ class RefineLocationsUndoCommand(QUndoCommand):
             (lat, lon, loc_name, country, state, city, int(mid))
             for mid, (lat, lon, loc_name, country, state, city) in row_map.items()
         ]
+        from src.db.connection import SET_DIRTY_IF_WRITABLE_SQL
+
         with self._engine.write_lock:
             conn = self._engine.catalog_conn()
             conn.executemany(
-                """
+                f"""
                 UPDATE media
                 SET lat = ?,
                     lon = ?,
@@ -59,7 +61,7 @@ class RefineLocationsUndoCommand(QUndoCommand):
                     location_country = ?,
                     location_state = ?,
                     location_city = ?,
-                    metadata_dirty = 1
+                    {SET_DIRTY_IF_WRITABLE_SQL}
                 WHERE id = ?;
                 """,
                 params,

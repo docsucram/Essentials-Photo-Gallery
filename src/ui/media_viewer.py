@@ -170,7 +170,7 @@ from src.imaging.image_loader import (
     RAW_EXT_SET,
     build_save_pil_image,
     decode_pil_to_srgb_and_alpha,
-    decode_raw_embedded_preview,
+    decode_raw_embedded_preview_with_sensor_size,
     decode_raw_to_srgb,
     is_animated_image_file,
     transform_alpha_for_recipe,
@@ -1890,12 +1890,16 @@ class SingleMediaViewer(QWidget):
         self.scene.crop_grid_cycle_requested.connect(self._on_crop_grid_clicked)
         self.scene.crop_rect_updated.connect(self._on_crop_scene_updated)
         self.scene.straighten_line_finished.connect(self._on_crop_straighten_line_finished)
+        from src.ui.guided_upright_controller import on_guided_upright_lines_changed
+        self.scene.guided_upright_lines_changed.connect(lambda lines: on_guided_upright_lines_changed(self, lines))
         self.graphics_view.setScene(self.scene)
         self.graphics_view.setStyleSheet("background-color: #FFFFFF; border: none;")
         self.graphics_view.setContextMenuPolicy(Qt.CustomContextMenu)
         self.graphics_view.customContextMenuRequested.connect(self._show_viewer_context_menu)
         self.scene.setBackgroundBrush(QBrush(QColor("#FFFFFF")))
         self.graphics_view.zoomChanged.connect(self.zoom_percent_changed.emit)
+        from src.imaging.raw_zoom_helper import maybe_upgrade_raw_for_zoom
+        self.graphics_view.zoomChanged.connect(lambda pct: maybe_upgrade_raw_for_zoom(self, pct))
         self.graphics_view.zoomChanged.connect(lambda _: self._position_tag_someone_popup())
         self.graphics_view.zoomChanged.connect(lambda _: self._position_adjust_toolbar())
         self.graphics_view.zoomChanged.connect(lambda _: self._update_zoom_minimap())
@@ -3565,7 +3569,7 @@ class SingleMediaViewer(QWidget):
     # -------------------------------------------------------------------------
     def load_media(
         self,
-        media_id: int,
+        media_id: int | None,
         file_path: str | Path,
         is_video: bool = False,
         people_regions: list[dict] | None = None,
@@ -3573,7 +3577,7 @@ class SingleMediaViewer(QWidget):
         metadata_dirty: int = 0,
     ) -> bool:
         """Loads a static image or video into the SingleMediaViewer."""
-        self.current_media_id = int(media_id)
+        self.current_media_id = int(media_id) if media_id is not None else None
         self.current_file_path = Path(file_path)
         self.current_is_video = bool(is_video)
         if self.current_is_video:
@@ -3611,16 +3615,18 @@ class SingleMediaViewer(QWidget):
         is_anim = False
         delta_angle = 0
         self._raw_needs_full_demosaic = False
+        self._raw_sensor_size = None
         self._raw_upgrade_in_progress = False
         self._pre_cutout_rgb = None
         self._pre_cutout_alpha = None
         if ext in RAW_EXT_SET:
-            rgb_raw, is_preview = decode_raw_embedded_preview(self.current_file_path)
+            rgb_raw, is_preview, sensor_size = decode_raw_embedded_preview_with_sensor_size(self.current_file_path)
             if rgb_raw is not None:
                 self.master_np_rgb = rgb_raw
                 self.master_alpha = None
                 self.master_pil_image = Image.fromarray(self.master_np_rgb)
                 self._raw_needs_full_demosaic = bool(is_preview)
+                self._raw_sensor_size = sensor_size
                 loaded = True
 
         if not loaded:
@@ -4741,13 +4747,15 @@ class SingleMediaViewer(QWidget):
         self._update_crop_apply_button_text()
         self.crop_ui_state_changed.emit()
 
-        parts: list[str] = []
-        if abs(deg) >= 0.1:
-            parts.append(f"{deg:+.1f}° tilt")
-        if abs(pv) >= 0.5:
-            parts.append(f"{int(round(pv)):+d} Vertical")
-        if abs(ph) >= 0.5:
-            parts.append(f"{int(round(ph)):+d} Horizontal")
+        parts = [
+            txt
+            for cond, txt in (
+                (abs(deg) >= 0.1, f"{deg:+.1f}° tilt"),
+                (abs(pv) >= 0.5, f"{int(round(pv)):+d} Vertical"),
+                (abs(ph) >= 0.5, f"{int(round(ph)):+d} Horizontal"),
+            )
+            if cond
+        ]
         if parts:
             self._show_status("Auto Perspective: " + ", ".join(parts) + " (Enter to apply)", 3500)
         else:
@@ -4801,6 +4809,7 @@ class SingleMediaViewer(QWidget):
             "grid_mode": self.scene.crop_rect_item.grid_mode() if hasattr(self, "scene") else "thirds",
             "straighten_deg": float(getattr(self.scene, "crop_rotation_deg", 0.0)),
             "straighten_line_checked": bool(hasattr(self, "btn_crop_straighten_line") and self.btn_crop_straighten_line.isChecked()),
+            "guided_upright_checked": bool(getattr(self.scene, "guided_upright_mode", False)),
             "perspective_v": float(getattr(self, "_crop_perspective_v", 0.0)),
             "perspective_h": float(getattr(self, "_crop_perspective_h", 0.0)),
             "ai_expand": ai_on,
@@ -9502,7 +9511,7 @@ class SingleMediaViewer(QWidget):
         self._update_display_proxy()
         self._render_current_recipe()
         if self.current_media_id is not None:
-            self.pixel_edit_saved.emit(int(self.current_media_id), "")
+            if self.current_media_id is not None: self.pixel_edit_saved.emit(int(self.current_media_id), "")
 
     def set_straighten(self, angle_deg: float) -> None:
         if getattr(self, "is_crop_mode", False):
@@ -9978,7 +9987,7 @@ class SingleMediaViewer(QWidget):
         self.undo_stack.clear()
         self._render_current_recipe()
 
-        self.pixel_edit_saved.emit(int(self.current_media_id), str(backup_path))
+        if self.current_media_id is not None: self.pixel_edit_saved.emit(int(self.current_media_id), str(backup_path))
         self._purge_all_transient_scene_items()
         self.update_revert_state()
         return str(backup_path)

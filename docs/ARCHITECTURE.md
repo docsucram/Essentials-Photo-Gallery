@@ -13,7 +13,7 @@
 
 - **Library Scale:** Manage **500,000+ photos and videos** with sub-10ms catalog query/filtering and sustained **60 FPS** scrolling via `QListView` (`IconMode`) virtualization (`CatalogListModel` lightweight tuple store + asynchronous `QPixmap` LRU cache).
 - **Zero Cloud / 100% Local Privacy:** Local SCRFD + ArcFace ONNX face recognition, lazy two-tier offline gazetteer (`275,630` populated places + `48,985` landmarks/parks), and local WAL-mode SQLite databases.
-- **Non-Destructive Lifecycle:** Originals stashed into `<folder>/.OriginalFiles/` before on-disk writes; proprietary camera RAW containers remain untouched with `.xmp` sidecar sync.
+- **Non-Destructive Lifecycle:** Originals stashed into `<folder>/.OriginalFiles/` before on-disk writes; JPEG, PNG (`iTXt`), and WebP (`XMP `) support lossless in-file XMP embedding when write-back is enabled, BMP/GIF/HEIC/TIFF/videos stay catalog-only, and proprietary camera RAW containers remain untouched with strictly opt-in `.xmp` sidecar sync (`metadata/write_raw_sidecars`).
 - **Zero Main-Thread Blocking I/O:** Background worker pools handle directory scanning, thumbnail generation, live folder watching, face clustering, and XMP write-back.
 
 ---
@@ -34,7 +34,7 @@ Gallery/
 │   ├── CODE_HEALTH_AUDIT.md                     # Read-only AST maintainability, coupling & complexity audit baseline
 │   ├── editing_engine.md                        # Unified Edit & Create engine spec (math, LUTs, Depth & Light, markup UX)
 │   ├── BENCHMARKS.md                            # Verified 100k & 500k synthetic catalog benchmark report
-│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.27 backlog & feature concepts)
+│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.28 backlog & feature concepts)
 │   └── images/                                  # Screenshots referenced by README.md (excluded from PyInstaller dist)
 ├── db/
 │   └── schema.sql                               # Complete SQLite DDL: WAL, R*Tree, closure tables, albums, indexes, triggers
@@ -77,6 +77,7 @@ Gallery/
 │   │   ├── opencv_engine.py                     # 32-bit float/LUT tone engine, .cube 3D LUTs, perspective homography, recipe merge & stage cache
 │   │   ├── recipe_constants.py                  # Lightweight PhotoAdjustmentRecipe defaults imported cleanly at cold boot without cv2
 │   │   ├── raw_fast_thumb.py                    # Pure-Python Tier-0 bounded TIFF/IFD embedded JPEG extractor (bypasses rawpy)
+│   │   ├── raw_zoom_helper.py                   # Zero-UI 100%+ RAW zoom heuristic upgrading small previews to full sensor demosaic
 │   │   ├── video_frame_capture.py               # Still-frame extraction from video playback with offset EXIF capture date & GPS
 │   │   ├── create_tools.py                      # Panorama stitcher (ICE crop), Collages, Then & Now, Photo Fuse
 │   │   └── creative_effects.py                  # Depth & Light 2.0 (3D normals, virtual lights, bokeh, haze), Color Pop, 3D Cinematic Motion MP4
@@ -84,15 +85,17 @@ Gallery/
 │   │   ├── __init__.py
 │   │   ├── album_delete_helper.py               # Multi-album and Smart Album confirmation & delete helpers extracted from main_window
 │   │   ├── albums_view.py                       # AlbumsView: Stack preview cards for static & smart albums
-│   │   ├── batch_people_view.py                 # Virtualised face confirmation grid & Spacebar full-photo preview popover
+│   │   ├── app_state_helper.py                  # Persistence helpers for grid/view preferences (group, sort, zoom, layout, details)
+│   │   ├── batch_people_view.py                 # Virtualised face grid: async suggestions, avatar-pill cache, idle coalescing, missing-crop backfill & Spacebar preview
 │   │   ├── batch_rename_dialog.py               # Token-driven Batch Rename dialog with Windows validation, XMP sync & atomic rollback
 │   │   ├── bottom_filmstrip_dock.py             # Animated bottom Filmstrip dock with attached pull-tab for Single Media Viewer
 │   │   ├── compare_view.py                      # CompareMediaView: Multi-photo Light Table (2-Up, 3-Up, Quad, Wipe slider, Sync zoom, Minimap)
 │   │   ├── create_studio/                       # Integrated full-window Create Studio workspaces (base, panorama, collage, photo_fuse, colour_pop, cinematic, shared_widgets, workers)
-│   │   ├── crop_tool.py                         # Interactive Rule-of-Thirds CropOverlayItem with fixed-ratio bounds & Uncrop support
+│   │   ├── crop_tool.py                         # Interactive Rule-of-Thirds CropOverlayItem with Guided Upright 4-line perspective, fixed-ratio bounds & Uncrop
 │   │   ├── customize_subjects_dialog.py         # Searchable categorized checklist & inline custom-topic dialog for AI Subjects
 │   │   ├── dialogs.py                           # FirstRunSetupWizard, UnsavedChangesDialog, PasteAdjustmentsDialog, Export/Resize, UpdateAvailableDialog, About, Options & Time Shift
 │   │   ├── duplicate_finder_dialog.py           # Side-by-side comparison workspace, auto-select & preferred-folder rules, Recycle Bin delete
+│   │   ├── external_open_helper.py              # Standalone external "Open with" sibling-navigation mode without polluting catalog.db
 │   │   ├── folder_clipboard_ops.py              # Extracted Navigation Pane folder drag-and-drop & clipboard Paste handlers
 │   │   ├── folder_manager_dialog.py             # Picasa-style Folder Manager (Scan Always/Once/Exclude, Faces/OCR, Private PIN)
 │   │   ├── geotag_input.py                      # Extracted WLPG Geotag input with library/Photon autocomplete, terminal statuses & fallback actions
@@ -106,11 +109,12 @@ Gallery/
 │   │   ├── import_dialog.py                     # MTP/PTP WPD device + drive/DCIM scanning, folder presets, progress monitor
 │   │   ├── left_nav_dock.py                     # LeftNavigationDock: Albums, Folders, Dates, Places, Tags (AND/OR/NOT), People, Ratings, Cameras & Subjects
 │   │   ├── main_window.py                       # PhotoGalleryMainWindow: Central coordinator, thread pools, status bar & shortcuts
+│   │   ├── main_window_nav_helpers.py           # Extracted section-scoped nav dirty tracking, People entry filter clear & hierarchical Esc navigation
 │   │   ├── map_view.py                          # WorldMapView: QWebEngineView + bundled Leaflet + gallerythumb:// + Web Worker Supercluster
 │   │   ├── markup_overlay.py                    # MarkupOverlayView: Select/move/rotate, Pen, WYSIWYG Text, Shapes, Lines, Obscure, Stickers, Magnify & Stamp
 │   │   ├── media_viewer.py                      # SingleMediaViewer: Async proxy/master studio, ROI markup baking, video playback, Live/Motion, AF overlay, Minimap
 │   │   ├── options_dialog.py                    # FaceRecognitionOptionsTab & Add-ons lifecycle controls
-│   │   ├── people_directory_view.py             # PeopleDirectoryView: Immich-style 130px circular cards, unnamed clusters & missing-model notice banner
+│   │   ├── people_directory_view.py             # PeopleDirectoryView: 130px circular cards, dirty-flag repeat-visit cache, fixed-height batching & unnamed clusters
 │   │   ├── person_header_bar.py                 # Timeline strip with 1-click [Confirm all] verification
 │   │   ├── picasa_auto_prompt.py                # Non-blocking background Picasa .picasa.ini folder scan & import prompt controller
 │   │   ├── picasa_import_dialog.py              # Interactive .picasa.ini import preview & confirmation dialog
@@ -120,7 +124,7 @@ Gallery/
 │   │   ├── ribbon_menus_helper.py               # Extracted menu builders (View Theme/Icons, Find Subjects, Find Media type split, Doc override menus)
 │   │   ├── ribbon_toolbar.py                    # RibbonToolbar: Integrated Title Bar, QAT, streamlined Home/Edit/Find/Create/View (Group/Sort, Views ▾, Theme ▾, Zoom) & contextual tabs
 │   │   ├── right_tag_dock.py                    # TagAndCaptionDock: Info (Ctrl+I), Fine Tune (Ctrl+F, Segmented Compare/Split bar), Depth & Light 2.0
-│   │   ├── search_scope_bar.py                  # 2-row SearchScopeBar: search input + Smart toggle, orthogonal Quick Filter/Sort/Group pills, Find Similar slider
+│   │   ├── search_scope_bar.py                  # 2-row SearchScopeBar: search input + Smart toggle, clickable + / / OR/AND toggle, Quick Filter/Sort/Group pills, Find Similar slider
 │   │   ├── secondary_view_factory.py            # Lazy view factory & signal wiring keeping SingleMediaViewer/cv2 out of cold boot
 │   │   ├── shortcuts_dialog.py                  # KeyboardShortcutsDialog: searchable F1 shortcut sheet & type-to-filter Alt+1..9 Quick-Tag configurator
 │   │   ├── slideshow_view.py                    # FullscreenSlideshowDialog: Ken Burns Pan/Zoom, Cross-fade & HUD
@@ -143,7 +147,7 @@ Gallery/
 │   │   ├── paths.py                             # AppData, relocatable DB path helpers, Windows Known Folder / OneDrive Pictures resolution, cloud-only & offline-volume detection
 │   │   ├── scan_logger.py                       # Persistent scan & native crash breadcrumb (`ScanCrashTrace`) logger (pure non-UI)
 │   │   ├── wpd_mtp.py                           # Native Windows Portable Devices (WPD) COM MTP/PTP camera & smartphone I/O
-│   │   └── xmp_parser.py                        # Canonical pure-Python XMP packet/sidecar parser & EXIF/ISO datetime normalizer
+│   │   └── xmp_parser.py                        # Canonical pure-Python XMP packet/sidecar parser (incl. PNG iTXt & WebP XMP ) & EXIF/ISO datetime normalizer
 │   └── workers/
 │       ├── __init__.py
 │       ├── addon_download_worker.py             # Shared non-blocking background Add-on downloader (LaMa, RapidOCR, InsightFace buffalo_l)
@@ -156,8 +160,8 @@ Gallery/
 │       ├── signature_backfill_worker.py         # Low-priority zero-disk-read backfill of media_signatures (pHash/dHash/LAB Haar/color_mask) from thumbnails.db
 │       ├── thumb_scheduler.py                   # Two-tier viewport-center priority scheduler & ThumbnailWriteCoalescer
 │       ├── win32_dir_watcher.py                 # Minimal-root Windows ReadDirectoryChangesW subtree watcher (zero subfolder handles)
-│       └── xmp_sync_worker.py                   # MetadataSyncDaemon: Non-destructive XML-patching XMP/EXIF write-back & mtime preservation
-└── tests/                                       # Automated pytest regression suites (163 suites incl. test_architecture_boundaries.py) & scale benchmark harness
+│       └── xmp_sync_worker.py                   # MetadataSyncDaemon: Lossless JPEG/PNG/WebP in-file XMP embedding, catalog-only BMP/GIF/HEIC/TIFF/videos, opt-in RAW sidecars
+└── tests/                                       # Automated pytest regression suites (189 suites incl. test_architecture_boundaries.py) & scale benchmark harness
 ```
 
 ---
@@ -198,7 +202,7 @@ SQLite WAL mode (`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA
 - **`smart_albums`**: `(id, name UNIQUE, rules_json, created_at)` storing JSON rule specs compiled into parameterized SQL (`compile_smart_album_where`) across **22+ dimensions** (`people`, `face_count`, `tag`, `place`, `time_of_day`, `on_this_day`, `date_taken`, `year`, `month`, `camera`, `camera_make`, `lens_model`, `iso`, `focal_length`, `aperture`, `rating`, `flag`, `favourite`, `rejected`, `media_type`, `file_ext`, `orientation`, `file_size_mb`, `megapixels`, `folder`, `caption`/`filename`, `semantic_subject`, `screenshot_doc`). Seeded out of the box with *"On This Day"*, *"4+ Star & Flagged Favorites"*, and *"All Videos"*.
 - **`tags` & `tag_closure`**: Transitive closure hierarchy maintained by triggers (`trg_tags_after_insert`, `trg_tags_after_update_parent`) enabling sub-5ms Boolean tree filtering (`AND`, `OR`, `NOT`).
 - **`media_tags`**: Composite primary key `(media_id, tag_id)` without rowid.
-- **`people` & `media_people`**: Biometric identity clusters storing 512-d ArcFace centroid embeddings (`2048` bytes), normalized face rectangles, and `state` (`-2` = ignored, `-1` = rejected, `0` = suggestion, `1` = confirmed).
+- **`people` & `media_people`**: Biometric identity clusters storing 512-d ArcFace centroid embeddings (`1024` bytes float16 as of v0.27, down from `2048` bytes float32), normalized face rectangles, and `state` (`-2` = ignored, `-1` = rejected, `0` = suggestion, `1` = confirmed).
 - **`face_rejected_suggestions` / `face_rejections`**: Persistent suggestion exclusions.
 - **`saved_places`**: Cached geocoding entries from offline lookup and Photon / OpenStreetMap Nominatim (`lat, lon, formatted_address, country, admin1, admin2`).
 - **`reverse_geocode_cache`**: Persistent `~100 m` SQLite grid cache (`grid_lat, grid_lon`) storing online reverse-geocoding results so revisited coordinates resolve offline with zero network traffic.
@@ -337,9 +341,9 @@ flowchart TB
 
 ## 5. Production Safeguards, Next-Gen Codecs & Benchmarks
 
-1. **Safe Mode File Write-Back (`MetadataSyncDaemon`):** Off by default (`catalog-only mode`); metadata changes queue in `metadata_dirty = 1` until explicitly enabled. Background Tasks status menu links directly to Options to toggle `Write to files` or `Face detection`, plus displays delete/save confirmations in the status bar.
+1. **Safe Mode & WLPG-Clean File Write-Back (`MetadataSyncDaemon`):** Off by default (`catalog-only mode`); metadata changes queue in `metadata_dirty = 1` only for user-editable metadata (never on scans, moves, catalog-only flags/favourites, or unconfirmed faces). When enabled, ratings, captions, tags, confirmed people, and geotags embed losslessly in-file for **JPEG, PNG (`iTXt`), and WebP (`XMP `)** (never creating sidecars on corrupt/misnamed files), **BMP/GIF/HEIC/HEIF/AVIF/JXL/TIFF/videos** remain strictly catalog-only, and Camera RAW `.xmp` sidecars are strictly opt-in (`metadata/write_raw_sidecars`, default off) with an empty-sidecar guard. Background Tasks status menu links directly to Options to toggle `Write to files` or `Face detection`, plus displays delete/save confirmations in the status bar.
 2. **Next-Gen Image Codecs & Color Management (`src/imaging/image_loader.py`):** Centralizes `register_nextgen_codecs()` for **HEIC/HEIF/HIF** (`pillow-heif`), **AVIF** (`pillow-avif-plugin`), and **JPEG XL** (`pillow-jxl-plugin`), converting embedded Display P3 / wide-gamut ICC profiles to calibrated sRGB (`ImageCms.profileToProfile`) while preserving alpha transparency and EXIF orientation consistency.
-3. **Camera RAW Container Isolation & Embedded Preview Fast-Path:** RAW formats (`.raf`, `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.orf`, `.rw2`) are never modified destructively; edits serialize strictly to `.xmp` sidecars. Grid thumbnails and initial Single Image View opens extract the camera's embedded JPEG/bitmap preview (`decode_raw_embedded_preview` via `raw.extract_thumb()`) in `~15–40 ms`, deferring full `rawpy` demosaicing until active Fine Tune or Depth & Light editing begins.
+3. **Camera RAW Container Isolation, Embedded Preview Fast-Path & 100%+ Zoom Demosaic:** RAW formats (`.raf`, `.cr2`, `.cr3`, `.nef`, `.arw`, `.dng`, `.orf`, `.rw2`) are never modified destructively; optional sidecar write-back (`metadata/write_raw_sidecars`, default off) serializes strictly to `.xmp` sidecars. Grid thumbnails and initial Single Image View opens extract the camera's embedded JPEG/bitmap preview (`decode_raw_embedded_preview` via `raw.extract_thumb()`) in `~15–40 ms`, while zooming to `100%+` on previews `< 60%` of full sensor resolution automatically triggers background full `rawpy` demosaicing via `raw_zoom_helper.py` (in addition to active Fine Tune / Depth & Light editing).
 4. **Adaptive Low-Spec CPU Throttling & Face Model Caching:** Background ONNX workers (`FaceDetectionWorker`, `OcrScanWorker`) dynamically scale ONNX `intra_op_num_threads` (`1` thread on $\le 4$-core laptops, `2` threads on larger CPUs), run background face scans at `QThread.LowPriority`, and adjust inter-photo yield intervals (`75 ms` in Gallery browsing vs. `120 ms` while interactive editing in Single Image View). `FaceEngine.get_shared()` caches the loaded InsightFace session with `allowed_modules=["detection", "recognition"]` (skipping unused 2D/3D landmark and gender/age models) so subsequent scans do not reload ONNX weights.
 5. **Online SQLite Backups & Maintenance:** Uses `sqlite3.Connection.backup()` for zero-lock snapshots, `ANALYZE;` after bulk scans, and `PRAGMA optimize;` on exit.
 6. **Verified 500,000-Item Scale:** Benchmarked in [`BENCHMARKS.md`](BENCHMARKS.md) (`set_records()` `25.7 ms`, `notify_pixmap_ready()` `1.02 ms`, `60+ FPS` continuous scroll with `0` frame hitches).
@@ -352,3 +356,4 @@ flowchart TB
 13. **Relocatable Storage, Integrity Verification, Resumable Downloads & Configurable Updates (`src/db/connection.py`, `src/utils/paths.py`, `src/utils/downloader.py`, `src/imaging/image_loader.py`, `src/version.py`, `photogallery.spec`):** Supports relocating `catalog.db`, `thumbnails.db`, and optional AI vector databases via `checkpoint_and_close_all()` + `migrate_database_directory()` with offline-volume startup recovery; runs async startup `PRAGMA quick_check(1)` (`catalog.db` on launch, `thumbnails.db` every 7 days) plus manual **Check Integrity** in *Options → Database*; centralizes resumable HTTP `Range` + `X-Linked-Etag` SHA-256 verification for ONNX add-ons in `download_file_resumable()`; sniffs misnamed image magic bytes via `sniff_image_format()` & `QImageReader.setDecideFormatFromContent(True)`; adds configurable daily/weekly/monthly update checks + bundled offline `RELEASES.md` release notes in **About** / **Update Available**; and adds contextual **Crop** & **Markup** Studio ribbons alongside **`B`** Hold-to-Compare.
 14. **Fast Startup Pipeline (`main.py`, `src/ui/secondary_view_factory.py`, `src/ui/main_window.py`, `src/core/__init__.py`):** Lazy-instantiates all heavy secondary views (`SingleMediaViewer`, `BatchPeopleView`, `PeopleDirectoryView`, `AlbumsView`, `DuplicateFinderView`, `CompareMediaView`, `WorldMapView`), keeps `opencv_engine` / `FaceEngine` / next-gen codecs / ONNX text inference off initial GUI boot (`~1.5 s` cold start), pre-applies `popup_chrome_qss(tok)` in `create_app()` to eliminate duplicate full-app stylesheet cascades, and defers `_FramelessResizeFilter` installation until after initial theming.
 15. **Split Documents & Screenshots Architecture, Shared Split-Curtain Compare & Unified Add-on Downloads (`src/core/screenshot_detector.py`, `src/ui/split_curtain.py`, `src/workers/addon_download_worker.py`, `src/utils/downloader.py`):** Separates `documents` vs. `screenshots` across SQLite/Smart Albums/Smart Search/Subjects (plus 6 `Documents` sub-categories) with Layer 2 `doc_screen_score` pixel heuristics, separated Layer 3 CLIP sets, `media.doc_override` right-click reclassification, sticky orthogonal `Hide Docs & Screenshots` with context-aware auto-bypass (`should_bypass_hide_docs()`), shared image-constrained Split-Curtain Compare (`Y`) across `SingleMediaViewer` and `CompareMediaView`, and inline streaming SHA-256 non-blocking add-on downloads (`AddonDownloadThread` + `SemanticDownloadThread`).
+16. **Standalone External `"Open with"`, Hierarchical `Esc` & Section-Scoped Nav Dirty Tracking (`src/ui/external_open_helper.py`, `src/ui/main_window_nav_helpers.py`):** Opening an external file via Explorer **"Open with..."** or CLI launches directly in standalone `SingleMediaViewer` mode with non-recursive sibling `Next`/`Prev` navigation and an Info-pane **Add folder to library...** action without auto-adding uncataloged folders to `catalog.db`; `handle_hierarchical_escape()` enforces clean upward navigation (`Single Viewer -> Batch People -> Person Grid -> People Directory -> Gallery`); and `_nav_dirty_sections` ensures pure view switches skip synchronous full Navigation Pane rebuilds when nothing mutated.

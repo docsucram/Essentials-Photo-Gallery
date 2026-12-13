@@ -29,6 +29,7 @@ from PySide6.QtCore import (
 from legacy_reference.imgBrowserv13 import CancellationFlag
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository, ThumbnailRepository
+from src.utils.media_metadata import _timestamp_from_filename
 from src.utils.paths import is_cloud_only_stat
 from src.workers.scanner_thumb_worker import (
     ALL_MEDIA_EXT_SET,
@@ -53,6 +54,7 @@ class StartupReconciliationSignals(QObject):
     """Signals emitted by StartupReconciliationWorker upon checking offline changes."""
 
     reconciliation_completed = Signal(int, int, int, int)  # added, modified, deleted, folders_changed
+    progress_delta = Signal(str, int, int, int, int)       # folder_path, added, modified, deleted, folders_changed
     missing_roots_detected = Signal(list)                  # list[{"id": int, "path": str, "name": str}]
     error = Signal(str)
     finished = Signal()
@@ -123,7 +125,17 @@ def _enrich_and_upsert_media(
             if item_mid > 0:
                 repo.mark_face_scan_failed([item_mid])
 
-    if enrichment_rows:
+    if enrichment_rows and not cancel_flag.is_set:
+        # Preserve pending user edits (metadata_dirty = 1) made on stub rows before enrichment
+        pre_dirty_ids: set[int] = set()
+        try:
+            d_rows = repo.engine.catalog_conn().execute(
+                "SELECT id FROM media WHERE folder_id = ? AND metadata_dirty = 1;",
+                (int(folder_id),),
+            ).fetchall()
+            pre_dirty_ids = {int(r["id"]) for r in d_rows}
+        except Exception:
+            pre_dirty_ids = set()
         upserted_ids = repo.bulk_upsert_media(enrichment_rows)
         # Detect Android Motion Photos (JPEG + MP4 tail) & Apple Live Photos (.HEIC/.JPG + .MOV)
         try:
@@ -137,6 +149,8 @@ def _enrich_and_upsert_media(
                 live_updates: list[tuple[int, int, str, int]] = []
                 mov_pairs: list[tuple[int, int]] = []
                 for row_dict, mid in zip(enrichment_rows, upserted_ids):
+                    if cancel_flag.is_set:
+                        break
                     if int(row_dict.get("is_video", 0)):
                         continue
                     ext_l = str(row_dict.get("ext", "")).lower()
@@ -153,13 +167,13 @@ def _enrich_and_upsert_media(
                     motion_off = detect_motion_photo_offset(fpath)
                     if motion_off is not None:
                         live_updates.append((1, int(motion_off), "", int(mid)))
-                if live_updates:
+                if live_updates and not cancel_flag.is_set:
                     repo.update_live_photo_metadata(live_updates)
-                if mov_pairs:
+                if mov_pairs and not cancel_flag.is_set:
                     repo.mark_live_companion_videos(mov_pairs)
         except Exception:
             pass
-        if tag_and_people_queue:
+        if tag_and_people_queue and not cancel_flag.is_set:
             name_to_id = {r["filename"]: mid for r, mid in zip(enrichment_rows, upserted_ids)}
             cleaned_ids: list[int] = []
             # Run outside write_lock so Pillow face-crop decoding never blocks the main UI thread
@@ -169,9 +183,14 @@ def _enrich_and_upsert_media(
                 mid = name_to_id.get(fname)
                 if mid is None:
                     continue
-                _assign_tags_and_people_for_media(repo, mid, h_tags, people_list)
-                cleaned_ids.append(mid)
-            if cleaned_ids:
+                _assign_tags_and_people_for_media(
+                    repo, mid, h_tags, people_list, cancel_flag=cancel_flag
+                )
+                if cancel_flag.is_set:
+                    break
+                if int(mid) not in pre_dirty_ids:
+                    cleaned_ids.append(mid)
+            if cleaned_ids and not cancel_flag.is_set:
                 repo.mark_media_clean(cleaned_ids)
         return len(enrichment_rows)
     return 0
@@ -184,13 +203,21 @@ def _sync_new_subfolder_tree(
     root_dir: str,
     parent_fid: int | None,
     cancel_flag: CancellationFlag,
+    *,
+    fast_only: bool = False,
+    excluded_paths: set[str] | None = None,
+    discovered_ncs: set[str] | None = None,
 ) -> tuple[int, int]:
     """
     Recursively scans and ingests a newly discovered directory tree into catalog.db.
+    Stamps `folders.mtime` to `disk_mtime` only after scanning the folder's entries
+    (and files) without cancellation, so an interrupted import always resumes cleanly.
+    When `fast_only=True`, defers deep EXIF/XMP enrichment to StartupReconciliationWorker Step 4.
     Returns (added_media_count, added_folders_count).
     """
     total_added_media = 0
     total_added_folders = 0
+    excl = excluded_paths or set()
     queue: list[tuple[Path, int | None]] = [(Path(root_dir), parent_fid)]
 
     while queue and not cancel_flag.is_set:
@@ -202,17 +229,27 @@ def _sync_new_subfolder_tree(
         except OSError:
             continue
 
+        if cancel_flag.is_set:
+            break
         curr_dir_str = os.path.normpath(str(curr_dir))
+        if excl:
+            c_norm = curr_dir_str.replace("\\", "/").rstrip("/").lower()
+            if c_norm in excl:
+                continue
+        # Insert with mtime=0 sentinel first; stamp real disk mtime only after completion
         fid = repo.upsert_folder(
             path=curr_dir_str,
             name=curr_dir.name or curr_dir_str,
             parent_id=p_fid,
-            mtime=int(st.st_mtime),
+            mtime=0,
         )
+        if discovered_ncs is not None:
+            discovered_ncs.add(os.path.normcase(curr_dir_str))
         total_added_folders += 1
 
         to_insert: list[dict[str, Any]] = []
         to_enrich: list[tuple[int, Path, bool, int]] = []
+        scan_ok = False
 
         try:
             with os.scandir(curr_dir_str) as it:
@@ -222,6 +259,10 @@ def _sync_new_subfolder_tree(
                     entry_name_lower = entry.name.lower()
                     if entry.is_dir(follow_symlinks=False):
                         if entry_name_lower not in IGNORED_DIR_NAMES:
+                            if excl:
+                                e_norm = str(Path(entry.path)).replace("\\", "/").rstrip("/").lower()
+                                if e_norm in excl:
+                                    continue
                             queue.append((Path(entry.path), fid))
                     elif entry.is_file(follow_symlinks=False):
                         ext = Path(entry.name).suffix.lower().lstrip(".")
@@ -241,18 +282,32 @@ def _sync_new_subfolder_tree(
                                 "ext": ext,
                                 "size": size_int,
                                 "mtime": mtime_int,
-                                "date_taken": None,
+                                "date_taken": _timestamp_from_filename(Path(entry.name).stem),
                                 "is_video": is_vid,
                             }
                         )
                         to_enrich.append((0, Path(entry.path), bool(is_vid), mtime_int))
+            scan_ok = not cancel_flag.is_set
         except OSError:
-            pass
+            scan_ok = False
 
         if to_insert and not cancel_flag.is_set:
             repo.bulk_upsert_media(to_insert)
-            _enrich_and_upsert_media(engine, repo, fid, to_enrich, cancel_flag)
+            if not fast_only and not cancel_flag.is_set:
+                _enrich_and_upsert_media(engine, repo, fid, to_enrich, cancel_flag)
             total_added_media += len(to_insert)
+
+        if scan_ok and not cancel_flag.is_set:
+            try:
+                with engine.write_lock:
+                    conn = engine.catalog_conn()
+                    conn.execute(
+                        "UPDATE folders SET mtime = ? WHERE id = ?;",
+                        (int(st.st_mtime), fid),
+                    )
+                    conn.commit()
+            except Exception:
+                pass
 
     return total_added_media, total_added_folders
 
@@ -424,7 +479,7 @@ class DeltaSyncWorker(QRunnable):
                             "ext": ext,
                             "size": size_int,
                             "mtime": mtime_int,
-                            "date_taken": None,
+                            "date_taken": _timestamp_from_filename(Path(entry.name).stem),
                             "is_video": is_vid,
                         }
                     )
@@ -588,16 +643,21 @@ class StartupReconciliationWorker(QRunnable):
                     del db_folders[path_nc]
 
             excluded_paths = repo.get_excluded_folder_paths()
-            # 2. Check root/library folders for untracked child subdirectories on disk
-            root_folders = [f for f in db_folders.values() if f["parent_id"] is None]
-            for root_f in root_folders:
+            # 2. Check ALL monitored folders (not just roots) for untracked child subdirectories on disk.
+            # Uses fast_only=True so all recovered subfolders & photos appear in seconds,
+            # while Step 4 enriches EXIF/XMP metadata in the background.
+            known_folder_ncs = set(db_folders.keys())
+            step2_added = 0
+            step2_folders = 0
+            for f_data in list(db_folders.values()):
                 if self.cancel_flag.is_set:
                     return
-                root_path = root_f["path"]
-                if not os.path.exists(root_path) or not os.path.isdir(root_path):
+                parent_id_val = f_data.get("id")
+                parent_path = f_data["path"]
+                if parent_id_val is None or not os.path.isdir(parent_path):
                     continue
                 try:
-                    with os.scandir(root_path) as it:
+                    with os.scandir(parent_path) as it:
                         for entry in it:
                             if self.cancel_flag.is_set:
                                 break
@@ -609,16 +669,26 @@ class StartupReconciliationWorker(QRunnable):
                                     continue
                                 e_path = os.path.normpath(entry.path)
                                 e_path_nc = os.path.normcase(e_path)
-                                if e_path_nc not in db_folders:
-                                    # Newly discovered subfolder created offline!
+                                if e_path_nc not in known_folder_ncs:
                                     sub_a, sub_f = _sync_new_subfolder_tree(
-                                        self.engine, repo, thumb_repo, e_path, int(root_f["id"]), self.cancel_flag
+                                        self.engine,
+                                        repo,
+                                        thumb_repo,
+                                        e_path,
+                                        int(parent_id_val),
+                                        self.cancel_flag,
+                                        fast_only=True,
+                                        excluded_paths=excluded_paths,
+                                        discovered_ncs=known_folder_ncs,
                                     )
+                                    step2_added += sub_a
+                                    step2_folders += sub_f
                                     total_added += sub_a
                                     folders_changed += sub_f
-                                    db_folders[e_path_nc] = {"path": e_path, "id": None}
                 except OSError:
                     pass
+            if (step2_added > 0 or step2_folders > 0) and not self.cancel_flag.is_set:
+                self.signals.progress_delta.emit("", step2_added, 0, 0, step2_folders)
 
             # 3. Check all folders whose disk mtime != DB mtime
             for path_nc, f_data in list(db_folders.items()):
@@ -647,16 +717,44 @@ class StartupReconciliationWorker(QRunnable):
                 except OSError:
                     pass
 
-            # 4. Check all folders containing un-enriched media (where width IS NULL from interrupted scans)
+            # 4a. Instant zero-I/O filename-date backfill for un-enriched rows so photos
+            # like '2026-01-01 11.40.54.jpg' group under their true capture month immediately
+            # instead of falling back to disk mtime while deep EXIF enrichment runs.
+            if not self.cancel_flag.is_set:
+                null_dt_rows = conn.execute(
+                    "SELECT id, filename FROM media WHERE width IS NULL AND date_taken IS NULL;"
+                ).fetchall()
+                fn_updates: list[tuple[int, int]] = []
+                for nr in null_dt_rows:
+                    if self.cancel_flag.is_set:
+                        break
+                    ts = _timestamp_from_filename(Path(str(nr["filename"])).stem)
+                    if ts is not None:
+                        fn_updates.append((ts, int(nr["id"])))
+                if fn_updates and not self.cancel_flag.is_set:
+                    with self.engine.write_lock:
+                        conn.executemany(
+                            "UPDATE media SET date_taken = ? WHERE id = ? AND date_taken IS NULL;",
+                            fn_updates,
+                        )
+                        conn.commit()
+                    total_modified += len(fn_updates)
+                    self.signals.progress_delta.emit("", 0, len(fn_updates), 0, 0)
+
+            # 4b. Deep EXIF/XMP enrichment for un-enriched folders, newest capture dates first,
+            # with throttled progress_delta updates so dates & metadata appear live.
             unenriched_folders = conn.execute(
                 """
-                SELECT DISTINCT f.path
+                SELECT f.path
                 FROM media m
                 JOIN folders f ON f.id = m.folder_id
                 WHERE m.width IS NULL
-                ORDER BY f.path ASC;
+                GROUP BY f.id, f.path
+                ORDER BY MAX(COALESCE(m.date_taken, 0)) DESC, f.path DESC;
                 """
             ).fetchall()
+            step4_mod_batch = 0
+            step4_last_emit = time.monotonic()
             for f_row in unenriched_folders:
                 if self.cancel_flag.is_set:
                     return
@@ -674,6 +772,14 @@ class StartupReconciliationWorker(QRunnable):
                     total_modified += m
                     total_deleted += d
                     folders_changed += max(1, fc)
+                    step4_mod_batch += m
+                    now_mono = time.monotonic()
+                    if step4_mod_batch > 0 and (now_mono - step4_last_emit) >= 3.0 and not self.cancel_flag.is_set:
+                        self.signals.progress_delta.emit(u_path, 0, step4_mod_batch, 0, 0)
+                        step4_mod_batch = 0
+                        step4_last_emit = now_mono
+            if step4_mod_batch > 0 and not self.cancel_flag.is_set:
+                self.signals.progress_delta.emit("", 0, step4_mod_batch, 0, 0)
 
             if not self.cancel_flag.is_set:
                 if missing_roots:
@@ -743,6 +849,8 @@ class _SubtreeOverflowReconcileWorker(QRunnable):
                 if p_nc == root_nc or p_nc.startswith(root_prefix):
                     matching.append((int(r["id"]), p_norm, r["parent_id"], int(r["mtime"] or 0)))
 
+            excluded_paths = repo.get_excluded_folder_paths()
+            known_ncs = {os.path.normcase(p) for _, p, _, _ in matching}
             total_added = 0
             total_modified = 0
             total_deleted = 0
@@ -763,6 +871,32 @@ class _SubtreeOverflowReconcileWorker(QRunnable):
                         total_folders_changed += 1
                         removed_prefixes.append(f_nc if f_nc.endswith(os.sep) else (f_nc + os.sep))
                     continue
+                try:
+                    with os.scandir(f_path) as it:
+                        for entry in it:
+                            if self.cancel_flag.is_set:
+                                break
+                            if entry.is_dir(follow_symlinks=False) and entry.name.lower() not in IGNORED_DIR_NAMES:
+                                e_norm = str(Path(entry.path)).replace("\\", "/").rstrip("/").lower()
+                                if e_norm in excluded_paths:
+                                    continue
+                                e_path = os.path.normpath(entry.path)
+                                e_nc = os.path.normcase(e_path)
+                                if e_nc not in known_ncs:
+                                    sub_a, sub_f = _sync_new_subfolder_tree(
+                                        self.engine,
+                                        repo,
+                                        thumb_repo,
+                                        e_path,
+                                        fid,
+                                        self.cancel_flag,
+                                        excluded_paths=excluded_paths,
+                                        discovered_ncs=known_ncs,
+                                    )
+                                    total_added += sub_a
+                                    total_folders_changed += sub_f
+                except OSError:
+                    pass
                 try:
                     disk_mtime = int(os.stat(f_path).st_mtime)
                 except OSError:
@@ -860,6 +994,7 @@ class FolderWatcherDaemon(QObject):
         worker.signals.setParent(self)
         self._reconcile_worker = worker
         worker.signals.missing_roots_detected.connect(self.missing_roots_detected.emit)
+        worker.signals.progress_delta.connect(self._on_worker_delta_completed)
         worker.signals.reconciliation_completed.connect(self._on_reconciliation_completed)
         worker.signals.finished.connect(self._on_reconciliation_finished)
         self._reconcile_pool.start(worker)
@@ -900,6 +1035,51 @@ class FolderWatcherDaemon(QObject):
         norm_p = os.path.normpath(folder_path)
         if os.path.isdir(norm_p):
             self._on_directory_changed(norm_p)
+
+    def prioritize_unenriched_folder(
+        self, folder_id: int, include_subfolders: bool = True, max_folders: int = 8
+    ) -> int:
+        """Immediately queues EXIF enrichment on _sync_pool for a viewed folder with width IS NULL rows."""
+        if self._cancel_flag.is_set:
+            return 0
+        try:
+            conn = self.engine.catalog_conn()
+            if include_subfolders:
+                rows = conn.execute(
+                    """
+                    WITH RECURSIVE sub(id, path) AS (
+                        SELECT id, path FROM folders WHERE id = ?
+                        UNION ALL
+                        SELECT f.id, f.path FROM folders f JOIN sub s ON f.parent_id = s.id
+                    )
+                    SELECT s.path
+                    FROM sub s
+                    WHERE EXISTS (SELECT 1 FROM media m WHERE m.folder_id = s.id AND m.width IS NULL)
+                    ORDER BY s.path DESC
+                    LIMIT ?;
+                    """,
+                    (int(folder_id), int(max_folders)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT f.path
+                    FROM folders f
+                    WHERE f.id = ?
+                      AND EXISTS (SELECT 1 FROM media m WHERE m.folder_id = f.id AND m.width IS NULL)
+                    LIMIT 1;
+                    """,
+                    (int(folder_id),),
+                ).fetchall()
+        except Exception:
+            return 0
+        queued = 0
+        for r in rows:
+            p = str(r["path"] or "")
+            if p and os.path.isdir(p):
+                self.request_folder_sync(p)
+                queued += 1
+        return queued
 
     @Slot(str)
     def _on_win32_overflow(self, root_path: str) -> None:
@@ -1128,5 +1308,5 @@ class FolderWatcherDaemon(QObject):
         dirs = self.watcher.directories()
         if dirs:
             self.watcher.removePaths(dirs)
-        self._sync_pool.waitForDone(1500)
-        self._reconcile_pool.waitForDone(1500)
+        self._sync_pool.waitForDone(2500)
+        self._reconcile_pool.waitForDone(2500)

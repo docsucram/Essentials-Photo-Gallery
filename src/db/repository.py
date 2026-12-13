@@ -20,7 +20,13 @@ from typing import Any, Literal
 
 from PIL import Image, ImageOps
 
-from src.db.connection import DualDatabaseEngine
+from src.db.connection import (
+    DualDatabaseEngine,
+    SET_DIRTY_IF_WRITABLE_SQL,
+    WRITABLE_MEDIA_ROW_SQL,
+    count_writable_dirty_media,
+    fetch_writable_dirty_media_ids,
+)
 from src.utils.media_metadata import format_camera_display_name
 
 def _iter_id_chunks(media_ids: Sequence[int], chunk_size: int = 900) -> Iterator[Sequence[int]]:
@@ -394,6 +400,7 @@ class CatalogRepository:
     def set_include_private(self, include_private: bool) -> None:
         """Toggle session visibility of Private Folders across all catalog queries."""
         self.include_private = bool(include_private)
+        self._restricted_pids_cache = None
 
     def has_private_folders(self) -> bool:
         """Returns True if at least one folder in catalog.db is marked is_private = 1."""
@@ -636,6 +643,7 @@ class CatalogRepository:
                     [*params, *chunk],
                 )
             conn.commit()
+            self._restricted_pids_cache = None
 
     def apply_folder_policy_to_subfolders(self, folder_id: int) -> int:
         """Cascade monitor_mode, scan_faces, scan_ocr, and is_private to all descendant folders."""
@@ -684,6 +692,7 @@ class CatalogRepository:
                 ],
             )
             conn.commit()
+            self._restricted_pids_cache = None
             return len(desc_ids)
 
     def exclude_folder_from_catalog(self, folder_id: int) -> int:
@@ -1121,8 +1130,8 @@ class CatalogRepository:
                             WHEN media.date_taken < 315532800 AND (media.is_video = 1 OR media.date_taken < -2000000000) THEN NULL
                             ELSE media.date_taken
                         END,
-                        rating = CASE WHEN excluded.rating > 0 THEN excluded.rating ELSE media.rating END,
-                        flag = CASE WHEN excluded.flag > 0 THEN excluded.flag ELSE media.flag END,
+                        rating = CASE WHEN media.metadata_dirty = 1 THEN media.rating WHEN excluded.rating > 0 THEN excluded.rating ELSE media.rating END,
+                        flag = CASE WHEN media.metadata_dirty = 1 THEN media.flag WHEN excluded.flag > 0 THEN excluded.flag ELSE media.flag END,
                         face_scan_version = CASE
                             WHEN (excluded.width IS NOT NULL AND media.width IS NOT NULL AND excluded.width != media.width)
                               OR (excluded.height IS NOT NULL AND media.height IS NOT NULL AND excluded.height != media.height)
@@ -1135,14 +1144,14 @@ class CatalogRepository:
                         END,
                         width = COALESCE(excluded.width, media.width),
                         height = COALESCE(excluded.height, media.height),
-                        orientation = COALESCE(excluded.orientation, media.orientation),
+                        orientation = CASE WHEN media.metadata_dirty = 1 AND media.orientation != 1 THEN media.orientation ELSE COALESCE(excluded.orientation, media.orientation) END,
                         lat = COALESCE(excluded.lat, media.lat),
                         lon = COALESCE(excluded.lon, media.lon),
                         location_name = COALESCE(excluded.location_name, media.location_name),
                         location_country = COALESCE(excluded.location_country, media.location_country),
                         location_state = COALESCE(excluded.location_state, media.location_state),
                         location_city = COALESCE(excluded.location_city, media.location_city),
-                        caption = COALESCE(NULLIF(excluded.caption, ''), media.caption),
+                        caption = CASE WHEN media.metadata_dirty = 1 AND COALESCE(media.caption, '') != '' THEN media.caption ELSE COALESCE(NULLIF(excluded.caption, ''), media.caption) END,
                         camera_make = COALESCE(excluded.camera_make, media.camera_make),
                         camera_model = COALESCE(excluded.camera_model, media.camera_model),
                         lens_model = COALESCE(NULLIF(excluded.lens_model, ''), media.lens_model),
@@ -1707,14 +1716,14 @@ class CatalogRepository:
             t_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
             grp_expr = f"CASE WHEN t.name IS NULL THEN 1 ELSE 0 END, COALESCE(t.name, 'Not tagged') COLLATE NOCASE {t_dir}"
         elif group_mode == "name":
-            name_dir = "DESC" if (getattr(spec, "group_reverse", False) or getattr(spec, "sort_reverse", False) or getattr(spec, "reverse_sort", False)) else "ASC"
+            name_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
             grp_expr = f"m.filename COLLATE NOCASE {name_dir}"
         elif group_mode in ("trips", "events", "events / trips"):
             grp_expr = "COALESCE(m.date_taken, m.mtime, 0)"
         elif group_mode in ("none", "flat"):
             grp_expr = None
 
-        is_sort_rev = getattr(spec, "sort_reverse", False) or getattr(spec, "reverse_sort", False)
+        is_sort_rev = bool(getattr(spec, "sort_reverse", False))
         if sort_mode == "name":
             sort_dir = "DESC" if is_sort_rev else "ASC"
             sort_expr = "m.filename COLLATE NOCASE"
@@ -1727,6 +1736,9 @@ class CatalogRepository:
         elif sort_mode == "media_type":
             sort_dir = "ASC" if is_sort_rev else "DESC"
             sort_expr = "m.is_video"
+        elif sort_mode in ("date_modified", "mtime"):
+            sort_dir = "ASC" if is_sort_rev else "DESC"
+            sort_expr = "COALESCE(m.mtime, 0)"
         else:  # date
             sort_dir = "ASC" if is_sort_rev else "DESC"
             sort_expr = "COALESCE(m.date_taken, m.mtime, 0)"
@@ -2851,6 +2863,7 @@ class CatalogRepository:
         for mid, val in field_map.items():
             val_to_ids.setdefault(val, []).append(mid)
 
+        dirty_clause = f", {SET_DIRTY_IF_WRITABLE_SQL}" if column not in ("flag", "is_favourite") else ""
         with self.engine.write_lock:
             with self.engine.catalog_transaction() as conn:
                 cursor = conn.cursor()
@@ -2858,7 +2871,7 @@ class CatalogRepository:
                     for chunk in _iter_id_chunks(mids, 900):
                         placeholders = ",".join("?" for _ in chunk)
                         cursor.execute(
-                            f"UPDATE media SET {column} = ?, metadata_dirty = 1 WHERE id IN ({placeholders});",
+                            f"UPDATE media SET {column} = ?{dirty_clause} WHERE id IN ({placeholders});",
                             [val, *chunk],
                         )
 
@@ -2885,7 +2898,7 @@ class CatalogRepository:
             for chunk in _iter_id_chunks(media_ids, 900):
                 placeholders = ",".join("?" for _ in chunk)
                 conn.execute(
-                    f"UPDATE media SET rating = ?, metadata_dirty = 1 WHERE id IN ({placeholders});",
+                    f"UPDATE media SET rating = ?, {SET_DIRTY_IF_WRITABLE_SQL} WHERE id IN ({placeholders});",
                     [rating, *chunk],
                 )
             conn.commit()
@@ -2903,7 +2916,7 @@ class CatalogRepository:
             for chunk in _iter_id_chunks(media_ids, 900):
                 placeholders = ",".join("?" for _ in chunk)
                 conn.execute(
-                    f"UPDATE media SET flag = ?, is_rejected = ?, metadata_dirty = 1 WHERE id IN ({placeholders});",
+                    f"UPDATE media SET flag = ?, is_rejected = ? WHERE id IN ({placeholders});",
                     [db_flag, db_rej, *chunk],
                 )
             conn.commit()
@@ -2916,7 +2929,7 @@ class CatalogRepository:
             for chunk in _iter_id_chunks(media_ids, 900):
                 placeholders = ",".join("?" for _ in chunk)
                 conn.execute(
-                    f"UPDATE media SET caption = ?, metadata_dirty = 1 WHERE id IN ({placeholders});",
+                    f"UPDATE media SET caption = ?, {SET_DIRTY_IF_WRITABLE_SQL} WHERE id IN ({placeholders});",
                     [caption, *chunk],
                 )
             conn.commit()
@@ -2930,7 +2943,7 @@ class CatalogRepository:
             for chunk in _iter_id_chunks(media_ids, 900):
                 placeholders = ",".join("?" for _ in chunk)
                 conn.execute(
-                    f"UPDATE media SET author = ?, metadata_dirty = 1 WHERE id IN ({placeholders});",
+                    f"UPDATE media SET author = ?, {SET_DIRTY_IF_WRITABLE_SQL} WHERE id IN ({placeholders});",
                     [clean_author, *chunk],
                 )
             conn.commit()
@@ -2944,7 +2957,7 @@ class CatalogRepository:
             for chunk in _iter_id_chunks(media_ids, 900):
                 placeholders = ",".join("?" for _ in chunk)
                 conn.execute(
-                    f"UPDATE media SET date_taken = ?, metadata_dirty = 1 WHERE id IN ({placeholders});",
+                    f"UPDATE media SET date_taken = ?, {SET_DIRTY_IF_WRITABLE_SQL} WHERE id IN ({placeholders});",
                     [ts_val, *chunk],
                 )
             conn.commit()
@@ -2989,7 +3002,7 @@ class CatalogRepository:
                         location_country = ?,
                         location_state = ?,
                         location_city = ?,
-                        metadata_dirty = 1
+                        {SET_DIRTY_IF_WRITABLE_SQL}
                     WHERE id IN ({placeholders});
                     """,
                     [lat_val, lon_val, loc_val, country, state, city, *chunk],
@@ -3045,7 +3058,7 @@ class CatalogRepository:
                     location_country = ?,
                     location_state = ?,
                     location_city = ?,
-                    metadata_dirty = 1
+                    {SET_DIRTY_IF_WRITABLE_SQL}
                 WHERE id = ?;
                 """,
                 items,
@@ -3315,7 +3328,7 @@ class CatalogRepository:
         with self.engine.write_lock:
             conn = self.engine.catalog_conn()
             conn.execute(
-                "UPDATE media SET filename = ?, ext = ?, metadata_dirty = 1 WHERE id = ?;",
+                "UPDATE media SET filename = ?, ext = ? WHERE id = ?;",
                 (new_filename, ext, media_id),
             )
             conn.commit()
@@ -3329,12 +3342,12 @@ class CatalogRepository:
             if new_filename:
                 ext = Path(new_filename).suffix.lstrip(".").lower()
                 conn.execute(
-                    "UPDATE media SET folder_id = ?, filename = ?, ext = ?, metadata_dirty = 1 WHERE id = ?;",
+                    "UPDATE media SET folder_id = ?, filename = ?, ext = ? WHERE id = ?;",
                     (new_folder_id, new_filename, ext, media_id),
                 )
             else:
                 conn.execute(
-                    "UPDATE media SET folder_id = ?, metadata_dirty = 1 WHERE id = ?;",
+                    "UPDATE media SET folder_id = ? WHERE id = ?;",
                     (new_folder_id, media_id),
                 )
             conn.commit()
@@ -3355,23 +3368,23 @@ class CatalogRepository:
                 if new_filename and new_backup_path is not None:
                     ext = Path(new_filename).suffix.lstrip(".").lower()
                     conn.execute(
-                        "UPDATE media SET folder_id = ?, filename = ?, ext = ?, original_backup_path = ?, metadata_dirty = 1 WHERE id = ?;",
+                        "UPDATE media SET folder_id = ?, filename = ?, ext = ?, original_backup_path = ? WHERE id = ?;",
                         (new_folder_id, new_filename, ext, new_backup_path, media_id),
                     )
                 elif new_filename:
                     ext = Path(new_filename).suffix.lstrip(".").lower()
                     conn.execute(
-                        "UPDATE media SET folder_id = ?, filename = ?, ext = ?, metadata_dirty = 1 WHERE id = ?;",
+                        "UPDATE media SET folder_id = ?, filename = ?, ext = ? WHERE id = ?;",
                         (new_folder_id, new_filename, ext, media_id),
                     )
                 elif new_backup_path is not None:
                     conn.execute(
-                        "UPDATE media SET folder_id = ?, original_backup_path = ?, metadata_dirty = 1 WHERE id = ?;",
+                        "UPDATE media SET folder_id = ?, original_backup_path = ? WHERE id = ?;",
                         (new_folder_id, new_backup_path, media_id),
                     )
                 else:
                     conn.execute(
-                        "UPDATE media SET folder_id = ?, metadata_dirty = 1 WHERE id = ?;",
+                        "UPDATE media SET folder_id = ? WHERE id = ?;",
                         (new_folder_id, media_id),
                     )
             conn.commit()
@@ -3435,24 +3448,12 @@ class CatalogRepository:
                     if is_180:
                         # 180 deg does not swap width and height
                         conn.execute(
-                            """
-                            UPDATE media
-                            SET orientation = ?,
-                                metadata_dirty = 1
-                            WHERE id = ?;
-                            """,
+                            f"UPDATE media SET orientation = ?, {SET_DIRTY_IF_WRITABLE_SQL} WHERE id = ?;",
                             (new_orient, mid),
                         )
                     else:
                         conn.execute(
-                            """
-                            UPDATE media
-                            SET orientation = ?,
-                                width = height,
-                                height = width,
-                                metadata_dirty = 1
-                            WHERE id = ?;
-                            """,
+                            f"UPDATE media SET orientation = ?, width = height, height = width, {SET_DIRTY_IF_WRITABLE_SQL} WHERE id = ?;",
                             (new_orient, mid),
                         )
 
@@ -3583,7 +3584,7 @@ class CatalogRepository:
                     retained_count += 1
 
             conn.execute(
-                "UPDATE media SET metadata_dirty = 1 WHERE id = ?;", (media_id,)
+                f"UPDATE media SET metadata_dirty = 1 WHERE id = ? AND {WRITABLE_MEDIA_ROW_SQL};", (media_id,)
             )
             conn.commit()
             return retained_count
@@ -3646,7 +3647,7 @@ class CatalogRepository:
                     f"""
                     UPDATE media
                     SET date_taken = COALESCE(date_taken, mtime) + ?,
-                        metadata_dirty = 1
+                        {SET_DIRTY_IF_WRITABLE_SQL}
                     WHERE id IN ({placeholders});
                     """,
                     [delta_seconds, *chunk],
@@ -3841,7 +3842,7 @@ class CatalogRepository:
                 for chunk in _iter_id_chunks(media_ids, 900):
                     placeholders = ",".join("?" for _ in chunk)
                     conn.execute(
-                        f"UPDATE media SET metadata_dirty = 1 WHERE id IN ({placeholders});",
+                        f"UPDATE media SET metadata_dirty = 1 WHERE id IN ({placeholders}) AND {WRITABLE_MEDIA_ROW_SQL};",
                         list(chunk),
                     )
             elif clean_ids:
@@ -3866,7 +3867,7 @@ class CatalogRepository:
                     [tag_id, *chunk],
                 )
                 conn.execute(
-                    f"UPDATE media SET metadata_dirty = 1 WHERE id IN ({placeholders});",
+                    f"UPDATE media SET metadata_dirty = 1 WHERE id IN ({placeholders}) AND {WRITABLE_MEDIA_ROW_SQL};",
                     list(chunk),
                 )
             conn.commit()
@@ -3947,53 +3948,46 @@ class CatalogRepository:
         conn = self.engine.catalog_conn()
         hidden_fids = self._get_hidden_folder_ids()
         has_missing = conn.execute("SELECT 1 FROM media WHERE is_missing = 1 LIMIT 1;").fetchone() is not None
-        if not hidden_fids and not has_missing:
-            rows = conn.execute(
-                """
-                WITH tag_counts AS (
-                    SELECT tc.ancestor_id AS tag_id, COUNT(DISTINCT mt.media_id) AS cnt
-                    FROM tag_closure tc
-                    JOIN media_tags mt ON mt.tag_id = tc.descendant_id
-                    GROUP BY tc.ancestor_id
-                )
-                SELECT
-                    t.id,
-                    t.parent_id,
-                    t.name,
-                    t.full_path,
-                    COALESCE(tc.cnt, 0) AS media_count,
-                    COALESCE(tc.cnt, 0) AS direct_count
-                FROM tags t
-                LEFT JOIN tag_counts tc ON tc.tag_id = t.id
-                ORDER BY t.full_path COLLATE NOCASE ASC;
-                """
-            ).fetchall()
-        else:
-            priv_clause = self._private_folder_clause("f")
-            rows = conn.execute(
-                f"""
-                WITH tag_counts AS (
-                    SELECT tc.ancestor_id AS tag_id, COUNT(DISTINCT mt.media_id) AS cnt
-                    FROM tag_closure tc
-                    JOIN media_tags mt ON mt.tag_id = tc.descendant_id
-                    JOIN media m ON m.id = mt.media_id
-                    JOIN folders f ON f.id = m.folder_id
-                    WHERE m.is_missing = 0 AND {priv_clause}
-                    GROUP BY tc.ancestor_id
-                )
-                SELECT
-                    t.id,
-                    t.parent_id,
-                    t.name,
-                    t.full_path,
-                    COALESCE(tc.cnt, 0) AS media_count,
-                    COALESCE(tc.cnt, 0) AS direct_count
-                FROM tags t
-                LEFT JOIN tag_counts tc ON tc.tag_id = t.id
-                ORDER BY t.full_path COLLATE NOCASE ASC;
-                """
-            ).fetchall()
-        return [dict(r) for r in rows]
+        direct: dict[int, int] = {int(r[0]): int(r[1]) for r in conn.execute("SELECT tag_id, COUNT(*) FROM media_tags GROUP BY tag_id;").fetchall()}
+        hidden_mt: list[tuple[int, int]] = []
+        if has_missing:
+            for mid, tid in conn.execute("SELECT mt.media_id, mt.tag_id FROM media m JOIN media_tags mt ON mt.media_id = m.id WHERE m.is_missing != 0;").fetchall():
+                hidden_mt.append((int(mid), int(tid)))
+                if int(tid) in direct:
+                    direct[int(tid)] = max(0, direct[int(tid)] - 1)
+        if hidden_fids:
+            for chunk in _iter_id_chunks(hidden_fids, 900):
+                ph = ",".join("?" for _ in chunk)
+                for mid, tid in conn.execute(f"SELECT mt.media_id, mt.tag_id FROM media m JOIN media_tags mt ON mt.media_id = m.id WHERE m.is_missing = 0 AND m.folder_id IN ({ph});", list(chunk)).fetchall():
+                    hidden_mt.append((int(mid), int(tid)))
+                    if int(tid) in direct:
+                        direct[int(tid)] = max(0, direct[int(tid)] - 1)
+        closure_rows = conn.execute("SELECT ancestor_id, descendant_id FROM tag_closure;").fetchall()
+        anc_to_descs: dict[int, list[int]] = {}
+        for anc, desc in closure_rows:
+            if direct.get(int(desc), 0) > 0:
+                anc_to_descs.setdefault(int(anc), []).append(int(desc))
+        counts: dict[int, int] = {a: direct[ds[0]] for a, ds in anc_to_descs.items() if len(ds) == 1}
+        multi_ancs = [a for a, ds in anc_to_descs.items() if len(ds) >= 2]
+        if multi_ancs:
+            for chunk in _iter_id_chunks(multi_ancs, 900):
+                ph = ",".join("?" for _ in chunk)
+                for a, c in conn.execute(f"SELECT tc.ancestor_id, COUNT(DISTINCT mt.media_id) FROM tag_closure tc JOIN media_tags mt ON mt.tag_id = tc.descendant_id WHERE tc.ancestor_id IN ({ph}) GROUP BY tc.ancestor_id;", list(chunk)).fetchall():
+                    counts[int(a)] = int(c)
+            if hidden_mt:
+                multi_set = set(multi_ancs)
+                desc_to_multi: dict[int, list[int]] = {}
+                for anc, desc in closure_rows:
+                    if int(anc) in multi_set:
+                        desc_to_multi.setdefault(int(desc), []).append(int(anc))
+                hidden_anc_mids: dict[int, set[int]] = {}
+                for mid, tid in hidden_mt:
+                    for a in desc_to_multi.get(tid, ()):
+                        hidden_anc_mids.setdefault(a, set()).add(mid)
+                for a, mids in hidden_anc_mids.items():
+                    counts[a] = max(0, counts.get(a, 0) - len(mids))
+        tag_rows = conn.execute("SELECT id, parent_id, name, full_path FROM tags ORDER BY full_path COLLATE NOCASE ASC;").fetchall()
+        return [{"id": int(r["id"]), "parent_id": r["parent_id"], "name": r["name"], "full_path": r["full_path"], "media_count": counts.get(int(r["id"]), 0), "direct_count": counts.get(int(r["id"]), 0)} for r in tag_rows]
 
     def get_tag_full_path(self, tag_id: int) -> str | None:
         """Returns the canonical full_path for tag_id, or None if not found."""
@@ -4427,7 +4421,7 @@ class CatalogRepository:
                 )
             if mark_dirty:
                 conn.execute(
-                    "UPDATE media SET metadata_dirty = 1 WHERE id = ?;",
+                    f"UPDATE media SET metadata_dirty = 1 WHERE id = ? AND {WRITABLE_MEDIA_ROW_SQL};",
                     (media_id,),
                 )
             elif was_clean:
@@ -4579,7 +4573,7 @@ class CatalogRepository:
                 (person_id,),
             )
             conn.execute(
-                "UPDATE media SET metadata_dirty = 1 WHERE id = ?;",
+                f"UPDATE media SET metadata_dirty = 1 WHERE id = ? AND {WRITABLE_MEDIA_ROW_SQL};",
                 (media_id,),
             )
             conn.commit()
@@ -4614,9 +4608,10 @@ class CatalogRepository:
                 (clean_name, int(person_id)),
             )
             conn.execute(
-                """
+                f"""
                 UPDATE media SET metadata_dirty = 1
-                WHERE id IN (SELECT media_id FROM media_people WHERE person_id = ? AND state = 1);
+                WHERE id IN (SELECT media_id FROM media_people WHERE person_id = ? AND state = 1)
+                  AND {WRITABLE_MEDIA_ROW_SQL};
                 """,
                 (int(person_id),),
             )
@@ -4691,9 +4686,10 @@ class CatalogRepository:
                 (dst_id, dst_id),
             )
             conn.execute(
-                """
+                f"""
                 UPDATE media SET metadata_dirty = 1
-                WHERE id IN (SELECT media_id FROM media_people WHERE person_id = ? AND state = 1);
+                WHERE id IN (SELECT media_id FROM media_people WHERE person_id = ? AND state = 1)
+                  AND {WRITABLE_MEDIA_ROW_SQL};
                 """,
                 (dst_id,),
             )
@@ -4762,20 +4758,16 @@ class CatalogRepository:
         """Returns person IDs appearing in private/excluded folders using indexed folder_id lookup."""
         if self.include_private:
             return set()
-        restricted_fids = [
-            int(r[0])
-            for r in conn.execute(
-                """
-                SELECT id FROM folders
-                WHERE COALESCE(is_private, 0) = 1
-                   OR COALESCE(monitor_mode, 'always') = 'excluded';
-                """
-            ).fetchall()
-        ]
-        if not restricted_fids:
+        hidden_fids = self._get_hidden_folder_ids()
+        if not hidden_fids:
             return set()
+        import time as _time
+        cache = getattr(self, "_restricted_pids_cache", None)
+        now = _time.monotonic()
+        if cache is not None and cache[0] == hidden_fids and (now - cache[1]) < 15.0:
+            return set(cache[2])
         restricted_pids: set[int] = set()
-        for chunk in _iter_id_chunks(restricted_fids, 900):
+        for chunk in _iter_id_chunks(hidden_fids, 900):
             placeholders = ",".join("?" for _ in chunk)
             rows = conn.execute(
                 f"""
@@ -4792,6 +4784,7 @@ class CatalogRepository:
                     restricted_pids.add(int(pid))
                 if spid is not None:
                     restricted_pids.add(int(spid))
+        self._restricted_pids_cache = (hidden_fids, now, frozenset(restricted_pids))
         return restricted_pids
 
     def get_person_names(self) -> list[str]:
@@ -5011,6 +5004,7 @@ class CatalogRepository:
             JOIN media m ON m.id = mp.media_id
             JOIN folders f ON f.id = m.folder_id
             WHERE mp.state = 0 AND mp.suggested_person_id = ?
+              AND mp.rect_w > 0.001 AND mp.rect_h > 0.001
               AND COALESCE(m.is_missing, 0) = 0 AND {priv_clause}
             ORDER BY COALESCE(mp.similarity_score, 0.0) DESC
             LIMIT ?;
@@ -5202,7 +5196,7 @@ class CatalogRepository:
                                 "UPDATE people SET confirmed_count = (SELECT COUNT(*) FROM media_people WHERE person_id = ? AND state = 1) WHERE id = ?;",
                                 (pid, pid),
                             )
-                            conn.execute("UPDATE media SET metadata_dirty = 1 WHERE id = ?;", (mid,))
+                            conn.execute(f"UPDATE media SET metadata_dirty = 1 WHERE id = ? AND {WRITABLE_MEDIA_ROW_SQL};", (mid,))
                             deleted_count += len(delete_ids) + len(unassign_ids)
 
             if all_deleted_crop_ids:
@@ -5353,6 +5347,7 @@ class CatalogRepository:
                 (person_id,),
             )
             conn.commit()
+            self._restricted_pids_cache = None
 
     confirm_face_suggestion = confirm_faces
 
@@ -5381,8 +5376,9 @@ class CatalogRepository:
                         (pid,),
                     )
             if old_row:
-                conn.execute("UPDATE media SET metadata_dirty = 1 WHERE id = ?;", (old_row["media_id"],))
+                conn.execute(f"UPDATE media SET metadata_dirty = 1 WHERE id = ? AND {WRITABLE_MEDIA_ROW_SQL};", (old_row["media_id"],))
             conn.commit()
+            self._restricted_pids_cache = None
         if old_pid and old_pid != int(person_id):
             self.refresh_person_avatar(old_pid, invalidated_face_ids=[int(face_id)])
         self.refresh_person_avatar(int(person_id))
@@ -5434,8 +5430,9 @@ class CatalogRepository:
                     (person_id,),
                 )
             if row:
-                conn.execute("UPDATE media SET metadata_dirty = 1 WHERE id = ?;", (row["media_id"],))
+                conn.execute(f"UPDATE media SET metadata_dirty = 1 WHERE id = ? AND {WRITABLE_MEDIA_ROW_SQL};", (row["media_id"],))
             conn.commit()
+            self._restricted_pids_cache = None
         if deleted_row:
             self._invalidate_face_thumbnails_direct([int(face_id)])
         if person_id:
@@ -5546,8 +5543,9 @@ class CatalogRepository:
                         """,
                         (old_pid,),
                     )
-                conn.execute("UPDATE media SET metadata_dirty = 1 WHERE id = ?;", (mid,))
+                conn.execute(f"UPDATE media SET metadata_dirty = 1 WHERE id = ? AND {WRITABLE_MEDIA_ROW_SQL};", (mid,))
                 conn.commit()
+                self._restricted_pids_cache = None
                 if row["embedding"]:
                     self.recalculate_person_centroid(person_id)
         if removed_placeholder_ids:
@@ -5558,14 +5556,22 @@ class CatalogRepository:
         return person_id
 
     def dismiss_face_region(self, face_id: int) -> None:
-        """Dismisses a false-positive detected face box (sets state = -1) and marks media dirty."""
+        """Dismisses a false-positive detected face box (sets state = -1); marks media dirty only if it was confirmed."""
         old_pid: int | None = None
+        was_confirmed = False
         with self.engine.write_lock:
             conn = self.engine.catalog_conn()
-            row = conn.execute("SELECT media_id, person_id FROM media_people WHERE id = ?;", (int(face_id),)).fetchone()
+            row = conn.execute(
+                "SELECT media_id, person_id, state FROM media_people WHERE id = ?;", (int(face_id),)
+            ).fetchone()
             if row and row["person_id"]:
                 old_pid = int(row["person_id"])
-            conn.execute("UPDATE media_people SET state = -1, person_id = NULL, suggested_person_id = NULL, embedding = NULL WHERE id = ?;", (int(face_id),))
+            if row and int(row["state"] or 0) == 1:
+                was_confirmed = True
+            conn.execute(
+                "UPDATE media_people SET state = -1, person_id = NULL, suggested_person_id = NULL, embedding = NULL WHERE id = ?;",
+                (int(face_id),),
+            )
             if old_pid:
                 conn.execute(
                     """
@@ -5577,8 +5583,11 @@ class CatalogRepository:
                     """,
                     (old_pid,),
                 )
-            if row:
-                conn.execute("UPDATE media SET metadata_dirty = 1 WHERE id = ?;", (int(row["media_id"]),))
+            if row and was_confirmed:
+                conn.execute(
+                    f"UPDATE media SET metadata_dirty = 1 WHERE id = ? AND {WRITABLE_MEDIA_ROW_SQL};",
+                    (int(row["media_id"]),),
+                )
             conn.commit()
         self._invalidate_face_thumbnails_direct([int(face_id)])
         if old_pid:
@@ -5591,12 +5600,13 @@ class CatalogRepository:
         with self.engine.write_lock:
             conn = self.engine.catalog_conn()
             row = conn.execute(
-                "SELECT media_id, person_id, is_manual FROM media_people WHERE id = ?;", (int(face_id),)
+                "SELECT media_id, person_id, is_manual, state FROM media_people WHERE id = ?;", (int(face_id),)
             ).fetchone()
             if not row:
                 return
             pid = row["person_id"]
             is_manual = bool(row["is_manual"])
+            was_confirmed = int(row["state"] or 0) == 1
             mid = int(row["media_id"])
             if is_manual:
                 conn.execute("DELETE FROM media_people WHERE id = ?;", (int(face_id),))
@@ -5617,7 +5627,8 @@ class CatalogRepository:
                     (int(pid),),
                 )
                 self.recalculate_person_centroid(int(pid))
-            conn.execute("UPDATE media SET metadata_dirty = 1 WHERE id = ?;", (mid,))
+            if was_confirmed:
+                conn.execute(f"UPDATE media SET metadata_dirty = 1 WHERE id = ? AND {WRITABLE_MEDIA_ROW_SQL};", (mid,))
             conn.commit()
         if is_manual:
             self._invalidate_face_thumbnails_direct([int(face_id)])
@@ -5639,7 +5650,7 @@ class CatalogRepository:
             conn = self.engine.catalog_conn()
             row = conn.execute(
                 """
-                SELECT mp.media_id, mp.person_id, m.filename, f.path AS folder_path
+                SELECT mp.media_id, mp.person_id, mp.state, m.filename, f.path AS folder_path
                 FROM media_people mp
                 JOIN media m ON m.id = mp.media_id
                 JOIN folders f ON f.id = m.folder_id
@@ -5658,7 +5669,10 @@ class CatalogRepository:
                 (rx, ry, rw, rh, int(media_people_id)),
             )
             media_id = int(row["media_id"])
-            conn.execute("UPDATE media SET metadata_dirty = 1 WHERE id = ?;", (media_id,))
+            if int(row["state"] or 0) == 1:
+                conn.execute(
+                    f"UPDATE media SET metadata_dirty = 1 WHERE id = ? AND {WRITABLE_MEDIA_ROW_SQL};", (media_id,)
+                )
             conn.commit()
 
         # Regenerate face crop outside write lock
@@ -6428,7 +6442,7 @@ class CatalogRepository:
             JOIN media m ON m.id = mp.media_id
             JOIN folders f ON f.id = m.folder_id
             WHERE mp.state = 1 AND (mp.rect_w IS NULL OR mp.rect_w <= 0.005)
-              AND COALESCE(m.is_missing, 0) = 0 AND {priv_clause}
+              AND COALESCE(m.is_missing, 0) = 0 AND m.width IS NOT NULL AND {priv_clause}
               AND NOT EXISTS (
                   SELECT 1 FROM media_people mp3
                   WHERE mp3.media_id = mp.media_id AND mp3.person_id = mp.person_id AND mp3.state = 1 AND mp3.rect_w > 0.005
@@ -7199,22 +7213,16 @@ class CatalogRepository:
     # -------------------------------------------------------------------------
     # Background XMP Dirty Queue Synchronization
     # -------------------------------------------------------------------------
-    def fetch_dirty_media_batch(self, limit: int = 50) -> list[dict[str, Any]]:
-        """Fetches up to `limit` rows with metadata_dirty = 1 using idx_media_dirty_partial."""
-        conn = self.engine.catalog_conn()
-        dirty_ids = [
-            int(r["id"])
-            for r in conn.execute(
-                "SELECT id FROM media WHERE metadata_dirty = 1 LIMIT ?;", (limit,)
-            ).fetchall()
-        ]
+    def fetch_dirty_media_batch(
+        self, limit: int = 50, *, write_raw_sidecars: bool | None = None
+    ) -> list[dict[str, Any]]:
+        """Fetches up to `limit` writable enriched rows with metadata_dirty = 1 (clears catalog-only formats)."""
+        dirty_ids = fetch_writable_dirty_media_ids(self.engine, limit=limit, write_raw_sidecars=write_raw_sidecars)
         return [self.get_media_detail(mid) for mid in dirty_ids]
 
-    def count_dirty_media(self) -> int:
-        """Returns the total number of media rows with metadata_dirty = 1."""
-        conn = self.engine.catalog_conn()
-        row = conn.execute("SELECT COUNT(*) AS cnt FROM media WHERE metadata_dirty = 1;").fetchone()
-        return int(row["cnt"]) if row else 0
+    def count_dirty_media(self, *, write_raw_sidecars: bool | None = None) -> int:
+        """Returns the count of sync-eligible writable dirty media rows (excludes stubs & catalog-only formats)."""
+        return count_writable_dirty_media(self.engine, write_raw_sidecars=write_raw_sidecars)
 
     def get_total_media_count(self) -> int:
         """Returns the total number of non-missing media records in the catalog."""
@@ -7796,6 +7804,7 @@ class ThumbnailRepository:
     def set_include_private(self, include_private: bool) -> None:
         """Toggle session visibility of Private Folders across all catalog queries."""
         self.include_private = bool(include_private)
+        self._restricted_pids_cache = None
 
     def has_private_folders(self) -> bool:
         """Returns True if at least one folder in catalog.db is marked is_private = 1."""

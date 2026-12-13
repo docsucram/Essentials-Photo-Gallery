@@ -327,7 +327,8 @@ def screenshot_doc_sql_clause(
         m_norm = "all"
 
     no_cam_exif = (
-        f"(COALESCE(TRIM({a}.camera_make), '') = '' "
+        f"({a}.width IS NOT NULL "
+        f"AND COALESCE(TRIM({a}.camera_make), '') = '' "
         f"AND COALESCE(TRIM({a}.camera_model), '') = '' "
         f"AND {a}.exposure_time IS NULL "
         f"AND {a}.f_number IS NULL "
@@ -446,9 +447,10 @@ def is_screenshot_or_document(rec: Any, *, mode: str = "all") -> bool:
         or _read_field(rec, "iso", None) is not None
         or _read_field(rec, "focal_length", None) is not None
     )
+    is_enriched = _read_field(rec, "width", None) is not None
     has_gps = _read_field(rec, "lat", None) is not None or _read_field(rec, "lon", None) is not None
     has_faces = bool(_read_field(rec, "has_faces", False)) or int(_read_field(rec, "face_count", 0) or 0) > 0
-    clean_non_photo = (not has_cam_exif) and (not has_gps) and (not has_faces)
+    clean_non_photo = is_enriched and (not has_cam_exif) and (not has_gps) and (not has_faces)
 
     is_scr = any(tok in fname for tok in SCREENSHOT_ONLY_FILENAME_TOKENS)
     if not is_scr and clean_non_photo:
@@ -469,7 +471,7 @@ def is_screenshot_or_document(rec: Any, *, mode: str = "all") -> bool:
     is_doc = (
         any(tok in fname for tok in DOCUMENT_STRONG_FILENAME_TOKENS)
         or (clean_non_photo and any(tok in fname for tok in DOCUMENT_NO_EXIF_FILENAME_TOKENS))
-        or ((not has_cam_exif) and len(ocr_text) >= min_ocr_len)
+        or (is_enriched and (not has_cam_exif) and len(ocr_text) >= min_ocr_len)
     )
     if m_norm == "documents":
         return is_doc and not is_scr

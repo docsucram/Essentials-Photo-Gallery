@@ -422,6 +422,86 @@ def parse_xmp_packet_bytes(
 
 
 
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_XMP_KEYWORD = b"XML:com.adobe.xmp"
+
+
+def parse_png_itxt_xmp(chunk_data: bytes) -> bytes | None:
+    """Returns the XMP packet bytes from an iTXt chunk payload if its keyword is XML:com.adobe.xmp."""
+    kw_end = chunk_data.find(b"\x00")
+    if kw_end < 0 or chunk_data[:kw_end] != PNG_XMP_KEYWORD or len(chunk_data) < kw_end + 3:
+        return None
+    flag = chunk_data[kw_end + 1]
+    rest = chunk_data[kw_end + 3 :]
+    lang_end = rest.find(b"\x00")
+    if lang_end < 0:
+        return None
+    trans_end = rest.find(b"\x00", lang_end + 1)
+    if trans_end < 0:
+        return None
+    text = rest[trans_end + 1 :]
+    if flag:
+        import zlib
+
+        try:
+            text = zlib.decompress(text)
+        except zlib.error:
+            return None
+    return text
+
+
+def extract_png_xmp_packet(file_path: Path | str) -> bytes | None:
+    """Walks PNG chunks (seeking past pixel data) and returns the embedded XMP iTXt packet, if any."""
+    import struct
+
+    try:
+        with Path(file_path).open("rb") as f:
+            if f.read(8) != PNG_SIGNATURE:
+                return None
+            while True:
+                hdr = f.read(8)
+                if len(hdr) < 8:
+                    return None
+                length, ctype = struct.unpack(">I4s", hdr)
+                if ctype == b"iTXt" and length < 16 * 1024 * 1024:
+                    pkt = parse_png_itxt_xmp(f.read(length))
+                    if pkt:
+                        return pkt
+                    f.seek(4, 1)
+                else:
+                    f.seek(length + 4, 1)
+                if ctype == b"IEND":
+                    return None
+    except Exception:
+        return None
+
+
+def extract_webp_xmp_packet(file_path: Path | str) -> bytes | None:
+    """Walks RIFF/WEBP chunks and returns the payload of the `XMP ` chunk, if any."""
+    import struct
+
+    try:
+        with Path(file_path).open("rb") as f:
+            hdr = f.read(12)
+            if len(hdr) < 12 or hdr[:4] != b"RIFF" or hdr[8:12] != b"WEBP":
+                return None
+            end = 8 + struct.unpack("<I", hdr[4:8])[0]
+            pos = 12
+            while pos + 8 <= end:
+                f.seek(pos)
+                ch = f.read(8)
+                if len(ch) < 8:
+                    return None
+                size = struct.unpack("<I", ch[4:8])[0]
+                if ch[:4] == b"XMP " and size < 16 * 1024 * 1024:
+                    return f.read(size)
+                pos += 8 + size + (size & 1)
+    except Exception:
+        return None
+    return None
+
+
 def read_xmp_from_file(
     file_path: Path | str,
     image_width: int | None = None,
@@ -452,6 +532,23 @@ def read_xmp_from_file(
                     )
                     if res.get("people") or res.get("hierarchical_tags") or res.get("rating") is not None:
                         return res
+            except Exception:
+                pass
+
+    # Lossless in-file containers: PNG iTXt / WebP "XMP " chunk
+    _sfx = p.suffix.lower()
+    if _sfx in (".png", ".webp"):
+        _pkt = extract_png_xmp_packet(p) if _sfx == ".png" else extract_webp_xmp_packet(p)
+        if _pkt and b"<x:xmpmeta" in _pkt:
+            try:
+                return parse_xmp_packet_bytes(
+                    _pkt,
+                    image_width=image_width,
+                    image_height=image_height,
+                    raw_width=raw_width,
+                    raw_height=raw_height,
+                    orientation=orientation,
+                )
             except Exception:
                 pass
 
@@ -505,6 +602,8 @@ def read_xmp_from_file(
 
 
 __all__ = [
+    "extract_png_xmp_packet",
+    "extract_webp_xmp_packet",
     "read_xmp_from_file",
     "_XMP_NS",
     "_ms_percent_to_stars",

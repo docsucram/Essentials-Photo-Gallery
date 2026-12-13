@@ -128,7 +128,8 @@ from src.workers.scanner_thumb_worker import (
     ThumbnailDecodeWorker,
     extract_media_metadata,
 )
-from src.workers.face_worker import FaceDetectionWorker
+if TYPE_CHECKING:
+    from src.workers.face_worker import FaceDetectionWorker
 from src.workers.xmp_sync_worker import MetadataSyncDaemon
 from src.workers.folder_watcher import FolderWatcherDaemon
 from src.core.geotag_resolver import resolve_location_query, save_place_to_db
@@ -1880,6 +1881,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.scope_bar.quick_sort_selected.connect(self.set_sort_by)
         self.scope_bar.quick_group_selected.connect(self.set_group_by)
         self.scope_bar.person_remove_requested.connect(self.left_nav_dock.unselect_person)
+        self.scope_bar.person_boolean_toggled.connect(self.left_nav_dock.set_person_boolean_mode)
+        self.scope_bar.tag_boolean_toggled.connect(self.left_nav_dock.set_tag_boolean_mode)
         self.scope_bar.special_people_clear_requested.connect(self._on_clear_special_people_filter)
         self.scope_bar.tag_remove_requested.connect(
             lambda tid: self.left_nav_dock.set_tag_filter_state(tid, "none")
@@ -2472,6 +2475,10 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.repo.set_include_private(enabled)
         if hasattr(self, "batch_people_view") and self.batch_people_view is not None:
             self.batch_people_view.repo.set_include_private(enabled)
+        pdv = getattr(self, "_people_directory_view", None)
+        if pdv is not None:
+            pdv.repo.set_include_private(enabled)
+            pdv.mark_dirty()
         if hasattr(self, "left_nav_dock"):
             self.left_nav_dock.set_private_mode_state(enabled)
         if hasattr(self.ribbon, "act_show_private_folders"):
@@ -2504,6 +2511,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                     self.batch_people_view.refresh_suggestions()
                 else:
                     self.batch_people_view._needs_external_refresh = True
+            if pdv is not None and self.central_stack.currentWidget() == pdv:
+                pdv.refresh_directory(force=True)
         try:
             persist_priv = bool(enabled) if (auth_mode == "none" and not has_private_pin()) else False
             QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/show_private_folders", persist_priv)
@@ -3025,6 +3034,10 @@ class PhotoGalleryMainWindow(QMainWindow):
                 pend["folders"].append(folder_path)
             self._watcher_delta_timer.start(1800)
 
+    def _watcher_delta_affects_current_scope(self, folders: list[str], *, modify_only: bool = False) -> bool:
+        from src.ui.main_window_nav_helpers import watcher_delta_affects_current_scope
+        return watcher_delta_affects_current_scope(self, folders, modify_only=modify_only)
+
     def _flush_folder_watcher_delta(self) -> None:
         if getattr(self, "_is_shutting_down", False):
             return
@@ -3062,14 +3075,14 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         self._last_watcher_delta_flush_ts = now
         self._media_meta_lookup.clear()
-        if added > 0 or deleted > 0 or folders_changed > 0:
+        modify_only = (added <= 0 and deleted <= 0 and folders_changed <= 0)
+        affects_scope = self._watcher_delta_affects_current_scope(folders, modify_only=modify_only)
+        if not modify_only:
             if hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden():
-                self._deferred_nav_refresh_pending = True
+                self._mark_nav_dirty({"folders", "dates", "albums"})
             else:
                 self.refresh_navigation_and_autocomplete()
-            self.rebuild_and_run_query()
-        else:
-            # Modify-only delta (e.g. metadata/XMP touch): skip 8-tree full-catalog nav rebuild
+        if affects_scope:
             self.rebuild_and_run_query()
         if len(folders) == 1:
             fname = os.path.basename(folders[0]) or folders[0]
@@ -3267,6 +3280,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         cpu_count = os.cpu_count() or 4
         batch_size = 25 if cpu_count <= 4 else 50
         throttle_ms = 65 if cpu_count <= 4 else 25
+        from src.workers.face_worker import FaceDetectionWorker
+
         worker = FaceDetectionWorker(
             engine=self.engine,
             cancel_flag=self._face_cancel,
@@ -3351,25 +3366,23 @@ class PhotoGalleryMainWindow(QMainWindow):
         if getattr(self, "_is_shutting_down", False):
             return
         if hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden():
-            self._deferred_nav_refresh_pending = True
+            self._mark_nav_dirty({"people"})
+        elif (
+            getattr(self, "_face_worker", None) is not None
+            and "PYTEST_CURRENT_TEST" not in os.environ
+        ):
+            # Defer full synchronous People tree rebuild while background face scan is active;
+            # on_face_worker_finished() will perform a single clean refresh once done.
+            self._mark_nav_dirty({"people"})
+        elif hasattr(self.left_nav_dock, "refresh_people_only"):
+            import time
+            self._last_face_nav_refresh_ts = time.monotonic()
+            people = self.left_nav_dock.refresh_people_only(self.catalog_repo)
+            self.ribbon.populate_face_carousel(people)
         else:
             import time
-            now = time.monotonic()
-            last_f = getattr(self, "_last_face_nav_refresh_ts", 0.0)
-            if (
-                last_f > 0.0
-                and (now - last_f) < 4.0
-                and "PYTEST_CURRENT_TEST" not in os.environ
-                and getattr(self, "_face_worker", None) is not None
-            ):
-                self._deferred_nav_refresh_pending = True
-            elif hasattr(self.left_nav_dock, "refresh_people_only"):
-                self._last_face_nav_refresh_ts = now
-                people = self.left_nav_dock.refresh_people_only(self.catalog_repo)
-                self.ribbon.populate_face_carousel(people)
-            else:
-                self._last_face_nav_refresh_ts = now
-                self.refresh_navigation_and_autocomplete({"people", "albums"})
+            self._last_face_nav_refresh_ts = time.monotonic()
+            self.refresh_navigation_and_autocomplete({"people", "albums"})
         bpv = getattr(self, "_batch_people_view", None)
         if bpv is not None and self.central_stack.currentWidget() == bpv:
             bpv.refresh_suggestions(debounce=True)
@@ -3385,8 +3398,13 @@ class PhotoGalleryMainWindow(QMainWindow):
             bpv.set_scan_progress(0, 0)
             if self.central_stack.currentWidget() == bpv:
                 bpv.refresh_suggestions(debounce=True)
-        if total_faces > 0:
-            self.statusBar().showMessage(f"✓ Face scan complete: {total_faces:,} face(s) found", 4000)
+        dirty_sections = getattr(self, "_nav_dirty_sections", None)
+        people_dirty = bool(dirty_sections and "people" in dirty_sections)
+        if total_faces > 0 or people_dirty:
+            if dirty_sections is not None:
+                dirty_sections.discard("people")
+            if total_faces > 0:
+                self.statusBar().showMessage(f"✓ Face scan complete: {total_faces:,} face(s) found", 4000)
             self.refresh_people_navigation_and_autocomplete()
 
     # -------------------------------------------------------------------------
@@ -3476,6 +3494,9 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         if need_people and people is not None:
             self.ribbon.populate_face_carousel(people)
+            pdv = getattr(self, "_people_directory_view", None)
+            if pdv is not None:
+                pdv.mark_dirty()
             if hasattr(self.right_tag_dock, "_people_model"):
                 self.right_tag_dock._people_model.setStringList([str(p["name"]) for p in people])
 
@@ -3514,7 +3535,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.ribbon.populate_face_carousel(people)
         pdv = getattr(self, "_people_directory_view", None)
         if pdv is not None:
-            pdv.invalidate_cache()
+            pdv.mark_dirty()
         if hasattr(self.right_tag_dock, "_people_model"):
             self.right_tag_dock._people_model.setStringList([str(p["name"]) for p in people])
         if hasattr(self, "_hybrid_search"):
@@ -3579,8 +3600,16 @@ class PhotoGalleryMainWindow(QMainWindow):
             or self._search_scope_bar_explicitly_opened
         )
 
+    def _mark_nav_dirty(self, sections: set[str] | None = None) -> None:
+        from src.ui.main_window_nav_helpers import mark_nav_dirty
+        mark_nav_dirty(self, sections)
+
+    def _flush_nav_dirty_if_needed(self) -> bool:
+        from src.ui.main_window_nav_helpers import flush_nav_dirty_if_needed
+        return flush_nav_dirty_if_needed(self)
+
     def _schedule_deferred_nav_refresh(self, delay_ms: int = 350) -> None:
-        self._deferred_nav_refresh_pending = True
+        self._mark_nav_dirty(None)
         t = getattr(self, "_deferred_nav_refresh_timer", None)
         if t is None:
             t = QTimer(self)
@@ -3590,12 +3619,11 @@ class PhotoGalleryMainWindow(QMainWindow):
         t.start(max(0, int(delay_ms)))
 
     def _flush_deferred_nav_refresh(self) -> None:
-        if getattr(self, "_is_shutting_down", False) or not getattr(self, "_deferred_nav_refresh_pending", False):
+        if getattr(self, "_is_shutting_down", False):
             return
         if hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden():
             return
-        self._deferred_nav_refresh_pending = False
-        self.refresh_navigation_and_autocomplete()
+        self._flush_nav_dirty_if_needed()
 
     def _active_scope_label(self, state: dict[str, Any]) -> str | None:
         aids = list(state.get("album_ids") or ())
@@ -3994,6 +4022,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.grid_view.set_person_header(None)
                 self.card_delegate.set_face_crop_person_id(None)
                 if hasattr(self, "people_directory_view"):
+                    from src.ui.main_window_nav_helpers import clear_filters_for_people_directory
+
+                    clear_filters_for_people_directory(self)
                     self.central_stack.setCurrentWidget(self.people_directory_view)
                     self.people_directory_view.refresh_directory()
                     self.scope_bar.set_scope_label("People directory")
@@ -4220,6 +4251,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.grid_view.set_person_header(selected_pids[0])
         else:
             self.grid_view.set_person_header(None)
+        fid_sel = state.get("folder_id")
+        if fid_sel is not None and getattr(self, "folder_watcher", None) is not None:
+            self.folder_watcher.prioritize_unenriched_folder(int(fid_sel), bool(state.get("include_subfolders", True)))
             self.card_delegate.set_face_crop_person_id(None)
 
         self._scroll_to_top_pending = bool(folder_changed)
@@ -4240,9 +4274,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.left_nav_dock.show()
             self.left_nav_dock.setMinimumWidth(190)
             self.resizeDocks([self.left_nav_dock], [230], Qt.Horizontal)
-            if getattr(self, "_deferred_nav_refresh_pending", False):
-                self._deferred_nav_refresh_pending = False
-                self.refresh_navigation_and_autocomplete()
+            self._flush_nav_dirty_if_needed()
         if hasattr(self, "ribbon") and hasattr(self.ribbon, "btn_toggle_nav_pane"):
             self.ribbon.btn_toggle_nav_pane.setChecked(is_nav_vis)
         self.right_tag_dock.show()
@@ -4404,8 +4436,10 @@ class PhotoGalleryMainWindow(QMainWindow):
     def open_people_directory_view(self) -> None:
         """Opens Immich / Google Photos inspired People Directory grid."""
         if hasattr(self, "people_directory_view"):
+            from src.ui.main_window_nav_helpers import clear_filters_for_people_directory
+
             self._restore_docks_after_batch_people()
-            self._active_map_media_ids = None
+            clear_filters_for_people_directory(self)
             self.grid_view.set_person_header(None)
             self.card_delegate.set_face_crop_person_id(None)
             self.central_stack.setCurrentWidget(self.people_directory_view)
@@ -5024,7 +5058,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         prev_ids = list(self._selected_ids)
         spec: FilterQuerySpec = self.left_nav_dock.build_filter_spec(
             arrange_by="date",
-            reverse_sort=self._reverse_sort,
+            reverse_sort=False,
             search_text=self._search_text,
             bbox=self._active_bbox,
             media_ids=tuple(self._active_map_media_ids) if self._active_map_media_ids else None,
@@ -5157,10 +5191,19 @@ class PhotoGalleryMainWindow(QMainWindow):
             headers_enabled = False
         if getattr(self, "_stacks_only", False):
             records = [r for r in records if int(getattr(r, "stack_count", 1) or 1) > 1]
+        want_top = bool(getattr(self, "_scroll_to_top_pending", False))
+        prev_scroll_val = (
+            int(self.grid_view.verticalScrollBar().value())
+            if (not want_top and hasattr(self, "grid_view") and self.grid_view is not None)
+            else 0
+        )
         self.catalog_model.set_records(records, group_headers_enabled=headers_enabled)
         if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
             if self.bottom_dock.isVisible():
                 self.bottom_dock.refresh_items()
+                mv_ref = getattr(self, "_media_viewer", None)
+                if mv_ref is not None and getattr(mv_ref, "current_media_id", None) is not None:
+                    self.bottom_dock.set_active_media_id(int(mv_ref.current_media_id))
                 self._bottom_dock_dirty = False
             else:
                 self._bottom_dock_dirty = True
@@ -5234,9 +5277,12 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.grid_view.set_selected_media_ids(prev_ids)
         else:
             self._update_status_counts()
-        if getattr(self, "_scroll_to_top_pending", False):
+        if want_top:
             self._scroll_to_top_pending = False
             self.grid_view.scrollToTop()
+        elif prev_scroll_val > 0:
+            sb = self.grid_view.verticalScrollBar()
+            sb.setValue(min(prev_scroll_val, sb.maximum()))
         self.enqueue_visible_thumbnails(self.grid_view.visible_media_ids(buffer_rows=2))
         return records
 
@@ -5324,17 +5370,28 @@ class PhotoGalleryMainWindow(QMainWindow):
                 flag.set()
                 self._active_thumb_flags.pop(mid, None)
 
-        # Async batched face-crop prefetch (eliminates synchronous SQLite reads in MediaCardDelegate.paint)
+        # Async batched face-crop prefetch (full-res local crop when zoomed, cached fallback otherwise)
         if hasattr(self, "card_delegate") and self.card_delegate.face_crop_person_id is not None:
             pid = int(self.card_delegate.face_crop_person_id)
+            target_px = max(192, min(420, int(self.card_delegate._cell_size.width())))
+            hires_done = getattr(self, "_face_crop_hires_done", None)
+            if hires_done is None:
+                hires_done = set()
+                self._face_crop_hires_done = hires_done
             missing_crops = [
                 mid for mid in ordered
                 if (int(mid), pid) not in self.card_delegate._face_crop_cache
+                or (
+                    (int(mid), pid, target_px) not in hires_done
+                    and self.card_delegate._face_crop_cache[(int(mid), pid)].width() < min(target_px, 180)
+                )
             ]
             if missing_crops:
+                for mid in missing_crops[:256]:
+                    hires_done.add((int(mid), pid, target_px))
                 self._face_crop_token += 1
                 fc_worker = BatchFaceCropWorker(
-                    self.engine, self._face_crop_token, pid, missing_crops[:256]
+                    self.engine, self._face_crop_token, pid, missing_crops[:256], target_size=target_px
                 )
                 self._retain_pool_worker(fc_worker)
                 fc_worker.signals.crops_ready.connect(self._on_face_crop_batch_ready)
@@ -5626,8 +5683,11 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.left_nav_dock.reload_people_tree()
                 people = self.catalog_repo.get_people_list()
                 self.ribbon.populate_face_carousel(people)
-                if hasattr(self, "people_directory_view") and self.people_directory_view is not None:
-                    self.people_directory_view.refresh_directory()
+                pdv = getattr(self, "_people_directory_view", None)
+                if pdv is not None:
+                    pdv.mark_dirty()
+                    if self.central_stack.currentWidget() == pdv:
+                        pdv.refresh_directory()
                 if hasattr(self, "person_header_bar") and self.person_header_bar.isVisible():
                     cur_pid = getattr(self.person_header_bar, "current_person_id", None)
                     if cur_pid is not None and int(cur_pid) > 0:
@@ -5657,8 +5717,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             if btn is not None:
                 btn.setEnabled(has_sel)
 
-        summary = self.catalog_repo.get_selection_summary(self._selected_ids)
-        self.right_tag_dock.bind_selection(self._selected_ids, summary)
+        from src.ui.async_ui_workers import bind_selection_summary_async
+
+        bind_selection_summary_async(self, self._selected_ids)
 
         # Debounced Effects ribbon preview update when resting on a photo in Thumbnail View
         if getattr(self, "_grid_effects_preview_timer", None) is None:
@@ -7659,8 +7720,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.catalog_repo.merge_people(source_person_id, target_id)
 
         self.refresh_navigation_and_autocomplete({"people", "albums"})
-        if hasattr(self, "people_directory_view"):
-            self.people_directory_view.refresh_directory()
+        pdv = getattr(self, "_people_directory_view", None)
+        if pdv is not None:
+            pdv.mark_dirty()
+            if self.central_stack.currentWidget() == pdv:
+                pdv.refresh_directory()
         if hasattr(self, "left_nav_dock"):
             curr_pids = self.left_nav_dock.current_filter_state().get("person_ids", ())
             if source_person_id in curr_pids:
@@ -7984,13 +8048,15 @@ class PhotoGalleryMainWindow(QMainWindow):
         except KeyError:
             return False
         full_path = Path(detail["folder_path"]) / str(detail["filename"])
+        _eff_orient = int(detail.get("orientation") or 1)
+        _eff_dirty = 0 if (detail.get("width") is None and _eff_orient == 1) else int(detail.get("metadata_dirty") or 0)
         ok = self.media_viewer.load_media(
             media_id=media_id,
             file_path=full_path,
             is_video=bool(detail["is_video"]),
             people_regions=detail.get("people", []),
-            orientation=int(detail.get("orientation") or 1),
-            metadata_dirty=int(detail.get("metadata_dirty") or 0),
+            orientation=_eff_orient,
+            metadata_dirty=_eff_dirty,
         )
         if ok:
             if self.central_stack.currentWidget() != self.media_viewer:
@@ -8107,51 +8173,16 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.ribbon.effects_gallery.update_live_thumbnails(pixmaps)
 
     def open_file_on_startup(self, file_path: Path | str) -> bool:
-        """
-        Handles Windows 'Open with...' command-line invocation:
-        1. Resolves path and parent directory.
-        2. Fast-ingests or retrieves media_id from catalog.db with zero lag.
-        3. Opens SingleMediaViewer directly displaying the photo or video.
-        4. Queues background scan on parent folder so Next/Previous arrow navigation works.
-        """
-        target_file = Path(file_path).resolve()
-        if not target_file.is_file():
-            return False
+        """Opens a CLI/'Open with...' file: uses catalog if in library, else standalone mode (zero DB writes)."""
+        from src.ui.external_open_helper import open_file_on_startup_safe
 
-        parent_dir = target_file.parent
-        mid = self.catalog_repo.get_media_id_by_file_path(target_file)
-
-        if mid is None:
-            try:
-                from src.workers.scanner_thumb_worker import extract_media_metadata
-                is_vid = target_file.suffix.lower() in {".mp4", ".mov", ".avi", ".mkv", ".wmv", ".m4v"}
-                meta = extract_media_metadata(target_file, is_video=is_vid)
-                folder_id = self.catalog_repo.upsert_folder(
-                    os.path.normpath(str(parent_dir)),
-                    parent_dir.name,
-                    None,
-                    int(parent_dir.stat().st_mtime) if parent_dir.exists() else 0,
-                )
-                meta["folder_id"] = folder_id
-                meta["filename"] = target_file.name
-                meta["ext"] = target_file.suffix.lstrip(".").lower()
-                meta["size"] = target_file.stat().st_size
-                meta["mtime"] = int(target_file.stat().st_mtime)
-                mids = self.catalog_repo.bulk_upsert_media([meta])
-                if mids:
-                    mid = mids[0]
-            except Exception as e:
-                logger.warning("Error fast-ingesting startup file '%s': %s", target_file, e)
-
-        # Trigger folder scan in background so neighboring photos load for next/prev navigation
-        if parent_dir.exists():
-            self.scan_folder(parent_dir, include_subfolders=False)
-
-        if mid is not None:
-            return self.open_single_viewer(mid)
-        return False
+        return open_file_on_startup_safe(self, file_path)
 
     def show_grid_view(self) -> None:
+        if getattr(self, "_external_standalone_files", None):
+            from src.ui.external_open_helper import exit_external_standalone_mode
+
+            exit_external_standalone_mode(self)
         if getattr(self, "_active_create_workspace", None) is not None:
             if not self.close_create_workspace():
                 return
@@ -8167,7 +8198,12 @@ class PhotoGalleryMainWindow(QMainWindow):
                 if mv.has_unsaved_adjustments():
                     if not mv.prompt_save_changes_if_needed("close"):
                         return
-                    self.rebuild_and_run_query()
+                    cur_after = getattr(mv, "current_media_id", None)
+                    if (
+                        self._sort_by in ("date_modified", "mtime")
+                        or (cur_after is not None and self.catalog_model.record_index_for_id(cur_after) is None)
+                    ):
+                        self.rebuild_and_run_query()
             mv.release_video_source()
             mv._stop_animated_image()
             mv.set_markup_mode(False)
@@ -8231,9 +8267,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.left_nav_dock.show()
             self.left_nav_dock.setMinimumWidth(190)
             self.resizeDocks([self.left_nav_dock], [230], Qt.Horizontal)
-            if getattr(self, "_deferred_nav_refresh_pending", False):
-                self._deferred_nav_refresh_pending = False
-                self.refresh_navigation_and_autocomplete()
+            self._flush_nav_dirty_if_needed()
         if hasattr(self.ribbon, "btn_toggle_nav_pane"):
             self.ribbon.btn_toggle_nav_pane.setChecked(is_nav_vis)
         self.right_tag_dock.show()
@@ -8514,8 +8548,18 @@ class PhotoGalleryMainWindow(QMainWindow):
         if self.central_stack.currentWidget() == self.batch_people_view and person_id is None:
             self.close_batch_people_view()
             return
-        if self.central_stack.currentWidget() not in (self.batch_people_view, self.media_viewer):
+        cur_w = self.central_stack.currentWidget()
+        if cur_w not in (self.batch_people_view, getattr(self, "_media_viewer", None)):
             self._nav_dock_was_visible = (not self.left_nav_dock.isHidden()) if self.isVisible() else True
+            if cur_w == getattr(self, "_people_directory_view", None):
+                self._batch_people_return_target = "people_directory"
+            elif cur_w == self.grid_view and (
+                (hasattr(self, "person_header_bar") and self.person_header_bar.isVisible())
+                or person_id is not None
+            ):
+                self._batch_people_return_target = "person_grid"
+            else:
+                self._batch_people_return_target = "grid"
         self._batch_people_modified = False
         self.central_stack.setCurrentWidget(self.batch_people_view)
         if hasattr(self, "ribbon"):
@@ -8548,12 +8592,26 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._push_nav_state({"view": "batch_people", "person_id": person_id})
 
     def close_batch_people_view(self) -> None:
-        """Returns to standard grid view from BatchPeopleView."""
+        """Returns to parent view (Person Grid, People Directory, or Grid View) from BatchPeopleView."""
+        was_modified = bool(getattr(self, "_batch_people_modified", False))
+        if was_modified:
+            dirty = getattr(self, "_nav_dirty_sections", None)
+            if dirty is not None:
+                dirty.discard("people")
+        if (
+            getattr(self, "_batch_people_return_target", "grid") == "people_directory"
+            and hasattr(self, "people_directory_view")
+        ):
+            self._batch_people_modified = False
+            if was_modified:
+                self.refresh_people_navigation_and_autocomplete()
+            self.open_people_directory_view()
+            return
         self.central_stack.setCurrentWidget(self.grid_view)
         if hasattr(self, "ribbon"):
             self.ribbon.set_active_mode("grid")
         self._restore_docks_after_batch_people()
-        if getattr(self, "_batch_people_modified", False):
+        if was_modified:
             self._batch_people_modified = False
             self.refresh_people_navigation_and_autocomplete()
             self.rebuild_and_run_query()
@@ -8563,6 +8621,9 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def _notify_batch_people_face_changed(self, face_ids: list[int] | None = None) -> None:
         """Immediately syncs external face confirmations/dismissals into BatchPeopleView."""
+        pdv = getattr(self, "_people_directory_view", None)
+        if pdv is not None:
+            pdv.mark_dirty()
         bpv = getattr(self, "_batch_people_view", None)
         if bpv is None:
             return
@@ -8589,11 +8650,17 @@ class PhotoGalleryMainWindow(QMainWindow):
     def _on_batch_faces_rejected(self, face_ids: list[int]) -> None:
         """Slot called when faces are rejected in BatchPeopleView."""
         self._batch_people_modified = True
+        pdv = getattr(self, "_people_directory_view", None)
+        if pdv is not None:
+            pdv.mark_dirty()
         self.show_status_message(f"Rejected {len(face_ids)} face suggestion(s)", 3500)
 
     def _on_batch_faces_ignored(self, face_ids: list[int]) -> None:
         """Slot called when faces are hidden/ignored in BatchPeopleView."""
         self._batch_people_modified = True
+        pdv = getattr(self, "_people_directory_view", None)
+        if pdv is not None:
+            pdv.mark_dirty()
 
     def _on_batch_person_renamed(self, person_id: int, new_name: str) -> None:
         """Slot called when a person is renamed or merged in BatchPeopleView."""
@@ -8615,6 +8682,10 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.central_stack.setCurrentWidget(self.grid_view)
         if hasattr(self, "ribbon"):
             self.ribbon.set_active_mode("grid")
+        if getattr(self, "_batch_people_modified", False):
+            dirty = getattr(self, "_nav_dirty_sections", None)
+            if dirty is not None:
+                dirty.discard("people")
         self._restore_docks_after_batch_people()
         if getattr(self, "_batch_people_modified", False):
             self._batch_people_modified = False
@@ -8627,13 +8698,22 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.ribbon.update_batch_action_labels(mode, swap_name, person_name)
 
     def navigate_single_viewer(self, delta: int) -> bool:
+        if getattr(self, "_external_standalone_files", None):
+            from src.ui.external_open_helper import navigate_external_standalone
+
+            return navigate_external_standalone(self, delta)
         curr_id = self.media_viewer.current_media_id
         if curr_id is None:
             return False
         if self.central_stack.currentWidget() == self.media_viewer and self.media_viewer.has_unsaved_adjustments():
             if not self.media_viewer.prompt_save_changes_if_needed("navigate"):
                 return False
-            self.rebuild_and_run_query()
+            curr_id = self.media_viewer.current_media_id
+            if (
+                self._sort_by in ("date_modified", "mtime")
+                or (curr_id is not None and self.catalog_model.record_index_for_id(curr_id) is None)
+            ):
+                self.rebuild_and_run_query()
         records = self.catalog_model._records
         pos = self.catalog_model.record_index_for_id(curr_id) if records else None
         if pos is None:
@@ -8733,11 +8813,13 @@ class PhotoGalleryMainWindow(QMainWindow):
                 "tags": [],
                 "people": [],
             }
+            self.right_tag_dock.bind_selection(self._selected_ids, summary)
         else:
+            from src.ui.async_ui_workers import bind_selection_summary_async
+
             self._selected_ids = [int(x) for x in media_ids]
             self._lead_selected_id = self._selected_ids[0]
-            summary = self.catalog_repo.get_selection_summary(self._selected_ids)
-        self.right_tag_dock.bind_selection(self._selected_ids, summary)
+            bind_selection_summary_async(self, self._selected_ids)
 
     def _on_map_bg_clicked(self) -> None:
         self._selected_ids = []
@@ -8976,6 +9058,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                     )
             except Exception:
                 pass
+        if hasattr(self, "grid_view") and self.grid_view is not None:
+            self.grid_view.viewport().update()
+        self.enqueue_visible_thumbnails([mid])
         self._update_revert_button_state()
 
     def _on_pixel_edit_saved(self, media_id: int, backup_path: str) -> None:
@@ -9020,9 +9105,10 @@ class PhotoGalleryMainWindow(QMainWindow):
                                 self.right_tag_dock.sync_recipe(self.media_viewer.current_recipe)
                         except Exception as ex:
                             logger.debug("Failed binding selection to dock: %s", ex)
-                    # Immediately refresh catalog & filmstrip so the new copy is visible and highlighted
+                    # Immediately refresh catalog & filmstrip anchored on the newly created copy
                     try:
                         self.rebuild_and_run_query()
+                        self.grid_view.set_selected_media_ids([new_id], scroll_lead=True)
                     except Exception:
                         pass
                     if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
@@ -9033,7 +9119,16 @@ class PhotoGalleryMainWindow(QMainWindow):
                     if pos is not None and records and hasattr(self, "lbl_status_counts"):
                         self.lbl_status_counts.setText(f"{pos + 1} of {len(records)}")
             else:
-                # Kept on original photo: ensure window title stays original
+                # Kept on original photo: preserve anchor on original_media_id
+                self._selected_ids = [int(original_media_id)]
+                self._lead_selected_id = int(original_media_id)
+                try:
+                    self.rebuild_and_run_query()
+                except Exception:
+                    pass
+                if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
+                    self.bottom_dock.refresh_items()
+                    self.bottom_dock.set_active_media_id(int(original_media_id))
                 if self.media_viewer.current_file_path:
                     self.setWindowTitle(f"{self.media_viewer.current_file_path.name} - Essentials Photo Gallery")
 
@@ -9089,6 +9184,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._targeted_face_scan_active = True
         self.catalog_repo.reset_face_scan_for_media(mids)
         self.show_status_message(f"Rescanning {len(mids)} photo(s) for faces...", 0)
+
+        from src.workers.face_worker import FaceDetectionWorker
 
         worker = FaceDetectionWorker(
             engine=self.engine,
@@ -9256,74 +9353,22 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.grid_view.selectAll()
 
     def _on_clipboard_data_changed(self) -> None:
-        if getattr(self, "_updating_cut_clipboard", False):
-            return
-        if hasattr(self, "grid_view") and self.grid_view is not None:
-            self.grid_view.set_cut_media_ids(set())
+        from src.ui.folder_clipboard_ops import handle_clipboard_data_changed
+
+        handle_clipboard_data_changed(self)
 
     def cut_selection_to_clipboard(self) -> None:
-        """Cuts file paths of currently selected media to the system clipboard (files & text)."""
+        """Cuts selected text if a text input has focus, or media files to the clipboard."""
         self._copy_or_cut_selection(is_cut=True)
 
     def copy_selection_to_clipboard(self) -> None:
         """Copies selected text if a text widget has focus, selected markup item in Markup mode, or media files."""
-        focus_w = QApplication.focusWidget()
-        if isinstance(focus_w, (QLineEdit, QTextEdit, QPlainTextEdit)):
-            focus_w.copy()
-            return
-        if getattr(self.media_viewer, "is_markup_mode", False):
-            if self.media_viewer.copy_active_markup_element():
-                return
         self._copy_or_cut_selection(is_cut=False)
 
     def _copy_or_cut_selection(self, is_cut: bool = False) -> None:
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self.central_stack.currentWidget() == self.media_viewer
-            and self.media_viewer.current_media_id is not None
-            else (self.grid_view.selected_media_ids() or list(self._selected_ids))
-        )
-        if not target_ids:
-            return
-        urls: list[QUrl] = []
-        paths: list[str] = []
-        for mid in target_ids:
-            try:
-                detail = self.catalog_repo.get_media_detail(mid)
-                fpath = Path(detail["folder_path"]) / str(detail["filename"])
-                if fpath.exists():
-                    urls.append(QUrl.fromLocalFile(str(fpath.resolve())))
-                    paths.append(str(fpath.resolve()))
-            except Exception:
-                pass
-        if urls:
-            self._copied_urls = list(urls)
-            effect = QByteArray(b"\x02\x00\x00\x00" if is_cut else b"\x05\x00\x00\x00")
+        from src.ui.folder_clipboard_ops import copy_or_cut_selection_to_clipboard
 
-            def _make_mime() -> QMimeData:
-                m = QMimeData()
-                m.setUrls(urls)
-                m.setText("\r\n".join(paths))
-                # Windows Explorer Preferred DropEffect: 0x02 = Move/Cut, 0x05 = Copy
-                m.setData("Preferred DropEffect", effect)
-                m.setData('application/x-qt-windows-mime;value="Preferred DropEffect"', effect)
-                return m
-
-            self._clipboard_mime = _make_mime()
-            self._updating_cut_clipboard = True
-            try:
-                QApplication.clipboard().setMimeData(_make_mime())
-            except Exception:
-                pass
-            finally:
-                self._updating_cut_clipboard = False
-            if is_cut:
-                self.grid_view.set_cut_media_ids(target_ids)
-            else:
-                self.grid_view.set_cut_media_ids(set())
-            action_name = "Cut" if is_cut else "Copied"
-            item_w = "file" if len(urls) == 1 else "files"
-            self.show_status_message(f"✓ {action_name} {len(urls)} {item_w} to clipboard", 3500)
+        copy_or_cut_selection_to_clipboard(self, is_cut=is_cut)
 
     def _on_folder_paste_requested(self, target_folder_id: int, target_folder_path: str) -> None:
         self.paste_from_clipboard(
@@ -11877,6 +11922,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             elif hasattr(self, "left_nav_dock") and self.left_nav_dock is not None:
                 self.left_nav_dock.refresh_icons()
 
+            raw_sc = dlg.write_raw_sidecars_enabled()
+            QSettings("PhotoGallery64", "PhotoGallery64").setValue("metadata/write_raw_sidecars", raw_sc)
+            if hasattr(self, "xmp_daemon"):
+                self.xmp_daemon.set_write_raw_sidecars(raw_sc)
+            self._cached_dirty_media_ts = 0.0
             self.toggle_pause_write_back(dlg.pause_write_back_enabled())
 
             # Update Navigation Pane Sections
@@ -11986,14 +12036,20 @@ class PhotoGalleryMainWindow(QMainWindow):
         if getattr(dlg, "purge_rescan_requested", False) or getattr(dlg, "rescan_unscanned_requested", False):
             if hasattr(self, "batch_people_view") and self.batch_people_view:
                 self.batch_people_view.refresh_suggestions()
-            if hasattr(self, "people_directory_view") and self.people_directory_view:
-                self.people_directory_view.reload_directory()
+            pdv = getattr(self, "_people_directory_view", None)
+            if pdv is not None:
+                pdv.mark_dirty()
+                if self.central_stack.currentWidget() == pdv:
+                    pdv.reload_directory()
             self.start_face_detection(prompt_if_missing=True)
         if getattr(dlg, "fast_rematch_requested", False):
             if hasattr(self, "batch_people_view") and self.batch_people_view:
                 self.batch_people_view.refresh_suggestions()
-            if hasattr(self, "people_directory_view") and self.people_directory_view:
-                self.people_directory_view.reload_directory()
+            pdv = getattr(self, "_people_directory_view", None)
+            if pdv is not None:
+                pdv.mark_dirty()
+                if self.central_stack.currentWidget() == pdv:
+                    pdv.reload_directory()
         if getattr(dlg, "rescan_ocr_requested", False):
             queued = self.catalog_repo.reset_ocr_scan_flags()
             self._media_meta_lookup.clear()
@@ -12845,19 +12901,8 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def _update_worker_monitor(self, *, refresh_dirty: bool = False) -> None:
         """Updates the status bar live monitor for active background workers and safe-mode state."""
-        import time as _t
-
-        now = _t.monotonic()
-        cached_dirty = getattr(self, "_cached_dirty_media_count", None)
-        last_ts = float(getattr(self, "_cached_dirty_media_ts", 0.0) or 0.0)
-        if refresh_dirty or cached_dirty is None or (now - last_ts) >= 5.0:
-            try:
-                cached_dirty = self.catalog_repo.count_dirty_media()
-            except Exception:
-                cached_dirty = 0
-            self._cached_dirty_media_count = cached_dirty
-            self._cached_dirty_media_ts = now
-        dirty_count = int(cached_dirty)
+        from src.ui.main_window_nav_helpers import get_cached_dirty_media_count
+        dirty_count = get_cached_dirty_media_count(self, refresh_dirty=refresh_dirty)
 
         is_write_paused = self.xmp_daemon.is_paused()
         if is_write_paused:
@@ -13996,69 +14041,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             event.accept()
             return
         if event.key() == Qt.Key_Escape:
-            bpv = getattr(self, "_batch_people_view", None)
-            if bpv is not None and self.central_stack.currentWidget() == bpv:
-                self.close_batch_people_view()
+            from src.ui.main_window_nav_helpers import handle_hierarchical_escape
+
+            if handle_hierarchical_escape(self):
                 event.accept()
-                return
-            mv = getattr(self, "_media_viewer", None)
-            if mv is not None and self.central_stack.currentWidget() == mv:
-                if mv.is_crop_mode:
-                    mv.set_crop_mode(False)
-                elif getattr(mv, "is_markup_mode", False):
-                    # In markup mode, let media_viewer handle Esc to cancel pending elements,
-                    # text notes, or magnifier placement rather than kicking the user out
-                    return
-                elif getattr(mv, "is_retouch_mode", False) or getattr(mv, "is_red_eye_mode", False):
-                    mv._close_spot_fix_toolbar()
-                else:
-                    self.show_grid_view()
-                event.accept()
-                return
-            dfv = getattr(self, "_duplicate_finder_view", None)
-            if dfv is not None and self.central_stack.currentWidget() == dfv:
-                self.show_grid_view()
-                event.accept()
-                return
-            if self.central_stack.currentWidget() == self.grid_view:
-                if getattr(self, "_active_similar_order", None) is not None:
-                    self._on_clear_location_filter()
-                    event.accept()
-                    return
-                if self._active_map_media_ids is not None or self._active_bbox is not None:
-                    self._active_map_media_ids = None
-                    self._active_bbox = None
-                    self._active_map_location_label = None
-                    self.show_map_view()
-                    event.accept()
-                    return
-            if self.central_stack.currentWidget() == self.map_view:
-                self.show_grid_view()
-                event.accept()
-                return
-            if hasattr(self, "person_header_bar") and self.person_header_bar.isVisible():
-                if self._nav_index > 0:
-                    self.navigate_history_back()
-                else:
-                    self.open_people_directory_view()
-                event.accept()
-                return
-            pdv = getattr(self, "_people_directory_view", None)
-            if pdv is not None and self.central_stack.currentWidget() == pdv:
-                if self._nav_index > 0:
-                    self.navigate_history_back()
-                else:
-                    self.show_grid_view()
-                event.accept()
-                return
-            if hasattr(self, "scope_bar") and self.scope_bar.isVisible() and not self.scope_bar.is_pinned():
-                self.hide_search_scope_bar()
-                event.accept()
-                return
-            if self.isFullScreen():
-                self.showNormal()
-                event.accept()
-                return
+            return
 
         if event.modifiers() == Qt.ControlModifier and event.key() == Qt.Key_T:
             self.focus_descriptive_tag_box()
@@ -14187,13 +14174,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             settings.setValue("filmstrip_visible", bool(getattr(self, "_filmstrip_viewer_enabled", False)))
             if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
                 settings.setValue("filmstrip_height", int(self.bottom_dock.saved_filmstrip_height()))
-            settings.setValue("arrange_by", self._arrange_by)
-            settings.setValue("reverse_sort", self._reverse_sort)
-            settings.setValue("group_by", self._group_by)
-            settings.setValue("sort_by", self._sort_by)
-            settings.setValue("zoom_val", self.slider_status_zoom.value())
-            if hasattr(self, "grid_view") and hasattr(self.grid_view, "catalog_model"):
-                settings.setValue("layout_mode", getattr(self.grid_view.catalog_model, "_layout_mode", "wlpg_grid"))
+            from src.ui.app_state_helper import save_view_preferences
+
+            save_view_preferences(self, settings)
             settings.setValue("view_mode", current_view)
 
             lead_id = (
@@ -14302,32 +14285,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                 except Exception:
                     pass
 
-            zoom_val = settings.value("zoom_val", type=int)
-            if not zoom_val and isinstance(backup_prefs.get("zoom_val"), int):
-                zoom_val = int(backup_prefs["zoom_val"])
-            if not (zoom_val and 72 <= zoom_val <= 320):
-                zoom_val = 150
-            self.slider_status_zoom.setValue(zoom_val)
+            from src.ui.app_state_helper import restore_view_preferences
 
-            saved_layout = settings.value("layout_mode", type=str)
-            if saved_layout in ("wlpg_grid", "tiles", "mosaic", "masonry"):
-                self.ribbon.set_layout_mode(saved_layout)
-                self.grid_view.set_layout_mode(saved_layout)
-
-            arr_by = settings.value("arrange_by", type=str)
-            rev_sort = settings.value("reverse_sort", type=bool)
-            if arr_by:
-                self._arrange_by = arr_by
-                self._reverse_sort = bool(rev_sort)
-                self.ribbon.set_arrange_by(self._arrange_by, self._reverse_sort)
-
-            grp_by = settings.value("group_by", type=str)
-            if grp_by:
-                self._group_by = str(grp_by).lower()
-                self._arrange_by = "date" if self._group_by in ("month", "auto") else self._group_by  # type: ignore[assignment]
-            srt_by = settings.value("sort_by", type=str)
-            if srt_by:
-                self._sort_by = srt_by
+            restore_view_preferences(self, settings, backup_prefs)
 
             tag_visible = settings.value("tag_dock_visible")
             if tag_visible is not None:

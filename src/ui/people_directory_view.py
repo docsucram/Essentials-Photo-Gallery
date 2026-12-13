@@ -10,6 +10,7 @@ Displays a rich, dense visual directory grid of all people in the catalog:
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRunnable, QSettings, QSize, Qt, QThread, QThreadPool, QTimer, Signal
@@ -462,6 +463,7 @@ class _NamedPersonCard(QFrame):
         self.thumb_blob = thumb_blob
 
         self.setFixedSize(self.CARD_WIDTH, self.CARD_HEIGHT)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setObjectName("NamedPersonCard")
         self.setStyleSheet(
@@ -615,6 +617,7 @@ class _UnnamedPersonCard(QFrame):
         self._completer_installed: bool = False
 
         self.setFixedSize(self.CARD_WIDTH, self.CARD_HEIGHT)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setObjectName("UnnamedPersonCard")
         hover_bg = "#242A36" if is_dark else "#F1F5F9"
@@ -873,6 +876,9 @@ class PeopleDirectoryView(QWidget):
         self._cluster_gen_id: int = 0
         self._named_cache_ts: float = 0.0
         self._unnamed_cache_ts: float = 0.0
+        self._directory_dirty: bool = True
+        self._has_loaded_once: bool = False
+        self._loading_named: bool = False
         self._face_notice_dismissed: bool = False
         self._face_dl_thread: QThread | None = None
         self._cluster_pool = QThreadPool(self)
@@ -1001,7 +1007,7 @@ class PeopleDirectoryView(QWidget):
             }
             """
         )
-        self.btn_refresh.clicked.connect(self.refresh_directory)
+        self.btn_refresh.clicked.connect(lambda: self.refresh_directory(force=True))
         h_layout.addWidget(self.btn_refresh)
 
         main_layout.addWidget(header_bar)
@@ -1110,40 +1116,63 @@ class PeopleDirectoryView(QWidget):
         self.content_layout = QVBoxLayout(self.scroll_content)
         self.content_layout.setContentsMargins(20, 16, 20, 20)
         self.content_layout.setSpacing(22)
+        self.content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         # Section 1: Named People
         self.sec1_container = QWidget(self.scroll_content)
+        self.sec1_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         v_sec1 = QVBoxLayout(self.sec1_container)
         v_sec1.setContentsMargins(0, 0, 0, 0)
         v_sec1.setSpacing(10)
 
         self.lbl_sec1_title = QLabel("Named People", self.sec1_container)
         self.lbl_sec1_title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        self.lbl_sec1_title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         v_sec1.addWidget(self.lbl_sec1_title)
 
-        self.grid_named = QGridLayout()
-        self.grid_named.setSpacing(10)
-        self.grid_named.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        v_sec1.addLayout(self.grid_named)
+        self.named_grid_container = QWidget(self.sec1_container)
+        self.named_grid_container.setStyleSheet("background-color: transparent;")
+        self.named_grid_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.grid_named = QGridLayout(self.named_grid_container)
+        self.grid_named.setContentsMargins(0, 0, 0, 0)
+        self.grid_named.setHorizontalSpacing(10)
+        self.grid_named.setVerticalSpacing(10)
+        self.grid_named.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        v_sec1.addWidget(self.named_grid_container)
 
-        self.content_layout.addWidget(self.sec1_container)
+        self.sec1_container.hide()
+        self.content_layout.addWidget(self.sec1_container, 0, Qt.AlignmentFlag.AlignTop)
 
         # Section 2: People to Name ("Add a name")
         self.sec2_container = QWidget(self.scroll_content)
+        self.sec2_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         v_sec2 = QVBoxLayout(self.sec2_container)
         v_sec2.setContentsMargins(0, 0, 0, 0)
         v_sec2.setSpacing(10)
 
         self.lbl_sec2_title = QLabel("People to Name", self.sec2_container)
         self.lbl_sec2_title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        self.lbl_sec2_title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         v_sec2.addWidget(self.lbl_sec2_title)
 
-        self.grid_unnamed = QGridLayout()
-        self.grid_unnamed.setSpacing(10)
-        self.grid_unnamed.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        v_sec2.addLayout(self.grid_unnamed)
+        self.unnamed_grid_container = QWidget(self.sec2_container)
+        self.unnamed_grid_container.setStyleSheet("background-color: transparent;")
+        self.unnamed_grid_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.grid_unnamed = QGridLayout(self.unnamed_grid_container)
+        self.grid_unnamed.setContentsMargins(0, 0, 0, 0)
+        self.grid_unnamed.setHorizontalSpacing(10)
+        self.grid_unnamed.setVerticalSpacing(10)
+        self.grid_unnamed.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        v_sec2.addWidget(self.unnamed_grid_container)
 
-        self.content_layout.addWidget(self.sec2_container)
+        self.sec2_container.hide()
+        self.content_layout.addWidget(self.sec2_container, 0, Qt.AlignmentFlag.AlignTop)
+
+        # Loading Placeholder Label (shown while background fetch is in flight)
+        self.lbl_loading = QLabel("Loading people...", self.scroll_content)
+        self.lbl_loading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_loading.hide()
+        self.content_layout.addWidget(self.lbl_loading)
 
         # Empty State Label
         self.lbl_empty = QLabel("No people found in your photo library.\n\nTag faces in photos or enable face detection in Options.", self.scroll_content)
@@ -1159,10 +1188,15 @@ class PeopleDirectoryView(QWidget):
     # -------------------------------------------------------------------------
     # Directory Data Refresh & Rendering
     # -------------------------------------------------------------------------
-    def invalidate_cache(self) -> None:
-        """Marks cached named people and unnamed clusters stale so the next visit reloads from DB."""
+    def mark_dirty(self) -> None:
+        """Marks the directory stale so the next visit reloads fresh data from the DB."""
+        self._directory_dirty = True
         self._named_cache_ts = 0.0
         self._unnamed_cache_ts = 0.0
+
+    def invalidate_cache(self) -> None:
+        """Backward-compatible alias for mark_dirty()."""
+        self.mark_dirty()
 
     def refresh_directory(self, recluster_unnamed: bool = True, *, force: bool = False) -> None:
         """Fetches named people off the GUI thread (zero UI freeze) and computes unnamed clusters in background."""
@@ -1171,42 +1205,35 @@ class PeopleDirectoryView(QWidget):
 
         self._update_face_model_banner()
 
+        if not force and not self._directory_dirty and self._has_loaded_once:
+            if self._loading_named:
+                return
+            if self._calc_cols() != getattr(self, "_last_rendered_cols", -1):
+                self._render_grids()
+            return
+
         now = time.monotonic()
         try:
             min_conf = float(QSettings("PhotoGallery64", "PhotoGallery64").value("face_match_threshold", 0.52))
         except Exception:
             min_conf = 0.52
 
-        named_cache_fresh = (
-            not force
-            and self._named_cache_ts > 0.0
-            and (now - self._named_cache_ts) < 60.0
-            and bool(self._all_named_people)
-            and self._calc_cols() == getattr(self, "_last_rendered_cols", -1)
-        )
         unnamed_cache_fresh = (
             not force
+            and not self._directory_dirty
             and self._unnamed_cache_ts > 0.0
-            and (now - self._unnamed_cache_ts) < 60.0
         )
-        if named_cache_fresh and (not recluster_unnamed or unnamed_cache_fresh):
-            return
-
-        if named_cache_fresh:
-            self._finish_refresh_directory(
-                min_conf=min_conf,
-                named_cache_fresh=True,
-                recluster_unnamed=recluster_unnamed,
-                unnamed_cache_fresh=unnamed_cache_fresh,
-            )
-            return
 
         # In interactive GUI mode, run the heavy SQL query off the GUI thread so People view opens instantly
         if self.isVisible() and "PYTEST_CURRENT_TEST" not in os.environ:
             self._named_load_gen = int(getattr(self, "_named_load_gen", 0)) + 1
             gen = self._named_load_gen
+            self._loading_named = True
             if not self._all_named_people:
                 self.lbl_total_count.setText("(loading…)")
+                self.sec1_container.setVisible(False)
+                self.sec2_container.setVisible(False)
+            self._update_empty_state()
 
             class _NamedLoadSig(QObject):
                 done = Signal(int, object)
@@ -1249,6 +1276,9 @@ class PeopleDirectoryView(QWidget):
                     pass
                 if done_gen != getattr(self, "_named_load_gen", 0):
                     return
+                self._loading_named = False
+                self._directory_dirty = False
+                self._has_loaded_once = True
                 self._all_named_people = list(rows or [])
                 self._named_cache_ts = time.monotonic()
                 self._finish_refresh_directory(
@@ -1262,6 +1292,9 @@ class PeopleDirectoryView(QWidget):
             QThreadPool.globalInstance().start(worker)
             return
 
+        self._loading_named = False
+        self._directory_dirty = False
+        self._has_loaded_once = True
         self._all_named_people = self.repo.get_named_people_directory_data(min_confidence=min_conf)
         self._named_cache_ts = now
         self._finish_refresh_directory(
@@ -1376,8 +1409,16 @@ class PeopleDirectoryView(QWidget):
         self._update_empty_state()
 
     def reload_directory(self) -> None:
-        """Alias for refresh_directory."""
-        self.refresh_directory()
+        """Forces a full reload from the database."""
+        self.mark_dirty()
+        self.refresh_directory(force=True)
+
+    @staticmethod
+    def _compute_grid_height(item_count: int, cols: int, card_height: int, v_spacing: int) -> int:
+        if item_count <= 0 or cols <= 0:
+            return 0
+        rows = (item_count + cols - 1) // cols
+        return rows * card_height + max(0, rows - 1) * v_spacing
 
     def _calc_cols(self) -> int:
         # Dynamic column calculation (card width 162 + spacing 12 = 174)
@@ -1387,6 +1428,13 @@ class PeopleDirectoryView(QWidget):
         return max(2, (avail_w - 40) // 174)
 
     def _update_empty_state(self) -> None:
+        if getattr(self, "_loading_named", False):
+            self.lbl_empty.setVisible(False)
+            if hasattr(self, "lbl_loading"):
+                self.lbl_loading.setVisible(not bool(self._all_named_people))
+            return
+        if hasattr(self, "lbl_loading"):
+            self.lbl_loading.setVisible(False)
         search_filter = self.txt_search.text().strip().lower()
         has_named = any(
             not search_filter or search_filter in p["name"].lower()
@@ -1421,12 +1469,15 @@ class PeopleDirectoryView(QWidget):
             )
         return sorted(people, key=lambda p: (-int(p.get("photo_count") or 0), str(p.get("name") or "").lower()))
 
-    def _render_named_grid(self) -> None:
+    def _render_named_grid(self, *, batch_size: int | None = None) -> None:
         search_filter = self.txt_search.text().strip().lower()
         cols = self._calc_cols()
         self._last_rendered_cols = cols
+        self._named_render_gen = getattr(self, "_named_render_gen", 0) + 1
+        render_gen = self._named_render_gen
 
         self.sec1_container.setUpdatesEnabled(False)
+        self.named_grid_container.setUpdatesEnabled(False)
         try:
             self._clear_layout(self.grid_named)
 
@@ -1437,45 +1488,128 @@ class PeopleDirectoryView(QWidget):
             ])
             self.lbl_sec1_title.setText(f"Named People ({len(filtered_named)})")
             self.sec1_container.setVisible(bool(filtered_named))
-
-            for idx, p in enumerate(filtered_named):
-                card = _NamedPersonCard(
-                    person_id=p["id"],
-                    name=p["name"],
-                    photo_count=p["photo_count"],
-                    suggestion_count=p["suggestion_count"],
-                    thumb_blob=p["thumbnail_blob"],
-                    parent=self.sec1_container,
+            if filtered_named:
+                total_rows = (len(filtered_named) + cols - 1) // cols
+                v_sp = max(0, self.grid_named.verticalSpacing())
+                grid_h = self._compute_grid_height(
+                    len(filtered_named), cols, _NamedPersonCard.CARD_HEIGHT, v_sp
                 )
-                if getattr(self, "_is_dark", False):
-                    card.setStyleSheet(
-                        """
-                        #NamedPersonCard {
-                            background-color: transparent;
-                            border: 1px solid transparent;
-                            border-radius: 12px;
-                        }
-                        #NamedPersonCard:hover {
-                            background-color: #242A36;
-                        }
-                        """
+                self.named_grid_container.setFixedHeight(grid_h)
+                title_h = max(self.lbl_sec1_title.sizeHint().height(), self.lbl_sec1_title.minimumHeight())
+                self.sec1_container.setFixedHeight(title_h + 10 + grid_h)
+                for r in range(total_rows):
+                    self.grid_named.setRowMinimumHeight(r, _NamedPersonCard.CARD_HEIGHT)
+                # Enforce exact column width alignment across both grids
+                for c in range(cols):
+                    self.grid_named.setColumnMinimumWidth(c, _NamedPersonCard.CARD_WIDTH)
+                if batch_size is not None:
+                    initial_batch = max(1, int(batch_size))
+                else:
+                    initial_batch = (
+                        len(filtered_named)
+                        if "PYTEST_CURRENT_TEST" in os.environ
+                        else 36
                     )
-                    card.lbl_name.setStyleSheet("color: #E2E8F0;")
-                    card.lbl_count.setStyleSheet("color: #94A3B8;")
-                card.clicked.connect(self.person_selected.emit)
-                card.rename_requested.connect(self._on_rename_person)
-                card.merge_requested.connect(self._on_merge_person)
-                card.review_requested.connect(self._on_review_person)
-                card.cover_requested.connect(self._on_set_cover_face)
-                row = idx // cols
-                col = idx % cols
-                self.grid_named.addWidget(card, row, col)
-
-            # Enforce exact column width alignment across both grids
-            for c in range(cols):
-                self.grid_named.setColumnMinimumWidth(c, _NamedPersonCard.CARD_WIDTH)
+                self._append_named_cards_batch(
+                    filtered_named,
+                    start_idx=0,
+                    batch_size=initial_batch,
+                    cols=cols,
+                )
+                if len(filtered_named) > initial_batch:
+                    QTimer.singleShot(
+                        15,
+                        lambda: self._continue_named_cards_batch(
+                            render_gen,
+                            filtered_named,
+                            initial_batch,
+                            cols,
+                        ),
+                    )
+            else:
+                self.named_grid_container.setFixedHeight(0)
+                self.sec1_container.setFixedHeight(0)
         finally:
+            self.named_grid_container.setUpdatesEnabled(True)
             self.sec1_container.setUpdatesEnabled(True)
+
+    def _append_named_cards_batch(
+        self,
+        filtered_named: list[dict[str, Any]],
+        *,
+        start_idx: int,
+        batch_size: int,
+        cols: int,
+    ) -> int:
+        is_dark = bool(getattr(self, "_is_dark", False))
+        end_idx = min(len(filtered_named), start_idx + batch_size)
+        for idx in range(start_idx, end_idx):
+            p = filtered_named[idx]
+            card = _NamedPersonCard(
+                person_id=p["id"],
+                name=p["name"],
+                photo_count=p["photo_count"],
+                suggestion_count=p["suggestion_count"],
+                thumb_blob=p["thumbnail_blob"],
+                parent=self.named_grid_container,
+            )
+            if is_dark:
+                card.setStyleSheet(
+                    """
+                    #NamedPersonCard {
+                        background-color: transparent;
+                        border: 1px solid transparent;
+                        border-radius: 12px;
+                    }
+                    #NamedPersonCard:hover {
+                        background-color: #242A36;
+                    }
+                    """
+                )
+                card.lbl_name.setStyleSheet("color: #E2E8F0;")
+                card.lbl_count.setStyleSheet("color: #94A3B8;")
+            card.clicked.connect(self.person_selected.emit)
+            card.rename_requested.connect(self._on_rename_person)
+            card.merge_requested.connect(self._on_merge_person)
+            card.review_requested.connect(self._on_review_person)
+            card.cover_requested.connect(self._on_set_cover_face)
+            self.grid_named.addWidget(
+                card,
+                idx // cols,
+                idx % cols,
+                Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
+            )
+        return end_idx
+
+    def _continue_named_cards_batch(
+        self,
+        render_gen: int,
+        filtered_named: list[dict[str, Any]],
+        start_idx: int,
+        cols: int,
+    ) -> None:
+        if render_gen != getattr(self, "_named_render_gen", 0):
+            return
+        self.named_grid_container.setUpdatesEnabled(False)
+        try:
+            next_idx = self._append_named_cards_batch(
+                filtered_named,
+                start_idx=start_idx,
+                batch_size=30,
+                cols=cols,
+            )
+        finally:
+            self.named_grid_container.setUpdatesEnabled(True)
+        if next_idx < len(filtered_named):
+            QTimer.singleShot(
+                15,
+                lambda: self._continue_named_cards_batch(
+                    render_gen,
+                    filtered_named,
+                    next_idx,
+                    cols,
+                ),
+            )
 
     def _render_unnamed_grid(self) -> None:
         search_filter = self.txt_search.text().strip().lower()
@@ -1485,6 +1619,7 @@ class PeopleDirectoryView(QWidget):
         render_gen = self._unnamed_render_gen
 
         self.sec2_container.setUpdatesEnabled(False)
+        self.unnamed_grid_container.setUpdatesEnabled(False)
         try:
             self._clear_layout(self.grid_unnamed)
 
@@ -1506,6 +1641,16 @@ class PeopleDirectoryView(QWidget):
                     else {}
                 )
 
+                total_rows = (len(clusters) + cols - 1) // cols
+                v_sp = max(0, self.grid_unnamed.verticalSpacing())
+                grid_h = self._compute_grid_height(
+                    len(clusters), cols, _UnnamedPersonCard.CARD_HEIGHT, v_sp
+                )
+                self.unnamed_grid_container.setFixedHeight(grid_h)
+                title_h = max(self.lbl_sec2_title.sizeHint().height(), self.lbl_sec2_title.minimumHeight())
+                self.sec2_container.setFixedHeight(title_h + 10 + grid_h)
+                for r in range(total_rows):
+                    self.grid_unnamed.setRowMinimumHeight(r, _UnnamedPersonCard.CARD_HEIGHT)
                 for c in range(cols):
                     self.grid_unnamed.setColumnMinimumWidth(c, _UnnamedPersonCard.CARD_WIDTH)
 
@@ -1530,7 +1675,11 @@ class PeopleDirectoryView(QWidget):
                             fallback_thumbs,
                         ),
                     )
+            else:
+                self.unnamed_grid_container.setFixedHeight(0)
+                self.sec2_container.setFixedHeight(0)
         finally:
+            self.unnamed_grid_container.setUpdatesEnabled(True)
             self.sec2_container.setUpdatesEnabled(True)
 
     def _append_unnamed_cards_batch(
@@ -1570,7 +1719,7 @@ class PeopleDirectoryView(QWidget):
                 face_count=c["face_count"],
                 thumb_blob=thumb_blob,
                 existing_names=card_names,
-                parent=self.sec2_container,
+                parent=self.unnamed_grid_container,
                 is_dark=is_dark,
             )
             card_u.clicked.connect(lambda fids, tb: self.unnamed_selected.emit(fids, tb))
@@ -1578,7 +1727,12 @@ class PeopleDirectoryView(QWidget):
             card_u.ignore_requested.connect(self._on_ignore_cluster_faces)
             row = idx // cols
             col = idx % cols
-            self.grid_unnamed.addWidget(card_u, row, col)
+            self.grid_unnamed.addWidget(
+                card_u,
+                row,
+                col,
+                Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
+            )
         return end_idx
 
     def _continue_unnamed_cards_batch(
@@ -1592,7 +1746,7 @@ class PeopleDirectoryView(QWidget):
     ) -> None:
         if render_gen != getattr(self, "_unnamed_render_gen", 0):
             return
-        self.sec2_container.setUpdatesEnabled(False)
+        self.unnamed_grid_container.setUpdatesEnabled(False)
         try:
             next_idx = self._append_unnamed_cards_batch(
                 clusters,
@@ -1603,7 +1757,7 @@ class PeopleDirectoryView(QWidget):
                 fallback_thumbs=fallback_thumbs,
             )
         finally:
-            self.sec2_container.setUpdatesEnabled(True)
+            self.unnamed_grid_container.setUpdatesEnabled(True)
         if next_idx < len(clusters):
             QTimer.singleShot(
                 15,
@@ -1622,12 +1776,18 @@ class PeopleDirectoryView(QWidget):
             item = layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
+        for r in range(layout.rowCount()):
+            layout.setRowMinimumHeight(r, 0)
+        for c in range(layout.columnCount()):
+            layout.setColumnMinimumWidth(c, 0)
 
     def _filter_cards(self, text: str) -> None:
         self._render_grids()
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
+        if getattr(self, "_loading_named", False) or not getattr(self, "_has_loaded_once", False):
+            return
         if self._calc_cols() != getattr(self, "_last_rendered_cols", -1):
             self._render_grids()
 
@@ -1652,13 +1812,14 @@ class PeopleDirectoryView(QWidget):
         self.lbl_total_count.setObjectName("PeopleMuted")
         self.lbl_sec1_title.setObjectName("PeopleSectionTitle")
         self.lbl_sec2_title.setObjectName("PeopleSectionTitle")
+        self.lbl_loading.setObjectName("PeopleLoadingLabel")
         self.lbl_empty.setObjectName("PeopleEmptyLabel")
         self.setStyleSheet(
             f"#PeopleDirectoryView {{ background-color: {canvas_bg}; }}"
             f"QWidget#PeopleHeaderBar, QFrame#PeopleHeaderBar {{ background-color: {hdr_bg}; border-bottom: 1px solid {tok.border_subtle}; }}"
             f"QLabel#PeopleTitle, QLabel#PeopleSectionTitle {{ color: {tok.text_primary}; background: transparent; }}"
             f"QLabel#PeopleMuted {{ color: {tok.text_secondary}; background: transparent; }}"
-            f"QLabel#PeopleEmptyLabel {{ color: {tok.text_secondary}; font-size: 14px; margin-top: 60px; background: transparent; }}"
+            f"QLabel#PeopleEmptyLabel, QLabel#PeopleLoadingLabel {{ color: {tok.text_secondary}; font-size: 14px; margin-top: 60px; background: transparent; }}"
             f"QLineEdit {{ border: 1px solid {tok.border_subtle}; border-radius: 16px; padding: 5px 12px; "
             f"background: {tok.bg_input}; color: {tok.text_primary}; }}"
             f"QLineEdit:focus {{ border-color: {tok.accent}; background: {tok.bg_elevated}; }}"
@@ -1670,7 +1831,7 @@ class PeopleDirectoryView(QWidget):
         )
         self.btn_refresh.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))
         self._apply_face_banner_theme(is_dark=tok.is_dark)
-        if self.isVisible():
+        if self.isVisible() and not getattr(self, "_loading_named", False) and getattr(self, "_has_loaded_once", False):
             self._render_grids()
 
     def _apply_face_banner_theme(self, is_dark: bool) -> None:
@@ -1851,11 +2012,69 @@ class PeopleDirectoryView(QWidget):
                 updated.append(c_copy)
         self._all_unnamed_clusters = updated
 
+    def _emit_directory_updated_debounced(self) -> None:
+        """Debounces Left Nav People tree refreshes so rapid merges/renames never stall the GUI."""
+        timer = getattr(self, "_dir_update_debounce_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self.directory_updated.emit)
+            self._dir_update_debounce_timer = timer
+        timer.start(250)
+
+    def _remove_unnamed_cards_for_faces(self, face_ids: list[int]) -> None:
+        """Removes dismissed unnamed cluster card(s) in-place without rebuilding the full directory."""
+        fid_set = {int(f) for f in face_ids}
+        if not fid_set:
+            return
+        removed = False
+        for i in range(self.grid_unnamed.count() - 1, -1, -1):
+            item = self.grid_unnamed.itemAt(i)
+            w = item.widget() if item is not None else None
+            if w is None:
+                continue
+            w_fids = {int(f) for f in getattr(w, "face_ids", ())}
+            if w_fids & fid_set:
+                self.grid_unnamed.takeAt(i)
+                w.setParent(None)
+                w.deleteLater()
+                removed = True
+        rem_cnt = len(self._all_unnamed_clusters)
+        self.sec2_container.setVisible(rem_cnt > 0)
+        if rem_cnt > 0:
+            self.lbl_sec2_title.setText(f"People to Name ({rem_cnt})")
+        if removed:
+            self.sec2_container.update()
+
+    def _apply_merge_in_place(self, src_id: int, dst_id: int) -> None:
+        """Removes the merged source person card and updates the target person's count in-place."""
+        src_p = next((p for p in self._all_named_people if int(p["id"]) == int(src_id)), None)
+        dst_p = next((p for p in self._all_named_people if int(p["id"]) == int(dst_id)), None)
+        self._all_named_people = [p for p in self._all_named_people if int(p["id"]) != int(src_id)]
+        if dst_p is not None and src_p is not None:
+            dst_p["photo_count"] = int(dst_p.get("photo_count") or 0) + int(src_p.get("photo_count") or 0)
+            dst_p["suggestion_count"] = int(dst_p.get("suggestion_count") or 0) + int(src_p.get("suggestion_count") or 0)
+        for i in range(self.grid_named.count() - 1, -1, -1):
+            item = self.grid_named.itemAt(i)
+            w = item.widget() if item is not None else None
+            if w is None:
+                continue
+            wpid = getattr(w, "person_id", None)
+            if wpid == int(src_id):
+                self.grid_named.takeAt(i)
+                w.setParent(None)
+                w.deleteLater()
+            elif wpid == int(dst_id) and dst_p is not None and hasattr(w, "lbl_count"):
+                pc = int(dst_p.get("photo_count") or 0)
+                w.lbl_count.setText(f"{pc:,} photo{'s' if pc != 1 else ''}")
+        if hasattr(self, "lbl_sec1_title"):
+            self.lbl_sec1_title.setText(f"People ({len(self._all_named_people)})")
+        self.sec1_container.update()
+
     def _on_ignore_cluster_faces(self, face_ids: list[int]) -> None:
         self.repo.ignore_face(face_ids)
         self._prune_unnamed_cluster_faces(face_ids)
-        self.refresh_directory(recluster_unnamed=False, force=True)
-        self.directory_updated.emit()
+        self._remove_unnamed_cards_for_faces(face_ids)
 
     def _on_rename_person(self, person_id: int, current_name: str) -> None:
         from PySide6.QtWidgets import QInputDialog
@@ -1902,8 +2121,8 @@ class PeopleDirectoryView(QWidget):
                 if dst_id is not None:
                     try:
                         self.repo.merge_people(person_id, dst_id)
-                        self.refresh_directory(recluster_unnamed=False, force=True)
-                        self.directory_updated.emit()
+                        self._apply_merge_in_place(person_id, dst_id)
+                        self._emit_directory_updated_debounced()
                     except Exception as e:
                         QMessageBox.warning(self, "Merge Failed", f"Could not merge people: {e}")
 

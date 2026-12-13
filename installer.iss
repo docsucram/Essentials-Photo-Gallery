@@ -2,7 +2,7 @@
 ; Essentials Photo Gallery (PhotoGallery64) Windows x64 Installer
 
 #define MyAppName "Essentials Photo Gallery"
-#define MyAppVersion "0.27.0"
+#define MyAppVersion "0.28.0"
 #define MyAppPublisher "Essentials Software"
 #define MyAppURL "https://github.com/docsucram/Essentials-Photo-Gallery"
 #define MyAppExeName "EssentialsPhotoGallery.exe"
@@ -30,7 +30,6 @@ SetupIconFile=resources\icons\essentials_photo_gallery.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-ChangesAssociations=yes
 AppMutex=EssentialsPhotoGallery_Mutex
 CloseApplications=yes
 RestartApplications=yes
@@ -40,7 +39,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "fileassoc"; Description: "Associate Essentials Photo Gallery with common image files (.jpg, .jpeg, .png, .webp)"; GroupDescription: "File Associations:"
+Name: "openwith"; Description: "Add to Windows 'Open with' menu for image files"; GroupDescription: "Windows Integration:"; Flags: checkedonce
 
 [InstallDelete]
 ; Clean out previous PyInstaller runtime and assets before installing to prevent stale packages/DLLs
@@ -64,25 +63,61 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#MyAppExeName}"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\{#MyAppExeName}"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Flags: uninsdeletekey
 
-; "Open with Essentials Photo Gallery" context menu for general image file classes
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\image\shell\OpenWithEssentialsPhotoGallery"; ValueType: string; ValueName: ""; ValueData: "Open with Essentials Photo Gallery"; Flags: uninsdeletekey; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\image\shell\OpenWithEssentialsPhotoGallery"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\resources\icons\essentials_photo_gallery.ico"""; Flags: uninsdeletekey; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\image\shell\OpenWithEssentialsPhotoGallery\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: fileassoc
+; Non-intrusive Windows 'Open with' & Default Apps opt-in registration (never hijacks UserChoice defaults)
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\resources\icons\essentials_photo_gallery.ico,0"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: openwith
 
-; ProgID registration
-Root: HKA; Subkey: "Software\Classes\EssentialsPhotoGallery.AssocFile"; ValueType: string; ValueName: ""; ValueData: "Image File"; Flags: uninsdeletekey; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\EssentialsPhotoGallery.AssocFile\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\resources\icons\essentials_photo_gallery.ico,0"; Flags: uninsdeletekey; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\EssentialsPhotoGallery.AssocFile\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: fileassoc
+; Supported image & RAW extensions for Windows 'Open with'
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".jpg"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".jpeg"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".png"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".bmp"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".gif"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".webp"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".tif"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".tiff"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".heic"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".heif"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".avif"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".jxl"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".dng"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".raf"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".cr2"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".cr3"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".nef"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".arw"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".orf"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\Applications\{#MyAppExeName}\SupportedTypes"; ValueType: string; ValueName: ".rw2"; ValueData: ""; Flags: uninsdeletekey; Tasks: openwith
 
-; OpenWithProgids registration for specific image extensions
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.jpg\OpenWithProgids"; ValueType: string; ValueName: "EssentialsPhotoGallery.AssocFile"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.jpeg\OpenWithProgids"; ValueType: string; ValueName: "EssentialsPhotoGallery.AssocFile"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.png\OpenWithProgids"; ValueType: string; ValueName: "EssentialsPhotoGallery.AssocFile"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.webp\OpenWithProgids"; ValueType: string; ValueName: "EssentialsPhotoGallery.AssocFile"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.bmp\OpenWithProgids"; ValueType: string; ValueName: "EssentialsPhotoGallery.AssocFile"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.heic\OpenWithProgids"; ValueType: string; ValueName: "EssentialsPhotoGallery.AssocFile"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.tif\OpenWithProgids"; ValueType: string; ValueName: "EssentialsPhotoGallery.AssocFile"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.tiff\OpenWithProgids"; ValueType: string; ValueName: "EssentialsPhotoGallery.AssocFile"; ValueData: ""; Flags: uninsdeletevalue; Tasks: fileassoc
+; ProgID + RegisteredApplications so users can optionally pick Essentials Photo Gallery in Windows Settings -> Default apps
+Root: HKCU; Subkey: "Software\Classes\EssentialsPhotoGallery.Image"; ValueType: string; ValueName: ""; ValueData: "Essentials Photo Gallery Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\EssentialsPhotoGallery.Image\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\resources\icons\essentials_photo_gallery.ico,0"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\Classes\EssentialsPhotoGallery.Image\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Tasks: openwith
+
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Fast local photo gallery, organizer, and RAW viewer"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpg"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpeg"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".png"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".bmp"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".gif"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".webp"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tif"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tiff"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".heic"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".heif"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".avif"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jxl"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".dng"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".raf"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cr2"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cr3"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".nef"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".arw"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".orf"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\EssentialsPhotoGallery\Capabilities\FileAssociations"; ValueType: string; ValueName: ".rw2"; ValueData: "EssentialsPhotoGallery.Image"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "EssentialsPhotoGallery"; ValueData: "Software\EssentialsPhotoGallery\Capabilities"; Flags: uninsdeletevalue; Tasks: openwith
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

@@ -3,16 +3,319 @@ from __future__ import annotations
 
 import os
 import shutil
+import struct
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QByteArray, QMimeData, QUrl
-from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QPlainTextEdit, QTextEdit
 
 from src.ui.video_playback_helper import (
     release_window_media_handles,
     safe_filesystem_op_with_retry,
 )
+from src.utils.media_metadata import _timestamp_from_filename
+
+DROPEFFECT_COPY = 1
+DROPEFFECT_MOVE = 2
+WIN_DROP_EFFECT_MIME = 'application/x-qt-windows-mime;value="Preferred DropEffect"'
+PLAIN_DROP_EFFECT_MIME = "Preferred DropEffect"
+PG_MEDIA_IDS_MIME = "application/x-photogallery-media-ids"
+
+
+def is_text_input_focused(widget: Any = None) -> bool:
+    """Returns True when a text-editing widget (including editable QComboBox) has focus."""
+    w = widget if widget is not None else QApplication.focusWidget()
+    if w is None:
+        return False
+    if isinstance(w, (QLineEdit, QTextEdit, QPlainTextEdit)):
+        return True
+    if isinstance(w, QComboBox) and w.isEditable():
+        return True
+    return False
+
+
+def _focused_text_editor(widget: Any = None) -> Any:
+    w = widget if widget is not None else QApplication.focusWidget()
+    if isinstance(w, (QLineEdit, QTextEdit, QPlainTextEdit)):
+        return w
+    if isinstance(w, QComboBox) and w.isEditable():
+        return w.lineEdit()
+    return None
+
+
+def build_file_clipboard_mime(
+    file_paths: Sequence[str],
+    *,
+    media_ids: Sequence[int] = (),
+    is_cut: bool = False,
+) -> QMimeData:
+    """Builds Windows Explorer & cross-platform QMimeData with Preferred DropEffect."""
+    norm_paths = [os.path.normpath(str(p)) for p in file_paths if p]
+    urls = [QUrl.fromLocalFile(p) for p in norm_paths]
+    effect_bytes = QByteArray(struct.pack("<I", DROPEFFECT_MOVE if is_cut else DROPEFFECT_COPY))
+    mime = QMimeData()
+    mime.setUrls(urls)
+    mime.setText("\r\n".join(norm_paths))
+    mime.setData(PLAIN_DROP_EFFECT_MIME, effect_bytes)
+    mime.setData(WIN_DROP_EFFECT_MIME, effect_bytes)
+    if media_ids:
+        id_payload = ",".join(str(int(m)) for m in media_ids).encode("ascii")
+        mime.setData(PG_MEDIA_IDS_MIME, QByteArray(id_payload))
+    return mime
+
+
+def _read_drop_effect(mime: QMimeData | None) -> int | None:
+    if mime is None:
+        return None
+    for fmt in (WIN_DROP_EFFECT_MIME, PLAIN_DROP_EFFECT_MIME):
+        raw = bytes(mime.data(fmt))
+        if len(raw) >= 4:
+            return int(struct.unpack("<I", raw[:4])[0])
+        if len(raw) >= 1:
+            return int(raw[0])
+    return None
+
+
+def parse_clipboard_file_payload(
+    mime: QMimeData | None,
+    *,
+    fallback_mimes: Sequence[QMimeData | None] = (),
+) -> tuple[list[str], list[int], bool]:
+    """Parses local file/folder paths, internal media IDs, and is_cut from QMimeData."""
+    active = mime if (mime is not None and mime.hasUrls()) else None
+    if active is None:
+        for fb in fallback_mimes:
+            if fb is not None and fb.hasUrls():
+                active = fb
+                break
+    if active is None:
+        return [], [], False
+
+    file_paths: list[str] = []
+    for u in active.urls():
+        if u.isLocalFile():
+            p = os.path.normpath(u.toLocalFile())
+            if os.path.exists(p):
+                file_paths.append(p)
+    if not file_paths:
+        return [], [], False
+
+    media_ids: list[int] = []
+    raw_ids = bytes(active.data(PG_MEDIA_IDS_MIME))
+    if raw_ids:
+        for tok in raw_ids.decode("ascii", errors="ignore").split(","):
+            tok = tok.strip()
+            if tok.isdigit():
+                media_ids.append(int(tok))
+
+    effect = _read_drop_effect(active)
+    if effect is None:
+        norm_urls = {os.path.normcase(p) for p in file_paths}
+        for fb in fallback_mimes:
+            if fb is not None and fb.hasUrls():
+                fb_urls = {
+                    os.path.normcase(os.path.normpath(u.toLocalFile()))
+                    for u in fb.urls()
+                    if u.isLocalFile()
+                }
+                if fb_urls == norm_urls:
+                    effect = _read_drop_effect(fb)
+                    if not media_ids:
+                        fb_ids = bytes(fb.data(PG_MEDIA_IDS_MIME))
+                        if fb_ids:
+                            for tok in fb_ids.decode("ascii", errors="ignore").split(","):
+                                tok = tok.strip()
+                                if tok.isdigit():
+                                    media_ids.append(int(tok))
+                    break
+
+    is_cut = bool(effect is not None and (effect & DROPEFFECT_MOVE) and not (effect & DROPEFFECT_COPY))
+    return file_paths, media_ids, is_cut
+
+
+def has_pasteable_clipboard_files(win: Any) -> bool:
+    """Returns True if clipboard (or in-process fallback) holds valid local file/folder paths."""
+    clipboard = QApplication.clipboard()
+    mime = clipboard.mimeData() if clipboard is not None else None
+    fallbacks = (
+        getattr(win, "_clipboard_mime", None),
+        getattr(win.left_nav_dock, "_clipboard_mime", None) if hasattr(win, "left_nav_dock") else None,
+    )
+    paths, _, _ = parse_clipboard_file_payload(mime, fallback_mimes=fallbacks)
+    return bool(paths)
+
+
+def resolve_paste_target_folder(win: Any) -> tuple[int, str] | None:
+    """
+    Returns (folder_id, folder_path) ONLY when a single online, non-excluded folder
+    is active in the Navigation Pane and no virtual/filtered scope is active.
+    """
+    nav = getattr(win, "left_nav_dock", None)
+    if nav is None:
+        return None
+    state = nav.current_filter_state() if hasattr(nav, "current_filter_state") else {}
+
+    folder_id = state.get("folder_id", getattr(nav, "_folder_id", None))
+    folder_ids = tuple(state.get("folder_ids") or ())
+    if folder_id is None or len(folder_ids) > 1:
+        return None
+    if len(folder_ids) == 1 and int(folder_ids[0]) != int(folder_id):
+        return None
+
+    # Reject virtual scopes (Albums, Smart Albums, People, Dates, Places, Tags, Subjects, Search)
+    if (
+        state.get("album_id") is not None
+        or state.get("album_ids")
+        or state.get("smart_album_id") is not None
+        or state.get("smart_album_ids")
+        or state.get("person_ids")
+        or state.get("date_year") is not None
+        or state.get("date_month") is not None
+        or state.get("date_day") is not None
+        or state.get("dates")
+        or state.get("location_country")
+        or state.get("location_state")
+        or state.get("location_city")
+        or state.get("locations")
+        or state.get("include_tag_ids")
+        or state.get("exclude_tag_ids")
+        or state.get("untagged_only")
+    ):
+        return None
+
+    if (
+        getattr(win, "_active_subject_ids", None)
+        or getattr(win, "_favourites_only", False)
+        or getattr(win, "_active_map_media_ids", None) is not None
+        or getattr(win, "_active_similar_order", None) is not None
+        or getattr(win, "_active_special_people_filter", None)
+    ):
+        return None
+
+    search_txt = str(getattr(win, "_active_search_text", "") or "").strip()
+    if not search_txt and hasattr(win, "search_input") and win.search_input is not None:
+        try:
+            search_txt = str(win.search_input.text() or "").strip()
+        except Exception:
+            search_txt = ""
+    if search_txt:
+        return None
+
+    frow = win.catalog_repo.get_folder_by_id(int(folder_id))
+    if not frow:
+        return None
+    if str(frow.get("monitor_mode") or "always").lower() == "excluded":
+        return None
+    fpath = os.path.normpath(str(frow.get("path") or ""))
+    if not fpath or not os.path.isdir(fpath):
+        return None
+    return int(frow["id"]), fpath
+
+
+def clear_cut_state(win: Any) -> None:
+    """Clears dimmed cut indicators and in-process cut tracking on *win*."""
+    win._cut_clipboard_paths = set()
+    win._cut_media_ids = set()
+    if hasattr(win, "grid_view") and win.grid_view is not None:
+        win.grid_view.set_cut_media_ids(set())
+
+
+def handle_clipboard_data_changed(win: Any) -> None:
+    """
+    Clears dimmed cut thumbnails ONLY when the system clipboard actually changed
+    away from our active cut payload (safe against async Win32 WM_CLIPBOARDUPDATE).
+    """
+    if getattr(win, "_updating_cut_clipboard", False):
+        return
+    pending_paths = getattr(win, "_cut_clipboard_paths", None)
+    if not pending_paths:
+        clear_cut_state(win)
+        return
+    clipboard = QApplication.clipboard()
+    mime = clipboard.mimeData() if clipboard is not None else None
+    paths, _, is_cut = parse_clipboard_file_payload(mime)
+    cur_norm = {os.path.normcase(p) for p in paths}
+    if is_cut and cur_norm == pending_paths:
+        return
+    clear_cut_state(win)
+
+
+def copy_or_cut_selection_to_clipboard(win: Any, *, is_cut: bool = False) -> bool:
+    """
+    Cuts or copies the active selection to the clipboard with Explorer Preferred DropEffect.
+    Respects focused text inputs and Single Media Viewer Markup mode.
+    """
+    editor = _focused_text_editor()
+    if editor is not None:
+        if is_cut and hasattr(editor, "cut"):
+            editor.cut()
+        elif not is_cut and hasattr(editor, "copy"):
+            editor.copy()
+        return False
+
+    if not is_cut and getattr(getattr(win, "media_viewer", None), "is_markup_mode", False):
+        if win.media_viewer.copy_active_markup_element():
+            return True
+
+    in_viewer = (
+        hasattr(win, "central_stack")
+        and hasattr(win, "media_viewer")
+        and win.central_stack.currentWidget() == win.media_viewer
+        and win.media_viewer.current_media_id is not None
+    )
+    target_ids = (
+        [int(win.media_viewer.current_media_id)]
+        if in_viewer
+        else (win.grid_view.selected_media_ids() or list(getattr(win, "_selected_ids", ())))
+    )
+    if not target_ids:
+        return False
+
+    paths: list[str] = []
+    valid_ids: list[int] = []
+    for mid in target_ids:
+        try:
+            detail = win.catalog_repo.get_media_detail(int(mid))
+            fpath = Path(detail["folder_path"]) / str(detail["filename"])
+            if fpath.exists():
+                paths.append(str(fpath.resolve()))
+                valid_ids.append(int(mid))
+        except Exception:
+            pass
+    if not paths:
+        return False
+
+    win._copied_urls = [QUrl.fromLocalFile(p) for p in paths]
+    win._clipboard_mime = build_file_clipboard_mime(paths, media_ids=valid_ids, is_cut=is_cut)
+    if is_cut:
+        win._cut_clipboard_paths = {os.path.normcase(os.path.normpath(p)) for p in paths}
+        win._cut_media_ids = set(valid_ids)
+    else:
+        win._cut_clipboard_paths = set()
+        win._cut_media_ids = set()
+
+    win._updating_cut_clipboard = True
+    try:
+        QApplication.clipboard().setMimeData(
+            build_file_clipboard_mime(paths, media_ids=valid_ids, is_cut=is_cut)
+        )
+    except Exception:
+        pass
+    finally:
+        win._updating_cut_clipboard = False
+
+    if hasattr(win, "grid_view") and win.grid_view is not None:
+        win.grid_view.set_cut_media_ids(valid_ids if is_cut else set())
+
+    action_name = "Cut" if is_cut else "Copied"
+    item_w = "file" if len(paths) == 1 else "files"
+    if hasattr(win, "show_status_message"):
+        win.show_status_message(f"✓ {action_name} {len(paths)} {item_w} to clipboard", 3500)
+    elif hasattr(win, "statusBar"):
+        win.statusBar().showMessage(f"✓ {action_name} {len(paths)} {item_w} to clipboard", 3500)
+    return True
 
 
 def handle_folder_dropped_on_folder(
@@ -168,14 +471,32 @@ def handle_files_dropped_on_folder(
             src_fname = os.path.basename(norm_fpath)
             dst_fname = src_fname
             dst_path = os.path.join(target_dir, dst_fname)
-            counter = 1
             stem, ext = os.path.splitext(src_fname)
-            while os.path.exists(dst_path):
-                dst_fname = f"{stem} ({counter}){ext}"
+            if os.path.exists(dst_path):
+                dst_fname = f"{stem} - Copy{ext}"
                 dst_path = os.path.join(target_dir, dst_fname)
-                counter += 1
+                counter = 2
+                while os.path.exists(dst_path):
+                    dst_fname = f"{stem} - Copy ({counter}){ext}"
+                    dst_path = os.path.join(target_dir, dst_fname)
+                    counter += 1
             try:
                 shutil.copy2(norm_fpath, dst_path)
+                # Copy .xmp sidecar alongside copied file if present
+                src_p = Path(norm_fpath)
+                dst_p = Path(dst_path)
+                for xmp_cand in (src_p.with_name(src_p.name + ".xmp"), src_p.with_suffix(".xmp")):
+                    if xmp_cand.exists() and xmp_cand != src_p:
+                        dst_xmp = (
+                            dst_p.with_name(dst_p.name + ".xmp")
+                            if xmp_cand.name == src_p.name + ".xmp"
+                            else dst_p.with_suffix(".xmp")
+                        )
+                        try:
+                            shutil.copy2(str(xmp_cand), str(dst_xmp))
+                        except OSError:
+                            pass
+                        break
                 st = os.stat(dst_path)
                 upsert_batch.append(
                     {
@@ -184,7 +505,7 @@ def handle_files_dropped_on_folder(
                         "ext": ext.lower().lstrip("."),
                         "size": int(st.st_size),
                         "mtime": int(st.st_mtime),
-                        "date_taken": None,
+                        "date_taken": _timestamp_from_filename(Path(dst_fname).stem),
                     }
                 )
                 copied_count += 1
@@ -351,31 +672,23 @@ def handle_paste_from_clipboard(
 ) -> None:
     """Pastes markup item in Markup mode, or files/folders from clipboard into the active or target folder."""
     if target_folder_id is None and target_folder_path is None:
-        focus_w = QApplication.focusWidget()
-        if isinstance(focus_w, (QLineEdit, QTextEdit, QPlainTextEdit)):
-            focus_w.paste()
+        editor = _focused_text_editor()
+        if editor is not None and hasattr(editor, "paste"):
+            editor.paste()
             return
-        if getattr(win.media_viewer, "is_markup_mode", False):
+        if getattr(getattr(win, "media_viewer", None), "is_markup_mode", False):
             if win.media_viewer.paste_markup_element() is not None:
                 return
-    clipboard = QApplication.clipboard()
-    mime = clipboard.mimeData()
-    if not mime or not mime.hasUrls():
-        mime = getattr(win, "_clipboard_mime", None)
-    if (not mime or not mime.hasUrls()) and hasattr(win, "left_nav_dock"):
-        mime = getattr(win.left_nav_dock, "_clipboard_mime", None)
-    if not mime or not mime.hasUrls():
-        win.statusBar().showMessage("Clipboard is empty or does not contain files.", 3000)
-        return
 
-    file_paths: list[str] = []
-    for u in mime.urls():
-        if u.isLocalFile():
-            p = u.toLocalFile()
-            if os.path.exists(p):
-                file_paths.append(p)
+    clipboard = QApplication.clipboard()
+    mime = clipboard.mimeData() if clipboard is not None else None
+    fallbacks = (
+        getattr(win, "_clipboard_mime", None),
+        getattr(win.left_nav_dock, "_clipboard_mime", None) if hasattr(win, "left_nav_dock") else None,
+    )
+    file_paths, _clip_mids, is_cut = parse_clipboard_file_payload(mime, fallback_mimes=fallbacks)
     if not file_paths:
-        win.statusBar().showMessage("No valid local files in clipboard.", 3000)
+        win.statusBar().showMessage("Clipboard is empty or does not contain files.", 3000)
         return
 
     if target_folder_id is not None or target_folder_path:
@@ -390,83 +703,55 @@ def handle_paste_from_clipboard(
                     target_folder_id = int(f["id"])
                     break
     else:
-        target_folder_id = getattr(win.left_nav_dock, "_folder_id", None)
-        if target_folder_id is not None:
-            folder_row = win.catalog_repo.get_folder_by_id(target_folder_id)
-            if folder_row:
-                target_folder_path = folder_row["path"]
-
-        if not target_folder_path:
-            sel = win.grid_view.selected_media_ids() or list(win._selected_ids)
-            if sel:
-                detail = win.catalog_repo.get_media_detail(sel[0])
-                target_folder_id = detail.get("folder_id")
-                target_folder_path = detail.get("folder_path")
-
-        if not target_folder_path:
-            all_f = win.catalog_repo.get_folders()
-            if all_f:
-                target_folder_id = all_f[0]["id"]
-                target_folder_path = all_f[0]["path"]
+        resolved = resolve_paste_target_folder(win)
+        if resolved is not None:
+            target_folder_id, target_folder_path = resolved
 
     if not target_folder_path or target_folder_id is None:
-        win.statusBar().showMessage("Please select a target folder to paste into.", 3000)
+        win.statusBar().showMessage("Select a single folder to paste files", 3500)
         return
 
-    effect = bytes(mime.data("Preferred DropEffect"))
-    if not effect:
-        effect = bytes(mime.data('application/x-qt-windows-mime;value="Preferred DropEffect"'))
-    if not effect:
-        norm_urls = {os.path.normcase(os.path.normpath(p)) for p in file_paths}
-        for fallback_mime in (
-            getattr(win, "_clipboard_mime", None),
-            getattr(win.left_nav_dock, "_clipboard_mime", None) if hasattr(win, "left_nav_dock") else None,
-        ):
-            if fallback_mime is not None and fallback_mime.hasUrls():
-                fb_urls = {
-                    os.path.normcase(os.path.normpath(u.toLocalFile()))
-                    for u in fallback_mime.urls()
-                    if u.isLocalFile()
-                }
-                if fb_urls == norm_urls:
-                    effect = bytes(fallback_mime.data("Preferred DropEffect"))
-                    if not effect:
-                        effect = bytes(
-                            fallback_mime.data('application/x-qt-windows-mime;value="Preferred DropEffect"')
-                        )
-                    break
-    is_copy = True
-    if effect.startswith(b"\x02"):
-        is_copy = False
+    target_dir = os.path.normpath(target_folder_path)
+    is_copy = not is_cut
+
+    # Cut + Paste into the exact same folder: safe no-op, clear cut state cleanly
+    if is_cut and all(
+        os.path.normcase(os.path.dirname(os.path.normpath(p))) == os.path.normcase(target_dir)
+        for p in file_paths
+    ):
+        clear_cut_state(win)
+        if hasattr(win, "left_nav_dock") and hasattr(win.left_nav_dock, "_clipboard_mime"):
+            win.left_nav_dock._clipboard_mime = None
+        win._clipboard_mime = None
+        win._updating_cut_clipboard = True
+        try:
+            clipboard.clear()
+        except Exception:
+            pass
+        finally:
+            win._updating_cut_clipboard = False
+        win.statusBar().showMessage("Files are already in this folder.", 3000)
+        return
 
     win._on_files_dropped_on_folder(
         target_folder_id=target_folder_id,
-        target_folder_path=target_folder_path,
+        target_folder_path=target_dir,
         file_paths=file_paths,
         is_copy=is_copy,
     )
 
-    if not is_copy:
-        win.grid_view.set_cut_media_ids(set())
+    if is_cut:
+        clear_cut_state(win)
         if hasattr(win, "left_nav_dock") and hasattr(win.left_nav_dock, "_clipboard_mime"):
             win.left_nav_dock._clipboard_mime = None
         remaining_paths = [p for p in file_paths if os.path.exists(p)]
-
-        def _make_copy_mime() -> QMimeData:
-            nm = QMimeData()
-            nm.setUrls([QUrl.fromLocalFile(p) for p in remaining_paths])
-            nm.setData("Preferred DropEffect", QByteArray(b"\x05\x00\x00\x00"))
-            nm.setData(
-                'application/x-qt-windows-mime;value="Preferred DropEffect"',
-                QByteArray(b"\x05\x00\x00\x00"),
-            )
-            return nm
-
-        win._clipboard_mime = _make_copy_mime() if remaining_paths else None
+        win._clipboard_mime = (
+            build_file_clipboard_mime(remaining_paths, is_cut=False) if remaining_paths else None
+        )
         win._updating_cut_clipboard = True
         try:
             if remaining_paths:
-                clipboard.setMimeData(_make_copy_mime())
+                clipboard.setMimeData(build_file_clipboard_mime(remaining_paths, is_cut=False))
             else:
                 clipboard.clear()
         except Exception:

@@ -386,6 +386,10 @@ class _LeftNavTree(QTreeWidget):
                 elif ntype == "folder":
                     self._start_folder_drag(item, drag_button=drag_btn)
                 return
+            # Suppress Qt drag-selection jitter before startDragDistance() to avoid duplicate selection signals
+            if self._drag_button == Qt.LeftButton and not (event.modifiers() & Qt.ShiftModifier):
+                event.accept()
+                return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
@@ -985,7 +989,7 @@ class LeftNavigationDock(QDockWidget):
         self._dates: list[tuple[int, int | None, int | None]] = []
         self._include_tag_ids: set[int] = set()
         self._exclude_tag_ids: set[int] = set()
-        self._tag_boolean_mode: Literal["AND", "OR"] = "AND"
+        self._tag_boolean_mode: Literal["AND", "OR"] = "OR"
         self._untagged_only: bool = False
         self._person_ids: set[int] = set()
         self._person_boolean_mode: Literal["AND", "OR"] = "OR"
@@ -1052,6 +1056,9 @@ class LeftNavigationDock(QDockWidget):
         # Fast lookup maps for tree items
         self._album_items: dict[int, QTreeWidgetItem] = {}
         self._smart_album_items: dict[int, QTreeWidgetItem] = {}
+        self._smart_album_count_cache: dict[int, int] = {}
+        self._smart_album_count_gen: int = 0
+        self._active_smart_count_workers: set[Any] = set()
         self._folder_items: dict[int, QTreeWidgetItem] = {}
         self._tag_items: dict[int, QTreeWidgetItem] = {}
         self._person_items: dict[int, QTreeWidgetItem] = {}
@@ -2430,20 +2437,83 @@ class LeftNavigationDock(QDockWidget):
             self.root_my_albums.addChild(item)
             self._album_items[aid] = item
 
+        use_sync_smart = "PYTEST_CURRENT_TEST" in os.environ
+        if use_sync_smart:
+            try:
+                smart_albums = repo.get_smart_albums_with_counts()
+            except Exception:
+                smart_albums = []
+            for salb in smart_albums:
+                sid = int(salb["id"])
+                name = str(salb["name"])
+                cnt = int(salb.get("item_count", 0))
+                self._smart_album_count_cache[sid] = cnt
+                item = QTreeWidgetItem([f"{name} ({cnt})"])
+                item.setData(0, _NODE_TYPE_ROLE, "smart_album")
+                item.setData(0, _NODE_PAYLOAD_ROLE, (sid, name))
+                item.setIcon(0, smart_icon)
+                self.root_smart_albums.addChild(item)
+                self._smart_album_items[sid] = item
+        else:
+            try:
+                rows = repo.engine.catalog_conn().execute(
+                    "SELECT id, name FROM smart_albums ORDER BY id ASC;"
+                ).fetchall()
+            except Exception:
+                rows = []
+            for r in rows:
+                sid = int(r["id"])
+                name = str(r["name"])
+                cached_cnt = self._smart_album_count_cache.get(sid)
+                label = f"{name} ({cached_cnt})" if cached_cnt is not None else name
+                item = QTreeWidgetItem([label])
+                item.setData(0, _NODE_TYPE_ROLE, "smart_album")
+                item.setData(0, _NODE_PAYLOAD_ROLE, (sid, name))
+                item.setIcon(0, smart_icon)
+                self.root_smart_albums.addChild(item)
+                self._smart_album_items[sid] = item
+            if rows and getattr(repo, "engine", None) is not None:
+                from PySide6.QtCore import QThreadPool
+                from src.ui.async_ui_workers import SmartAlbumCountsWorker
+
+                self._smart_album_count_gen += 1
+                gen = self._smart_album_count_gen
+                worker = SmartAlbumCountsWorker(repo.engine, gen)
+                worker.setAutoDelete(False)
+                worker.signals.setParent(self)
+                self._active_smart_count_workers.add(worker)
+                worker.signals.ready.connect(self._on_smart_album_counts_ready)
+                worker.signals.finished.connect(
+                    lambda w=worker: self._retire_smart_count_worker(w)
+                )
+                QThreadPool.globalInstance().start(worker)
+
+    def _on_smart_album_counts_ready(self, generation: int, smart_albums: list[dict[str, Any]]) -> None:
+        if generation != getattr(self, "_smart_album_count_gen", 0):
+            return
+        self._updating_tree = True
+        self.tree.blockSignals(True)
         try:
-            smart_albums = repo.get_smart_albums_with_counts()
-        except Exception:
-            smart_albums = []
-        for salb in smart_albums:
-            sid = int(salb["id"])
-            name = str(salb["name"])
-            cnt = int(salb.get("item_count", 0))
-            item = QTreeWidgetItem([f"{name} ({cnt})"])
-            item.setData(0, _NODE_TYPE_ROLE, "smart_album")
-            item.setData(0, _NODE_PAYLOAD_ROLE, (sid, name))
-            item.setIcon(0, smart_icon)
-            self.root_smart_albums.addChild(item)
-            self._smart_album_items[sid] = item
+            for salb in smart_albums:
+                sid = int(salb["id"])
+                name = str(salb["name"])
+                cnt = int(salb.get("item_count", 0))
+                self._smart_album_count_cache[sid] = cnt
+                item = self._smart_album_items.get(sid)
+                if item is not None:
+                    item.setText(0, f"{name} ({cnt})")
+        finally:
+            self.tree.blockSignals(False)
+            self._updating_tree = False
+
+    def _retire_smart_count_worker(self, worker: Any) -> None:
+        self._active_smart_count_workers.discard(worker)
+        sig = getattr(worker, "signals", None)
+        if sig is not None:
+            try:
+                sig.deleteLater()
+            except RuntimeError:
+                pass
 
     def refresh_albums_only(self, repo: CatalogRepository) -> None:
         """Refresh only the Static and Smart Albums counts without rebuilding the full tree."""
@@ -2525,7 +2595,12 @@ class LeftNavigationDock(QDockWidget):
     # -------------------------------------------------------------------------
     # Visual Selection Synchronization
     # -------------------------------------------------------------------------
-    def _sync_tree_selection(self, *, scroll_to_selected: bool = True) -> None:
+    def _sync_tree_selection(
+        self,
+        *,
+        scroll_to_selected: bool = True,
+        select_all_default: bool = True,
+    ) -> None:
         """Synchronizes tree node visual selection (.setSelected) with internal filter state."""
         prev_block = self.tree.blockSignals(True)
         try:
@@ -2803,13 +2878,14 @@ class LeftNavigationDock(QDockWidget):
                 and not self._person_ids
                 and not self._ratings
             )
-            if is_all_media and self._dates_section_active and hasattr(self, "root_dates") and self.root_dates is not None:
-                self.root_dates.setSelected(True)
-                self.tree.setCurrentItem(self.root_dates)
-            elif hasattr(self, "root_all") and self.root_all is not None:
-                self.root_all.setSelected(is_all_media)
-                if is_all_media:
-                    self.tree.setCurrentItem(self.root_all)
+            if select_all_default:
+                if is_all_media and self._dates_section_active and hasattr(self, "root_dates") and self.root_dates is not None:
+                    self.root_dates.setSelected(True)
+                    self.tree.setCurrentItem(self.root_dates)
+                elif hasattr(self, "root_all") and self.root_all is not None:
+                    self.root_all.setSelected(is_all_media)
+                    if is_all_media:
+                        self.tree.setCurrentItem(self.root_all)
         finally:
             self.tree.blockSignals(prev_block)
 
@@ -2835,6 +2911,8 @@ class LeftNavigationDock(QDockWidget):
         selected = self.tree.selectedItems()
         if not selected:
             self._sync_tree_selection(scroll_to_selected=False)
+            return
+        if all(str(it.data(0, _NODE_TYPE_ROLE) or "").startswith("section_") for it in selected):
             return
 
         tag_items: list[QTreeWidgetItem] = []
@@ -2949,6 +3027,13 @@ class LeftNavigationDock(QDockWidget):
             return
 
         if album_tuples or smart_album_tuples:
+            if len(album_tuples) == 1 and not smart_album_tuples:
+                self._last_sel_handled_node = ("album", int(album_tuples[0][0]))
+            elif len(smart_album_tuples) == 1 and not album_tuples:
+                self._last_sel_handled_node = ("smart_album", int(smart_album_tuples[0][0]))
+            else:
+                self._last_sel_handled_node = None
+            self._last_sel_handled_ts = time.monotonic()
             self._select_albums_scope(
                 album_tuples=album_tuples,
                 smart_album_tuples=smart_album_tuples,
@@ -3111,6 +3196,8 @@ class LeftNavigationDock(QDockWidget):
                 self._last_sel_handled_node = ("folder", int(folder_tuples[0][0]))
             elif date_tuples and len(date_tuples) == 1:
                 self._last_sel_handled_node = ("date", tuple(date_tuples[0]))
+            elif place_tuples and len(place_tuples) == 1:
+                self._last_sel_handled_node = ("place", tuple(place_tuples[0]))
             else:
                 self._last_sel_handled_node = None
             self._last_sel_handled_ts = time.monotonic()
@@ -3154,10 +3241,20 @@ class LeftNavigationDock(QDockWidget):
         if ntype == "album" and isinstance(payload, tuple):
             if ctrl_held or shift_held or (len(self._album_ids) + len(self._smart_album_ids) > 1):
                 return
+            if (
+                getattr(self, "_last_sel_handled_node", None) == ("album", int(payload[0]))
+                and (time.monotonic() - getattr(self, "_last_sel_handled_ts", 0.0)) < 0.35
+            ):
+                return
             self._select_album_scope(album_id=int(payload[0]), album_name=str(payload[1]))
             return
         if ntype == "smart_album" and isinstance(payload, tuple):
             if ctrl_held or shift_held or (len(self._album_ids) + len(self._smart_album_ids) > 1):
+                return
+            if (
+                getattr(self, "_last_sel_handled_node", None) == ("smart_album", int(payload[0]))
+                and (time.monotonic() - getattr(self, "_last_sel_handled_ts", 0.0)) < 0.35
+            ):
                 return
             self._select_smart_album_scope(smart_album_id=int(payload[0]), smart_album_name=str(payload[1]))
             return
@@ -3201,7 +3298,7 @@ class LeftNavigationDock(QDockWidget):
             self.filter_changed.emit()
             return
         if ntype == "section_people":
-            self.select_person(None)
+            self.select_person(None, emit_signal=False)
             self.people_directory_requested.emit()
             return
         if ntype == "section_ratings":
@@ -3218,6 +3315,11 @@ class LeftNavigationDock(QDockWidget):
             if ctrl_held or shift_held or len(self._locations) > 1:
                 return
             country, state, city = payload if isinstance(payload, tuple) else (str(payload), "", "")
+            if (
+                getattr(self, "_last_sel_handled_node", None) == ("place", (str(country or ""), str(state or ""), str(city or "")))
+                and (time.monotonic() - getattr(self, "_last_sel_handled_ts", 0.0)) < 0.35
+            ):
+                return
             self.place_selected.emit(country, state, city)
             return
         if ntype == "folder":
@@ -3226,8 +3328,11 @@ class LeftNavigationDock(QDockWidget):
             if ctrl_held or shift_held or len(self._folder_ids) > 1:
                 return
             if (
-                getattr(self, "_last_sel_handled_node", None) == ("folder", int(payload))
-                and (time.monotonic() - getattr(self, "_last_sel_handled_ts", 0.0)) < 0.35
+                (
+                    getattr(self, "_last_sel_handled_node", None) == ("folder", int(payload))
+                    and (time.monotonic() - getattr(self, "_last_sel_handled_ts", 0.0)) < 0.35
+                )
+                or (self._folder_ids == [int(payload)] and not self._dates and self._album_id is None)
             ):
                 return
             self._folder_id = int(payload)
@@ -3248,8 +3353,11 @@ class LeftNavigationDock(QDockWidget):
             if ctrl_held or shift_held or len(self._dates) > 1:
                 return
             if (
-                getattr(self, "_last_sel_handled_node", None) == ("date", tuple(payload))
-                and (time.monotonic() - getattr(self, "_last_sel_handled_ts", 0.0)) < 0.35
+                (
+                    getattr(self, "_last_sel_handled_node", None) == ("date", tuple(payload))
+                    and (time.monotonic() - getattr(self, "_last_sel_handled_ts", 0.0)) < 0.35
+                )
+                or (self._dates == [(int(payload[0]), payload[1], payload[2])] and not self._folder_ids)
             ):
                 return
             self._date_year, self._date_month, self._date_day = payload
@@ -3962,9 +4070,12 @@ class LeftNavigationDock(QDockWidget):
             for d in descendants:
                 suffix = str(d["full_path"])[len(old_prefix) :]
                 conn.execute("UPDATE tags SET full_path = ? WHERE id = ?;", (f"{new_prefix}{suffix}", int(d["id"])))
+            from src.db.connection import WRITABLE_MEDIA_ROW_SQL
+
             conn.execute(
-                "UPDATE media SET metadata_dirty = 1 WHERE id IN "
-                "(SELECT mt.media_id FROM media_tags mt JOIN tag_closure tc ON mt.tag_id = tc.descendant_id WHERE tc.ancestor_id = ?);",
+                f"UPDATE media SET metadata_dirty = 1 WHERE id IN "
+                f"(SELECT mt.media_id FROM media_tags mt JOIN tag_closure tc ON mt.tag_id = tc.descendant_id WHERE tc.ancestor_id = ?) "
+                f"AND {WRITABLE_MEDIA_ROW_SQL};",
                 (int(tag_id),),
             )
             conn.commit()
@@ -4416,25 +4527,17 @@ class LeftNavigationDock(QDockWidget):
         """Copies or cuts a folder to the clipboard with Windows Explorer Preferred DropEffect."""
         if not folder_path:
             return
-        effect = QByteArray(b"\x02\x00\x00\x00" if is_cut else b"\x05\x00\x00\x00")
+        from src.ui.folder_clipboard_ops import build_file_clipboard_mime
 
-        def _make_mime() -> QMimeData:
-            m = QMimeData()
-            m.setUrls([QUrl.fromLocalFile(folder_path)])
-            m.setText(folder_path)
-            m.setData("Preferred DropEffect", effect)
-            m.setData('application/x-qt-windows-mime;value="Preferred DropEffect"', effect)
-            return m
-
-        self._clipboard_mime = _make_mime()
+        self._clipboard_mime = build_file_clipboard_mime([folder_path], is_cut=is_cut)
         main_win = self.window()
         if main_win is not None:
             if hasattr(main_win, "_clipboard_mime"):
-                main_win._clipboard_mime = _make_mime()
+                main_win._clipboard_mime = build_file_clipboard_mime([folder_path], is_cut=is_cut)
             if hasattr(main_win, "grid_view") and main_win.grid_view is not None:
                 main_win.grid_view.set_cut_media_ids(set())
         try:
-            QGuiApplication.clipboard().setMimeData(_make_mime())
+            QGuiApplication.clipboard().setMimeData(build_file_clipboard_mime([folder_path], is_cut=is_cut))
         except Exception:
             pass
         if main_win is not None and hasattr(main_win, "show_status_message"):
@@ -4662,7 +4765,7 @@ class LeftNavigationDock(QDockWidget):
         self._update_summary_label()
         self.filter_changed.emit()
 
-    def select_person(self, person_id: int | None, toggle: bool = False) -> None:
+    def select_person(self, person_id: int | None, toggle: bool = False, *, emit_signal: bool = True) -> None:
         self._updating_tree = True
         try:
             if person_id is None:
@@ -4680,7 +4783,8 @@ class LeftNavigationDock(QDockWidget):
         finally:
             self._updating_tree = False
         self._update_summary_label()
-        self.filter_changed.emit()
+        if emit_signal:
+            self.filter_changed.emit()
 
     def unselect_person(self, person_id: int) -> None:
         """Removes a single person from active people filters."""
@@ -4810,6 +4914,7 @@ class LeftNavigationDock(QDockWidget):
         self._active_subject_labels = []
         self._include_tag_ids.clear()
         self._exclude_tag_ids.clear()
+        self._tag_boolean_mode = "OR"
         self._untagged_only = False
         self._person_ids.clear()
         self._person_boolean_mode = "OR"
@@ -4954,18 +5059,49 @@ class LeftNavigationDock(QDockWidget):
         """Select a Smart Album as the active gallery scope."""
         self._select_albums_scope(smart_album_tuples=[(int(smart_album_id), str(smart_album_name))])
 
-    def clear_all_filters(self, *, emit_signal: bool = True) -> None:
+    def clear_all_filters(
+        self,
+        *,
+        emit_signal: bool = True,
+        select_all_default: bool = True,
+    ) -> None:
         self._updating_tree = True
         try:
             self._clear_album_fields()
             self._reset_non_album_facets()
 
-            self._sync_tree_selection()
+            self._sync_tree_selection(
+                scroll_to_selected=select_all_default,
+                select_all_default=select_all_default,
+            )
         finally:
             self._updating_tree = False
         self._update_summary_label()
         if emit_signal:
             self.filter_changed.emit()
+
+    def select_people_root(self) -> None:
+        """Selects and scrolls to the People root node with signals blocked so no gallery query fires."""
+        root = getattr(self, "root_people", None)
+        if root is None:
+            return
+        prev_updating = self._updating_tree
+        self._updating_tree = True
+        prev_block = self.tree.blockSignals(True)
+        try:
+            for d_it in getattr(self, "_descendant_selected_items", []):
+                try:
+                    d_it.setData(0, _DESCENDANT_SELECTED_ROLE, False)
+                except RuntimeError:
+                    pass
+            self._descendant_selected_items.clear()
+            self.tree.clearSelection()
+            root.setSelected(True)
+            self.tree.setCurrentItem(root, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
+            self.tree.scrollToItem(root)
+        finally:
+            self.tree.blockSignals(prev_block)
+            self._updating_tree = prev_updating
 
     def selected_scope_description(self) -> str:
         parts: list[str] = []
@@ -5121,7 +5257,7 @@ class LeftNavigationDock(QDockWidget):
             rest_dates = [(int(self._date_year), self._date_month, self._date_day)]
         self._dates = [tuple(d) for d in rest_dates]
         self._include_tag_ids = set(state.get("include_tag_ids", ()))
-        self._tag_boolean_mode = state.get("tag_boolean_mode", "AND")
+        self._tag_boolean_mode = state.get("tag_boolean_mode", "OR")
         self._exclude_tag_ids = set(state.get("exclude_tag_ids", ()))
         self._untagged_only = state.get("untagged_only", False)
         self._person_ids = set(state.get("person_ids", ()))

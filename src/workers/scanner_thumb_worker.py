@@ -249,14 +249,20 @@ def _assign_tags_and_people_for_media(
     mid: int,
     h_tags: Sequence[str],
     people_list: Sequence[dict[str, Any]],
+    cancel_flag: Any | None = None,
 ) -> None:
     """
     Safely assigns hierarchical tags and people extracted from file metadata.
     Filters out PeopleTags/Face hierarchies and maps them to person tags.
     Deduplicates leaf tags against full hierarchical paths.
     """
+    if cancel_flag is not None and cancel_flag.is_set:
+        return
+
     assigned_people_names: set[str] = set()
     for p_entry in people_list:
+        if cancel_flag is not None and cancel_flag.is_set:
+            return
         p_name = str(p_entry.get("name") or "").strip()
         if p_name:
             repo.assign_person(
@@ -271,12 +277,16 @@ def _assign_tags_and_people_for_media(
     # Collect hierarchical and flat tags
     valid_tag_paths: list[str] = []
     for tag_path in h_tags:
+        if cancel_flag is not None and cancel_flag.is_set:
+            return
         norm_path = str(tag_path).replace("|", "/").strip().strip("/")
         if not norm_path:
             continue
         if norm_path.lower().startswith("face/"):
             parts = [p.strip() for p in norm_path.split("/") if p.strip()]
             person_name = _resolve_person_name_from_tag(repo, parts)
+            if cancel_flag is not None and cancel_flag.is_set:
+                return
             if person_name and person_name.lower() not in assigned_people_names:
                 repo.assign_person(
                     mid,
@@ -296,15 +306,21 @@ def _assign_tags_and_people_for_media(
         if "/" in p
     }
     for norm_path in valid_tag_paths:
+        if cancel_flag is not None and cancel_flag.is_set:
+            return
         if "/" not in norm_path and norm_path.lower() in hier_leaves:
             continue
         # If flat tag, see if an existing tag in catalog already has this name in its hierarchy
         if "/" not in norm_path and hasattr(repo, "find_tag_by_leaf_name"):
             existing_match = repo.find_tag_by_leaf_name(norm_path)
+            if cancel_flag is not None and cancel_flag.is_set:
+                return
             if existing_match is not None and existing_match.get("parent_id") is not None:
                 repo.assign_tag([mid], int(existing_match["id"]), mark_dirty=False)
                 continue
         tid = repo.create_tag(norm_path)
+        if cancel_flag is not None and cancel_flag.is_set:
+            return
         repo.assign_tag([mid], tid, mark_dirty=False)
 
 
@@ -444,7 +460,7 @@ class FolderSyncWorker(QRunnable):
                                             "ext": ext,
                                             "size": size_int,
                                             "mtime": mtime_int,
-                                            "date_taken": _timestamp_from_filename(Path(entry.name).stem) if is_vid else None,
+                                            "date_taken": _timestamp_from_filename(Path(entry.name).stem),
                                             "is_video": is_vid,
                                         }
                                     )

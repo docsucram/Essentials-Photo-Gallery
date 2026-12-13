@@ -646,18 +646,37 @@ class AppSettingsDialog(QDialog):
         v_meta.addLayout(h_face_row)
 
         self.chk_write_to_files = QCheckBox(
-            "Write metadata changes to original files", grp_meta
+            "Write metadata to files", grp_meta
         )
         self.chk_write_to_files.setChecked(not pause_write_back)
         self.chk_write_to_files.setToolTip(
-            "Saves your tags, ratings, captions, and people directly into the photo files so other apps can read them; leave unchecked to keep original files untouched (writes EXIF/XMP metadata)."
+            "Losslessly embeds ratings, captions, tags, confirmed people, and geotags directly inside JPEG, PNG, and WebP files "
+            "(preserving Lightroom, digiKam, and Windows compatibility) without touching the picture. Metadata for BMP, GIF, HEIC, TIFF, "
+            "and video files stays cleanly in your local catalog with zero .xmp sidecar clutter."
         )
         v_meta.addWidget(self.chk_write_to_files)
         self.chk_pause_write_back = self.chk_write_to_files
 
+        self.chk_write_raw_sidecars = QCheckBox(
+            "Also create .xmp sidecar files for Camera RAW files", grp_meta
+        )
+        self.chk_write_raw_sidecars.setChecked(
+            QSettings("PhotoGallery64", "PhotoGallery64").value("metadata/write_raw_sidecars", False, type=bool)
+        )
+        self.chk_write_raw_sidecars.setEnabled(self.chk_write_to_files.isChecked())
+        self.chk_write_raw_sidecars.setStyleSheet("padding-left: 20px;")
+        self.chk_write_raw_sidecars.setToolTip(
+            "Off by default so your folders stay clean. Turn on to save ratings, tags, captions, "
+            "and people for RAW files (.dng, .raf, .cr3, .nef, .arw, etc.) into .xmp sidecar files "
+            "for Lightroom or darktable."
+        )
+        self.chk_write_to_files.toggled.connect(self.chk_write_raw_sidecars.setEnabled)
+        v_meta.addWidget(self.chk_write_raw_sidecars)
+
         self.lbl_safe_hint = QLabel(
-            "When unchecked (default), tags, ratings, captions, and people are safely saved to the "
-            "gallery database without modifying your original image files on disk.",
+            "When unchecked (default), all metadata is safely saved to the local catalog database "
+            "without modifying files on disk. BMP, GIF, HEIC, and TIFF images and videos "
+            "never create .xmp sidecars.",
             grp_meta,
         )
         self.lbl_safe_hint.setWordWrap(True)
@@ -2254,29 +2273,8 @@ class AppSettingsDialog(QDialog):
                 QTimer.singleShot(0, lambda: self.txt_db_location.setCursorPosition(0))
             return
         try:
-            cat_path = Path(self.engine.catalog_path)
-            thumb_path = Path(self.engine.thumbnails_path)
-            sem_path = cat_path.parent / "semantic_vectors.db"
-            cat_mb = cat_path.stat().st_size / (1024 * 1024) if cat_path.exists() else 0.0
-            thumb_mb = thumb_path.stat().st_size / (1024 * 1024) if thumb_path.exists() else 0.0
-            sem_txt = (
-                f"  •  semantic_vectors.db ({sem_path.stat().st_size / (1024 * 1024):.1f} MB)"
-                if sem_path.is_file()
-                else ""
-            )
-            if hasattr(self, "txt_db_location"):
-                self.txt_db_location.setText(str(cat_path.parent))
-                QTimer.singleShot(0, lambda: self.txt_db_location.setCursorPosition(0))
-            conn = self.engine.catalog_conn()
-            media_cnt = int(conn.execute("SELECT COUNT(*) FROM media;").fetchone()[0])
-            folder_cnt = int(conn.execute("SELECT COUNT(*) FROM folders;").fetchone()[0])
-            people_cnt = int(conn.execute("SELECT COUNT(*) FROM people;").fetchone()[0])
-            dirty_cnt = int(conn.execute("SELECT COUNT(*) FROM media WHERE metadata_dirty = 1;").fetchone()[0])
-            self.lbl_db_stats.setText(
-                f"Indexed Media: {media_cnt:,} items across {folder_cnt:,} folders  |  "
-                f"People: {people_cnt:,}  |  Pending file writes: {dirty_cnt:,}\n"
-                f"Storage: catalog.db ({cat_mb:.1f} MB)  •  thumbnails.db ({thumb_mb:.1f} MB){sem_txt}"
-            )
+            from src.ui.main_window_nav_helpers import start_async_db_stats_refresh
+            start_async_db_stats_refresh(self)
         except Exception:
             self.lbl_db_stats.setText("Database statistics ready.")
 
@@ -2626,6 +2624,9 @@ class AppSettingsDialog(QDialog):
 
     def write_to_files_enabled(self) -> bool:
         return self.chk_write_to_files.isChecked()
+
+    def write_raw_sidecars_enabled(self) -> bool:
+        return self.chk_write_raw_sidecars.isChecked()
 
     def retention_days(self) -> int:
         return int(self.spin_retention.value())

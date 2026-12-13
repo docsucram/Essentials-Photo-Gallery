@@ -145,8 +145,10 @@ class FaceDetectionWorker(QRunnable):
         conn = self.engine.catalog_conn()
         has_backfill = conn.execute(
             """
-            SELECT 1 FROM media_people
-            WHERE state = 1 AND person_id IS NOT NULL AND embedding IS NULL
+            SELECT 1 FROM media_people mp
+            JOIN media m ON m.id = mp.media_id
+            WHERE mp.state = 1 AND mp.person_id IS NOT NULL AND mp.embedding IS NULL
+              AND m.is_missing = 0 AND m.is_video = 0 AND m.width IS NOT NULL
             LIMIT 1;
             """
         ).fetchone()
@@ -157,7 +159,7 @@ class FaceDetectionWorker(QRunnable):
             SELECT 1
             FROM media m
             JOIN folders f ON f.id = m.folder_id
-            WHERE m.is_missing = 0 AND m.is_video = 0 AND m.face_scan_version >= 0 AND m.face_scan_version < ?
+            WHERE m.is_missing = 0 AND m.is_video = 0 AND m.width IS NOT NULL AND m.face_scan_version >= 0 AND m.face_scan_version < ?
               AND COALESCE(f.scan_faces, 1) = 1
               AND COALESCE(f.monitor_mode, 'always') != 'excluded'
             LIMIT 1;
@@ -426,6 +428,7 @@ class FaceDetectionWorker(QRunnable):
             WHERE mp.state = 1
               AND m.is_missing = 0
               AND m.is_video = 0
+              AND m.width IS NOT NULL
               AND m.face_scan_version < 2
               AND COALESCE(f.scan_faces, 1) = 1
               AND COALESCE(f.monitor_mode, 'always') != 'excluded'
@@ -448,6 +451,7 @@ class FaceDetectionWorker(QRunnable):
             WHERE mp.state = 1
               AND m.is_missing = 0
               AND m.is_video = 0
+              AND m.width IS NOT NULL
               AND m.face_scan_version < 2
               AND mp.rect_w > 0.005
               AND mp.rect_h > 0.005
@@ -962,7 +966,7 @@ class FaceDetectionWorker(QRunnable):
                 SUM(CASE WHEN m.face_scan_version < ? THEN 1 ELSE 0 END) AS remaining
             FROM media m
             JOIN folders f ON f.id = m.folder_id
-            WHERE m.is_missing = 0 AND m.is_video = 0 AND m.face_scan_version >= 0
+            WHERE m.is_missing = 0 AND m.is_video = 0 AND m.width IS NOT NULL AND m.face_scan_version >= 0
               AND COALESCE(f.scan_faces, 1) = 1
               AND COALESCE(f.monitor_mode, 'always') != 'excluded';
             """,
@@ -991,7 +995,7 @@ class FaceDetectionWorker(QRunnable):
                 SELECT m.id, m.filename, m.orientation, f.path AS folder_path
                 FROM media m
                 JOIN folders f ON f.id = m.folder_id
-                WHERE m.is_missing = 0 AND m.is_video = 0 AND m.face_scan_version >= 0 AND m.face_scan_version < ?
+                WHERE m.is_missing = 0 AND m.is_video = 0 AND m.width IS NOT NULL AND m.face_scan_version >= 0 AND m.face_scan_version < ?
                   AND COALESCE(f.scan_faces, 1) = 1
                   AND COALESCE(f.monitor_mode, 'always') != 'excluded'
                   AND m.id > ?

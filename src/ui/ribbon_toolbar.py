@@ -16,6 +16,7 @@ from __future__ import annotations
 import calendar
 import datetime
 import math
+import random
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
@@ -290,7 +291,7 @@ def make_default_variation_base_image(w: int = 54, h: int = 38) -> np.ndarray:
     # 4. Center Core, Stamens and Golden Pollen
     core_r = pr * 0.22
     fdraw.ellipse([cx - core_r, cy - core_r, cx + core_r, cy + core_r], fill=(24, 12, 14, 255))
-    rng = np.random.RandomState(42)
+    rng = random.Random(42)
     for _ in range(60):
         ang = rng.uniform(0, 2 * math.pi)
         dist = rng.uniform(core_r * 0.7, core_r * 1.55)
@@ -298,13 +299,14 @@ def make_default_variation_base_image(w: int = 54, h: int = 38) -> np.ndarray:
         sy = cy + math.sin(ang) * dist
         fdraw.line([(cx + math.cos(ang) * core_r * 0.4, cy + math.sin(ang) * core_r * 0.4), (sx, sy)], fill=(50, 30, 20, 220), width=max(1, int(sw * 0.003)))
         pollen_r = rng.uniform(sw * 0.006, sw * 0.012)
-        pollen_col = (255, rng.randint(210, 245), rng.randint(20, 60), 255)
+        pollen_col = (255, rng.randint(210, 244), rng.randint(20, 59), 255)
         fdraw.ellipse([sx - pollen_r, sy - pollen_r, sx + pollen_r, sy + pollen_r], fill=pollen_col)
 
     # Seed capsule star
     cap_r = core_r * 0.48
     fdraw.ellipse([cx - cap_r, cy - cap_r, cx + cap_r, cy + cap_r], fill=(85, 115, 38, 255))
-    for ang in np.linspace(0, 2 * math.pi, 8, endpoint=False):
+    for i in range(8):
+        ang = i * (2 * math.pi / 8)
         ex = cx + math.cos(ang) * cap_r
         ey = cy + math.sin(ang) * cap_r
         fdraw.line([(cx, cy), (ex, ey)], fill=(255, 230, 110, 240), width=max(1, int(sw * 0.004)))
@@ -1258,7 +1260,7 @@ class _RibbonEffectsGallery(QFrame):
         super().showEvent(event)
         self._ensure_icons_loaded()
 
-    def set_dark_mode(self, is_dark: bool) -> None:
+    def set_dark_mode(self, is_dark: bool, *, extra_qss: str = "") -> None:
         self._is_dark = bool(is_dark)
         self._update_more_icon(is_dark)
         if is_dark:
@@ -1737,7 +1739,7 @@ class _FaceCarouselWidget(QWidget):
             }
         """
 
-    def set_dark_mode(self, is_dark: bool) -> None:
+    def set_dark_mode(self, is_dark: bool, *, extra_qss: str = "") -> None:
         self._is_dark = bool(is_dark)
         bg = "#14171C" if self._is_dark else "#FFFFFF"
         border = "#333A45" if self._is_dark else "#ABBFD3"
@@ -3482,6 +3484,7 @@ class RibbonToolbar(QWidget):
     crop_perspective_drag_started = Signal()
     crop_perspective_drag_ended = Signal()
     crop_auto_perspective_requested = Signal(str)
+    crop_guided_upright_toggled = Signal(bool)
     crop_reset_geometry_requested = Signal()
     crop_ai_expand_toggled = Signal(bool)
     crop_apply_requested = Signal()
@@ -7883,7 +7886,7 @@ class RibbonToolbar(QWidget):
         self.find_face_carousel.populate(people)
 
     def set_arrange_by(
-        self, mode: ArrangeMode, reverse_sort: bool | None = None
+        self, mode: ArrangeMode, reverse_sort: bool | None = None, *, emit_signal: bool = True
     ) -> None:
         self._arrange_by = mode
         if reverse_sort is not None:
@@ -7908,7 +7911,8 @@ class RibbonToolbar(QWidget):
             self.btn_reverse_sort.setChecked(self._reverse_sort)
             self.btn_reverse_sort.blockSignals(False)
 
-        self.arrange_changed.emit(self._arrange_by, self._reverse_sort)
+        if emit_signal:
+            self.arrange_changed.emit(self._arrange_by, self._reverse_sort)
 
     def current_arrange_state(self) -> tuple[ArrangeMode, bool]:
         return (self._arrange_by, self._reverse_sort)
@@ -7930,23 +7934,27 @@ class RibbonToolbar(QWidget):
                     self.cmb_arrange.setCurrentIndex(i)
                     break
             self.cmb_arrange.blockSignals(False)
-        self.arrange_changed.emit(self._arrange_by, self._reverse_sort)
+        if emit_signal:
+            self.arrange_changed.emit(self._arrange_by, self._reverse_sort)
 
     def _set_reverse_sort(self, reverse: bool) -> None:
         self._reverse_sort = bool(reverse)
         if hasattr(self, "btn_reverse_sort"):
             self.btn_reverse_sort.setChecked(self._reverse_sort)
-        self.arrange_changed.emit(self._arrange_by, self._reverse_sort)
+        if emit_signal:
+            self.arrange_changed.emit(self._arrange_by, self._reverse_sort)
 
     def _on_reverse_sort_clicked(self) -> None:
         self._reverse_sort = self.btn_reverse_sort.isChecked()
-        self.arrange_changed.emit(self._arrange_by, self._reverse_sort)
+        if emit_signal:
+            self.arrange_changed.emit(self._arrange_by, self._reverse_sort)
 
     def _on_arrange_ui_changed(self) -> None:
         mode = self.cmb_arrange.currentData()
         self._arrange_by = mode if mode else "date"
         self._reverse_sort = self.chk_reverse_sort.isChecked()
-        self.arrange_changed.emit(self._arrange_by, self._reverse_sort)
+        if emit_signal:
+            self.arrange_changed.emit(self._arrange_by, self._reverse_sort)
 
     def set_detail_flag(self, key: str, enabled: bool) -> None:
         if key in self._detail_checkboxes:
@@ -9702,14 +9710,26 @@ class RibbonToolbar(QWidget):
             self.crop_perspective_drag_started.emit,
             self.crop_perspective_drag_ended.emit,
         )
+        self.btn_ribbon_guided_upright = _mk_small_btn(
+            "Guided", "straighten_line", "Guided Upright: drag 2-4 vertical or horizontal lines along edges", geo_w, right_pad=6
+        )
+        self.btn_ribbon_guided_upright.setCheckable(True)
+        self.btn_ribbon_guided_upright.toggled.connect(
+            lambda c: self.crop_guided_upright_toggled.emit(c) if not self._crop_syncing else None
+        )
         self.btn_ribbon_geo_reset = _mk_small_btn(
             "Reset", "crop_reset", "Reset Straighten, Perspective, and Flip to neutral", geo_w, right_pad=6
         )
         self.btn_ribbon_geo_reset.clicked.connect(self.crop_reset_geometry_requested.emit)
+        row2_btns = QHBoxLayout()
+        row2_btns.setContentsMargins(0, 0, 0, 0)
+        row2_btns.setSpacing(3)
+        row2_btns.addWidget(self.btn_ribbon_guided_upright)
+        row2_btns.addWidget(self.btn_ribbon_geo_reset)
         geo_grid.addWidget(lbl_ph, 2, 0)
         geo_grid.addWidget(self.sl_ribbon_persp_h, 2, 1)
         geo_grid.addWidget(self.lbl_ribbon_persp_h, 2, 2)
-        geo_grid.addWidget(self.btn_ribbon_geo_reset, 2, 3, Qt.AlignLeft)
+        geo_grid.addLayout(row2_btns, 2, 3, Qt.AlignLeft)
 
         # Double-click individual sliders or readouts to reset that slider to 0
         for w_dbl in (
@@ -9765,6 +9785,7 @@ class RibbonToolbar(QWidget):
         grid_mode: str | None = None,
         straighten_deg: float | None = None,
         straighten_line_checked: bool | None = None,
+        guided_upright_checked: bool | None = None,
         perspective_v: float | None = None,
         perspective_h: float | None = None,
         ai_expand: bool | None = None,
@@ -9813,6 +9834,8 @@ class RibbonToolbar(QWidget):
                 self.lbl_ribbon_straighten.setText(f"{iv / 10.0:.1f}°")
             if straighten_line_checked is not None:
                 self.btn_ribbon_straighten_line.setChecked(bool(straighten_line_checked))
+            if guided_upright_checked is not None and hasattr(self, "btn_ribbon_guided_upright"):
+                self.btn_ribbon_guided_upright.setChecked(bool(guided_upright_checked))
             if perspective_v is not None:
                 iv = int(round(max(-100.0, min(100.0, float(perspective_v)))))
                 self.sl_ribbon_persp_v.setValue(iv)
@@ -12893,7 +12916,7 @@ class RibbonToolbar(QWidget):
                     f"QToolButton:hover {{ background: {pill_btn_hover}; border-radius: 4px; }}"
                 )
 
-    def set_dark_mode(self, is_dark: bool) -> None:
+    def set_dark_mode(self, is_dark: bool, *, extra_qss: str = "") -> None:
         self._dark_mode = bool(is_dark)
         self._is_dark = self._dark_mode
         self._apply_arrange_box_theme(self._dark_mode)
@@ -13339,6 +13362,7 @@ class RibbonToolbar(QWidget):
                 color: #FFFFFF;
             }
             """.replace("{icon_check}", icon_check).replace("{arrow_drop_down}", arrow_drop_down)
+            + extra_qss
         )
         for carousel in (getattr(self, "home_face_carousel", None), getattr(self, "find_face_carousel", None)):
             if carousel and hasattr(carousel, "set_dark_mode"):
@@ -13375,11 +13399,10 @@ class RibbonToolbar(QWidget):
         self._applied_theme_mode = tok.name
         self._current_theme_mode = tok.name
         if tok.is_dark:
-            self.set_dark_mode(True)
+            modern_qss = ""
             if tok.style_family == "modern":
-                self.setStyleSheet(
-                    self.styleSheet()
-                    + "\nQWidget#RibbonTopHeader { background: #14171C; border-bottom: none; }"
+                modern_qss = (
+                    "\nQWidget#RibbonTopHeader { background: #14171C; border-bottom: none; }"
                     + "\nRibbonToolbar { background: #14171C; }"
                     + "\nQTabWidget#RibbonTabs::pane { background: #181B20; border-top: 1px solid #2D3542; border-bottom: 1px solid #2D3542; border-left: none; border-right: none; top: -1px; }"
                     + "\nQTabWidget#RibbonTabs > QTabBar::tab { background: transparent; border: none; padding: 4px 14px; margin-top: 2px; margin-bottom: 0px; color: #94A3B8; font-weight: 500; }"
@@ -13389,6 +13412,7 @@ class RibbonToolbar(QWidget):
                     + "\nQToolButton#LargeRibbonBtn, QToolButton#SmallRibbonBtn { border-radius: 6px; }"
                     + "\nQToolButton#LargeRibbonBtn:hover, QToolButton#SmallRibbonBtn:hover { background: #2A303C; border: 1px solid #3B4659; }"
                 )
+            self.set_dark_mode(True, extra_qss=modern_qss)
         elif tok.style_family == "modern":
             self._apply_fluent_stylesheet()
         else:

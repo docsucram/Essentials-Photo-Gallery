@@ -19,6 +19,67 @@ from src.utils.paths import get_schema_path
 
 logger = logging.getLogger(__name__)
 
+# WLPG-clean writable metadata format SQL predicates (shared with CatalogRepository)
+EMBEDDED_EXT_SQL = "('jpg','jpeg','png','webp')"  # lossless in-file XMP (JPEG APP1, PNG iTXt, WebP XMP chunk)
+JPEG_EXT_SQL = EMBEDDED_EXT_SQL
+JPEG_AND_RAW_EXT_SQL = (
+    "('jpg','jpeg','png','webp','dng','raf','cr2','cr3','nef','arw','orf','rw2',"
+    "'pef','srw','3fr','iiq','kdc','mrw','nrw','sr2','x3f')"
+)
+WRITABLE_MEDIA_ROW_SQL = (
+    f"COALESCE(is_video, 0) = 0 AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {JPEG_AND_RAW_EXT_SQL}"
+)
+SET_DIRTY_IF_WRITABLE_SQL = (
+    f"metadata_dirty = CASE WHEN {WRITABLE_MEDIA_ROW_SQL} THEN 1 ELSE metadata_dirty END"
+)
+
+
+def read_write_raw_sidecars_pref() -> bool:
+    """Reads QSettings('PhotoGallery64', 'PhotoGallery64') metadata/write_raw_sidecars (default False)."""
+    try:
+        from PySide6.QtCore import QSettings
+
+        return bool(QSettings("PhotoGallery64", "PhotoGallery64").value("metadata/write_raw_sidecars", False, type=bool))
+    except Exception:
+        return False
+
+
+def fetch_writable_dirty_media_ids(
+    engine: DualDatabaseEngine, limit: int = 50, *, write_raw_sidecars: bool | None = None
+) -> list[int]:
+    """Clears legacy dirty flags on catalog-only formats and returns up to `limit` writable dirty media IDs."""
+    allow_raw = read_write_raw_sidecars_pref() if write_raw_sidecars is None else bool(write_raw_sidecars)
+    ext_sql = JPEG_AND_RAW_EXT_SQL if allow_raw else JPEG_EXT_SQL
+    conn = engine.catalog_conn()
+    has_non_writable = conn.execute(
+        f"SELECT 1 FROM media WHERE metadata_dirty = 1 AND NOT ({WRITABLE_MEDIA_ROW_SQL}) LIMIT 1;"
+    ).fetchone()
+    if has_non_writable is not None:
+        with engine.write_lock:
+            conn.execute(
+                f"UPDATE media SET metadata_dirty = 0 WHERE metadata_dirty = 1 AND NOT ({WRITABLE_MEDIA_ROW_SQL});"
+            )
+            conn.commit()
+    rows = conn.execute(
+        f"SELECT id FROM media WHERE metadata_dirty = 1 AND COALESCE(is_video, 0) = 0 AND width IS NOT NULL "
+        f"AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {ext_sql} LIMIT ?;",
+        (limit,),
+    ).fetchall()
+    return [int(r["id"]) for r in rows]
+
+
+def count_writable_dirty_media(
+    engine: DualDatabaseEngine, *, write_raw_sidecars: bool | None = None
+) -> int:
+    """Returns the count of sync-eligible writable dirty media rows."""
+    allow_raw = read_write_raw_sidecars_pref() if write_raw_sidecars is None else bool(write_raw_sidecars)
+    ext_sql = JPEG_AND_RAW_EXT_SQL if allow_raw else JPEG_EXT_SQL
+    row = engine.catalog_conn().execute(
+        f"SELECT COUNT(*) AS cnt FROM media WHERE metadata_dirty = 1 AND COALESCE(is_video, 0) = 0 "
+        f"AND width IS NOT NULL AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {ext_sql};"
+    ).fetchone()
+    return int(row["cnt"]) if row else 0
+
 THUMBNAILS_SCHEMA_SPLIT_MARKER = "-- === THUMBNAILS_DB_SCHEMA ==="
 
 
@@ -230,12 +291,55 @@ class DualDatabaseEngine:
                     cur.execute("PRAGMA foreign_keys = ON;")
                     conn.commit()
 
-            cur.execute("DROP TRIGGER IF EXISTS trg_media_people_dirty_update;")
-            cur.execute("""
+            for _trg in (
+                "trg_media_tags_dirty_insert",
+                "trg_media_tags_dirty_delete",
+                "trg_media_people_dirty_insert",
+                "trg_media_people_dirty_update",
+                "trg_media_people_dirty_delete",
+            ):
+                cur.execute(f"DROP TRIGGER IF EXISTS {_trg};")
+            cur.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS trg_media_tags_dirty_insert
+                AFTER INSERT ON media_tags
+                BEGIN
+                    UPDATE media SET metadata_dirty = 1
+                    WHERE id = NEW.media_id AND {WRITABLE_MEDIA_ROW_SQL};
+                END;
+            """)
+            cur.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS trg_media_tags_dirty_delete
+                AFTER DELETE ON media_tags
+                BEGIN
+                    UPDATE media SET metadata_dirty = 1
+                    WHERE id = OLD.media_id AND {WRITABLE_MEDIA_ROW_SQL};
+                END;
+            """)
+            cur.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS trg_media_people_dirty_insert
+                AFTER INSERT ON media_people
+                WHEN (NEW.state = 1)
+                BEGIN
+                    UPDATE media SET metadata_dirty = 1
+                    WHERE id = NEW.media_id AND {WRITABLE_MEDIA_ROW_SQL};
+                END;
+            """)
+            cur.execute(f"""
                 CREATE TRIGGER IF NOT EXISTS trg_media_people_dirty_update
                 AFTER UPDATE OF person_id, rect_x, rect_y, rect_w, rect_h, state ON media_people
+                WHEN (NEW.state = 1 OR OLD.state = 1)
                 BEGIN
-                    UPDATE media SET metadata_dirty = 1 WHERE id = NEW.media_id;
+                    UPDATE media SET metadata_dirty = 1
+                    WHERE id = NEW.media_id AND {WRITABLE_MEDIA_ROW_SQL};
+                END;
+            """)
+            cur.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS trg_media_people_dirty_delete
+                AFTER DELETE ON media_people
+                WHEN (OLD.state = 1)
+                BEGIN
+                    UPDATE media SET metadata_dirty = 1
+                    WHERE id = OLD.media_id AND {WRITABLE_MEDIA_ROW_SQL};
                 END;
             """)
         except Exception as exc:

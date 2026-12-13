@@ -323,6 +323,8 @@ class SearchScopeBar(QFrame):
     quick_group_selected = Signal(str, bool)    # (group_by, reverse)
     quick_subject_selected = Signal(str, str)   # (subject_key, label)
     customize_subjects_requested = Signal()
+    person_boolean_toggled = Signal(str)        # "AND" or "OR"
+    tag_boolean_toggled = Signal(str)           # "AND" or "OR"
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -958,6 +960,21 @@ class SearchScopeBar(QFrame):
         color = "#E2E8F0" if self._dark_mode else "#1E395B"
         return f"color: {color}; font-weight: bold; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent;"
 
+    def _bool_toggle_style(self) -> str:
+        if self._dark_mode:
+            return (
+                "QToolButton { color: #E2E8F0; font-weight: bold; font-family: 'Segoe UI'; font-size: 8.5pt; "
+                "background: rgba(148, 163, 184, 0.14); border: 1px solid rgba(148, 163, 184, 0.30); "
+                "border-radius: 3px; padding: 0px 5px; margin: 0px 1px; }"
+                "QToolButton:hover { background: #334155; border-color: #60A5FA; color: #FFFFFF; }"
+            )
+        return (
+            "QToolButton { color: #1E395B; font-weight: bold; font-family: 'Segoe UI'; font-size: 8.5pt; "
+            "background: rgba(30, 57, 91, 0.08); border: 1px solid rgba(30, 57, 91, 0.22); "
+            "border-radius: 3px; padding: 0px 5px; margin: 0px 1px; }"
+            "QToolButton:hover { background: #DCE8F6; border-color: #3399FF; color: #0F2540; }"
+        )
+
     def _make_prefix_label(self, text: str) -> QLabel:
         lbl = QLabel(text, self.chips_widget)
         lbl.setProperty("chip_role", "prefix")
@@ -969,6 +986,28 @@ class SearchScopeBar(QFrame):
         lbl.setProperty("chip_role", "sep")
         lbl.setStyleSheet(self._sep_label_style())
         return lbl
+
+    def _make_boolean_toggle_btn(self, facet: str, current_mode: str) -> QToolButton:
+        is_or = str(current_mode or "OR").upper() == "OR"
+        next_mode = "AND" if is_or else "OR"
+        btn = QToolButton(self.chips_widget)
+        btn.setText("/" if is_or else "+")
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setAutoRaise(True)
+        btn.setProperty("chip_role", "bool_toggle")
+        btn.setProperty("bool_facet", facet)
+        btn.setProperty("bool_mode", "OR" if is_or else "AND")
+        btn.setToolTip(
+            "Showing items matching ANY (OR) - click to switch to ALL (AND)"
+            if is_or
+            else "Showing items matching ALL (AND) - click to switch to ANY (OR)"
+        )
+        btn.setStyleSheet(self._bool_toggle_style())
+        if facet == "person":
+            btn.clicked.connect(lambda _c=False, m=next_mode: self.person_boolean_toggled.emit(m))
+        else:
+            btn.clicked.connect(lambda _c=False, m=next_mode: self.tag_boolean_toggled.emit(m))
+        return btn
 
     def _apply_chip_theme_styles(self) -> None:
         if not hasattr(self, "chips_layout"):
@@ -986,6 +1025,8 @@ class SearchScopeBar(QFrame):
                     w.setStyleSheet(self._prefix_label_style())
                 elif role == "sep":
                     w.setStyleSheet(self._sep_label_style())
+                elif role == "bool_toggle":
+                    w.setStyleSheet(self._bool_toggle_style())
 
     # -------------------------------------------------------------------------
     # Public Control & Query API
@@ -1036,17 +1077,16 @@ class SearchScopeBar(QFrame):
                 w.setParent(None)
                 w.deleteLater()
 
-        # 1. Active People Chips: "People: Alice + Bob" or Special: "People: All tagged or detected"
+        # 1. Active People Chips: "People: Alice / Bob" (OR) or "People: Alice + Bob" (AND)
         person_ids = filter_state.get("person_ids", ())
         if person_ids:
             self.chips_layout.addWidget(self._make_prefix_label("People:"))
 
-            person_mode = filter_state.get("person_boolean_mode", "AND")
-            sep_str = " / " if str(person_mode).upper() == "OR" else " + "
+            person_mode = filter_state.get("person_boolean_mode", "OR")
 
             for idx, pid in enumerate(person_ids):
                 if idx > 0:
-                    self.chips_layout.addWidget(self._make_sep_label(sep_str))
+                    self.chips_layout.addWidget(self._make_boolean_toggle_btn("person", str(person_mode)))
 
                 p_name = self._resolve_person_name(int(pid), catalog_repo)
                 chip = FilterChip(p_name, self.chips_widget, dark_mode=self._dark_mode)
@@ -1059,17 +1099,16 @@ class SearchScopeBar(QFrame):
             chip.remove_clicked.connect(self.special_people_clear_requested.emit)
             self.chips_layout.addWidget(chip)
 
-        # 2. Active Descriptive Tag Chips: "Tagged: Burma + Nansumay" or "Tagged: Burma / Nansumay"
+        # 2. Active Descriptive Tag Chips: "Tagged: Burma / Nansumay" (OR) or "Tagged: Burma + Nansumay" (AND)
         include_tag_ids = filter_state.get("include_tag_ids", ())
         if include_tag_ids:
             self.chips_layout.addWidget(self._make_prefix_label("Tagged:"))
 
-            tag_mode = filter_state.get("tag_boolean_mode", "AND")
-            sep_str = " / " if str(tag_mode).upper() == "OR" else " + "
+            tag_mode = filter_state.get("tag_boolean_mode", "OR")
 
             for idx, tid in enumerate(include_tag_ids):
                 if idx > 0:
-                    self.chips_layout.addWidget(self._make_sep_label(sep_str))
+                    self.chips_layout.addWidget(self._make_boolean_toggle_btn("tag", str(tag_mode)))
 
                 t_name = self._resolve_tag_name(int(tid), catalog_repo)
                 chip = FilterChip(t_name, self.chips_widget, dark_mode=self._dark_mode)

@@ -111,6 +111,7 @@ class OcrScanWorker(QRunnable):
                     WHERE m.id IN ({placeholders})
                       AND COALESCE(m.is_missing, 0) = 0
                       AND COALESCE(m.is_video, 0) = 0
+                      AND m.width IS NOT NULL
                       AND COALESCE(m.ocr_scanned, 0) = 0
                 """
                 params: list[Any] = list(self.media_ids)
@@ -132,6 +133,7 @@ class OcrScanWorker(QRunnable):
                 where_clause = f"""
                     WHERE COALESCE(m.is_missing, 0) = 0
                       AND COALESCE(m.is_video, 0) = 0
+                      AND m.width IS NOT NULL
                       AND COALESCE(m.ocr_scanned, 0) = 0
                       AND COALESCE(f.scan_ocr, 1) = 1
                       AND COALESCE(f.monitor_mode, 'always') != 'excluded'

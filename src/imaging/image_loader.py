@@ -492,21 +492,28 @@ def extract_wic_thumbnail(file_path: Path | str, max_dim: int = 256) -> Any | No
         return None
 
 
-def decode_raw_embedded_preview(
+def decode_raw_embedded_preview_with_sensor_size(
     file_path: Path | str, *, min_long_edge: int = 800
-) -> tuple[np.ndarray | None, bool]:
+) -> tuple[np.ndarray | None, bool, tuple[int, int] | None]:
     """
     Fast-path for camera RAW files (.CR2/.CR3/.NEF/.ARW/.RAF/.DNG):
-    Extracts the embedded camera-processed JPEG/bitmap preview (~3-15 ms) so
-    browsing and initial Single Image View feel instantaneous while preserving
-    the camera's built-in Picture Style / Film Simulation.
-    Returns (rgb_u8, is_embedded_preview). Falls back to full demosaic if
-    no embedded preview >= min_long_edge is available.
+    Extracts the embedded camera-processed JPEG/bitmap preview (~3-15 ms) along
+    with full sensor `(width, height)` metadata when available.
+    Returns `(rgb_u8, is_embedded_preview, sensor_size)`.
     """
+    sensor_size: tuple[int, int] | None = None
     try:
         import rawpy
 
         with rawpy.imread(str(file_path)) as raw:
+            try:
+                sizes = getattr(raw, "sizes", None)
+                sw = int(getattr(sizes, "iwidth", 0) or getattr(sizes, "width", 0) or 0)
+                sh = int(getattr(sizes, "iheight", 0) or getattr(sizes, "height", 0) or 0)
+                if sw > 0 and sh > 0:
+                    sensor_size = (sw, sh)
+            except Exception:
+                sensor_size = None
             try:
                 thumb = raw.extract_thumb()
                 if thumb.format == rawpy.ThumbFormat.JPEG:
@@ -526,17 +533,27 @@ def decode_raw_embedded_preview(
                         except Exception:
                             pass
                         if max(rgb.shape[:2]) >= min_long_edge:
-                            return np.ascontiguousarray(rgb), True
+                            return np.ascontiguousarray(rgb), True, sensor_size
                 elif thumb.format == rawpy.ThumbFormat.BITMAP:
                     rgb = np.ascontiguousarray(thumb.data)
                     if rgb.ndim == 3 and max(rgb.shape[:2]) >= min_long_edge:
-                        return rgb, True
+                        return rgb, True, sensor_size
             except Exception:
                 pass
     except Exception:
         pass
 
-    return decode_raw_to_srgb(file_path), False
+    return decode_raw_to_srgb(file_path), False, sensor_size
+
+
+def decode_raw_embedded_preview(
+    file_path: Path | str, *, min_long_edge: int = 800
+) -> tuple[np.ndarray | None, bool]:
+    """Extracts an embedded RAW preview (>= min_long_edge), falling back to full demosaic."""
+    rgb, is_preview, _ = decode_raw_embedded_preview_with_sensor_size(
+        file_path, min_long_edge=min_long_edge
+    )
+    return rgb, is_preview
 
 
 def decode_raw_to_srgb(file_path: Path | str) -> np.ndarray | None:

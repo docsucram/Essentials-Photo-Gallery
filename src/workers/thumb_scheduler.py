@@ -75,13 +75,156 @@ class BatchThumbCacheWorker(QRunnable):
         self.signals.batch_ready.emit(self.token, decoded, missing)
 
 
+def compute_centered_face_crop_rect(
+    img_w: int,
+    img_h: int,
+    rx: float,
+    ry: float,
+    rw: float,
+    rh: float,
+    pad_factor: float = 1.38,
+) -> tuple[int, int, int, int]:
+    """
+    Computes a pixel-space square crop (x, y, side, side) centered on the face box
+    (rx + rw/2, ry + rh/2) in upright display dimensions (img_w, img_h), clamped cleanly
+    inside image bounds with zero aspect distortion or down-right drift.
+    """
+    if img_w <= 0 or img_h <= 0:
+        return (0, 0, 0, 0)
+    cx_px = (float(rx) + float(rw) * 0.5) * float(img_w)
+    cy_px = (float(ry) + float(rh) * 0.5) * float(img_h)
+    side_px = max(float(rw) * float(img_w), float(rh) * float(img_h)) * float(pad_factor)
+    side_px = max(1.0, min(side_px, float(min(img_w, img_h))))
+    half = side_px * 0.5
+    x0 = max(0.0, min(float(img_w) - side_px, cx_px - half))
+    y0 = max(0.0, min(float(img_h) - side_px, cy_px - half))
+    ix = max(0, int(round(x0)))
+    iy = max(0, int(round(y0)))
+    iside = max(1, min(int(round(side_px)), img_w - ix, img_h - iy))
+    return (ix, iy, iside, iside)
+
+
+def _apply_exif_orientation_pil(img: Any, orientation: int) -> Any:
+    """Applies EXIF orientation (1..8) to a PIL Image if not already transposed."""
+    from PIL import Image as _PILImage, ImageOps as _PILImageOps
+
+    try:
+        img = _PILImageOps.exif_transpose(img)
+    except Exception:
+        pass
+    # If file had no EXIF orientation tag (e.g. stripped) but catalog recorded orientation != 1, honor it
+    try:
+        exif = img.getexif()
+        has_tag = bool(exif and exif.get(274))
+    except Exception:
+        has_tag = False
+    if not has_tag and orientation and orientation != 1:
+        t = _PILImage.Transpose
+        ops = {
+            2: t.FLIP_LEFT_RIGHT,
+            3: t.ROTATE_180,
+            4: t.FLIP_TOP_BOTTOM,
+            5: t.TRANSPOSE,
+            6: t.ROTATE_270,
+            7: t.TRANSVERSE,
+            8: t.ROTATE_90,
+        }
+        op = ops.get(int(orientation))
+        if op is not None:
+            img = img.transpose(op)
+    return img
+
+
+def decode_crisp_face_crop_qimage(
+    fpath: str | None,
+    orientation: int,
+    rx: float,
+    ry: float,
+    rw: float,
+    rh: float,
+    target_size: int = 256,
+    *,
+    fallback_thumb_blob: bytes | None = None,
+    fallback_face_blob: bytes | None = None,
+    pad_factor: float = 1.38,
+    return_webp: bool = False,
+) -> tuple[QImage | None, bytes | None]:
+    """
+    Decodes a crisp, centered face crop QImage (and optional WebP bytes) at `target_size`.
+    Prefers the full-resolution local file when available and online (never hydrates OneDrive
+    cloud-only placeholders), falling back to cached 384px gallery thumbnail or 96px face blob.
+    """
+    import io
+    from pathlib import Path
+    from PIL import Image as _PILImage
+    from src.utils.paths import is_cloud_only_file
+
+    target = max(96, min(420, int(target_size)))
+
+    def _pil_to_qimg_and_webp(cropped_rgb: Any) -> tuple[QImage | None, bytes | None]:
+        if cropped_rgb.width > target or cropped_rgb.height > target:
+            cropped_rgb = cropped_rgb.resize((target, target), _PILImage.Resampling.LANCZOS)
+        elif cropped_rgb.width != cropped_rgb.height:
+            s = max(1, min(cropped_rgb.width, cropped_rgb.height))
+            cropped_rgb = cropped_rgb.resize((s, s), _PILImage.Resampling.LANCZOS)
+        raw = cropped_rgb.tobytes("raw", "RGB")
+        qimg = QImage(raw, cropped_rgb.width, cropped_rgb.height, cropped_rgb.width * 3, QImage.Format_RGB888).copy()
+        webp_out: bytes | None = None
+        if return_webp:
+            buf = io.BytesIO()
+            webp_img = cropped_rgb if cropped_rgb.width <= 96 else cropped_rgb.resize((96, 96), _PILImage.Resampling.LANCZOS)
+            webp_img.save(buf, format="WEBP", quality=85)
+            webp_out = buf.getvalue()
+        return (qimg if not qimg.isNull() else None), webp_out
+
+    # 1. Try full-resolution local file (only when local/online, never cloud-only placeholder)
+    if fpath and rw > 0.005 and rh > 0.005:
+        p = Path(fpath)
+        try:
+            if p.is_file() and not is_cloud_only_file(p):
+                with _PILImage.open(p) as im:
+                    im = _apply_exif_orientation_pil(im, orientation)
+                    if im.mode != "RGB":
+                        im = im.convert("RGB")
+                    x, y, w, h = compute_centered_face_crop_rect(im.width, im.height, rx, ry, rw, rh, pad_factor=pad_factor)
+                    if w > 8 and h > 8:
+                        cropped = im.crop((x, y, x + w, y + h))
+                        qimg, webp_bytes = _pil_to_qimg_and_webp(cropped)
+                        if qimg is not None:
+                            return qimg, webp_bytes
+        except Exception:
+            pass
+
+    # 2. Fallback: cached 384px gallery thumbnail
+    if fallback_thumb_blob and rw > 0.005 and rh > 0.005:
+        try:
+            with _PILImage.open(io.BytesIO(fallback_thumb_blob)) as im:
+                if im.mode != "RGB":
+                    im = im.convert("RGB")
+                x, y, w, h = compute_centered_face_crop_rect(im.width, im.height, rx, ry, rw, rh, pad_factor=pad_factor)
+                if w > 8 and h > 8:
+                    cropped = im.crop((x, y, x + w, y + h))
+                    qimg, webp_bytes = _pil_to_qimg_and_webp(cropped)
+                    if qimg is not None:
+                        return qimg, webp_bytes
+        except Exception:
+            pass
+
+    # 3. Last resort: cached 96x96 face_thumbnails blob
+    if fallback_face_blob:
+        qimg = QImage.fromData(fallback_face_blob, "WEBP")
+        if not qimg.isNull():
+            return qimg, (fallback_face_blob if return_webp else None)
+    return None, None
+
+
 class _BatchFaceCropSignals(QObject):
     # token, person_id, decoded_items: list[(media_id, QImage)]
     crops_ready = Signal(int, int, list)
 
 
 class BatchFaceCropWorker(QRunnable):
-    """Prefetches confirmed face-crop WebP blobs off the GUI thread in one batched query."""
+    """Prefetches crisp confirmed face crops off the GUI thread (full-res local file when zoomed, cached fallback otherwise)."""
 
     def __init__(
         self,
@@ -89,28 +232,91 @@ class BatchFaceCropWorker(QRunnable):
         token: int,
         person_id: int,
         media_ids: Sequence[int],
+        *,
+        target_size: int = 256,
     ) -> None:
         super().__init__()
         self.engine = engine
         self.token = int(token)
         self.person_id = int(person_id)
         self.media_ids = [int(m) for m in media_ids]
+        self.target_size = max(96, min(420, int(target_size)))
         self.signals = _BatchFaceCropSignals()
 
     @Slot()
     def run(self) -> None:
+        import os
+
         decoded: list[tuple[int, QImage]] = []
         try:
             thumb_repo = ThumbnailRepository(self.engine)
-            blobs = thumb_repo.get_face_thumbnails_for_media_person_batch(
+            face_blobs = thumb_repo.get_face_thumbnails_for_media_person_batch(
                 self.media_ids, self.person_id
             )
-            for mid, blob in blobs.items():
-                if not blob:
-                    continue
-                qimg = QImage.fromData(blob, "WEBP")
-                if not qimg.isNull():
-                    decoded.append((int(mid), qimg))
+            if self.target_size <= 112:
+                for mid, blob in face_blobs.items():
+                    if not blob:
+                        continue
+                    qimg = QImage.fromData(blob, "WEBP")
+                    if not qimg.isNull():
+                        decoded.append((int(mid), qimg))
+            else:
+                conn = self.engine.catalog_conn()
+                meta_by_mid: dict[int, tuple[str, int, float, float, float, float]] = {}
+                for i in range(0, len(self.media_ids), 400):
+                    chunk = self.media_ids[i : i + 400]
+                    ph = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"""
+                        SELECT mp.media_id, f.path AS folder_path, m.filename, COALESCE(m.orientation, 1) AS orientation,
+                               mp.rect_x, mp.rect_y, mp.rect_w, mp.rect_h
+                        FROM media_people mp
+                        JOIN media m ON m.id = mp.media_id
+                        JOIN folders f ON f.id = m.folder_id
+                        WHERE mp.person_id = ? AND mp.state = 1 AND mp.media_id IN ({ph})
+                        ORDER BY mp.is_manual ASC, mp.id ASC;
+                        """,
+                        [self.person_id, *chunk],
+                    ).fetchall()
+                    for r in rows:
+                        mid = int(r["media_id"])
+                        rw = float(r["rect_w"] or 0.0)
+                        rh = float(r["rect_h"] or 0.0)
+                        if rw > 0.005 and rh > 0.005:
+                            fpath = os.path.join(str(r["folder_path"]), str(r["filename"]))
+                            meta_by_mid[mid] = (
+                                fpath,
+                                int(r["orientation"] or 1),
+                                float(r["rect_x"] or 0.0),
+                                float(r["rect_y"] or 0.0),
+                                rw,
+                                rh,
+                            )
+
+                thumb_blobs = thumb_repo.get_webp_blobs_batch(self.media_ids)
+                for mid in self.media_ids:
+                    info = meta_by_mid.get(mid)
+                    fb_face = face_blobs.get(mid)
+                    if info is not None:
+                        fpath, orient, rx, ry, rw, rh = info
+                        qimg, _ = decode_crisp_face_crop_qimage(
+                            fpath,
+                            orient,
+                            rx,
+                            ry,
+                            rw,
+                            rh,
+                            target_size=self.target_size,
+                            fallback_thumb_blob=thumb_blobs.get(mid),
+                            fallback_face_blob=fb_face,
+                        )
+                        if qimg is not None and not qimg.isNull():
+                            decoded.append((int(mid), qimg))
+                            continue
+                    if fb_face:
+                        qimg = QImage.fromData(fb_face, "WEBP")
+                        if not qimg.isNull():
+                            decoded.append((int(mid), qimg))
         except Exception:
             pass
         finally:

@@ -223,3 +223,57 @@ All bottlenecks identified in the 100,000- and 500,000-item scale benchmark have
 | **Semantic `load_matrix()` (cold)** | 20k / 100k | `118.94` / `675.95 ms` | **`83.21`** / **`403.20 ms`** | **1.4× – 1.7× faster + 0 ms GUI block (bg prewarm)** |
 | **AI Straighten / Expand Fill (`apply_crop`)** | 4K ROI | `~1,427 ms` (GUI stall) | **`0 ms` GUI stall** | Runs asynchronously on `QThreadPool` |
 | **Bulk Insert Trade-Off (500k rows + 333k faces)** | 500k | `21.76 s` | `23.17 s` | `+6.5%` one-time ingestion cost |
+
+---
+
+## 7. v0.26.0 Cold-Start Baseline vs. v0.28.0-dev Startup, RSS & Populated-Library Benchmarks
+
+*Measured: 2026-12-06 (`v0.26.0` empty DB) & 2026-12-07 (`v0.28.0-dev` Before/After startup fixes on empty DB, real `525.46 MB` `db/catalog.db` via `tests/benchmark_startup_and_views.py`, and `100k`/`500k` synthetic targets via `tests/benchmark_v018_targets.py`)*
+
+### A. Cold-Start & Working-Set RSS Comparison (Fresh Subprocess, Empty DB, `defer_initial_load=True`)
+
+| Cold-Start Measurement | v0.26.0 (2026-12-06) | v0.28.0-dev Before Fixes | v0.28.0-dev After Fixes (2026-12-07) | Notes |
+| :--- | :---: | :---: | :---: | :--- |
+| **`import main` + UI modules** | **`546.0 ms`** | `772.2 ms` | **`721.8 ms`** | `Heavy modules loaded: ['cv2']` (`skimage`, `face_engine`, `onnxruntime`, `opencv_engine`, `media_viewer` unloaded) |
+| **`create_app()` (pre-applied `popup_chrome_qss`)** | **`19.9 ms`** | `66.3 ms` | **`64.0 ms`** | Eliminates duplicate startup stylesheet repolish |
+| **`DualDatabaseEngine` init** | **`33.6 ms`** | `41.1 ms` | **`40.8 ms`** | Empty catalog & thumbnail DB |
+| **`MainWindow(defer_initial_load=True).__init__`** | **`733.1 ms`** | `2,520.9 ms` | `2,276.0 ms` | Lazy `face_worker` + merged `set_dark_mode` QSS; active theme/icon settings (`dark_modern`/`fluent` loads `qtawesome`) |
+| **`show()` + initial events** | **`182.0 ms`** | `325.1 ms` | `340.9 ms` | First-paint window display |
+| **`_complete_deferred_startup()`** | **`8.1 ms`** | `43.9 ms` | `55.0 ms` | Strictly `1× rebuild_and_run_query()` (down from `2×`) |
+| **Full Cold Boot (`import main` → first paint / hydrated)** | **`1,514.7 ms` / `1,522.8 ms`** | `3,725.6 ms` / `3,769.5 ms` | `3,443.5 ms` / `3,498.5 ms` | `~282 ms` faster first paint vs. v0.28.0-dev baseline |
+| **Working-Set RSS (`psutil` / `K32GetProcessMemoryInfo`)** | **`172.7 MB`** | `371.4 MB` | `370.2 MB` | Saved `QSettings` `dark_modern` + `fluent` `qtawesome` glyphs vs. `wlpg_aero` |
+
+---
+
+### B. Populated Real-World Catalog Startup & View Switching (`tests/benchmark_startup_and_views.py`)
+
+*Measured: 2026-12-07 against `db/catalog.db` (`525.46 MB`, `~101k–115k` rows, `defer_initial_load=False`)*
+
+| Phase / Operation | v0.28.0-dev Before | v0.28.0-dev After | Delta / Notes |
+| :--- | :---: | :---: | :--- |
+| **1. Python imports (`PySide6 + MainWindow`)** | `535.08 ms` | **`513.01 ms`** | `-4.1%` |
+| **2. `QApplication` creation** | `23.25 ms` | `30.44 ms` | — |
+| **3. `DualDatabaseEngine` & schema checks** | `390.54 ms` | `396.82 ms` | `525.46 MB` WAL DB |
+| **4. `PhotoGalleryMainWindow.__init__()` (`defer=False`)** | `8,406.50 ms` | **`6,596.82 ms`** | **`-1.81 s` (`2.87M → 1.33M` function calls)** |
+| **— `query_media_records()` inside `__init__`** | `2×` (`2,638 ms`) | **`1×` (`530 ms`)** | **Duplicate startup query eliminated (`5.0×` faster)** |
+| **— `setStyleSheet()` inside `__init__`** | `999×` (`826 ms`) | `998×` (**`710 ms`**) | Merged `set_dark_mode` + `dark_modern` QSS |
+| **5. `window.show()` + initial `processEvents()`** | `3,216.08 ms` | **`2,532.77 ms`** | **`-683 ms` (`-21.2%`)** |
+| **Phase 2: Open People Directory View** | `457.91 ms` | **`399.98 ms`** | `315.47 ms` open + `84.51 ms` render |
+| **Phase 3: Open Person Grid (`24k+` photos)** | `1,292.51 ms` | `1,450.80 ms` | `'Nansumay Robinson'` |
+| **Phase 4: Toggle Face Crops (`'crops'` / `'photos'`)** | `1,833.64 ms` / `483.68 ms` | **`961.61 ms` / `324.50 ms`** | **`-47.6%` faster crops switch** |
+| **Phase 5: Return to full Gallery grid** | `382.88 ms` | **`336.96 ms`** | — |
+
+---
+
+### C. 100k & 500k Synthetic Scale Targets Comparison (`tests/benchmark_v018_targets.py`)
+
+| Operation | Scale | v0.18.0 | v0.28.0-dev (2026-12-07) | Trend |
+| :--- | :---: | :---: | :---: | :--- |
+| **`get_folders()`** | 100k / 500k | — | **`0.44 ms`** / **`0.43 ms`** | Sub-millisecond |
+| **`get_date_tree_counts()`** | 100k / 500k | `13.95` / `140.38 ms` | `20.17` / `147.29 ms` | Flat at 500k (`+4.9%`) |
+| **`get_rating_counts()`** | 100k / 500k | `3.62` / `24.64 ms` | `6.73` / `26.63 ms` | Flat at 500k (`+8.1%`) |
+| **`get_places_hierarchy()`** | 100k / 500k | `8.09` / `55.68 ms` | `13.78` / `76.32 ms` | `+37%` at 500k |
+| **`get_tag_tree()` / `get_people_list()`** | 100k / 500k | — | **`0.33 / 0.19 ms`** (100k), **`0.20 / 0.11 ms`** (500k) | Sub-millisecond |
+| **Total Nav Tree SQL (`total_nav_sql_ms`)** | 100k / 500k | `26.16` / `221.42 ms` | `41.64` / `250.98 ms` | `+13.3%` at 500k |
+| **Grouped Mosaic 100k (`switch` / `scroll p95` / `scroll max` / `zoom`)** | 100k | — | `153.08 ms` / `17.33 ms` / `19.71 ms` / `103.09 ms` | `~60 FPS` scroll |
+| **RSS Progression (`before 100k` → `after 100k recs` → `after mosaic`)** | 100k | — | `138.5 MB` → `233.2 MB` → `253.3 MB` | `+114.8 MB` for 100k records + mosaic |

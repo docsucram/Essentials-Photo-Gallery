@@ -155,6 +155,8 @@ class CropOverlayItem(QGraphicsRectItem):
         self._is_actively_dragging: bool = False
         self._grid_mode: str = "thirds"
         self._straighten_line: tuple[QPointF, QPointF] | None = None
+        self._guided_lines: list[tuple[QPointF, QPointF]] = []
+        self._guided_draft_line: tuple[QPointF, QPointF] | None = None
         self._rotation_badge_pos: QPointF = QPointF()
 
     def get_view_inv_scale(self) -> float:
@@ -234,6 +236,17 @@ class CropOverlayItem(QGraphicsRectItem):
             self._straighten_line = None
         else:
             self._straighten_line = (QPointF(p1), QPointF(p2))
+        self.update()
+
+    def set_guided_lines(
+        self,
+        lines: list[tuple[QPointF, QPointF]],
+        draft: tuple[QPointF, QPointF] | None = None,
+    ) -> None:
+        self._guided_lines = [(QPointF(a), QPointF(b)) for a, b in lines]
+        self._guided_draft_line = (
+            (QPointF(draft[0]), QPointF(draft[1])) if draft is not None else None
+        )
         self.update()
 
     def grid_mode(self) -> str:
@@ -565,6 +578,39 @@ class CropOverlayItem(QGraphicsRectItem):
                 painter.setPen(QColor(255, 255, 255, 255))
                 painter.drawText(pill_rect, Qt.AlignCenter, ang_text)
 
+        # 8. Guided Upright 4-Line Overlay (Vertical = cyan, Horizontal = amber)
+        draw_guided = list(self._guided_lines)
+        if self._guided_draft_line is not None:
+            draw_guided.append(self._guided_draft_line)
+        if draw_guided:
+            ep_r = max(3.5, 4.5 * inv_scale)
+            for idx_g, (gp1, gp2) in enumerate(draw_guided):
+                is_vert = abs(gp2.y() - gp1.y()) >= abs(gp2.x() - gp1.x())
+                col = QColor(56, 189, 248, 245) if is_vert else QColor(245, 158, 11, 245)
+                painter.setPen(
+                    QPen(QColor(10, 10, 10, 210), max(3.5, 4.2 * inv_scale), Qt.SolidLine, Qt.RoundCap)
+                )
+                painter.drawLine(gp1, gp2)
+                painter.setPen(
+                    QPen(col, max(1.8, 2.2 * inv_scale), Qt.DashLine, Qt.RoundCap)
+                )
+                painter.drawLine(gp1, gp2)
+                painter.setBrush(col)
+                painter.setPen(QPen(QColor(15, 15, 15, 220), max(1.0, 1.2 * inv_scale)))
+                painter.drawEllipse(gp1, ep_r, ep_r)
+                painter.drawEllipse(gp2, ep_r, ep_r)
+                if idx_g < len(self._guided_lines) and math.hypot(gp2.x() - gp1.x(), gp2.y() - gp1.y()) >= 12.0:
+                    mid_pt = QPointF((gp1.x() + gp2.x()) / 2.0, (gp1.y() + gp2.y()) / 2.0)
+                    tag_txt = f"{'V' if is_vert else 'H'}{idx_g + 1}"
+                    tw = fm.horizontalAdvance(tag_txt) + (10.0 * inv_scale)
+                    th = text_h + (4.0 * inv_scale)
+                    trect = QRectF(mid_pt.x() - tw / 2.0, mid_pt.y() - th / 2.0, tw, th)
+                    tpath = QPainterPath()
+                    tpath.addRoundedRect(trect, max(2.5, 3.0 * inv_scale), max(2.5, 3.0 * inv_scale))
+                    painter.fillPath(tpath, QColor(15, 15, 15, 225))
+                    painter.setPen(col)
+                    painter.drawText(trect, Qt.AlignCenter, tag_txt)
+
         painter.restore()
 
 
@@ -580,6 +626,7 @@ class CropScene(QGraphicsScene):
     crop_flip_requested = Signal()
     crop_grid_cycle_requested = Signal()
     straighten_line_finished = Signal(float)
+    guided_upright_lines_changed = Signal(list)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -593,6 +640,8 @@ class CropScene(QGraphicsScene):
         self.crop_enabled: bool = False
         self.allow_ai_expand: bool = False
         self.straighten_line_mode: bool = False
+        self.guided_upright_mode: bool = False
+        self._guided_lines: list[tuple[QPointF, QPointF]] = []
 
         # Drag state
         self._is_dragging: bool = False
@@ -614,6 +663,7 @@ class CropScene(QGraphicsScene):
 
     def clear_crop_rect(self) -> None:
         self.set_straighten_line_mode(False)
+        self.set_guided_upright_mode(False)
         self.crop_rect_item.set_fine_grid_active(False)
         if self.crop_rect_item.isVisible():
             self.crop_rect_item.hide()
@@ -649,13 +699,45 @@ class CropScene(QGraphicsScene):
 
     def set_straighten_line_mode(self, enabled: bool) -> None:
         self.straighten_line_mode = bool(enabled)
+        if self.straighten_line_mode and self.guided_upright_mode:
+            self.guided_upright_mode = False
         if not self.straighten_line_mode:
             self.crop_rect_item.set_straighten_line(None, None)
         if self.views():
-            if self.straighten_line_mode:
+            if self.straighten_line_mode or self.guided_upright_mode:
                 self.views()[0].viewport().setCursor(Qt.CrossCursor)
             else:
                 self.views()[0].viewport().unsetCursor()
+
+    def set_guided_upright_mode(self, enabled: bool) -> None:
+        self.guided_upright_mode = bool(enabled)
+        if self.guided_upright_mode and self.straighten_line_mode:
+            self.straighten_line_mode = False
+            self.crop_rect_item.set_straighten_line(None, None)
+        if not self.guided_upright_mode:
+            self.clear_guided_upright_lines(emit_signal=False)
+        if self.views():
+            if self.guided_upright_mode or self.straighten_line_mode:
+                self.views()[0].viewport().setCursor(Qt.CrossCursor)
+            else:
+                self.views()[0].viewport().unsetCursor()
+
+    def clear_guided_upright_lines(self, *, emit_signal: bool = True) -> None:
+        had = bool(self._guided_lines)
+        self._guided_lines.clear()
+        self.crop_rect_item.set_guided_lines([], None)
+        if had and emit_signal:
+            self.guided_upright_lines_changed.emit([])
+
+    def set_guided_display_lines(
+        self, lines: list[tuple[tuple[float, float], tuple[float, float]]]
+    ) -> None:
+        q_lines = [(QPointF(a[0], a[1]), QPointF(b[0], b[1])) for a, b in lines]
+        self._guided_lines = q_lines
+        self.crop_rect_item.set_guided_lines(q_lines, None)
+
+    def guided_upright_lines(self) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+        return [((p1.x(), p1.y()), (p2.x(), p2.y())) for p1, p2 in self._guided_lines]
 
     def set_straighten_deg(self, deg: float) -> None:
         rot = max(-45.0, min(float(deg), 45.0))
@@ -717,8 +799,22 @@ class CropScene(QGraphicsScene):
         if not self.crop_enabled:
             super().mousePressEvent(event)
             return
+        if event.button() == Qt.RightButton and self.guided_upright_mode:
+            if self._guided_lines:
+                self._guided_lines.pop()
+                self.crop_rect_item.set_guided_lines(self._guided_lines, None)
+                self.guided_upright_lines_changed.emit(self.guided_upright_lines())
+            event.accept()
+            return
         if event.button() == Qt.LeftButton:
             pos = event.scenePos()
+            if self.guided_upright_mode:
+                self._is_dragging = True
+                self._drag_mode = "guided_line"
+                self._drag_start_pos = pos
+                self.crop_rect_item.set_guided_lines(self._guided_lines, (pos, pos))
+                event.accept()
+                return
             if self.straighten_line_mode:
                 self._is_dragging = True
                 self._drag_mode = "straighten_line"
@@ -770,7 +866,7 @@ class CropScene(QGraphicsScene):
 
         # Update hover cursor when not actively dragging
         if not self._is_dragging:
-            if self.straighten_line_mode:
+            if self.straighten_line_mode or self.guided_upright_mode:
                 if self.views():
                     self.views()[0].viewport().setCursor(Qt.CrossCursor)
                 super().mouseMoveEvent(event)
@@ -783,6 +879,10 @@ class CropScene(QGraphicsScene):
             super().mouseMoveEvent(event)
             return
 
+        if self._drag_mode == "guided_line":
+            self.crop_rect_item.set_guided_lines(self._guided_lines, (self._drag_start_pos, pos))
+            event.accept()
+            return
         if self._drag_mode == "straighten_line":
             self.crop_rect_item.set_straighten_line(self._drag_start_pos, pos)
             event.accept()
@@ -971,6 +1071,21 @@ class CropScene(QGraphicsScene):
             return
 
         if event.button() == Qt.LeftButton and self._is_dragging:
+            if self._drag_mode == "guided_line":
+                end_pos = event.scenePos()
+                dist = math.hypot(end_pos.x() - self._drag_start_pos.x(), end_pos.y() - self._drag_start_pos.y())
+                self._is_dragging = False
+                self._drag_mode = "none"
+                if dist >= 12.0:
+                    if len(self._guided_lines) >= 4:
+                        self._guided_lines.pop(0)
+                    self._guided_lines.append((QPointF(self._drag_start_pos), QPointF(end_pos)))
+                    self.crop_rect_item.set_guided_lines(self._guided_lines, None)
+                    self.guided_upright_lines_changed.emit(self.guided_upright_lines())
+                else:
+                    self.crop_rect_item.set_guided_lines(self._guided_lines, None)
+                event.accept()
+                return
             if self._drag_mode == "straighten_line":
                 end_pos = event.scenePos()
                 dist = math.hypot(end_pos.x() - self._drag_start_pos.x(), end_pos.y() - self._drag_start_pos.y())

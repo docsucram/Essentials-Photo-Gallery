@@ -10,21 +10,25 @@ from __future__ import annotations
 
 import datetime
 import io
+import logging
 import os
 import stat
 import struct
 import threading
 import time
+import zlib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QObject, QRunnable, QSettings, QThreadPool, QTimer, Signal
 
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository, _epoch_to_datetime_utc
 from src.utils.paths import is_cloud_only_file, is_cloud_only_stat
+
+logger = logging.getLogger(__name__)
 
 XMP_HEADER = b"http://ns.adobe.com/xap/1.0/\x00"
 EXIF_HEADER = b"Exif\x00\x00"
@@ -52,7 +56,84 @@ NS = {
 for prefix, uri in NS.items():
     ET.register_namespace(prefix, uri)
 
-from src.imaging.image_loader import RAW_DOT_EXT_SET as RAW_EXT_SET
+from src.imaging.image_loader import RAW_DOT_EXT_SET as _LOADER_RAW_EXT_SET
+
+JPEG_EXT_SET: frozenset[str] = frozenset({".jpg", ".jpeg"})
+PNG_EXT_SET: frozenset[str] = frozenset({".png"})
+WEBP_EXT_SET: frozenset[str] = frozenset({".webp"})
+# Formats that receive lossless in-file XMP embedding (zero sidecars)
+EMBEDDED_EXT_SET: frozenset[str] = JPEG_EXT_SET | PNG_EXT_SET | WEBP_EXT_SET
+RAW_EXT_SET: frozenset[str] = frozenset(
+    _LOADER_RAW_EXT_SET
+    | {
+        ".dng", ".raf", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2",
+        ".pef", ".srw", ".3fr", ".iiq", ".kdc", ".mrw", ".nrw", ".sr2", ".x3f",
+    }
+)
+CATALOG_ONLY_EXT_SET: frozenset[str] = frozenset(
+    {
+        ".bmp", ".gif", ".heic", ".heif", ".avif", ".jxl",
+        ".tif", ".tiff", ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".wmv",
+    }
+)
+METADATA_WRITE_RAW_SIDECARS_KEY = "metadata/write_raw_sidecars"
+
+
+def get_write_raw_sidecars_enabled() -> bool:
+    """Returns whether opt-in .xmp sidecar creation for Camera RAW files is enabled (default False)."""
+    try:
+        return bool(
+            QSettings("PhotoGallery64", "PhotoGallery64").value(
+                METADATA_WRITE_RAW_SIDECARS_KEY, False, type=bool
+            )
+        )
+    except Exception:
+        return False
+
+
+def is_writable_media_ext(ext_or_filename: str, *, allow_raw_sidecars: bool = False) -> bool:
+    """Returns True if the extension is eligible for disk metadata write-back under WLPG policy."""
+    raw = str(ext_or_filename or "").strip().lower()
+    if not raw:
+        return False
+    if "." in raw:
+        suffix = "." + raw.rsplit(".", 1)[-1]
+    else:
+        suffix = "." + raw
+    if suffix in EMBEDDED_EXT_SET:
+        return True
+    if suffix in RAW_EXT_SET:
+        return bool(allow_raw_sidecars)
+    return False
+
+
+def has_writable_user_metadata(media_detail: dict[str, Any]) -> bool:
+    """Returns True only if at least one user-authored metadata field is non-empty.
+
+    Prevents creating brand-new empty boilerplate .xmp sidecars containing only default
+    Rating=0 / Orientation=1 and empty RDF containers.
+    """
+    if int(media_detail.get("rating") or 0) > 0:
+        return True
+    if str(media_detail.get("caption") or "").strip():
+        return True
+    if str(media_detail.get("author") or "").strip():
+        return True
+    if str(media_detail.get("location_name") or "").strip():
+        return True
+    if media_detail.get("lat") is not None and media_detail.get("lon") is not None:
+        return True
+    raw_tags = media_detail.get("tags")
+    if isinstance(raw_tags, list) and len(raw_tags) > 0:
+        return True
+    hier_tags = media_detail.get("hierarchical_tags")
+    if isinstance(hier_tags, list) and len(hier_tags) > 0:
+        return True
+    if not bool(media_detail.get("is_video")):
+        for p in media_detail.get("people") or ():
+            if not p.get("is_unconfirmed") and str(p.get("name") or "").strip():
+                return True
+    return False
 
 
 def _rating_to_microsoft_percent(rating: int) -> int:
@@ -504,7 +585,11 @@ def _resolve_sidecar_write_path(file_path: Path) -> Path:
 
 
 from src.utils.xmp_parser import (
+    PNG_SIGNATURE,
+    PNG_XMP_KEYWORD,
     _parse_iso_or_exif_datetime,
+    extract_png_xmp_packet,
+    extract_webp_xmp_packet,
     parse_xmp_packet_bytes,
     read_xmp_from_file,
     transform_box_raw_to_display,
@@ -630,6 +715,156 @@ def _inject_xmp_and_exif_into_jpeg_lossless(
     return _safe_atomic_replace(tmp_path, file_path)
 
 
+def _inject_xmp_into_png_lossless(filepath: Path | str, xmp_packet_bytes: bytes) -> bool:
+    """
+    Losslessly embeds/replaces the uncompressed `iTXt` XMP chunk (keyword `XML:com.adobe.xmp`) in a PNG.
+    Every other chunk (IDAT, eXIf, iCCP, pHYs, tEXt, ...) is copied bit-for-bit. Existing third-party
+    XMP is merged by the caller. Returns False (no sidecar fallback) on invalid/corrupt PNGs.
+    """
+    file_path = Path(filepath)
+    try:
+        raw = file_path.read_bytes()
+    except OSError:
+        return False
+    if raw[:8] != PNG_SIGNATURE:
+        return False
+
+    payload = PNG_XMP_KEYWORD + b"\x00\x00\x00\x00\x00" + xmp_packet_bytes
+    xmp_chunk = (
+        struct.pack(">I", len(payload))
+        + b"iTXt"
+        + payload
+        + struct.pack(">I", zlib.crc32(b"iTXt" + payload) & 0xFFFFFFFF)
+    )
+
+    out: list[bytes] = [raw[:8]]
+    pos = 8
+    n = len(raw)
+    seen_ihdr = False
+    seen_iend = False
+    inserted = False
+    while pos + 12 <= n:
+        length = struct.unpack(">I", raw[pos : pos + 4])[0]
+        ctype = raw[pos + 4 : pos + 8]
+        end = pos + 12 + length
+        if end > n:
+            return False
+        chunk = raw[pos:end]
+        if not seen_ihdr:
+            if ctype != b"IHDR":
+                return False
+            seen_ihdr = True
+            out.append(chunk)
+            pos = end
+            continue
+        if ctype == b"iTXt" and raw[pos + 8 : pos + 8 + len(PNG_XMP_KEYWORD) + 1] == PNG_XMP_KEYWORD + b"\x00":
+            if not inserted:
+                out.append(xmp_chunk)
+                inserted = True
+            # Drop the old (and any duplicate) XMP chunk
+        else:
+            if ctype == b"IDAT" and not inserted:
+                out.append(xmp_chunk)
+                inserted = True
+            out.append(chunk)
+        pos = end
+        if ctype == b"IEND":
+            seen_iend = True
+            break
+    if not seen_ihdr or not seen_iend:
+        return False
+    if not inserted:
+        return False
+    out.append(raw[pos:])  # trailing bytes after IEND, if any
+    tmp_path = file_path.with_suffix(file_path.suffix + ".tmp_xmp")
+    try:
+        tmp_path.write_bytes(b"".join(out))
+    except OSError:
+        return False
+    return _safe_atomic_replace(tmp_path, file_path)
+
+
+def _webp_canvas_from_bitstream(fourcc: bytes, data: bytes) -> tuple[int, int, bool] | None:
+    """Returns (width, height, has_alpha) from a simple VP8 / VP8L chunk payload."""
+    if fourcc == b"VP8L" and len(data) >= 5 and data[0] == 0x2F:
+        bits = int.from_bytes(data[1:5], "little")
+        return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1, bool((bits >> 28) & 1)
+    if fourcc == b"VP8 " and len(data) >= 10 and data[3:6] == b"\x9d\x01\x2a":
+        w = struct.unpack("<H", data[6:8])[0] & 0x3FFF
+        h = struct.unpack("<H", data[8:10])[0] & 0x3FFF
+        return w, h, False
+    return None
+
+
+def _inject_xmp_into_webp_lossless(filepath: Path | str, xmp_packet_bytes: bytes) -> bool:
+    """
+    Losslessly embeds/replaces the RIFF `XMP ` chunk in a WebP, upgrading simple VP8/VP8L files with a
+    VP8X header (XMP flag 0x04) and leaving all bitstream/ICCP/EXIF/ALPH/ANIM chunks bit-for-bit untouched.
+    Returns False (no sidecar fallback) on invalid/corrupt WebPs.
+    """
+    file_path = Path(filepath)
+    try:
+        raw = file_path.read_bytes()
+    except OSError:
+        return False
+    if len(raw) < 20 or raw[:4] != b"RIFF" or raw[8:12] != b"WEBP":
+        return False
+    riff_end = min(len(raw), 8 + struct.unpack("<I", raw[4:8])[0])
+
+    chunks: list[tuple[bytes, bytes]] = []  # (fourcc, payload)
+    pos = 12
+    while pos + 8 <= riff_end:
+        fourcc = raw[pos : pos + 4]
+        size = struct.unpack("<I", raw[pos + 4 : pos + 8])[0]
+        if pos + 8 + size > riff_end:
+            return False
+        chunks.append((fourcc, raw[pos + 8 : pos + 8 + size]))
+        pos += 8 + size + (size & 1)
+    if not chunks:
+        return False
+
+    xmp_payload = xmp_packet_bytes
+    vp8x_idx = next((i for i, (cc, _) in enumerate(chunks) if cc == b"VP8X"), None)
+    if vp8x_idx is None:
+        bitstream = next(((cc, d) for cc, d in chunks if cc in (b"VP8 ", b"VP8L")), None)
+        if bitstream is None:
+            return False
+        dims = _webp_canvas_from_bitstream(*bitstream)
+        if dims is None:
+            return False
+        w, h, has_alpha = dims
+        flags = 0x04 | (0x10 if has_alpha else 0)
+        vp8x = bytes([flags, 0, 0, 0]) + (w - 1).to_bytes(3, "little") + (h - 1).to_bytes(3, "little")
+        chunks.insert(0, (b"VP8X", vp8x))
+    else:
+        cc, data = chunks[vp8x_idx]
+        if len(data) < 10:
+            return False
+        buf = bytearray(data)
+        buf[0] |= 0x04
+        chunks[vp8x_idx] = (cc, bytes(buf))
+
+    xmp_idx = next((i for i, (cc, _) in enumerate(chunks) if cc == b"XMP "), None)
+    if xmp_idx is None:
+        chunks.append((b"XMP ", xmp_payload))
+    else:
+        chunks[xmp_idx] = (b"XMP ", xmp_payload)
+        chunks = [c for i, c in enumerate(chunks) if not (c[0] == b"XMP " and i != xmp_idx)]
+
+    body = bytearray(b"WEBP")
+    for cc, data in chunks:
+        body += cc + struct.pack("<I", len(data)) + data
+        if len(data) & 1:
+            body += b"\x00"
+    out = b"RIFF" + struct.pack("<I", len(body)) + bytes(body) + raw[riff_end:]
+    tmp_path = file_path.with_suffix(file_path.suffix + ".tmp_xmp")
+    try:
+        tmp_path.write_bytes(out)
+    except OSError:
+        return False
+    return _safe_atomic_replace(tmp_path, file_path)
+
+
 def _safe_atomic_replace(tmp_path: Path, target_path: Path, max_retries: int = 5) -> bool:
     """
     Safely replaces target_path with tmp_path on Windows without failing due to
@@ -666,19 +901,42 @@ def _safe_atomic_replace(tmp_path: Path, target_path: Path, max_retries: int = 5
 
 
 def _sync_single_media_item(
-    media_detail: dict[str, Any], engine: DualDatabaseEngine | None = None
+    media_detail: dict[str, Any],
+    engine: DualDatabaseEngine | None = None,
+    *,
+    write_raw_sidecars: bool | None = None,
 ) -> int | None:
     """
-    Synchronizes metadata for a single media item losslessly while preserving
-    original filesystem mtime via os.utime and updating catalog.db.
-    Returns preserved mtime (int epoch seconds) on success, or None if file missing.
+    Synchronizes metadata for a single media item losslessly under WLPG-clean format policy:
+    - JPEG (.jpg/.jpeg): in-file APP1 XMP/EXIF embedding ONLY (never creates .jpg.xmp sidecars).
+    - PNG (iTXt) / WebP (RIFF "XMP "): lossless in-file embedding ONLY (never sidecars).
+    - BMP/GIF/HEIC/AVIF/JXL/TIFF & videos: catalog-only (NEVER creates .xmp sidecars).
+    - Camera RAW: writes .xmp sidecar ONLY when `write_raw_sidecars=True` AND either a sidecar
+      already exists on disk or `has_writable_user_metadata()` is True.
+    Preserves original filesystem mtime via os.utime and updates catalog.db.
+    Returns preserved mtime (int epoch seconds) on success, or None if skipped/missing.
     """
+    # Never write back un-enriched Stage-1 photo stubs before Step 4b reads disk EXIF/XMP.
+    if int(media_detail.get("is_video") or 0) == 0 and media_detail.get("width") is None:
+        return None
     folder_path = media_detail.get("folder_path")
     filename = media_detail.get("filename")
     if not folder_path or not filename:
         return None
 
     file_path = Path(folder_path) / filename
+    suffix = file_path.suffix.lower()
+
+    # Catalog-only formats & videos never get sidecars or in-file writes
+    if bool(media_detail.get("is_video")) or (suffix not in EMBEDDED_EXT_SET and suffix not in RAW_EXT_SET):
+        if engine is not None and "id" in media_detail:
+            CatalogRepository(engine).mark_media_clean([int(media_detail["id"])])
+        return None
+
+    allow_raw = get_write_raw_sidecars_enabled() if write_raw_sidecars is None else bool(write_raw_sidecars)
+    if suffix in RAW_EXT_SET and not allow_raw:
+        return None
+
     if not file_path.exists() or not file_path.is_file():
         return None
 
@@ -692,14 +950,29 @@ def _sync_single_media_item(
         return None
 
     orientation = int(media_detail.get("orientation") or 1)
-    suffix = file_path.suffix.lower()
+    if media_detail.get("width") is None and orientation == 1 and suffix in JPEG_EXT_SET:
+        try:
+            from PIL import Image
+
+            with Image.open(file_path) as _im:
+                _disk_ori = int(_im.getexif().get(0x0112) or 1)
+            if _disk_ori in (2, 3, 4, 5, 6, 7, 8):
+                orientation = _disk_ori
+                media_detail = dict(media_detail)
+                media_detail["orientation"] = orientation
+        except Exception:
+            pass
 
     ok = False
-    if suffix in RAW_EXT_SET or suffix not in (".jpg", ".jpeg"):
-        # Camera RAW or non-JPEG container: ALWAYS write to .xmp sidecar, NEVER modify RAW container directly
+    if suffix in RAW_EXT_SET:
+        # Camera RAW (opt-in only): write to .xmp sidecar, NEVER modify RAW container directly
         sidecar = _resolve_sidecar_write_path(file_path)
+        sidecar_exists = sidecar.is_file()
+        if not sidecar_exists and not has_writable_user_metadata(media_detail):
+            # Hard empty-sidecar guard: never create a brand-new boilerplate .xmp file
+            return None
         existing_xmp: bytes | None = None
-        if sidecar.is_file() and not is_cloud_only_file(sidecar):
+        if sidecar_exists and not is_cloud_only_file(sidecar):
             try:
                 existing_xmp = sidecar.read_bytes()
             except OSError:
@@ -709,19 +982,54 @@ def _sync_single_media_item(
         sidecar_tmp.write_bytes(xmp_packet)
         ok = _safe_atomic_replace(sidecar_tmp, sidecar)
         record_recently_written(sidecar, len(xmp_packet), int(time.time()))
+    elif suffix in PNG_EXT_SET or suffix in WEBP_EXT_SET:
+        # PNG iTXt / WebP "XMP " chunk: lossless in-file ONLY; never fall back to sidecars
+        is_png = suffix in PNG_EXT_SET
+        try:
+            with open(file_path, "rb") as _fh:
+                head12 = _fh.read(12)
+        except OSError:
+            return None
+        valid = head12[:8] == PNG_SIGNATURE if is_png else (head12[:4] == b"RIFF" and head12[8:12] == b"WEBP")
+        if not valid:
+            logger.warning("Skipping metadata write-back for corrupt or misnamed %s: %s", suffix, file_path)
+            return None
+        existing_xmp = extract_png_xmp_packet(file_path) if is_png else extract_webp_xmp_packet(file_path)
+        xmp_packet = merge_wlpg_xmp_packet(existing_xmp, media_detail)
+        try:
+            ok = (
+                _inject_xmp_into_png_lossless(file_path, xmp_packet)
+                if is_png
+                else _inject_xmp_into_webp_lossless(file_path, xmp_packet)
+            )
+        except Exception:
+            logger.warning("Lossless %s XMP embedding failed: %s", suffix, file_path, exc_info=True)
+            ok = False
+        if not ok:
+            logger.warning("Skipping %s metadata write-back (invalid structure): %s", suffix, file_path)
+            return None
     else:
+        # JPEG: embed losslessly in-file ONLY; never fall back to creating .jpg.xmp sidecars
+        try:
+            with open(file_path, "rb") as _fh:
+                magic = _fh.read(2)
+        except OSError:
+            return None
+        if magic != b"\xff\xd8":
+            logger.warning(
+                "Skipping JPEG metadata write-back for corrupt or misnamed file (missing SOI): %s",
+                file_path,
+            )
+            return None
         existing_xmp = _extract_jpeg_xmp_packet(file_path)
         xmp_packet = merge_wlpg_xmp_packet(existing_xmp, media_detail)
         if len(XMP_HEADER + xmp_packet) + 2 > 65535:
-            # If preserved third-party XMP pushes APP1 over JPEG's 64 KiB segment limit,
-            # write the merged XMP safely to a sidecar rather than truncating third-party data.
-            sidecar = _resolve_sidecar_write_path(file_path)
-            sidecar_tmp = sidecar.with_suffix(sidecar.suffix + ".tmp_xmp")
-            sidecar_tmp.write_bytes(xmp_packet)
-            ok = _safe_atomic_replace(sidecar_tmp, sidecar)
-            record_recently_written(sidecar, len(xmp_packet), int(time.time()))
-        else:
-            ok = _inject_xmp_and_exif_into_jpeg_lossless(file_path, xmp_packet, orientation)
+            logger.warning(
+                "Skipping JPEG metadata write-back (XMP packet exceeds 64 KiB APP1 limit): %s",
+                file_path,
+            )
+            return None
+        ok = _inject_xmp_and_exif_into_jpeg_lossless(file_path, xmp_packet, orientation)
 
     if ok:
         try:
@@ -752,13 +1060,17 @@ def _sync_single_media_item(
     return None
 
 
-def write_metadata_lossless(media_detail: dict[str, Any]) -> int | None:
+def write_metadata_lossless(
+    media_detail: dict[str, Any],
+    *,
+    write_raw_sidecars: bool | None = None,
+) -> int | None:
     """
     Writes XMP and EXIF metadata for `media_detail` back to disk losslessly.
     Preserves original filesystem mtime via os.utime.
-    Returns the file mtime (int epoch seconds) on success, or None if file missing.
+    Returns the file mtime (int epoch seconds) on success, or None if skipped/missing.
     """
-    return _sync_single_media_item(media_detail)
+    return _sync_single_media_item(media_detail, write_raw_sidecars=write_raw_sidecars)
 
 
 class _AsyncFlushSignals(QObject):
@@ -778,18 +1090,22 @@ class _AsyncFlushWorker(QRunnable):
         batch_limit: int,
         signals: _AsyncFlushSignals,
         stop_requested: threading.Event | None = None,
+        write_raw_sidecars: bool = False,
     ) -> None:
         super().__init__()
         self.engine = engine
         self.batch_limit = batch_limit
         self.signals = signals
         self.stop_requested = stop_requested
+        self.write_raw_sidecars = bool(write_raw_sidecars)
 
     def run(self) -> None:
         has_more = False
         try:
             repo = CatalogRepository(self.engine)
-            dirty_items = repo.fetch_dirty_media_batch(limit=self.batch_limit)
+            dirty_items = repo.fetch_dirty_media_batch(
+                limit=self.batch_limit, write_raw_sidecars=self.write_raw_sidecars
+            )
             if not dirty_items:
                 return
 
@@ -803,8 +1119,12 @@ class _AsyncFlushWorker(QRunnable):
                     has_more = False
                     break
                 mid = int(item["id"])
+                if int(item.get("is_video") or 0) == 0 and item.get("width") is None:
+                    continue
                 try:
-                    new_mtime = write_metadata_lossless(item)
+                    new_mtime = write_metadata_lossless(
+                        item, write_raw_sidecars=self.write_raw_sidecars
+                    )
                     synced_ids.append(mid)
                     if new_mtime is not None:
                         updated_mtimes[mid] = new_mtime
@@ -853,6 +1173,7 @@ class MetadataSyncDaemon(QObject):
         self.poll_interval_ms = poll_interval_ms
         self._running = False
         self._paused = False
+        self._write_raw_sidecars = get_write_raw_sidecars_enabled()
         self.stop_requested = threading.Event()
         self._lock = threading.Lock()
         self._is_flushing = False
@@ -868,6 +1189,14 @@ class MetadataSyncDaemon(QObject):
     def set_paused(self, paused: bool) -> None:
         """Pauses or resumes background file write-back."""
         self._paused = bool(paused)
+
+    def write_raw_sidecars_enabled(self) -> bool:
+        """Returns whether opt-in .xmp sidecar writes for Camera RAW files are enabled."""
+        return self._write_raw_sidecars
+
+    def set_write_raw_sidecars(self, enabled: bool) -> None:
+        """Enables or disables opt-in .xmp sidecar writes for Camera RAW files."""
+        self._write_raw_sidecars = bool(enabled)
 
     def notify_dirty(self) -> None:
         """Wakes the daemon to sync dirty metadata rows immediately if running and not paused."""
@@ -900,7 +1229,13 @@ class MetadataSyncDaemon(QObject):
         signals.batch_synced.connect(self.batch_synced.emit)
         signals.sync_error.connect(self.sync_error.emit)
         signals.finished.connect(self._on_flush_finished)
-        worker = _AsyncFlushWorker(self.engine, batch_limit=25, signals=signals, stop_requested=self.stop_requested)
+        worker = _AsyncFlushWorker(
+            self.engine,
+            batch_limit=25,
+            signals=signals,
+            stop_requested=self.stop_requested,
+            write_raw_sidecars=self._write_raw_sidecars,
+        )
         worker.setAutoDelete(False)
         self._active_flush_worker = worker
         self._thread_pool.start(worker)
@@ -928,7 +1263,9 @@ class MetadataSyncDaemon(QObject):
         total_synced = 0
         with self._lock:
             while True:
-                dirty_items = self.repo.fetch_dirty_media_batch(limit=batch_limit)
+                dirty_items = self.repo.fetch_dirty_media_batch(
+                    limit=batch_limit, write_raw_sidecars=self._write_raw_sidecars
+                )
                 if not dirty_items:
                     break
 
@@ -938,7 +1275,9 @@ class MetadataSyncDaemon(QObject):
                 for item in dirty_items:
                     mid = int(item["id"])
                     try:
-                        new_mtime = write_metadata_lossless(item)
+                        new_mtime = write_metadata_lossless(
+                            item, write_raw_sidecars=self._write_raw_sidecars
+                        )
                         synced_ids.append(mid)
                         if new_mtime is not None:
                             updated_mtimes[mid] = new_mtime
