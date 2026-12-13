@@ -1,0 +1,40 @@
+
+
+
+
+
+
+
+
+-------------
+Follow all rules in `AGENTS.md`. Put the new virtualized grid widget in a dedicated module `src/ui/people_grid_canvas.py` so `src/ui/people_directory_view.py` shrinks cleanly and `tests/test_architecture_boundaries.py` stays well under all LOC ceilings.
+
+Upgrade the **Named People** section of `PeopleDirectoryView` from 500+ individual `QWidget` cards in a `QGridLayout` to a **single virtualized `QPainter` canvas** (matching the 60 FPS stability and zero-bounce rendering of `ThumbnailGridView`):
+
+### 1. Virtualized Named People Canvas (`src/ui/people_grid_canvas.py`)
+- Implement `VirtualizedPeopleGridCanvas(QWidget)` driven by a lightweight in-memory list of person records (`person_id`, `name`, `photo_count`, `pending_count`, `cover_face_id`, `avatar_pixmap`):
+  - Compute uniform `(cols, cell_w, cell_h, total_height)` deterministically from `width()` in `O(1)` math (no `QGridLayout`, no `QTimer` widget-batching).
+  - In `paintEvent`, calculate `[first_visible_row .. last_visible_row]` from `event.rect()` (or the parent `QScrollArea` viewport rect) and paint **only visible cards**:
+    - Crisp circular avatar (cached per `(person_id, cover_face_id)`), optional `+N` pending-suggestion orange pill badge, bold name (elided cleanly), muted photo count (`"10,760 photos"`), and subtle theme-aware hover/selection/drop-target highlight via `ThemeTokens` across all 4 themes.
+  - Hit-test mouse events in `O(1)` via `(x, y) -> index` supporting:
+    - Hover cursor + hover state repaint (only dirtying old/new card rects).
+    - Single-click → emit `person_selected(person_id)`.
+    - Right-click → emit `person_context_menu_requested(person_id, global_pos)` preserving all existing actions (`Rename...`, `Merge with...`, `Review suggestions`, `Set cover face`, `Hide / Delete`).
+    - Drag-and-drop person-onto-person to merge (rendering a crisp circular drag pixmap and highlighting the hovered target card).
+  - Support instant in-place updates (`update_person(...)`, `remove_person(person_id)`, `set_people(records)`) with a single `update()` call — zero widget teardown, zero layout bounce, and instant window resizing at 60 FPS even with 2,000+ people.
+
+### 2. Wire Into `PeopleDirectoryView` (`src/ui/people_directory_view.py`)
+- Replace the Named People `QGridLayout` card creation/batching loop with `VirtualizedPeopleGridCanvas`, preserving live search filtering (`Search people...`), sort modes (`Most photos`, `A–Z`, `Most suggestions`), and the **Unnamed People Clusters** section cleanly underneath.
+- Reuse the existing circular avatar cache and async thumbnail loader so avatars populate smoothly without blocking the GUI thread.
+
+### 3. Verification (`tests/test_virtualized_people_grid.py`)
+Write 5 concise tests verifying:
+1. `VirtualizedPeopleGridCanvas` loads 1,000 people in `< 20 ms` with zero child `QWidget` cards created and deterministic `heightForWidth` / column math.
+2. `hit_test(pos)` maps accurately to the right `person_id` across rows/columns and returns `None` in margins.
+3. Single-click, right-click, and drag-merge signals fire with the exact `person_id`s.
+4. `update_person()` and `remove_person()` update counts/cards in-place without rebuilding.
+5. `PeopleDirectoryView` search filter and sort switch update the canvas cleanly.
+
+Run ONLY:
+`python -m pytest tests/test_virtualized_people_grid.py tests/test_architecture_boundaries.py tests/test_theme_contrast_audit.py --timeout=20 --maxfail=3 --tb=short -q`
+Do NOT run any other test files or a wider sweep.

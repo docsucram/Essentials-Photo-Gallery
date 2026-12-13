@@ -506,9 +506,19 @@ class _FaceQuickPreviewDialog(QDialog):
     ('SPEC.md' Section 5.4, Space key trigger).
     """
 
-    def __init__(self, record: FaceCardRecord, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        record: FaceCardRecord,
+        parent: QWidget | None = None,
+        *,
+        records: list[FaceCardRecord] | None = None,
+        current_index: int = 0,
+    ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(f"Context Preview — {record.filename}")
+        self._records: list[FaceCardRecord] = list(records) if records else [record]
+        self._index: int = max(0, min(int(current_index), len(self._records) - 1))
+        active_rec = self._records[self._index]
+        self.setWindowTitle(f"Context Preview — {active_rec.filename}")
         self.resize(800, 640)
         self.setStyleSheet("background-color: #1E1E1E; color: #FFFFFF;")
 
@@ -518,11 +528,9 @@ class _FaceQuickPreviewDialog(QDialog):
 
         # Header info
         h_info = QHBoxLayout()
-        person_str = f"Suggested: {record.suggested_name}" if record.suggested_name else "Unnamed face"
-        conf_str = f"({int(round(record.confidence * 100))}% match)" if record.confidence > 0 else ""
-        lbl_info = QLabel(f"<b>{record.filename}</b> — {person_str} {conf_str}", self)
-        lbl_info.setStyleSheet("font-size: 13px; color: #E0E0E0;")
-        h_info.addWidget(lbl_info)
+        self.lbl_info = QLabel(self._format_info_text(active_rec), self)
+        self.lbl_info.setStyleSheet("font-size: 13px; color: #E0E0E0;")
+        h_info.addWidget(self.lbl_info)
         h_info.addStretch(1)
 
         btn_close = QPushButton("✕ Close", self)
@@ -538,7 +546,23 @@ class _FaceQuickPreviewDialog(QDialog):
         self.lbl_image.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         layout.addWidget(self.lbl_image, 1)
 
-        self._load_and_highlight(record)
+        self._load_and_highlight(active_rec)
+
+    def _format_info_text(self, record: FaceCardRecord) -> str:
+        person_str = f"Suggested: {record.suggested_name}" if record.suggested_name else "Unnamed face"
+        conf_str = f"({int(round(record.confidence * 100))}% match)" if record.confidence > 0 else ""
+        pos_str = f" [{self._index + 1}/{len(self._records)}]" if len(self._records) > 1 else ""
+        return f"<b>{record.filename}</b> — {person_str} {conf_str}{pos_str}"
+
+    def _show_at_index(self, index: int) -> None:
+        if not self._records:
+            return
+        self._index = index % len(self._records)
+        rec = self._records[self._index]
+        self.setWindowTitle(f"Context Preview — {rec.filename}")
+        if hasattr(self, "lbl_info"):
+            self.lbl_info.setText(self._format_info_text(rec))
+        self._load_and_highlight(rec)
 
     def _load_and_highlight(self, record: FaceCardRecord) -> None:
         fpath = Path(record.folder_path) / record.filename
@@ -610,10 +634,20 @@ class _FaceQuickPreviewDialog(QDialog):
             self.lbl_image.setText(f"Error loading preview: {exc}")
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        if event.key() in (Qt.Key_Space, Qt.Key_Escape):
+        key = event.key()
+        if key in (Qt.Key_Space, Qt.Key_Escape):
             self.accept()
+        elif key == Qt.Key_Left and len(self._records) > 1:
+            self._show_at_index(self._index - 1)
+            event.accept()
+        elif key == Qt.Key_Right and len(self._records) > 1:
+            self._show_at_index(self._index + 1)
+            event.accept()
         else:
             super().keyPressEvent(event)
+
+
+_FaceContextPreviewDialog = _FaceQuickPreviewDialog
 
 
 class _AutoHeightListView(QListView):
@@ -1608,6 +1642,7 @@ class BatchPeopleView(QWidget):
     person_filter_changed = Signal(object)     # (int | None)
     back_to_gallery_requested = Signal()
     open_media_requested = Signal(int)         # (media_id)
+    open_media_queue_requested = Signal(int, list)  # (media_id, ordered_nav_media_ids)
     card_selection_changed = Signal(str, object, str)  # (mode, swap_suggested_name, person_name)
 
     def __init__(
@@ -2757,8 +2792,8 @@ class BatchPeopleView(QWidget):
                 sec.tag_as_requested.connect(self._on_section_tag_as)
                 sec.rename_merge_requested.connect(self._on_rename_merge_person)
                 sec.view_person_photos_requested.connect(self.view_person_photos_requested.emit)
-                sec.open_media_requested.connect(self.open_media_requested.emit)
-                sec.preview_requested.connect(self._open_quick_preview)
+                sec.open_media_requested.connect(lambda mid, s=sec: self._on_section_open_media(s, mid))
+                sec.preview_requested.connect(lambda rec, s=sec: self._open_quick_preview(rec, s))
                 sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
                 sec.list_view.selectionModel().selectionChanged.connect(lambda *args: self._on_selection_changed())
 
@@ -2831,8 +2866,8 @@ class BatchPeopleView(QWidget):
                     sec.not_a_face_requested.connect(self._on_section_not_a_face)
                     sec.ignore_faces_requested.connect(self._on_section_ignore_faces)
                     sec.tag_as_requested.connect(self._on_section_tag_as)
-                    sec.open_media_requested.connect(self.open_media_requested.emit)
-                    sec.preview_requested.connect(self._open_quick_preview)
+                    sec.open_media_requested.connect(lambda mid, s=sec: self._on_section_open_media(s, mid))
+                    sec.preview_requested.connect(lambda rec, s=sec: self._open_quick_preview(rec, s))
                     sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
                     sec.list_view.selectionModel().selectionChanged.connect(lambda *args: self._on_selection_changed())
 
@@ -3080,8 +3115,8 @@ class BatchPeopleView(QWidget):
                 sec.not_a_face_requested.connect(self._on_section_not_a_face)
                 sec.ignore_faces_requested.connect(self._on_section_ignore_faces)
                 sec.tag_as_requested.connect(self._on_section_tag_as)
-                sec.open_media_requested.connect(self.open_media_requested.emit)
-                sec.preview_requested.connect(self._open_quick_preview)
+                sec.open_media_requested.connect(lambda mid, s=sec: self._on_section_open_media(s, mid))
+                sec.preview_requested.connect(lambda rec, s=sec: self._open_quick_preview(rec, s))
                 sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
                 sec.list_view.selectionModel().selectionChanged.connect(lambda *args: self._on_selection_changed())
                 sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
@@ -3679,9 +3714,62 @@ class BatchPeopleView(QWidget):
                 del self._sections[pid]
         self._update_empty_state_label()
 
-    def _open_quick_preview(self, record: FaceCardRecord) -> None:
+    def _collect_section_records(
+        self, section: _PersonGroupSectionWidget | None = None
+    ) -> list[FaceCardRecord]:
+        """Return ordered FaceCardRecords for the active section (or all visible sections)."""
+        if (
+            section is not None
+            and self._filter_person_id is None
+            and getattr(self, "_current_view_mode", "suggestions") == "suggestions"
+        ):
+            return list(getattr(section.model, "_records", []) or [])
+        out: list[FaceCardRecord] = []
+        for sec in self._sections.values():
+            if not sec.isHidden():
+                out.extend(getattr(sec.model, "_records", []) or [])
+        if not out and section is not None:
+            out.extend(getattr(section.model, "_records", []) or [])
+        return out
+
+    def get_navigation_media_ids(
+        self, section: _PersonGroupSectionWidget | None = None
+    ) -> list[int]:
+        """Return ordered, deduplicated media_ids for album-style viewer navigation."""
+        seen: set[int] = set()
+        ordered: list[int] = []
+        for rec in self._collect_section_records(section):
+            mid = int(rec.media_id)
+            if mid not in seen:
+                seen.add(mid)
+                ordered.append(mid)
+        return ordered
+
+    def _on_section_open_media(self, section: _PersonGroupSectionWidget, media_id: int) -> None:
+        nav_ids = self.get_navigation_media_ids(section)
+        if int(media_id) not in nav_ids:
+            nav_ids = [int(media_id)] + nav_ids
+        self.open_media_queue_requested.emit(int(media_id), nav_ids)
+        self.open_media_requested.emit(int(media_id))
+
+    def _open_quick_preview(
+        self, record: FaceCardRecord, section: _PersonGroupSectionWidget | None = None
+    ) -> None:
         """Opens full photo quick-preview popover centered on face box (Space key)."""
-        dlg = _FaceQuickPreviewDialog(record, self)
+        if section is None:
+            for sec in self._sections.values():
+                if any(r.face_id == record.face_id for r in getattr(sec.model, "_records", []) or []):
+                    section = sec
+                    break
+        records = self._collect_section_records(section)
+        if not records:
+            records = [record]
+        cur_idx = 0
+        for i, rec in enumerate(records):
+            if rec.face_id == record.face_id:
+                cur_idx = i
+                break
+        dlg = _FaceQuickPreviewDialog(record, self, records=records, current_index=cur_idx)
         dlg.exec()
 
     # -------------------------------------------------------------------------

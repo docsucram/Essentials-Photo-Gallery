@@ -645,15 +645,23 @@ class AppSettingsDialog(QDialog):
         h_face_row.addWidget(self.btn_configure_face)
         v_meta.addLayout(h_face_row)
 
+        from src.core.exiftool_service import ExifToolService
+
         self.chk_write_to_files = QCheckBox(
             "Write metadata to files", grp_meta
         )
         self.chk_write_to_files.setChecked(not pause_write_back)
-        self.chk_write_to_files.setToolTip(
-            "Losslessly embeds ratings, captions, tags, confirmed people, and geotags directly inside JPEG, PNG, and WebP files "
-            "(preserving Lightroom, digiKam, and Windows compatibility) without touching the picture. Metadata for BMP, GIF, HEIC, TIFF, "
-            "and video files stays cleanly in your local catalog with zero .xmp sidecar clutter."
-        )
+        if ExifToolService.is_available():
+            self.chk_write_to_files.setToolTip(
+                "Embeds in JPEG, PNG, WebP (plus HEIC, TIFF, DNG, MP4/MOV via ExifTool) "
+                "without touching the picture. BMP, GIF, AVI, MKV, and WMV stay cleanly in your local catalog."
+            )
+        else:
+            self.chk_write_to_files.setToolTip(
+                "Losslessly embeds ratings, captions, tags, confirmed people, and geotags directly inside JPEG, PNG, and WebP files "
+                "(preserving Lightroom, digiKam, and Windows compatibility) without touching the picture. Metadata for BMP, GIF, HEIC, TIFF, "
+                "and video files stays cleanly in your local catalog with zero .xmp sidecar clutter."
+            )
         v_meta.addWidget(self.chk_write_to_files)
         self.chk_pause_write_back = self.chk_write_to_files
 
@@ -1397,11 +1405,14 @@ class AppSettingsDialog(QDialog):
         sem_btn_row.addStretch(1)
         v_sem.addLayout(sem_btn_row)
         v_ai.addWidget(grp_sem)
+        from src.ui.options_dialog import build_exiftool_addon_card
+        v_ai.addWidget(build_exiftool_addon_card(self, tab_ai))
         v_ai.addStretch(1)
 
         self._opt_lama_dl_thread = None
         self._opt_rapid_dl_thread = None
         self._opt_semantic_dl_thread = None
+        self._opt_exiftool_dl_thread = None
         self._refresh_ai_downloads_tab()
 
         tab_ai_scroll.setWidget(tab_ai)
@@ -1884,8 +1895,9 @@ class AppSettingsDialog(QDialog):
             res["sem_st"] = get_semantic_addon_status()
         except Exception as exc:
             res["sem_err"] = str(exc)
-        from src.ui.options_dialog import probe_face_addon_status
+        from src.ui.options_dialog import probe_exiftool_addon_status, probe_face_addon_status
         probe_face_addon_status(res)
+        probe_exiftool_addon_status(res)
         return res
 
     def _start_ai_downloads_probe_async(self) -> None:
@@ -1897,6 +1909,8 @@ class AppSettingsDialog(QDialog):
             self.lbl_opt_ocr_status.setText("Active OCR Engine: Checking...")
         if hasattr(self, "lbl_opt_semantic_status"):
             self.lbl_opt_semantic_status.setText("MobileCLIP2-S2 Add-on: Checking...")
+        if hasattr(self, "lbl_opt_exiftool_status"):
+            self.lbl_opt_exiftool_status.setText("Checking ExifTool add-on...")
 
         collect_fn = self._collect_ai_downloads_status
 
@@ -2021,8 +2035,9 @@ class AppSettingsDialog(QDialog):
                 rapid_dl = owner.get_active_addon_download("rapidocr")
                 if rapid_dl is not None:
                     self._attach_addon_dl_thread("rapidocr", rapid_dl, self.btn_opt_rapid_download, self.btn_opt_rapid_uninstall, self.lbl_opt_rapid_status)
-        from src.ui.options_dialog import apply_face_addon_status
+        from src.ui.options_dialog import apply_exiftool_addon_status, apply_face_addon_status
         apply_face_addon_status(self, res)
+        apply_exiftool_addon_status(self, res)
 
     def _refresh_ai_downloads_tab(self) -> None:
         self._apply_ai_downloads_probe_result(self._collect_ai_downloads_status())

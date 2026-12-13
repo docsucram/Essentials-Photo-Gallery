@@ -4754,37 +4754,47 @@ class CatalogRepository:
             conn.commit()
         return True
 
-    def _get_restricted_person_ids(self, conn: sqlite3.Connection) -> set[int]:
-        """Returns person IDs appearing in private/excluded folders using indexed folder_id lookup."""
+    def _get_restricted_person_ids(self, conn: sqlite3.Connection) -> frozenset[int]:
+        """Returns person IDs appearing ONLY in private/excluded folders using indexed folder_id lookup."""
         if self.include_private:
-            return set()
+            return frozenset()
         hidden_fids = self._get_hidden_folder_ids()
         if not hidden_fids:
-            return set()
+            return frozenset()
         import time as _time
         cache = getattr(self, "_restricted_pids_cache", None)
         now = _time.monotonic()
         if cache is not None and cache[0] == hidden_fids and (now - cache[1]) < 15.0:
-            return set(cache[2])
-        restricted_pids: set[int] = set()
+            return cache[2]
+        candidate_pids: set[int] = set()
         for chunk in _iter_id_chunks(hidden_fids, 900):
-            placeholders = ",".join("?" for _ in chunk)
+            ph = ",".join("?" for _ in chunk)
             rows = conn.execute(
-                f"""
-                SELECT mp.person_id, mp.suggested_person_id
-                FROM media m
-                JOIN media_people mp ON mp.media_id = m.id
-                WHERE m.folder_id IN ({placeholders})
-                  AND (mp.person_id IS NOT NULL OR mp.suggested_person_id IS NOT NULL);
-                """,
+                f"SELECT mp.person_id, mp.suggested_person_id FROM media m "
+                f"JOIN media_people mp ON mp.media_id = m.id "
+                f"WHERE m.folder_id IN ({ph}) AND (mp.person_id IS NOT NULL OR mp.suggested_person_id IS NOT NULL);",
                 list(chunk),
             ).fetchall()
             for pid, spid in rows:
-                if pid is not None:
-                    restricted_pids.add(int(pid))
-                if spid is not None:
-                    restricted_pids.add(int(spid))
-        self._restricted_pids_cache = (hidden_fids, now, frozenset(restricted_pids))
+                if pid is not None: candidate_pids.add(int(pid))
+                if spid is not None: candidate_pids.add(int(spid))
+        if not candidate_pids:
+            self._restricted_pids_cache = (hidden_fids, now, frozenset())
+            return frozenset()
+        visible_pids: set[int] = set()
+        priv_clause = self._private_folder_clause("f")
+        for chunk in _iter_id_chunks(list(candidate_pids), 900):
+            ph = ",".join("?" for _ in chunk)
+            vis_rows = conn.execute(
+                f"SELECT DISTINCT mp.person_id FROM media_people mp "
+                f"JOIN media m ON m.id = mp.media_id JOIN folders f ON f.id = m.folder_id "
+                f"WHERE mp.person_id IN ({ph}) AND mp.state = 1 AND m.is_missing = 0 AND {priv_clause};",
+                list(chunk),
+            ).fetchall()
+            for (vpid,) in vis_rows:
+                if vpid is not None: visible_pids.add(int(vpid))
+        restricted_pids = frozenset(candidate_pids - visible_pids)
+        self._restricted_pids_cache = (hidden_fids, now, restricted_pids)
         return restricted_pids
 
     def get_person_names(self) -> list[str]:
@@ -6054,18 +6064,18 @@ class CatalogRepository:
         """
         if not suggestions:
             return
-        with self.engine.write_lock:
-            conn = self.engine.catalog_conn()
-            conn.executemany(
-                """
-                UPDATE media_people
-                SET suggested_person_id = ?,
-                    similarity_score = ?
-                WHERE id = ? AND state = 0 AND person_id IS NULL;
-                """,
-                [(pid, conf, mpid) for mpid, pid, conf in suggestions],
-            )
-            conn.commit()
+        import time as _time
+
+        params = [(pid, conf, mpid) for mpid, pid, conf in suggestions]
+        chunk_size = 250
+        sql = "UPDATE media_people SET suggested_person_id = ?, similarity_score = ? WHERE id = ? AND state = 0 AND person_id IS NULL;"
+        for start in range(0, len(params), chunk_size):
+            with self.engine.write_lock:
+                conn = self.engine.catalog_conn()
+                conn.executemany(sql, params[start : start + chunk_size])
+                conn.commit()
+            if start + chunk_size < len(params):
+                _time.sleep(0.002)
 
     def update_face_suggestion(
         self, face_id: int, person_id: int | None, confidence: float | None
@@ -7705,6 +7715,10 @@ class CatalogRepository:
     def set_media_doc_override(self, media_ids: Sequence[int], override: int | None) -> int:
         from src.core.screenshot_detector import set_media_doc_override_db
         return set_media_doc_override_db(self.engine, media_ids, override)
+
+    def update_exiftool_enrichment(self, media_id: int, lens_model: str | None = None, focal_length_35mm: float | None = None, film_mode: str | None = None, shutter_count: int | None = None) -> None:
+        from src.core.exiftool_service import update_exiftool_enrichment_db
+        update_exiftool_enrichment_db(self.engine, media_id, lens_model=lens_model, focal_length_35mm=focal_length_35mm, film_mode=film_mode, shutter_count=shutter_count)
 
     def query_camera_counts(self) -> list[tuple[str, int]]:
         """Return `[(normalized_camera_name, count), ...]` sorted alphabetically, plus '__NO_CAMERA__' if any."""

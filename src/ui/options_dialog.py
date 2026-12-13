@@ -1027,6 +1027,22 @@ def apply_face_addon_status(dialog: QWidget, res: dict[str, Any]) -> None:
     dialog.btn_opt_face_download.setEnabled(bool(face_st.get("insightface_installed", True)))
 
     owner = dialog.parent().window() if dialog.parent() is not None else None
+    if hasattr(dialog, "btn_opt_exiftool_scan"):
+        dialog.btn_opt_exiftool_scan.setVisible(avail)
+        dialog.btn_opt_exiftool_scan.setEnabled(avail)
+        from src.ui.exiftool_enrichment_helper import (
+            get_library_exiftool_backfill_status,
+            is_library_exiftool_backfill_running,
+        )
+
+        running = avail and owner is not None and is_library_exiftool_backfill_running(owner)
+        dialog.btn_opt_exiftool_scan.setText(
+            "Stop scan" if running else "Scan existing library (RAWs, DSLR && videos)"
+        )
+        prog_txt = get_library_exiftool_backfill_status(owner) if running else ""
+        dialog.lbl_opt_exiftool_scan_progress.setText(prog_txt)
+        dialog.lbl_opt_exiftool_scan_progress.setVisible(bool(prog_txt))
+
     if owner is not None and hasattr(owner, "get_active_addon_download"):
         face_dl = owner.get_active_addon_download("face")
         if face_dl is not None and hasattr(dialog, "_attach_addon_dl_thread"):
@@ -1089,6 +1105,287 @@ def on_opt_face_uninstall(dialog: QWidget) -> None:
         dialog._refresh_ai_downloads_tab()
     if hasattr(dialog, "face_tab") and hasattr(dialog.face_tab, "_refresh_engine_status"):
         dialog.face_tab._refresh_engine_status()
+
+
+def build_exiftool_addon_card(dialog: QWidget, parent: QWidget) -> QGroupBox:
+    """Create the unified ExifTool (Extended Metadata & MakerNotes) card inside Add-ons."""
+    from src.ui.theme_tokens import get_theme_tokens
+
+    tok = get_theme_tokens(getattr(dialog, "_theme_name", None) or ("dark" if getattr(dialog, "_is_dark", False) else "wlpg_aero"))
+    grp_et = QGroupBox("ExifTool (Extended Metadata && MakerNotes)", parent)
+    v_et = QVBoxLayout(grp_et)
+    v_et.setContentsMargins(12, 8, 12, 8)
+    v_et.setSpacing(6)
+
+    dialog.lbl_exiftool_addon_desc = QLabel(
+        "Optional local metadata engine for camera MakerNotes, LensID, Fujifilm/Canon/Nikon/Sony film profiles, ShutterCount, and full tag inspection (~8 MB).",
+        grp_et,
+    )
+    dialog.lbl_exiftool_addon_desc.setWordWrap(True)
+    dialog.lbl_exiftool_addon_desc.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
+    v_et.addWidget(dialog.lbl_exiftool_addon_desc)
+
+    dialog.lbl_opt_exiftool_status = QLabel("Checking ExifTool add-on...", grp_et)
+    dialog.lbl_opt_exiftool_status.setWordWrap(True)
+    dialog.lbl_opt_exiftool_status.setStyleSheet("font-weight: 600;")
+    v_et.addWidget(dialog.lbl_opt_exiftool_status)
+
+    et_btn_row = QHBoxLayout()
+    dialog.btn_opt_exiftool_download = QPushButton("Download && Install", grp_et)
+    dialog.btn_opt_exiftool_download.setToolTip(
+        "Downloads the official Windows 64-bit ExifTool v13.x add-on into AppData."
+    )
+    dialog.btn_opt_exiftool_locate = QPushButton("Locate exiftool.exe...", grp_et)
+    dialog.btn_opt_exiftool_locate.setToolTip(
+        "Select an existing exiftool.exe on your PC."
+    )
+    dialog.btn_opt_exiftool_remove = QPushButton("Remove", grp_et)
+    dialog.btn_opt_exiftool_remove.setToolTip(
+        "Removes the app-managed ExifTool add-on from AppData."
+    )
+    dialog.btn_opt_exiftool_download.clicked.connect(lambda: on_opt_exiftool_download(dialog))
+    dialog.btn_opt_exiftool_locate.clicked.connect(lambda: on_opt_exiftool_locate(dialog))
+    dialog.btn_opt_exiftool_remove.clicked.connect(lambda: on_opt_exiftool_remove(dialog))
+    et_btn_row.addWidget(dialog.btn_opt_exiftool_download)
+    et_btn_row.addWidget(dialog.btn_opt_exiftool_locate)
+    et_btn_row.addWidget(dialog.btn_opt_exiftool_remove)
+    dialog.btn_opt_exiftool_scan = QPushButton("Scan existing library (RAWs, DSLR && videos)", grp_et)
+    dialog.btn_opt_exiftool_scan.setToolTip(
+        "Scans un-enriched camera RAWs, DSLR/mirrorless photos, and videos in the background for Lens, Film Profile, Shutter Count, and GPS/Timezone."
+    )
+    dialog.btn_opt_exiftool_scan.setVisible(False)
+    dialog.btn_opt_exiftool_scan.clicked.connect(lambda: on_opt_exiftool_scan(dialog))
+    et_btn_row.addWidget(dialog.btn_opt_exiftool_scan)
+    et_btn_row.addStretch(1)
+    v_et.addLayout(et_btn_row)
+
+    dialog.lbl_opt_exiftool_scan_progress = QLabel("", grp_et)
+    dialog.lbl_opt_exiftool_scan_progress.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
+    dialog.lbl_opt_exiftool_scan_progress.setVisible(False)
+    v_et.addWidget(dialog.lbl_opt_exiftool_scan_progress)
+
+    dialog._opt_exiftool_dl_thread = None
+    dialog._exiftool_source = None
+    return grp_et
+
+
+def probe_exiftool_addon_status(res: dict[str, Any]) -> None:
+    """Populate `res['exiftool_st']` / `res['exiftool_err']` off the GUI thread."""
+    try:
+        from src.core.exiftool_service import (
+            get_exiftool_service,
+            get_exiftool_source,
+            resolve_exiftool_path,
+        )
+
+        path = resolve_exiftool_path()
+        source = get_exiftool_source()
+        version = get_exiftool_service().get_version() if path is not None else None
+        res["exiftool_st"] = {
+            "available": path is not None,
+            "source": source,
+            "path": str(path) if path is not None else "",
+            "version": version or "",
+        }
+    except Exception as exc:
+        res["exiftool_err"] = str(exc)
+
+
+def apply_exiftool_addon_status(dialog: QWidget, res: dict[str, Any]) -> None:
+    """Update the ExifTool add-on card from probe status dict."""
+    if not hasattr(dialog, "lbl_opt_exiftool_status"):
+        return
+    from src.ui.theme_tokens import get_theme_tokens
+
+    tok = get_theme_tokens(getattr(dialog, "_theme_name", None) or ("dark" if getattr(dialog, "_is_dark", False) else "wlpg_aero"))
+
+    if "exiftool_err" in res:
+        dialog._exiftool_source = None
+        dialog.lbl_opt_exiftool_status.setText(f"ExifTool status unavailable: {res['exiftool_err']}")
+        dialog.lbl_opt_exiftool_status.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
+        dialog.btn_opt_exiftool_remove.setVisible(False)
+        dialog.btn_opt_exiftool_remove.setEnabled(False)
+        return
+
+    st = res.get("exiftool_st")
+    if not isinstance(st, dict):
+        return
+
+    avail = bool(st.get("available"))
+    source = st.get("source")
+    ver = str(st.get("version") or "").strip()
+    ver_tag = f"v{ver}" if ver else "v13.x"
+    dialog._exiftool_source = source
+
+    if avail and source == "addon":
+        dialog.lbl_opt_exiftool_status.setText(f"Installed ({ver_tag} — App Add-on)")
+        dialog.lbl_opt_exiftool_status.setStyleSheet(f"color: {tok.success}; font-size: 8.5pt; font-weight: 600;")
+        dialog.btn_opt_exiftool_download.setText("Reinstall / Repair")
+        dialog.btn_opt_exiftool_remove.setText("Remove")
+        dialog.btn_opt_exiftool_remove.setVisible(True)
+        dialog.btn_opt_exiftool_remove.setEnabled(True)
+    elif avail and source == "custom":
+        dialog.lbl_opt_exiftool_status.setText(f"Custom path ({ver_tag}) — {st.get('path', '')}")
+        dialog.lbl_opt_exiftool_status.setStyleSheet(f"color: {tok.success}; font-size: 8.5pt; font-weight: 600;")
+        dialog.btn_opt_exiftool_download.setText("Download && Install")
+        dialog.btn_opt_exiftool_remove.setText("Clear Custom")
+        dialog.btn_opt_exiftool_remove.setVisible(True)
+        dialog.btn_opt_exiftool_remove.setEnabled(True)
+    elif avail and source == "path":
+        dialog.lbl_opt_exiftool_status.setText(f"Detected on system PATH ({ver_tag})")
+        dialog.lbl_opt_exiftool_status.setStyleSheet(f"color: {tok.success}; font-size: 8.5pt; font-weight: 600;")
+        dialog.btn_opt_exiftool_download.setText("Download && Install")
+        dialog.btn_opt_exiftool_remove.setVisible(False)
+        dialog.btn_opt_exiftool_remove.setEnabled(False)
+    else:
+        dialog.lbl_opt_exiftool_status.setText("Not installed (Optional)")
+        dialog.lbl_opt_exiftool_status.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
+        dialog.btn_opt_exiftool_download.setText("Download && Install")
+        dialog.btn_opt_exiftool_remove.setVisible(False)
+        dialog.btn_opt_exiftool_remove.setEnabled(False)
+
+    owner = dialog.parent().window() if dialog.parent() is not None else None
+    if hasattr(dialog, "btn_opt_exiftool_scan"):
+        dialog.btn_opt_exiftool_scan.setVisible(avail)
+        dialog.btn_opt_exiftool_scan.setEnabled(avail)
+        from src.ui.exiftool_enrichment_helper import (
+            get_library_exiftool_backfill_status,
+            is_library_exiftool_backfill_running,
+        )
+
+        running = avail and owner is not None and is_library_exiftool_backfill_running(owner)
+        dialog.btn_opt_exiftool_scan.setText(
+            "Stop scan" if running else "Scan existing library (RAWs, DSLR && videos)"
+        )
+        prog_txt = get_library_exiftool_backfill_status(owner) if running else ""
+        dialog.lbl_opt_exiftool_scan_progress.setText(prog_txt)
+        dialog.lbl_opt_exiftool_scan_progress.setVisible(bool(prog_txt))
+
+    if owner is not None and hasattr(owner, "get_active_addon_download"):
+        et_dl = owner.get_active_addon_download("exiftool")
+        if et_dl is not None and hasattr(dialog, "_attach_addon_dl_thread"):
+            dialog._attach_addon_dl_thread(
+                "exiftool",
+                et_dl,
+                dialog.btn_opt_exiftool_download,
+                dialog.btn_opt_exiftool_remove,
+                dialog.lbl_opt_exiftool_status,
+            )
+
+
+def on_opt_exiftool_download(dialog: QWidget) -> None:
+    """Download, repair, or cancel the ExifTool add-on from the unified Add-ons tab."""
+    from PySide6.QtWidgets import QApplication
+    from src.workers.addon_download_worker import AddonDownloadThread
+
+    active = getattr(dialog, "_opt_exiftool_dl_thread", None)
+    if active is not None and active.isRunning():
+        active.cancel()
+        return
+
+    owner = dialog.parent().window() if dialog.parent() is not None else None
+    if owner is not None and hasattr(owner, "start_background_addon_download"):
+        worker = owner.start_background_addon_download("exiftool")
+    else:
+        worker = AddonDownloadThread("exiftool", QApplication.instance())
+        worker.start()
+
+    if hasattr(dialog, "_attach_addon_dl_thread"):
+        dialog._attach_addon_dl_thread(
+            "exiftool",
+            worker,
+            dialog.btn_opt_exiftool_download,
+            dialog.btn_opt_exiftool_remove,
+            dialog.lbl_opt_exiftool_status,
+        )
+
+
+def on_opt_exiftool_locate(dialog: QWidget) -> None:
+    """Prompt user to select a custom exiftool.exe path and save to QSettings."""
+    from PySide6.QtWidgets import QFileDialog
+    from src.core.exiftool_service import get_exiftool_service, set_custom_exiftool_path
+
+    exe, _ = QFileDialog.getOpenFileName(
+        dialog,
+        "Locate exiftool.exe",
+        "",
+        "ExifTool Executable (exiftool.exe exiftool);;Executables (*.exe);;All Files (*)",
+    )
+    if exe:
+        get_exiftool_service().shutdown()
+        set_custom_exiftool_path(exe)
+        if hasattr(dialog, "_refresh_ai_downloads_tab"):
+            dialog._refresh_ai_downloads_tab()
+
+
+def on_opt_exiftool_remove(dialog: QWidget) -> None:
+    """Remove app-managed ExifTool add-on or clear custom ExifTool path."""
+    from src.core.exiftool_service import (
+        get_exiftool_service,
+        set_custom_exiftool_path,
+        uninstall_exiftool_addon,
+    )
+
+    source = getattr(dialog, "_exiftool_source", None)
+    if source == "custom":
+        get_exiftool_service().shutdown()
+        set_custom_exiftool_path(None)
+        if hasattr(dialog, "_refresh_ai_downloads_tab"):
+            dialog._refresh_ai_downloads_tab()
+        return
+
+    reply = QMessageBox.question(
+        dialog,
+        "Remove ExifTool Add-on",
+        "Remove the app-managed ExifTool add-on from AppData?",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    if reply != QMessageBox.StandardButton.Yes:
+        return
+    if uninstall_exiftool_addon():
+        QMessageBox.information(dialog, "Removed", "ExifTool add-on removed from AppData.")
+    if hasattr(dialog, "_refresh_ai_downloads_tab"):
+        dialog._refresh_ai_downloads_tab()
+
+
+def on_opt_exiftool_scan(dialog: QWidget) -> None:
+    """Start or stop the low-priority library ExifTool backfill scan from Options -> Add-ons."""
+    from src.ui.exiftool_enrichment_helper import (
+        is_library_exiftool_backfill_running,
+        start_library_exiftool_backfill,
+        stop_library_exiftool_backfill,
+    )
+
+    owner = dialog.parent().window() if dialog.parent() is not None else None
+    if owner is None or not hasattr(owner, "engine"):
+        return
+
+    if is_library_exiftool_backfill_running(owner):
+        stop_library_exiftool_backfill(owner)
+        dialog.btn_opt_exiftool_scan.setText("Stopping...")
+        dialog.btn_opt_exiftool_scan.setEnabled(False)
+        return
+
+    def _on_prog(msg: str) -> None:
+        if dialog.isVisible() and hasattr(dialog, "lbl_opt_exiftool_scan_progress"):
+            dialog.lbl_opt_exiftool_scan_progress.setText(msg)
+            dialog.lbl_opt_exiftool_scan_progress.setVisible(True)
+
+    def _on_done(count: int, cancelled: bool) -> None:
+        if not dialog.isVisible():
+            return
+        dialog.btn_opt_exiftool_scan.setEnabled(True)
+        dialog.btn_opt_exiftool_scan.setText("Scan existing library (RAWs, DSLR && videos)")
+        if hasattr(dialog, "lbl_opt_exiftool_scan_progress"):
+            done_msg = "Scan stopped." if cancelled else f"✓ Completed ({count:,} item(s) updated)"
+            dialog.lbl_opt_exiftool_scan_progress.setText(done_msg)
+            dialog.lbl_opt_exiftool_scan_progress.setVisible(True)
+
+    dialog.btn_opt_exiftool_scan.setText("Stop scan")
+    dialog.lbl_opt_exiftool_scan_progress.setText("Scanning extended metadata: preparing...")
+    dialog.lbl_opt_exiftool_scan_progress.setVisible(True)
+    start_library_exiftool_backfill(owner, on_progress=_on_prog, on_finished=_on_done)
 
 
 def _db_footprint_bytes(engine: DualDatabaseEngine) -> int:

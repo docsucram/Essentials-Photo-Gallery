@@ -227,7 +227,145 @@ def get_af_areas(file_path: Path | str) -> list[AfArea]:
         return list(cached)
 
     areas = _extract_uncached(p)
-    _AF_CACHE[key] = list(areas)
-    while len(_AF_CACHE) > _CACHE_CAPACITY:
-        _AF_CACHE.popitem(last=False)
+    et_ok = True
+    if not areas:
+        areas, et_ok = _extract_exiftool_af_areas(p)
+    if areas or et_ok:
+        _AF_CACHE[key] = list(areas)
+        while len(_AF_CACHE) > _CACHE_CAPACITY:
+            _AF_CACHE.popitem(last=False)
     return areas
+
+
+def _parse_num_list(val: Any) -> list[float]:
+    if val is None:
+        return []
+    if isinstance(val, (list, tuple)):
+        out: list[float] = []
+        for x in val:
+            try:
+                out.append(float(x))
+            except (TypeError, ValueError):
+                pass
+        return out
+    import re as _re
+
+    return [float(m) for m in _re.findall(r"[-+]?\d+(?:\.\d+)?", str(val))]
+
+
+def _get_et_tag(row: dict[str, Any], short_name: str) -> Any:
+    if short_name in row:
+        return row[short_name]
+    suffix = f":{short_name}"
+    for k, v in row.items():
+        if k.endswith(suffix):
+            return v
+    return None
+
+
+def _extract_exiftool_af_areas(file_path: Path) -> tuple[list[AfArea], bool]:
+    """
+    Fallback to ExifTool MakerNote AF tags when pure-Python parsing finds no AF boxes.
+    Returns `(areas, should_cache)` where `should_cache` is False if ExifTool is
+    unavailable or failed/timed out.
+    """
+    import json
+
+    from src.core.exiftool_service import ExifToolService, get_exiftool_service
+
+    if not ExifToolService.is_available():
+        return [], False
+
+    args = [
+        "-j",
+        "-G1",
+        "-s",
+        "-n",
+        "-ImageWidth",
+        "-ImageHeight",
+        "-ExifImageWidth",
+        "-ExifImageHeight",
+        "-Orientation",
+        "-FocusPixel",
+        "-FacePositions",
+        "-AFAreaXPositions",
+        "-AFAreaYPositions",
+        "-AFAreaWidths",
+        "-AFAreaHeights",
+        "-AFImageWidth",
+        "-AFImageHeight",
+        "-FocusLocation",
+        "-PrimaryAFPoint",
+        "-AFPointsUsed",
+        str(file_path),
+    ]
+    try:
+        raw_text = get_exiftool_service().run_command(args)
+        parsed = json.loads(raw_text) if raw_text.strip() else []
+    except Exception:
+        return [], False
+    if not isinstance(parsed, list) or not parsed or not isinstance(parsed[0], dict):
+        return [], False
+
+    row = parsed[0]
+    raw_w = float(_get_et_tag(row, "ExifImageWidth") or _get_et_tag(row, "ImageWidth") or 0)
+    raw_h = float(_get_et_tag(row, "ExifImageHeight") or _get_et_tag(row, "ImageHeight") or 0)
+    af_w = float(_get_et_tag(row, "AFImageWidth") or raw_w or 0)
+    af_h = float(_get_et_tag(row, "AFImageHeight") or raw_h or 0)
+    try:
+        orient = int(_get_et_tag(row, "Orientation") or 1)
+    except (TypeError, ValueError):
+        orient = 1
+
+    areas: list[AfArea] = []
+
+    # 1. AFAreaXPositions / YPositions / Widths / Heights (Canon / Nikon / Olympus)
+    xs = _parse_num_list(_get_et_tag(row, "AFAreaXPositions"))
+    ys = _parse_num_list(_get_et_tag(row, "AFAreaYPositions"))
+    if xs and ys and af_w > 0 and af_h > 0:
+        ws = _parse_num_list(_get_et_tag(row, "AFAreaWidths"))
+        hs = _parse_num_list(_get_et_tag(row, "AFAreaHeights"))
+        for idx, (x, y) in enumerate(zip(xs, ys)):
+            w = ws[idx] if idx < len(ws) else af_w * 0.05
+            h = hs[idx] if idx < len(hs) else af_h * 0.05
+            cx = (x + af_w * 0.5) / af_w if x < 0 else x / af_w
+            cy = (y + af_h * 0.5) / af_h if y < 0 else y / af_h
+            box = _clamp_area(cx, cy, w / af_w, h / af_h)
+            if box is not None:
+                areas.append(box)
+
+    # 2. FocusPixel (Fujifilm)
+    if not areas:
+        fp = _parse_num_list(_get_et_tag(row, "FocusPixel"))
+        if len(fp) >= 2 and raw_w > 0 and raw_h > 0:
+            box = _clamp_area(fp[0] / raw_w, fp[1] / raw_h, 0.055, 0.055)
+            if box is not None:
+                areas.append(box)
+
+    # 3. FacePositions fallback (Fujifilm Face/Eye AF: quadruples top, left, bottom, right)
+    if not areas:
+        face_pos = _parse_num_list(_get_et_tag(row, "FacePositions"))
+        if len(face_pos) >= 4 and raw_w > 0 and raw_h > 0:
+            for i in range(0, len(face_pos) - 3, 4):
+                top, left, bottom, right = face_pos[i : i + 4]
+                if right > left and bottom > top:
+                    cx = ((left + right) * 0.5) / raw_w
+                    cy = ((top + bottom) * 0.5) / raw_h
+                    bw = (right - left) / raw_w
+                    bh = (bottom - top) / raw_h
+                    box = _clamp_area(cx, cy, bw, bh)
+                    if box is not None:
+                        areas.append(box)
+
+    # 4. FocusLocation (Sony: img_w, img_h, x, y)
+    if not areas:
+        fl = _parse_num_list(_get_et_tag(row, "FocusLocation"))
+        if len(fl) >= 4 and fl[0] > 0 and fl[1] > 0:
+            box = _clamp_area(fl[2] / fl[0], fl[3] / fl[1], 0.05, 0.05)
+            if box is not None:
+                areas.append(box)
+
+    if areas and orient in (3, 6, 8):
+        areas = [_rotate_area(a, orient) for a in areas]
+
+    return areas, True

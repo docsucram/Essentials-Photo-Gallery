@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.ui.icon_provider import make_person_avatar_pixmap
+from src.ui.people_autocomplete import rank_people_dicts
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ class TagSomeoneDialog(QDialog):
         self._selected_id: int | None = None
 
         self._build_ui(title)
-        self._populate_list(self._all_people)
+        self._populate_list(rank_people_dicts("", self._all_people))
         self.txt_search.setFocus(Qt.ActiveWindowFocusReason)
 
     def showEvent(self, event: Any) -> None:
@@ -201,16 +202,7 @@ class TagSomeoneDialog(QDialog):
             self.list_widget.setCurrentRow(0)
 
     def _on_search_text_changed(self, query: str) -> None:
-        q = query.strip().lower()
-        if not q:
-            self._populate_list(self._all_people)
-            return
-
-        filtered = [
-            p for p in self._all_people
-            if q in str(p.get("name", "")).lower()
-        ]
-        self._populate_list(filtered)
+        self._populate_list(rank_people_dicts(query, self._all_people))
 
     def _on_item_clicked(self, item: QListWidgetItem) -> None:
         pid = item.data(Qt.UserRole)

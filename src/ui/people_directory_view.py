@@ -1791,6 +1791,17 @@ class PeopleDirectoryView(QWidget):
         if self._calc_cols() != getattr(self, "_last_rendered_cols", -1):
             self._render_grids()
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        pending_dark = getattr(self, "_pending_dark_mode", None)
+        if pending_dark is not None:
+            pending_theme = getattr(self, "_pending_theme_mode", None)
+            self._pending_dark_mode = None
+            self._pending_theme_mode = None
+            if pending_theme:
+                self._theme_name = pending_theme
+            self.set_dark_mode(pending_dark)
+
     def apply_theme_mode(self, theme_name: str) -> None:
         from src.ui.theme_tokens import get_theme_tokens
 
@@ -1800,6 +1811,12 @@ class PeopleDirectoryView(QWidget):
 
     def set_dark_mode(self, is_dark: bool) -> None:
         """Applies theme styling to PeopleDirectoryView from ThemeTokens."""
+        if not self.isVisible():
+            self._pending_dark_mode = bool(is_dark)
+            self._pending_theme_mode = getattr(self, "_theme_name", None)
+            return
+        self._pending_dark_mode = None
+        self._pending_theme_mode = None
         from src.ui.theme_tokens import button_qss, get_theme_tokens
 
         self._is_dark = bool(is_dark)

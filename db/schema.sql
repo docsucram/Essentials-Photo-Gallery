@@ -75,6 +75,9 @@ CREATE TABLE IF NOT EXISTS media (
     face_scan_version INTEGER NOT NULL DEFAULT 0,
     is_missing      INTEGER NOT NULL DEFAULT 0 CHECK (is_missing IN (0, 1)),
     doc_override    INTEGER DEFAULT NULL,
+    film_mode       TEXT,
+    shutter_count   INTEGER,
+    exiftool_enriched INTEGER DEFAULT 0,
     UNIQUE(folder_id, filename)
 );
 

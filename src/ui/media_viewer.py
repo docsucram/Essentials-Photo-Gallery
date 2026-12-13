@@ -1902,12 +1902,10 @@ class SingleMediaViewer(QWidget):
         self.graphics_view.zoomChanged.connect(lambda pct: maybe_upgrade_raw_for_zoom(self, pct))
         self.graphics_view.zoomChanged.connect(lambda _: self._position_tag_someone_popup())
         self.graphics_view.zoomChanged.connect(lambda _: self._position_adjust_toolbar())
-        self.graphics_view.zoomChanged.connect(lambda _: self._update_zoom_minimap())
+        self.graphics_view.zoomChanged.connect(lambda _: (self._update_zoom_minimap(), self._split_curtain_overlay.sync_geometry_and_update()))
         self.graphics_view.zoomModeSetToCustom.connect(self._on_custom_zoom_set)
         from src.ui.split_curtain import SplitCurtainGraphicsOverlay
-
         self._split_curtain_overlay = SplitCurtainGraphicsOverlay(self.graphics_view, self)
-        self.graphics_view.zoomChanged.connect(lambda _: self._split_curtain_overlay.sync_geometry_and_update())
         for _sb in (self.graphics_view.horizontalScrollBar(), self.graphics_view.verticalScrollBar()):
             if _sb is not None:
                 _sb.valueChanged.connect(lambda _: (self._position_tag_someone_popup(), self._position_adjust_toolbar(), self._update_zoom_minimap(), self._split_curtain_overlay.sync_geometry_and_update()))
@@ -3580,15 +3578,14 @@ class SingleMediaViewer(QWidget):
         self.current_media_id = int(media_id) if media_id is not None else None
         self.current_file_path = Path(file_path)
         self.current_is_video = bool(is_video)
-        if self.current_is_video:
-            self.set_split_compare_mode(False)
+        self.set_split_compare_enabled(False)
         self.current_orientation = int(orientation or 1)
         self._stop_animated_image()
         self._update_alpha_backdrop(0, 0, False)
         if not getattr(self, "_preserve_undo_on_load", False):
             self.undo_stack.clear()
         self.stop_face_tagging_mode()
-        self.set_crop_mode(False)
+        self.set_crop_mode(False, rerender=False)
         self.set_retouch_mode(False)
         self.set_red_eye_mode(False)
         self.set_markup_mode(False)
@@ -3911,12 +3908,15 @@ class SingleMediaViewer(QWidget):
 
     def set_dark_mode(self, is_dark: bool) -> None:
         """Toggles dark theme for canvas, background scene, video player, and popups."""
+        theme_state = (bool(is_dark), getattr(self, "_theme_name", None))
+        if getattr(self, "_applied_theme_state", None) == theme_state:
+            return
+        self._applied_theme_state = theme_state
         self._is_dark = bool(is_dark)
         bg_col = "#14171C" if is_dark else "#FFFFFF"
         self.graphics_view.setStyleSheet(f"background-color: {bg_col}; border: none;")
         self.scene.setBackgroundBrush(QBrush(QColor(bg_col)))
-        if hasattr(self, "_split_curtain_overlay"):
-            self._split_curtain_overlay.set_dark_mode(is_dark)
+        if hasattr(self, "_split_curtain_overlay"): self._split_curtain_overlay.set_dark_mode(is_dark)
         if hasattr(self, "_alpha_backdrop_item") and self._alpha_backdrop_item is not None:
             self._alpha_backdrop_item.setBrush(self._make_checkerboard_brush(is_dark))
         self.video_container.setStyleSheet(f"background-color: {bg_col}; border: none;")
@@ -3924,13 +3924,8 @@ class SingleMediaViewer(QWidget):
         pal = self.video_widget.palette()
         pal.setColor(QPalette.Window, QColor(bg_col))
         self.video_widget.setPalette(pal)
-
-        if hasattr(self, "_inline_name_popup") and hasattr(self._inline_name_popup, "set_dark_mode"):
-            self._inline_name_popup.set_dark_mode(is_dark)
-
-        if hasattr(self, "markup_toolbar") and hasattr(self.markup_toolbar, "set_dark_mode"):
-            self.markup_toolbar.set_dark_mode(is_dark)
-
+        if hasattr(self, "_inline_name_popup") and hasattr(self._inline_name_popup, "set_dark_mode"): self._inline_name_popup.set_dark_mode(is_dark)
+        if hasattr(self, "markup_toolbar") and hasattr(self.markup_toolbar, "set_dark_mode"): self.markup_toolbar.set_dark_mode(is_dark)
         self._apply_floating_toolbar_theme(is_dark)
 
         if hasattr(self, "video_transport"):
@@ -3990,6 +3985,9 @@ class SingleMediaViewer(QWidget):
                     )
 
     def _apply_floating_toolbar_theme(self, is_dark: bool) -> None:
+        if getattr(self, "_applied_toolbar_dark_mode", None) == bool(is_dark):
+            return
+        self._applied_toolbar_dark_mode = bool(is_dark)
         if is_dark:
             tb_style = """
                 _DraggableFloatingToolbar, #crop_toolbar {
@@ -4267,6 +4265,7 @@ class SingleMediaViewer(QWidget):
 
     def set_suppress_face_overlays(self, suppress: bool) -> None:
         self._suppress_face_overlays = bool(suppress)
+        if not self._suppress_face_overlays and not getattr(self, "is_crop_mode", False): self.set_split_compare_enabled(False)
         self._update_face_overlays_visibility()
 
     def is_in_edit_mode(self) -> bool:
@@ -4296,7 +4295,8 @@ class SingleMediaViewer(QWidget):
             if mw.right_tag_dock.current_mode() in modes_to_dismiss:
                 mw.right_tag_dock.set_mode("info")
 
-    def set_crop_mode(self, enabled: bool, *, focus_straighten: bool = False) -> None:
+    def set_crop_mode(self, enabled: bool, *, focus_straighten: bool = False, rerender: bool = True) -> None:
+        was_crop_mode = bool(getattr(self, "is_crop_mode", False))
         self.is_crop_mode = bool(enabled)
         if hasattr(self, "scene") and hasattr(self.scene, "set_crop_mode"):
             self.scene.set_crop_mode(self.is_crop_mode)
@@ -4399,6 +4399,7 @@ class SingleMediaViewer(QWidget):
             self.crop_mode_changed.emit(True)
             self.crop_ui_state_changed.emit()
         else:
+            self.set_split_compare_enabled(False)
             self.crop_toolbar.hide()
             self._crop_preview_base_rgb = None
             self._crop_valid_inscribed_rect = None
@@ -4445,7 +4446,7 @@ class SingleMediaViewer(QWidget):
                     self.current_recipe.flip_h = bool(getattr(self, "_crop_pre_existing_flip_h", False))
                     self.current_recipe.flip_v = bool(getattr(self, "_crop_pre_existing_flip_v", False))
                     self._original_pixmap = None
-                if self.master_np_rgb is not None:
+                if rerender and (was_crop_mode or had_pre_geo) and self.master_np_rgb is not None:
                     self._render_current_recipe()
                     self.set_zoom_mode("fit")
                 self.recipe_changed.emit(self.current_recipe)
@@ -9401,20 +9402,19 @@ class SingleMediaViewer(QWidget):
         self.current_recipe = new_rec
         self._render_current_recipe()
         self.recipe_changed.emit(self.current_recipe)
+    def is_split_compare_enabled(self) -> bool: return bool(hasattr(self, "_split_curtain_overlay") and self._split_curtain_overlay.is_active())
+    def set_edit_pane_mode(self, mode: str) -> None: self._split_curtain_overlay.set_viewer_edit_pane_mode(self, mode) if hasattr(self, "_split_curtain_overlay") else None
+    def is_split_compare_allowed(self) -> bool: return hasattr(self, "_split_curtain_overlay") and self._split_curtain_overlay.is_viewer_split_allowed(self)
     def set_split_compare_mode(self, active: bool) -> None:
-        """Toggle the draggable before/after split curtain overlay on the canvas."""
         if hasattr(self, "_split_curtain_overlay"):
-            want = self._split_curtain_overlay.apply_viewer_mode(self, active)
-            self.split_compare_changed.emit(want)
-
+            self.split_compare_changed.emit(self._split_curtain_overlay.apply_viewer_mode(self, active))
+    set_split_compare_enabled = set_split_compare_mode
     def toggle_split_compare_mode(self) -> None:
-        if hasattr(self, "_split_curtain_overlay"):
-            self.set_split_compare_mode(not self._split_curtain_overlay.is_active())
+        if hasattr(self, "_split_curtain_overlay"): self._split_curtain_overlay.toggle_viewer_mode(self)
 
     def set_compare_mode(self, active: bool) -> None:
         """Temporarily toggles between adjusted view and unedited original view."""
-        if active and hasattr(self, "_split_curtain_overlay") and self._split_curtain_overlay.is_active():
-            self.set_split_compare_mode(False)
+        if active and hasattr(self, "_split_curtain_overlay") and self._split_curtain_overlay.is_active(): self.set_split_compare_mode(False)
         self._is_comparing = active
         if active:
             if getattr(self, "_original_pixmap", None) is not None:
@@ -11713,20 +11713,11 @@ class SingleMediaViewer(QWidget):
         act_default.triggered.connect(_on_open_default)
         act_choose.triggered.connect(_on_open_choose)
 
+        from src.ui.gallery_navigation_helper import add_go_to_folder_action, open_file_location_or_fallback
+
         act_loc = menu.addAction(make_wlpg_icon("folder_open", 16), "Open file location")
-        def _on_open_loc() -> None:
-            if hasattr(main_win, "open_file_location_for_media") and mid is not None:
-                main_win.open_file_location_for_media(mid)
-            elif self.current_file_path:
-                import os, subprocess, sys
-                p = Path(self.current_file_path)
-                if sys.platform == "win32":
-                    subprocess.Popen(f'explorer.exe /select,"{os.path.normpath(str(p.resolve()))}"')
-                else:
-                    from PySide6.QtCore import QUrl
-                    from PySide6.QtGui import QDesktopServices
-                    QDesktopServices.openUrl(QUrl.fromLocalFile(str(p.parent)))
-        act_loc.triggered.connect(_on_open_loc)
+        act_loc.triggered.connect(lambda: open_file_location_or_fallback(main_win, mid, self.current_file_path))
+        add_go_to_folder_action(menu, main_win, mid, make_wlpg_icon)
 
         menu.addSeparator()
 
@@ -12336,8 +12327,7 @@ class SingleMediaViewer(QWidget):
             if (
                 event.key() == Qt.Key_Y
                 and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier))
-                and not is_text_entry_pre
-                and not self.current_is_video
+                and not is_text_entry_pre and not self.current_is_video and self.is_split_compare_allowed()
             ):
                 if not event.isAutoRepeat():
                     self.toggle_split_compare_mode()
@@ -12719,9 +12709,12 @@ class SingleMediaViewer(QWidget):
 
         act_choose.triggered.connect(_on_open_choose)
 
+        from src.ui.gallery_navigation_helper import add_go_to_folder_action
+
         act_loc = menu.addAction(make_wlpg_icon("folder", 16), "Open file location")
         if hasattr(mw, "open_file_location_for_media") and mid is not None:
             act_loc.triggered.connect(lambda: mw.open_file_location_for_media(mid))
+        add_go_to_folder_action(menu, mw, mid, make_wlpg_icon)
 
         menu.addSeparator()
 

@@ -5004,6 +5004,8 @@ class RibbonToolbar(QWidget):
                 w.blockSignals(False)
 
     def _cycle_mosaic_layout(self) -> None:
+        if hasattr(self, "btn_layout_mosaic") and not self.btn_layout_mosaic.isEnabled():
+            return
         order: tuple[Literal["wlpg_grid", "mosaic", "tiles", "masonry"], ...] = (
             "wlpg_grid",
             "mosaic",
@@ -11770,8 +11772,25 @@ class RibbonToolbar(QWidget):
                 sl.blockSignals(False)
                 rlbl.setText(lbl_rot)
 
+    def _set_gallery_layout_enabled(self, enabled: bool) -> None:
+        """Enable Gallery Layout split button and menu actions only in Grid View."""
+        for attr in (
+            "_mosaic_split_container",
+            "btn_layout_mosaic",
+            "btn_layout_mosaic_drop",
+            "act_layout_grid",
+            "act_layout_all_details",
+            "act_layout_tiles",
+            "act_layout_mosaic",
+            "act_layout_masonry",
+        ):
+            obj = getattr(self, attr, None)
+            if obj is not None:
+                obj.setEnabled(bool(enabled))
+
     def set_active_mode(self, mode: Literal["grid", "viewer", "map", "batch_people", "people", "albums", "compare", "duplicates", "create_studio", "markup", "crop"]) -> None:
         """Switches Ribbon context when entering/exiting Single Media Viewer, World Map, People, Compare, Duplicates, Batch People Tagging, Create Studio, Markup, or Crop."""
+        self._set_gallery_layout_enabled(mode == "grid")
         tab_map = getattr(self, "tab_map", None)
         tab_batch = getattr(self, "tab_batch_people", None)
         tab_compare = getattr(self, "tab_compare", None)

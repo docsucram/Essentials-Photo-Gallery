@@ -359,8 +359,12 @@ def _format_exif_summary(detail: dict[str, Any]) -> dict[str, str]:
     iso = f"ISO {int(iso_val)}" if iso_val not in (None, "", 0) else ""
     fl = detail.get("focal_length")
     focal = f"{float(fl):g}mm" if fl not in (None, "", 0, 0.0) else ""
+    lens = str(detail.get("lens_model") or "").strip()
+    film_mode = str(detail.get("film_mode") or "").strip()
     return {
         "camera": camera,
+        "lens": lens,
+        "film_mode": film_mode,
         "exposure": exp,
         "aperture": ap,
         "iso": iso,
@@ -1234,7 +1238,7 @@ class _ComparePane(QFrame):
         hl_color = "#FBBF24" if self._is_dark else "#B45309"
         muted = "#CBD5E1" if self._is_dark else "#475569"
         spans: list[str] = []
-        for k in ("camera", "exposure", "aperture", "iso", "focal"):
+        for k in ("camera", "lens", "film_mode", "exposure", "aperture", "iso", "focal"):
             val = self.exif_parts.get(k, "")
             if not val:
                 continue
@@ -1635,6 +1639,8 @@ class CompareMediaView(QWidget):
 
         self._refresh_filmstrip_badges()
         self._refresh_filmstrip_styles()
+        if self._af_overlay:
+            self.set_af_overlay(True)
 
     def _refresh_filmstrip_badges(self) -> None:
         from PySide6.QtGui import QIcon
@@ -1749,7 +1755,7 @@ class CompareMediaView(QWidget):
         # Highlight differing EXIF tags across panes
         diff_keys: set[str] = set()
         if len(self._panes) >= 2:
-            for k in ("camera", "exposure", "aperture", "iso", "focal"):
+            for k in ("camera", "lens", "film_mode", "exposure", "aperture", "iso", "focal"):
                 vals = {p.exif_parts.get(k, "") for p in self._panes}
                 if len(vals) > 1:
                     diff_keys.add(k)
@@ -1758,6 +1764,8 @@ class CompareMediaView(QWidget):
 
         self._refresh_filmstrip_badges()
         self._refresh_filmstrip_styles()
+        if self._af_overlay:
+            self.set_af_overlay(True)
 
     # ------------------------------------------------------------------
     # Public Ribbon / Keyboard Actions
@@ -1801,12 +1809,15 @@ class CompareMediaView(QWidget):
         total_areas = 0
         from src.core.af_area_parser import get_af_areas
 
+        repo = getattr(self, "_repo", None) or getattr(self, "catalog_repo", None)
         for idx, p in enumerate(self._panes):
             areas: list[Any] = []
             if self._af_overlay and idx < len(self._active_ids):
                 mid = self._active_ids[idx]
-                det = self.catalog_repo.get_media_detail(int(mid)) if self.catalog_repo is not None else None
+                det = repo.get_media_detail(int(mid)) if repo is not None else None
                 fp = det.get("full_path") if det else None
+                if not fp and det and det.get("folder_path") and det.get("filename"):
+                    fp = str(Path(str(det["folder_path"])) / str(det["filename"]))
                 if fp:
                     try:
                         areas = list(get_af_areas(fp) or [])

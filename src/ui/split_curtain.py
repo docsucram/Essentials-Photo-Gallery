@@ -28,9 +28,9 @@ class SplitCurtainState:
 
     def split_x(self, width: float) -> float:
         w = float(width)
-        if w <= 16.0:
-            return w * 0.5
-        return max(8.0, min(w - 8.0, self.ratio * w))
+        if w <= 0.0:
+            return 0.0
+        return max(0.0, min(w, float(self.ratio) * w))
 
     def split_x_in_rect(self, rect: QRect | QRectF) -> float:
         rf = QRectF(rect)
@@ -46,7 +46,7 @@ class SplitCurtainState:
         return abs(float(pos.x()) - self.split_x_in_rect(rf)) <= self.hit_margin
 
     def set_ratio_from_x(self, x: float, width: float) -> float:
-        self.ratio = max(0.02, min(0.98, float(x) / max(1.0, float(width))))
+        self.ratio = max(0.0, min(1.0, float(x) / max(1.0, float(width))))
         return self.ratio
 
     def set_ratio_from_x_in_rect(self, x: float, rect: QRect | QRectF) -> float:
@@ -56,6 +56,53 @@ class SplitCurtainState:
     def reset(self) -> None:
         self.ratio = 0.5
         self.dragging = False
+
+
+def _compute_split_badge_layout(
+    rect: QRect | QRectF,
+    state: SplitCurtainState,
+    left_label: str = "Original",
+    right_label: str = "Edited",
+) -> tuple[float, QFont, list[tuple[QRectF, str, bool]]]:
+    """Compute divider X and visible corner badge rects, hiding pills on narrow/collapsed sides."""
+    rf = QRectF(rect)
+    w = max(1.0, rf.width())
+    split_x = rf.left() + state.split_x(w)
+    font = QFont("Segoe UI", 8, QFont.Weight.DemiBold)
+    fm = QFontMetrics(font)
+    max_pill_w = min(210, max(72, int(w * 0.35)))
+    pill_h = 22.0
+    left_space = split_x - rf.left()
+    right_space = rf.right() - split_x
+
+    badges: list[tuple[QRectF, str, bool]] = []
+    for text, align_right in ((left_label, False), (right_label, True)):
+        if not text:
+            continue
+        elided = fm.elidedText(str(text), Qt.TextElideMode.ElideRight, max_pill_w - 14)
+        pill_w = float(min(max_pill_w, fm.horizontalAdvance(elided) + 14))
+        available = right_space if align_right else left_space
+        if (align_right and state.ratio >= 1.0) or (not align_right and state.ratio <= 0.0):
+            continue
+        if available < (pill_w + 16.0):
+            continue
+        px = (rf.right() - 10.0 - pill_w) if align_right else (rf.left() + 10.0)
+        py = rf.top() + 10.0
+        badges.append((QRectF(px, py, pill_w, pill_h), elided, align_right))
+    return split_x, font, badges
+
+
+def should_show_split_badges(
+    rect: QRect | QRectF,
+    state: SplitCurtainState,
+    left_label: str = "Original",
+    right_label: str = "Edited",
+) -> tuple[bool, bool]:
+    """Return (show_left_badge, show_right_badge) for the given curtain rect & state."""
+    _split_x, _font, badges = _compute_split_badge_layout(rect, state, left_label, right_label)
+    show_left = any(not align_right for _r, _t, align_right in badges)
+    show_right = any(align_right for _r, _t, align_right in badges)
+    return show_left, show_right
 
 
 def paint_split_curtain_chrome(
@@ -71,9 +118,8 @@ def paint_split_curtain_chrome(
     Returns the viewport X coordinate of the divider.
     """
     rf = QRectF(rect)
-    w = max(1.0, rf.width())
     h = max(1.0, rf.height())
-    split_x = rf.left() + state.split_x(w)
+    split_x, badge_font, badges = _compute_split_badge_layout(rf, state, left_label, right_label)
     cy = rf.top() + h * 0.5
 
     painter.save()
@@ -97,21 +143,9 @@ def paint_split_curtain_chrome(
     painter.drawText(QRectF(split_x - r, cy - r, r * 2.0, r * 2.0), Qt.AlignmentFlag.AlignCenter, "◀▶")
 
     # Corner pills sized cleanly to label text
-    font = QFont("Segoe UI", 8, QFont.Weight.DemiBold)
-    painter.setFont(font)
-    fm = QFontMetrics(font)
-    max_pill_w = min(210, max(72, int(w * 0.35)))
-    pill_h = 22.0
+    painter.setFont(badge_font)
     pill_bg = QColor(15, 23, 42, 195 if is_dark else 185)
-
-    for text, align_right in ((left_label, False), (right_label, True)):
-        if not text:
-            continue
-        elided = fm.elidedText(str(text), Qt.TextElideMode.ElideRight, max_pill_w - 14)
-        pill_w = float(min(max_pill_w, fm.horizontalAdvance(elided) + 14))
-        px = (rf.right() - 10.0 - pill_w) if align_right else (rf.left() + 10.0)
-        py = rf.top() + 10.0
-        pill = QRectF(px, py, pill_w, pill_h)
+    for pill, elided, align_right in badges:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(pill_bg)
         painter.drawRoundedRect(pill, 4.0, 4.0)
@@ -154,8 +188,12 @@ class _SplitOrigSceneItem(QGraphicsItem):
         if dst_rect.isEmpty():
             return
 
+        if self._controller.state.ratio <= 0.0:
+            return
         img_rect = self._controller.visible_image_rect()
         split_x = self._controller.state.split_x_in_rect(img_rect)
+        if split_x <= img_rect.left():
+            return
         clip_poly = gv.mapToScene(QRect(0, 0, max(1, int(round(split_x))), max(1, vp.height())))
         clip_path = QPainterPath()
         clip_path.addPolygon(clip_poly)
@@ -209,6 +247,42 @@ class SplitCurtainGraphicsOverlay(QWidget):
 
     def is_active(self) -> bool:
         return bool(self._active)
+
+    @staticmethod
+    def is_viewer_split_allowed(viewer: Any) -> bool:
+        """Return True only when Split View is valid for the current viewer & edit mode."""
+        if getattr(viewer, "current_is_video", False):
+            return False
+        if (
+            getattr(viewer, "is_markup_mode", False)
+            or getattr(viewer, "is_retouch_mode", False)
+            or getattr(viewer, "is_red_eye_mode", False)
+        ):
+            return False
+        if getattr(viewer, "is_crop_mode", False):
+            return True
+        if getattr(viewer, "_suppress_face_overlays", False) or getattr(viewer, "_depth_light_active", False):
+            return True
+        if getattr(viewer, "_edit_pane_mode", "") in ("fine_tune", "depth_light"):
+            return True
+        mw = viewer.window() if hasattr(viewer, "window") else None
+        if mw is not None and hasattr(mw, "right_tag_dock") and hasattr(mw.right_tag_dock, "current_mode"):
+            return mw.right_tag_dock.current_mode() in ("fine_tune", "depth_light")
+        return False
+
+    def set_viewer_edit_pane_mode(self, viewer: Any, mode: str) -> None:
+        """Track active right-dock edit mode on viewer and disable Split View when leaving edit modes."""
+        viewer._edit_pane_mode = str(mode or "info")
+        if viewer._edit_pane_mode not in ("fine_tune", "depth_light") and not getattr(viewer, "is_crop_mode", False):
+            self.apply_viewer_mode(viewer, False)
+            if hasattr(viewer, "split_compare_changed"):
+                viewer.split_compare_changed.emit(False)
+
+    def toggle_viewer_mode(self, viewer: Any) -> None:
+        if self._active:
+            viewer.set_split_compare_mode(False)
+        elif self.is_viewer_split_allowed(viewer):
+            viewer.set_split_compare_mode(True)
 
     def apply_viewer_mode(self, viewer: Any, active: bool) -> bool:
         """Toggle split-curtain mode for SingleMediaViewer and return the resolved active state."""

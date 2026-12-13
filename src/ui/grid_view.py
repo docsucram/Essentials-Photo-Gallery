@@ -3873,10 +3873,12 @@ class ThumbnailGridView(QListView):
         if hasattr(main_win, "open_single_viewer"):
             act_view.triggered.connect(lambda: main_win.open_single_viewer(media_id))
 
-        # 6. Open file location
+        # 6. Open file location & Go to Folder in Gallery
         act_loc = menu.addAction("Open file location")
         if hasattr(main_win, "open_file_location_for_media"):
             act_loc.triggered.connect(lambda: main_win.open_file_location_for_media(media_id))
+        from src.ui.gallery_navigation_helper import add_go_to_folder_action
+        add_go_to_folder_action(menu, main_win, media_id if len(selected_ids) == 1 else None, make_wlpg_icon)
 
         menu.addSeparator()
 
@@ -4022,10 +4024,12 @@ class ThumbnailGridView(QListView):
             if is_mw:
                 act_choose.triggered.connect(lambda: main_win.open_with_app_for_media(media_id, "choose"))
 
-            # 3. Open file location
+            # 3. Open file location & Go to Folder in Gallery
             act_loc = menu.addAction(make_wlpg_icon("folder", 16), "Open file location")
             if is_mw:
                 act_loc.triggered.connect(lambda: main_win.open_file_location_for_media(media_id))
+            from src.ui.gallery_navigation_helper import add_go_to_folder_action
+            add_go_to_folder_action(menu, main_win, media_id if is_mw else None, make_wlpg_icon)
 
             menu.addSeparator()
 
@@ -4126,6 +4130,10 @@ class ThumbnailGridView(QListView):
             act_loc = menu.addAction(make_wlpg_icon("folder", 16), "Open file location")
             if is_mw:
                 act_loc.triggered.connect(lambda: main_win.open_file_location_for_media(media_id))
+            from src.ui.gallery_navigation_helper import add_go_to_folder_action
+            add_go_to_folder_action(
+                menu, main_win, media_id if (is_mw and len(target_mids) == 1) else None, make_wlpg_icon
+            )
 
             menu.addSeparator()
 

@@ -2048,6 +2048,10 @@ class MarkupFloatingToolbar(QFrame):
 
     def set_dark_mode(self, is_dark: bool) -> None:
         """Apply Dark Studio or classic light Aero styling to the floating Markup toolbar."""
+        theme_state = (bool(is_dark), getattr(self, "_theme_name", None))
+        if getattr(self, "_applied_theme_state", None) == theme_state:
+            return
+        self._applied_theme_state = theme_state
         if is_dark:
             self.setStyleSheet(f"""
                 MarkupFloatingToolbar {{

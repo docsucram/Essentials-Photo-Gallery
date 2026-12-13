@@ -102,6 +102,7 @@ from src.core.geotag_resolver import (
 from src.db.repository import _epoch_to_datetime_utc
 from src.ui.geotag_input import _GeotagInput, _make_cross_icon, _make_pin_icon
 from src.ui.icon_provider import make_person_avatar_pixmap, make_symbol_icon, make_wlpg_icon
+from src.ui.people_autocomplete import RankedPeopleCompleter
 from src.ui.theme_tokens import set_ui_role
 
 
@@ -239,8 +240,18 @@ class HistogramWidget(QWidget):
             self._show_rgb_channels = enabled_b
         self.update()
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        if getattr(self, "_histogram_pending", False):
+            self._histogram_pending = False
+            self.set_histogram_data(self._last_image_data)
+
     def set_histogram_data(self, image_data: Any) -> None:
         self._last_image_data = image_data
+        if not self.isVisible():
+            self._histogram_pending = True
+            return
+        self._histogram_pending = False
         empty = [0] * 256
         if image_data is None:
             self._counts = list(empty)
@@ -254,16 +265,19 @@ class HistogramWidget(QWidget):
 
             if isinstance(image_data, np.ndarray):
                 h_i, w_i = image_data.shape[:2]
+                step = max(1, max(h_i, w_i) // 256)
+                arr = image_data[::step, ::step] if step > 1 else image_data
+                ah, aw = arr.shape[:2]
                 cv_mask = None
                 if self._hist_mask is not None and self._hist_mask.size > 0:
                     m_res = self._hist_mask
-                    if m_res.shape[:2] != (h_i, w_i):
-                        m_res = cv2.resize(m_res.astype(np.float32), (w_i, h_i), interpolation=cv2.INTER_LINEAR)
+                    if m_res.shape[:2] != (ah, aw):
+                        m_res = cv2.resize(m_res.astype(np.float32), (aw, ah), interpolation=cv2.INTER_LINEAR)
                     cand_m = (m_res > 0.25).astype(np.uint8) * 255
                     if np.any(cand_m > 0):
                         cv_mask = cand_m
-                if image_data.ndim == 3 and image_data.shape[2] >= 3:
-                    rgb = image_data[:, :, :3]
+                if arr.ndim == 3 and arr.shape[2] >= 3:
+                    rgb = arr[:, :, :3]
                     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
                     r_h = cv2.calcHist([rgb], [0], cv_mask, [256], [0, 256]).flatten()
                     g_h = cv2.calcHist([rgb], [1], cv_mask, [256], [0, 256]).flatten()
@@ -273,7 +287,7 @@ class HistogramWidget(QWidget):
                     self._g_counts = [int((val / max_rgb) * 1000) for val in g_h]
                     self._b_counts = [int((val / max_rgb) * 1000) for val in b_h]
                 else:
-                    gray = image_data if image_data.ndim <= 2 else image_data[:, :, 0]
+                    gray = arr if arr.ndim <= 2 else arr[:, :, 0]
                     self._r_counts = list(empty)
                     self._g_counts = list(empty)
                     self._b_counts = list(empty)
@@ -281,8 +295,11 @@ class HistogramWidget(QWidget):
                 max_val = float(hist.max()) if hist.max() > 0 else 1.0
                 self._counts = [int((val / max_val) * 1000) for val in hist]
             elif isinstance(image_data, Image.Image):
-                thumb_rgb = image_data.resize((160, 120), Image.Resampling.BILINEAR).convert("RGB")
-                rgb_arr = np.asarray(thumb_rgb)
+                pil_rgb = image_data if image_data.mode == "RGB" else image_data.convert("RGB")
+                full_arr = np.asarray(pil_rgb)
+                h_i, w_i = full_arr.shape[:2]
+                step = max(1, max(h_i, w_i) // 256)
+                rgb_arr = full_arr[::step, ::step] if step > 1 else full_arr
                 r_h = cv2.calcHist([rgb_arr], [0], None, [256], [0, 256]).flatten()
                 g_h = cv2.calcHist([rgb_arr], [1], None, [256], [0, 256]).flatten()
                 b_h = cv2.calcHist([rgb_arr], [2], None, [256], [0, 256]).flatten()
@@ -290,9 +307,10 @@ class HistogramWidget(QWidget):
                 self._r_counts = [int((val / max_rgb) * 1000) for val in r_h]
                 self._g_counts = [int((val / max_rgb) * 1000) for val in g_h]
                 self._b_counts = [int((val / max_rgb) * 1000) for val in b_h]
-                hist = thumb_rgb.convert("L").histogram()
-                max_val = max(hist) if hist and max(hist) > 0 else 1
-                self._counts = [int((val / max_val) * 1000) for val in hist[:256]]
+                gray = cv2.cvtColor(rgb_arr, cv2.COLOR_RGB2GRAY)
+                hist = cv2.calcHist([gray], [0], None, [256], [0, 256]).flatten()
+                max_val = float(hist.max()) if hist.max() > 0 else 1.0
+                self._counts = [int((val / max_val) * 1000) for val in hist]
             else:
                 self._counts = list(empty)
                 self._r_counts = list(empty)
@@ -2968,6 +2986,8 @@ class TagAndCaptionDock(QDockWidget):
             self.set_active_region_scope("whole")
         if hasattr(self, "btn_wb_eyedropper") and self.btn_wb_eyedropper.isChecked():
             self.btn_wb_eyedropper.setChecked(False)
+        self.set_split_compare_checked(False)
+        self.split_compare_toggled.emit(False)
 
     def clear_depth_light_session(self) -> None:
         """Clears active subject mask preview overlay when Depth & Light is closed."""
@@ -2976,6 +2996,8 @@ class TagAndCaptionDock(QDockWidget):
             self.btn_toggle_mask_preview.setChecked(False)
             self.btn_toggle_mask_preview.blockSignals(False)
         self.mask_preview_toggled.emit(False)
+        self.set_split_compare_checked(False)
+        self.split_compare_toggled.emit(False)
 
     def focus_filename_rename(self) -> None:
         """Switches to Information mode, reveals dock, and focuses filename input with select-all."""
@@ -3073,12 +3095,10 @@ class TagAndCaptionDock(QDockWidget):
         self.txt_add_person.setPlaceholderText("Add people tags")
         self.txt_add_person.returnPressed.connect(self._on_add_person_return)
         self.txt_add_person.clicked.connect(self.person_tag_mode_requested.emit)
-        self._people_model = QStringListModel(self)
-        self._people_completer = QCompleter(self._people_model, self)
-        self._people_completer.setCaseSensitivity(Qt.CaseInsensitive)
-        self._people_completer.setFilterMode(Qt.MatchContains)
+        self._people_completer = RankedPeopleCompleter(self)
+        self._people_model = self._people_completer.model()
         self._people_completer.activated[str].connect(self._on_person_completer_activated)
-        self.txt_add_person.setCompleter(self._people_completer)
+        self._people_completer.attach_to_line_edit(self.txt_add_person)
         top_vbox.addWidget(self.txt_add_person)
 
         self.people_chips_container = QWidget(top_content)
@@ -3355,6 +3375,12 @@ class TagAndCaptionDock(QDockWidget):
 
         self.lbl_camera = make_val_lbl()
         form.addRow(make_field_lbl("Camera:"), self.lbl_camera)
+
+        self.lbl_lens = make_val_lbl()
+        form.addRow(make_field_lbl("Lens:"), self.lbl_lens)
+
+        self.lbl_film_mode = make_val_lbl()
+        form.addRow(make_field_lbl("Film / Profile:"), self.lbl_film_mode)
 
         self.txt_author = QLineEdit(self.info_form_frame)
         self.txt_author.setPlaceholderText("Add an author")
@@ -6846,13 +6872,25 @@ class TagAndCaptionDock(QDockWidget):
     # -------------------------------------------------------------------------
     # Public Binding & Selection API
     # -------------------------------------------------------------------------
+    def set_people_suggestions(self, people: Sequence[Any]) -> None:
+        """Update people autocomplete with (name, photo_count) tuples, person dicts, or names."""
+        pairs: list[tuple[str, int]] = []
+        for item in people:
+            if isinstance(item, (tuple, list)) and len(item) >= 2:
+                pairs.append((str(item[0]), int(item[1] or 0)))
+            elif hasattr(item, "get"):
+                pairs.append((str(item.get("name", "")), int(item.get("media_count") or item.get("confirmed_count") or 0)))
+            else:
+                pairs.append((str(item), 0))
+        self._people_completer.set_people_with_counts(pairs)
+
     def set_autocomplete_lists(
         self,
         tag_paths: Sequence[str],
-        people_names: Sequence[str],
+        people_names: Sequence[Any],
         recent_tags: Sequence[str] | None = None,
     ) -> None:
-        self._people_model.setStringList(list(people_names))
+        self.set_people_suggestions(people_names)
         self.txt_add_tag.set_tag_lists(tag_paths, recent_tags)
 
     def focus_descriptive_tag_input(self) -> None:
@@ -6952,6 +6990,9 @@ class TagAndCaptionDock(QDockWidget):
                 self.lbl_dimensions.setText("-")
                 self.lbl_published.setText("-")
                 self.lbl_camera.setText("-")
+                self.lbl_lens.setText("")
+                self.lbl_film_mode.setText("")
+                self._apply_video_info_rows(None)
                 self.txt_author.setText("")
                 self.txt_author.setEnabled(False)
                 self.stack_author.finish_edit("Add an author")
@@ -7147,6 +7188,10 @@ class TagAndCaptionDock(QDockWidget):
                 make = str(summary.get("camera_make") or "").strip()
                 model = str(summary.get("camera_model") or "").strip()
                 self.lbl_camera.setText(format_camera_display_name(make, model) or "-")
+                lens_val = str(summary.get("lens_model") or "").strip()
+                film_val = str(summary.get("film_mode") or "").strip()
+                self.lbl_lens.setText(lens_val)
+                self.lbl_film_mode.setText(film_val)
 
                 author_val = str(summary.get("author") or "").strip()
                 self.txt_author.setText(author_val)
@@ -7253,6 +7298,8 @@ class TagAndCaptionDock(QDockWidget):
                 self.lbl_dimensions.setText("-")
                 self.lbl_published.setText("-")
                 self.lbl_camera.setText("-")
+                self.lbl_lens.setText("")
+                self.lbl_film_mode.setText("")
                 self.txt_author.setText("-")
                 self.txt_author.setEnabled(False)
                 self.stack_author.set_display_text("-")
@@ -7314,6 +7361,34 @@ class TagAndCaptionDock(QDockWidget):
             form.setRowVisible(w, not is_video)
         for w in video_rows:
             form.setRowVisible(w, is_video)
+        lens_vis = (not is_video) and bool(summary) and bool(str(summary.get("lens_model") or "").strip())
+        film_vis = (not is_video) and bool(summary) and bool(str(summary.get("film_mode") or "").strip())
+        form.setRowVisible(self.lbl_lens, lens_vis)
+        form.setRowVisible(self.lbl_film_mode, film_vis)
+
+    def update_enthusiast_fields(self, media_id: int, enriched: dict[str, Any]) -> None:
+        """Refresh conditional Lens / Film Profile / 35mm eq. labels in place after async enrichment."""
+        if getattr(self, "_selected_ids", []) != [int(media_id)]:
+            return
+        form = getattr(self, "_info_form", None)
+        if form is None:
+            return
+        lens_val = str(enriched.get("lens_model") or "").strip()
+        if lens_val:
+            self.lbl_lens.setText(lens_val)
+            form.setRowVisible(self.lbl_lens, True)
+        film_val = str(enriched.get("film_mode") or "").strip()
+        if film_val:
+            self.lbl_film_mode.setText(film_val)
+            form.setRowVisible(self.lbl_film_mode, True)
+        fl35 = enriched.get("focal_length_35mm")
+        if fl35:
+            cur_fl = self.lbl_focal_length.text().strip()
+            eq_txt = f"{fl35:g}" if abs(fl35 - round(fl35)) >= 0.05 else f"{int(round(fl35))}"
+            if cur_fl == "-":
+                self.lbl_focal_length.setText(f"{eq_txt} mm eq.")
+            elif "eq." not in cur_fl and cur_fl.endswith(" mm"):
+                self.lbl_focal_length.setText(f"{cur_fl} ({eq_txt} mm eq.)")
 
     def _update_star_buttons(self, rating: int) -> None:
         self._current_rating = max(0, min(5, int(rating)))

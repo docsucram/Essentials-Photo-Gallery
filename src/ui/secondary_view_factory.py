@@ -258,7 +258,7 @@ def ensure_batch_people_view(mw: Any) -> Any:
     v.view_person_photos_requested.connect(mw._on_batch_view_person_photos)
     v.person_filter_changed.connect(mw._on_batch_person_filter_changed)
     v.back_to_gallery_requested.connect(mw.close_batch_people_view)
-    v.open_media_requested.connect(mw.open_single_viewer)
+    v.open_media_queue_requested.connect(mw.open_single_viewer)
     v.card_selection_changed.connect(mw._on_batch_card_selection_changed)
     QShortcut(
         QKeySequence(Qt.Key_Escape),

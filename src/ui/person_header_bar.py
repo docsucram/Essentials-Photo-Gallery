@@ -837,29 +837,46 @@ class PersonHeaderBar(QFrame):
         if self.current_person_id:
             self.review_suggestions_requested.emit(self.current_person_id)
 
+    def set_cached_people_names(self, names: Sequence[str] | None) -> None:
+        """Update cached autocomplete names without hitting the DB on every load_person()."""
+        if names is None:
+            self._cached_people_names = None
+        else:
+            self._cached_people_names = [str(nm).strip() for nm in names if nm and str(nm).strip()]
+
+    def invalidate_name_completer_cache(self) -> None:
+        self._cached_people_names = None
+
     def _update_name_completer(self) -> None:
-        """Populates the name line edit with autocomplete suggestions from existing people."""
+        """Populates the name line edit with autocomplete suggestions from cached or repo people."""
         if not self.repo:
             return
         try:
-            if hasattr(self.repo, "get_person_names"):
-                all_names = self.repo.get_person_names()
-                names = [
-                    str(nm) for nm in all_names
-                    if nm and str(nm).strip() and str(nm) != self.current_person_name
-                ]
-            else:
-                people_rows = self.repo.get_people_list()
-                names = [
-                    str(p["name"]) for p in people_rows
-                    if p.get("name") and str(p["name"]).strip() and str(p["name"]) != self.current_person_name
-                ]
+            cached = getattr(self, "_cached_people_names", None)
+            if cached is None:
+                if hasattr(self.repo, "get_person_names"):
+                    all_names = self.repo.get_person_names()
+                    cached = [str(nm).strip() for nm in all_names if nm and str(nm).strip()]
+                else:
+                    people_rows = self.repo.get_people_list()
+                    cached = [str(p["name"]).strip() for p in people_rows if p.get("name") and str(p["name"]).strip()]
+                self._cached_people_names = cached
+            names = [nm for nm in cached if nm != self.current_person_name]
             if names:
-                comp = QCompleter(names, self.txt_name)
-                comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-                comp.setFilterMode(Qt.MatchFlag.MatchContains)
-                self.txt_name.setCompleter(comp)
-                comp.activated.connect(self._on_completer_activated)
+                comp = getattr(self, "_name_completer", None)
+                if comp is None:
+                    from PySide6.QtCore import QStringListModel
+
+                    self._name_completer_model = QStringListModel(names, self.txt_name)
+                    comp = QCompleter(self._name_completer_model, self.txt_name)
+                    comp.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+                    comp.setFilterMode(Qt.MatchFlag.MatchContains)
+                    comp.activated.connect(self._on_completer_activated)
+                    self._name_completer = comp
+                else:
+                    self._name_completer_model.setStringList(names)
+                if self.txt_name.completer() is not comp:
+                    self.txt_name.setCompleter(comp)
             else:
                 self.txt_name.setCompleter(None)
         except Exception:
@@ -880,6 +897,7 @@ class PersonHeaderBar(QFrame):
             return
         try:
             actual_id = self.repo.rename_person(self.current_person_id, new_name)
+            self._cached_people_names = None
             self.current_person_id = actual_id
             self.current_person_name = new_name
             self.person_renamed.emit(actual_id, new_name)

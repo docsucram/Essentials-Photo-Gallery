@@ -10,12 +10,13 @@ from typing import Literal
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-AddonId = Literal["lama", "rapidocr", "face"]
+AddonId = Literal["lama", "rapidocr", "face", "exiftool"]
 
 ADDON_DISPLAY_NAMES: dict[str, str] = {
     "lama": "AI Object Eraser (LaMa)",
     "rapidocr": "RapidOCR Text Recognition",
     "face": "Face Recognition Models (buffalo_l)",
+    "exiftool": "ExifTool (Extended Metadata & MakerNotes)",
 }
 
 
@@ -98,6 +99,16 @@ class AddonDownloadThread(QThread):
                         error_out=error_out,
                     )
                 )
+            elif self.addon_id == "exiftool":
+                from src.core.exiftool_service import download_exiftool_addon
+
+                path = download_exiftool_addon(
+                    progress_cb=_on_prog,
+                    cancel_cb=self.is_cancelled,
+                    status_cb=_on_status,
+                    error_out=error_out,
+                )
+                ok = path is not None
             else:
                 error_out["message"] = f"Unknown add-on id: {self.addon_id}"
                 ok = False

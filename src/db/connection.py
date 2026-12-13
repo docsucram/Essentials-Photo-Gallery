@@ -22,12 +22,17 @@ logger = logging.getLogger(__name__)
 # WLPG-clean writable metadata format SQL predicates (shared with CatalogRepository)
 EMBEDDED_EXT_SQL = "('jpg','jpeg','png','webp')"  # lossless in-file XMP (JPEG APP1, PNG iTXt, WebP XMP chunk)
 JPEG_EXT_SQL = EMBEDDED_EXT_SQL
+EXIFTOOL_EXT_SQL = "('heic','heif','avif','jxl','tif','tiff','dng','mp4','mov','m4v')"
 JPEG_AND_RAW_EXT_SQL = (
     "('jpg','jpeg','png','webp','dng','raf','cr2','cr3','nef','arw','orf','rw2',"
     "'pef','srw','3fr','iiq','kdc','mrw','nrw','sr2','x3f')"
 )
-WRITABLE_MEDIA_ROW_SQL = (
+_BASE_WRITABLE_MEDIA_ROW_SQL = (
     f"COALESCE(is_video, 0) = 0 AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {JPEG_AND_RAW_EXT_SQL}"
+)
+WRITABLE_MEDIA_ROW_SQL = (
+    f"({_BASE_WRITABLE_MEDIA_ROW_SQL} "
+    f"OR LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {EXIFTOOL_EXT_SQL})"
 )
 SET_DIRTY_IF_WRITABLE_SQL = (
     f"metadata_dirty = CASE WHEN {WRITABLE_MEDIA_ROW_SQL} THEN 1 ELSE metadata_dirty END"
@@ -45,38 +50,58 @@ def read_write_raw_sidecars_pref() -> bool:
 
 
 def fetch_writable_dirty_media_ids(
-    engine: DualDatabaseEngine, limit: int = 50, *, write_raw_sidecars: bool | None = None
+    engine: DualDatabaseEngine,
+    limit: int = 50,
+    *,
+    write_raw_sidecars: bool | None = None,
+    exiftool_available: bool | None = None,
 ) -> list[int]:
     """Clears legacy dirty flags on catalog-only formats and returns up to `limit` writable dirty media IDs."""
+    from src.core.exiftool_service import ExifToolService
+
     allow_raw = read_write_raw_sidecars_pref() if write_raw_sidecars is None else bool(write_raw_sidecars)
+    et_avail = ExifToolService.is_available() if exiftool_available is None else bool(exiftool_available)
     ext_sql = JPEG_AND_RAW_EXT_SQL if allow_raw else JPEG_EXT_SQL
+    cond = f"(COALESCE(is_video, 0) = 0 AND width IS NOT NULL AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {ext_sql})"
+    if et_avail:
+        cond = f"({cond} OR ((width IS NOT NULL OR COALESCE(is_video, 0) = 1) AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {EXIFTOOL_EXT_SQL}))"
+
+    non_writable_sql = WRITABLE_MEDIA_ROW_SQL if et_avail else _BASE_WRITABLE_MEDIA_ROW_SQL
     conn = engine.catalog_conn()
     has_non_writable = conn.execute(
-        f"SELECT 1 FROM media WHERE metadata_dirty = 1 AND NOT ({WRITABLE_MEDIA_ROW_SQL}) LIMIT 1;"
+        f"SELECT 1 FROM media WHERE metadata_dirty = 1 AND NOT ({non_writable_sql}) LIMIT 1;"
     ).fetchone()
     if has_non_writable is not None:
         with engine.write_lock:
             conn.execute(
-                f"UPDATE media SET metadata_dirty = 0 WHERE metadata_dirty = 1 AND NOT ({WRITABLE_MEDIA_ROW_SQL});"
+                f"UPDATE media SET metadata_dirty = 0 WHERE metadata_dirty = 1 AND NOT ({non_writable_sql});"
             )
             conn.commit()
     rows = conn.execute(
-        f"SELECT id FROM media WHERE metadata_dirty = 1 AND COALESCE(is_video, 0) = 0 AND width IS NOT NULL "
-        f"AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {ext_sql} LIMIT ?;",
+        f"SELECT id FROM media WHERE metadata_dirty = 1 AND {cond} LIMIT ?;",
         (limit,),
     ).fetchall()
     return [int(r["id"]) for r in rows]
 
 
 def count_writable_dirty_media(
-    engine: DualDatabaseEngine, *, write_raw_sidecars: bool | None = None
+    engine: DualDatabaseEngine,
+    *,
+    write_raw_sidecars: bool | None = None,
+    exiftool_available: bool | None = None,
 ) -> int:
     """Returns the count of sync-eligible writable dirty media rows."""
+    from src.core.exiftool_service import ExifToolService
+
     allow_raw = read_write_raw_sidecars_pref() if write_raw_sidecars is None else bool(write_raw_sidecars)
+    et_avail = ExifToolService.is_available() if exiftool_available is None else bool(exiftool_available)
     ext_sql = JPEG_AND_RAW_EXT_SQL if allow_raw else JPEG_EXT_SQL
+    cond = f"(COALESCE(is_video, 0) = 0 AND width IS NOT NULL AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {ext_sql})"
+    if et_avail:
+        cond = f"({cond} OR ((width IS NOT NULL OR COALESCE(is_video, 0) = 1) AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {EXIFTOOL_EXT_SQL}))"
+
     row = engine.catalog_conn().execute(
-        f"SELECT COUNT(*) AS cnt FROM media WHERE metadata_dirty = 1 AND COALESCE(is_video, 0) = 0 "
-        f"AND width IS NOT NULL AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {ext_sql};"
+        f"SELECT COUNT(*) AS cnt FROM media WHERE metadata_dirty = 1 AND {cond};"
     ).fetchone()
     return int(row["cnt"]) if row else 0
 
@@ -1114,6 +1139,12 @@ class DualDatabaseEngine:
                 cur.execute("ALTER TABLE media ADD COLUMN is_rejected INTEGER NOT NULL DEFAULT 0;")
             if "doc_override" not in media_cols:
                 cur.execute("ALTER TABLE media ADD COLUMN doc_override INTEGER DEFAULT NULL;")
+            if "film_mode" not in media_cols:
+                cur.execute("ALTER TABLE media ADD COLUMN film_mode TEXT;")
+            if "shutter_count" not in media_cols:
+                cur.execute("ALTER TABLE media ADD COLUMN shutter_count INTEGER;")
+            if "exiftool_enriched" not in media_cols:
+                cur.execute("ALTER TABLE media ADD COLUMN exiftool_enriched INTEGER DEFAULT 0;")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_ocr_pending ON media(is_video, ocr_scanned);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_stack_parent ON media(stack_parent_id);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_live_companion ON media(live_companion_for_id);")

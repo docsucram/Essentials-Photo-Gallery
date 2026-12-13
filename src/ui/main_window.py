@@ -2551,7 +2551,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         if not media_ids:
             from src.core.ocr_engine import OcrEngine
 
-            if OcrEngine().backend_name in ("stub", "windows_media_ocr"):
+            if OcrEngine.peek_available_backend() in ("stub", "windows_media_ocr"):
                 return
         from src.workers.ocr_worker import OcrScanWorker
 
@@ -2751,6 +2751,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                         pv._update_face_model_banner()
                     self.show_status_message("Face recognition models ready — starting background face scan.", 5000)
                     self._maybe_start_startup_face_scan()
+                elif key == "exiftool":
+                    self.show_status_message("ExifTool installed and ready.", 5000)
             elif cancelled:
                 self.show_status_message(f"{label} download paused (partial files kept to resume later).", 4500)
             else:
@@ -3019,6 +3021,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._start_semantic_worker()
             self._start_signature_backfill_worker()
             self._start_focal35_backfill_worker()
+            from src.ui.exiftool_enrichment_helper import enqueue_new_media_exiftool_enrichment
+            enqueue_new_media_exiftool_enrichment(self)
 
     def _on_folder_watcher_delta(
         self, folder_path: str, added: int, modified: int, deleted: int, folders_changed: int = 0
@@ -3116,6 +3120,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._start_semantic_worker()
             self._start_signature_backfill_worker()
             self._start_focal35_backfill_worker()
+            from src.ui.exiftool_enrichment_helper import enqueue_new_media_exiftool_enrichment
+            enqueue_new_media_exiftool_enrichment(self)
 
     def _on_startup_reconciliation_completed(
         self, added: int, modified: int, deleted: int, folders_changed: int
@@ -3497,7 +3503,13 @@ class PhotoGalleryMainWindow(QMainWindow):
             pdv = getattr(self, "_people_directory_view", None)
             if pdv is not None:
                 pdv.mark_dirty()
-            if hasattr(self.right_tag_dock, "_people_model"):
+            if hasattr(self, "person_header_bar"):
+                self.person_header_bar.set_cached_people_names([str(p["name"]) for p in people])
+            if hasattr(self.right_tag_dock, "set_people_suggestions"):
+                self.right_tag_dock.set_people_suggestions(
+                    [(str(p["name"]), int(p.get("media_count") or p.get("confirmed_count") or 0)) for p in people]
+                )
+            elif hasattr(self.right_tag_dock, "_people_model"):
                 self.right_tag_dock._people_model.setStringList([str(p["name"]) for p in people])
 
         if need_tags and tags is not None:
@@ -3536,7 +3548,13 @@ class PhotoGalleryMainWindow(QMainWindow):
         pdv = getattr(self, "_people_directory_view", None)
         if pdv is not None:
             pdv.mark_dirty()
-        if hasattr(self.right_tag_dock, "_people_model"):
+        if hasattr(self, "person_header_bar"):
+            self.person_header_bar.set_cached_people_names([str(p["name"]) for p in people])
+        if hasattr(self.right_tag_dock, "set_people_suggestions"):
+            self.right_tag_dock.set_people_suggestions(
+                [(str(p["name"]), int(p.get("media_count") or p.get("confirmed_count") or 0)) for p in people]
+            )
+        elif hasattr(self.right_tag_dock, "_people_model"):
             self.right_tag_dock._people_model.setStringList([str(p["name"]) for p in people])
         if hasattr(self, "_hybrid_search"):
             self._hybrid_search.invalidate_entity_index()
@@ -4630,7 +4648,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         # Clear any prior person/folder/tag/rating/search filters so the unnamed person's photos are not filtered out
         if hasattr(self, "left_nav_dock") and self.left_nav_dock is not None:
-            self.left_nav_dock.clear_all_filters()
+            self.left_nav_dock.clear_all_filters(emit_signal=False)
         self._search_text = ""
         self._active_bbox = None
         if hasattr(self, "scope_bar"):
@@ -5720,6 +5738,14 @@ class PhotoGalleryMainWindow(QMainWindow):
         from src.ui.async_ui_workers import bind_selection_summary_async
 
         bind_selection_summary_async(self, self._selected_ids)
+        from src.ui.exiftool_enrichment_helper import (
+            cancel_exiftool_enrichment,
+            schedule_exiftool_enrichment,
+        )
+        if len(self._selected_ids) == 1:
+            schedule_exiftool_enrichment(self, self._selected_ids[0])
+        else:
+            cancel_exiftool_enrichment(self)
 
         # Debounced Effects ribbon preview update when resting on a photo in Thumbnail View
         if getattr(self, "_grid_effects_preview_timer", None) is None:
@@ -8042,11 +8068,15 @@ class PhotoGalleryMainWindow(QMainWindow):
     # -------------------------------------------------------------------------
     # View Switching (Grid <-> Single Media Viewer <-> World Map)
     # -------------------------------------------------------------------------
-    def open_single_viewer(self, media_id: int) -> bool:
+    def open_single_viewer(self, media_id: int, nav_media_ids: Sequence[int] | None = None) -> bool:
         try:
             detail = self.catalog_repo.get_media_detail(media_id)
         except KeyError:
             return False
+        if nav_media_ids is not None:
+            self.viewer_nav_media_ids: list[int] | None = [int(m) for m in nav_media_ids]
+        elif self.central_stack.currentWidget() != self.media_viewer:
+            self.viewer_nav_media_ids = None
         full_path = Path(detail["folder_path"]) / str(detail["filename"])
         _eff_orient = int(detail.get("orientation") or 1)
         _eff_dirty = 0 if (detail.get("width") is None and _eff_orient == 1) else int(detail.get("metadata_dirty") or 0)
@@ -8078,7 +8108,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.centralWidget().layout().activate()
             if not bool(detail["is_video"]):
                 self.media_viewer.set_zoom_mode("fit")
-            self.media_viewer.set_dark_mode(_is_dark_theme(getattr(self, "current_theme", "")))
+            want_dark = _is_dark_theme(getattr(self, "current_theme", ""))
+            if getattr(self.media_viewer, "_applied_theme_state", None) != (want_dark, getattr(self.media_viewer, "_theme_name", None)):
+                self.media_viewer.set_dark_mode(want_dark)
             is_vid_item = bool(detail["is_video"])
             self.ribbon.set_active_mode("viewer")
             self.ribbon.set_video_viewer_mode(is_vid_item)
@@ -8105,6 +8137,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._lead_selected_id = media_id
             summary = self.catalog_repo.get_selection_summary([media_id])
             self.right_tag_dock.bind_selection([media_id], summary)
+            from src.ui.exiftool_enrichment_helper import schedule_exiftool_enrichment
+            schedule_exiftool_enrichment(self, media_id, summary)
 
             if hasattr(self.ribbon, "set_flag_state"):
                 self.ribbon.set_flag_state(bool(detail.get("flag", 0)))
@@ -8113,6 +8147,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.ribbon.btn_toggle_tag_pane.setChecked(self.right_tag_dock.isVisible())
 
             if hasattr(self, "bottom_dock") and self.bottom_dock is not None and getattr(self, "_active_create_workspace", None) is None:
+                if hasattr(self.bottom_dock, "set_override_media_ids"):
+                    self.bottom_dock.set_override_media_ids(getattr(self, "viewer_nav_media_ids", None))
                 self.bottom_dock.refresh_items()
                 self.bottom_dock.set_filmstrip_mode()
                 show_fs = bool(getattr(self, "_filmstrip_viewer_enabled", False))
@@ -8127,10 +8163,15 @@ class PhotoGalleryMainWindow(QMainWindow):
                     self.btn_status_filmstrip.setChecked(show_fs)
                     self.btn_status_filmstrip.blockSignals(False)
 
-            records = self.catalog_model._records
-            pos = self.catalog_model.record_index_for_id(media_id)
-            if pos is not None and records:
-                self.lbl_status_counts.setText(f"{pos + 1} of {len(records)}")
+            nav_ids = getattr(self, "viewer_nav_media_ids", None)
+            if nav_ids:
+                if int(media_id) in nav_ids:
+                    self.lbl_status_counts.setText(f"{nav_ids.index(int(media_id)) + 1} of {len(nav_ids)}")
+            else:
+                records = self.catalog_model._records
+                pos = self.catalog_model.record_index_for_id(media_id)
+                if pos is not None and records:
+                    self.lbl_status_counts.setText(f"{pos + 1} of {len(records)}")
 
             if (
                 self.right_tag_dock.isVisible()
@@ -8210,6 +8251,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             mv.set_retouch_mode(False)
             mv.set_red_eye_mode(False)
             mv.set_crop_mode(False)
+            if hasattr(mv, "set_split_compare_enabled"):
+                mv.set_split_compare_enabled(False)
         if hasattr(self.ribbon, "set_video_viewer_mode"):
             self.ribbon.set_video_viewer_mode(False)
         if hasattr(self, "right_tag_dock") and hasattr(self.right_tag_dock, "set_video_mode"):
@@ -8219,6 +8262,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         if hasattr(self, "right_tag_dock") and hasattr(self.right_tag_dock, "clear_mask_editing_session"):
             self.right_tag_dock.clear_mask_editing_session()
 
+        self.viewer_nav_media_ids = None
+        if hasattr(self, "bottom_dock") and self.bottom_dock is not None and hasattr(self.bottom_dock, "set_override_media_ids"):
+            self.bottom_dock.set_override_media_ids(None)
         prev_widget = getattr(self, "_prev_central_widget", None)
         self._prev_central_widget = None
         bpv = getattr(self, "_batch_people_view", None)
@@ -8714,26 +8760,11 @@ class PhotoGalleryMainWindow(QMainWindow):
                 or (curr_id is not None and self.catalog_model.record_index_for_id(curr_id) is None)
             ):
                 self.rebuild_and_run_query()
-        records = self.catalog_model._records
-        pos = self.catalog_model.record_index_for_id(curr_id) if records else None
-        if pos is None:
-            # Current media is not in the active filtered record list (e.g. startup Open With or stale sub-filter);
-            # switch scope to its parent folder (or All Media) so Next/Previous navigation works immediately.
-            try:
-                det = self.catalog_repo.get_media_detail(curr_id)
-                fid = det.get("folder_id")
-                if fid is not None and hasattr(self.left_nav_dock, "select_folder"):
-                    self.left_nav_dock.select_folder(int(fid))
-                else:
-                    self.left_nav_dock.clear_all_filters()
-                records = self.rebuild_and_run_query()
-                pos = self.catalog_model.record_index_for_id(curr_id)
-            except Exception:
-                pos = None
-        if not records or pos is None:
+        from src.ui.gallery_navigation_helper import resolve_viewer_step_target
+
+        next_id = resolve_viewer_step_target(self, curr_id, delta)
+        if next_id is None:
             return False
-        next_pos = (pos + delta) % len(records)
-        next_id = records[next_pos].id
         self._selected_ids = [next_id]
         self._lead_selected_id = next_id
         summary = self.catalog_repo.get_selection_summary([next_id])
@@ -8820,6 +8851,14 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._selected_ids = [int(x) for x in media_ids]
             self._lead_selected_id = self._selected_ids[0]
             bind_selection_summary_async(self, self._selected_ids)
+        from src.ui.exiftool_enrichment_helper import (
+            cancel_exiftool_enrichment,
+            schedule_exiftool_enrichment,
+        )
+        if len(self._selected_ids) == 1:
+            schedule_exiftool_enrichment(self, self._selected_ids[0])
+        else:
+            cancel_exiftool_enrichment(self)
 
     def _on_map_bg_clicked(self) -> None:
         self._selected_ids = []
@@ -9542,6 +9581,14 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.show_status_message(f"⚠ Could not set desktop background: {e}", 4500)
         return False
 
+    def can_go_to_folder_in_gallery(self, media_id: int | None) -> bool:
+        from src.ui.gallery_navigation_helper import can_go_to_folder_in_gallery
+        return can_go_to_folder_in_gallery(self, media_id)
+
+    def go_to_folder_in_gallery(self, media_id: int) -> bool:
+        from src.ui.gallery_navigation_helper import go_to_folder_in_gallery
+        return go_to_folder_in_gallery(self, media_id)
+
     def open_file_location_for_media(self, media_id: int) -> bool:
         """Reveals the media file in Windows Explorer with the item selected."""
         try:
@@ -9606,24 +9653,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             if not fpath.exists():
                 return False
 
-            import os, sys
-            norm = os.path.normpath(str(fpath.resolve()))
-            if sys.platform == "win32":
-                import ctypes
-                hwnd = int(self.winId()) if hasattr(self, "winId") else 0
-                shell32 = ctypes.windll.shell32
-                SHOP_FILEPATH = 0x00000002
-                # Request 'Details' tab directly (matches Windows Live Photo Gallery)
-                res = shell32.SHObjectProperties(hwnd, SHOP_FILEPATH, norm, "Details")
-                if not res and hwnd:
-                    res = shell32.SHObjectProperties(0, SHOP_FILEPATH, norm, "Details")
-                if not res:
-                    res = shell32.SHObjectProperties(hwnd, SHOP_FILEPATH, norm, None)
-                return bool(res)
-            else:
-                import subprocess
-                subprocess.Popen(["xdg-open", str(fpath.parent.resolve())])
-                return True
+            from src.ui.exiftool_enrichment_helper import open_properties_dialog
+            return open_properties_dialog(self, fpath, detail)
         except Exception as e:
             logger.error("Could not open file properties: %s", e)
             return False
@@ -13189,9 +13220,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.right_tag_dock.set_mode("info")
 
     def _on_layout_mode_changed(self, mode: str) -> None:
-        self.grid_view.set_layout_mode(mode)
         if self.central_stack.currentWidget() != self.grid_view:
-            self.show_grid_view()
+            return
+        self.grid_view.set_layout_mode(mode)
 
     def _on_grid_thumbnail_size_changed(self, size_px: int) -> None:
         if hasattr(self, "slider_status_zoom"):
@@ -13908,6 +13939,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             and mv is not None
             and self.central_stack.currentWidget() is mv
             and not getattr(mv, "current_is_video", False)
+            and (not hasattr(mv, "is_split_compare_allowed") or mv.is_split_compare_allowed())
         ):
             if not event.isAutoRepeat():
                 mv.set_compare_mode(True)
@@ -13921,6 +13953,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             and mv is not None
             and self.central_stack.currentWidget() is mv
             and not getattr(mv, "current_is_video", False)
+            and (not hasattr(mv, "is_split_compare_allowed") or mv.is_split_compare_allowed())
         ):
             if not event.isAutoRepeat():
                 mv.toggle_split_compare_mode()
@@ -14496,6 +14529,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.xmp_daemon.stop_requested.set()
             if getattr(self.xmp_daemon, "_timer", None) is not None and self.xmp_daemon._timer.isActive():
                 self.xmp_daemon._timer.stop()
+        from src.ui.exiftool_enrichment_helper import cancel_exiftool_enrichment
+        cancel_exiftool_enrichment(self)
 
         # 2. Drop any queued (not-yet-started) runnables from all pools
         self.scanner_pool.clear()
@@ -14521,6 +14556,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         if hasattr(self, "xmp_daemon"):
             self.xmp_daemon.stop()
         QThreadPool.globalInstance().waitForDone(1000)
+        from src.ui.exiftool_enrichment_helper import shutdown_exiftool_enrichment
+        shutdown_exiftool_enrichment(self)
         if hasattr(self, "_inflight_workers"):
             self._inflight_workers.clear()
         if getattr(self, "semantic_repo", None) is not None:

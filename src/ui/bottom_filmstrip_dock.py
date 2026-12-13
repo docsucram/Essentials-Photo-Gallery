@@ -678,17 +678,62 @@ class BottomFilmstripDock(QDockWidget):
         self.filmstrip_delegate.set_sources(pixmap_cache, thumb_repo)
         self.refresh_items()
 
+    def set_override_media_ids(self, media_ids: Sequence[int] | None) -> None:
+        self._override_media_ids: list[int] | None = (
+            [int(m) for m in media_ids] if media_ids is not None else None
+        )
+
+    def _build_override_records(self, media_ids: Sequence[int]) -> list[Any]:
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        by_id: dict[int, Any] = {}
+        if self._catalog_model is not None:
+            for rec in getattr(self._catalog_model, "_records", []) or []:
+                rid = getattr(rec, "id", None)
+                if rid is not None and not getattr(rec, "is_group_header", False):
+                    by_id[int(rid)] = rec
+
+        mw = self.window()
+        repo = getattr(mw, "catalog_repo", None)
+        out: list[Any] = []
+        for raw_mid in media_ids:
+            mid = int(raw_mid)
+            if mid in by_id:
+                out.append(by_id[mid])
+                continue
+            if repo is not None:
+                try:
+                    det = repo.get_media_detail(mid)
+                    fp = str(Path(det["folder_path"]) / str(det["filename"]))
+                    out.append(
+                        SimpleNamespace(
+                            id=mid,
+                            is_video=bool(det.get("is_video", 0)),
+                            filename=str(det.get("filename", "")),
+                            file_path=fp,
+                            is_favourite=bool(det.get("is_favourite", 0)),
+                        )
+                    )
+                except Exception:
+                    continue
+        return out
+
     def refresh_items(self) -> None:
-        if self._catalog_model is None:
-            self.filmstrip_model.set_records([])
-            self.lbl_count.setText("")
-            return
-        records = list(getattr(self._catalog_model, "_records", []) or [])
-        filtered = [
-            rec
-            for rec in records
-            if not getattr(rec, "is_group_header", False) and getattr(rec, "id", None) is not None
-        ]
+        override = getattr(self, "_override_media_ids", None)
+        if override is not None:
+            filtered = self._build_override_records(override)
+        else:
+            if self._catalog_model is None:
+                self.filmstrip_model.set_records([])
+                self.lbl_count.setText("")
+                return
+            records = list(getattr(self._catalog_model, "_records", []) or [])
+            filtered = [
+                rec
+                for rec in records
+                if not getattr(rec, "is_group_header", False) and getattr(rec, "id", None) is not None
+            ]
         # Avoid resetting the QListView model (and its scrollbar/layout) on every
         # Next/Previous navigation when the ordered list of media IDs is unchanged.
         same_order = len(filtered) == len(self.filmstrip_model._items) and all(

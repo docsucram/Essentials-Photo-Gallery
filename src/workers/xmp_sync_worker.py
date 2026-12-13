@@ -91,7 +91,12 @@ def get_write_raw_sidecars_enabled() -> bool:
         return False
 
 
-def is_writable_media_ext(ext_or_filename: str, *, allow_raw_sidecars: bool = False) -> bool:
+def is_writable_media_ext(
+    ext_or_filename: str,
+    *,
+    allow_raw_sidecars: bool = False,
+    exiftool_available: bool | None = None,
+) -> bool:
     """Returns True if the extension is eligible for disk metadata write-back under WLPG policy."""
     raw = str(ext_or_filename or "").strip().lower()
     if not raw:
@@ -102,9 +107,31 @@ def is_writable_media_ext(ext_or_filename: str, *, allow_raw_sidecars: bool = Fa
         suffix = "." + raw
     if suffix in EMBEDDED_EXT_SET:
         return True
+    from src.core.exiftool_service import EXIFTOOL_WRITABLE_EXTS, ExifToolService
+
+    et_avail = ExifToolService.is_available() if exiftool_available is None else bool(exiftool_available)
+    if et_avail and suffix in EXIFTOOL_WRITABLE_EXTS:
+        return True
     if suffix in RAW_EXT_SET:
         return bool(allow_raw_sidecars)
     return False
+
+
+def _is_video_file_locked(file_path: Path, active_viewer_video_path: Path | str | None = None) -> bool:
+    """Return True if a video file is currently open in the viewer or locked on disk."""
+    if active_viewer_video_path:
+        try:
+            if os.path.normcase(os.path.normpath(str(file_path))) == os.path.normcase(
+                os.path.normpath(str(active_viewer_video_path))
+            ):
+                return True
+        except Exception:
+            pass
+    try:
+        with open(file_path, "r+b"):
+            return False
+    except (PermissionError, OSError):
+        return True
 
 
 def has_writable_user_metadata(media_detail: dict[str, Any]) -> bool:
@@ -905,17 +932,21 @@ def _sync_single_media_item(
     engine: DualDatabaseEngine | None = None,
     *,
     write_raw_sidecars: bool | None = None,
+    active_video_path: Path | str | None = None,
 ) -> int | None:
     """
     Synchronizes metadata for a single media item losslessly under WLPG-clean format policy:
     - JPEG (.jpg/.jpeg): in-file APP1 XMP/EXIF embedding ONLY (never creates .jpg.xmp sidecars).
     - PNG (iTXt) / WebP (RIFF "XMP "): lossless in-file embedding ONLY (never sidecars).
-    - BMP/GIF/HEIC/AVIF/JXL/TIFF & videos: catalog-only (NEVER creates .xmp sidecars).
+    - Tier-2 (HEIC/AVIF/JXL/TIFF/DNG/MP4/MOV/M4V): in-file via ExifTool ONLY when ExifTool is available.
+    - BMP/GIF/AVI/MKV/WMV (and Tier-2 when ExifTool unavailable): catalog-only (NEVER creates .xmp sidecars).
     - Camera RAW: writes .xmp sidecar ONLY when `write_raw_sidecars=True` AND either a sidecar
       already exists on disk or `has_writable_user_metadata()` is True.
     Preserves original filesystem mtime via os.utime and updates catalog.db.
     Returns preserved mtime (int epoch seconds) on success, or None if skipped/missing.
     """
+    from src.core.exiftool_service import EXIFTOOL_WRITABLE_EXTS, ExifToolService, get_exiftool_service
+
     # Never write back un-enriched Stage-1 photo stubs before Step 4b reads disk EXIF/XMP.
     if int(media_detail.get("is_video") or 0) == 0 and media_detail.get("width") is None:
         return None
@@ -926,15 +957,18 @@ def _sync_single_media_item(
 
     file_path = Path(folder_path) / filename
     suffix = file_path.suffix.lower()
+    is_vid = bool(media_detail.get("is_video"))
+    et_avail = ExifToolService.is_available()
+    is_tier2_exiftool = et_avail and (suffix in EXIFTOOL_WRITABLE_EXTS)
 
-    # Catalog-only formats & videos never get sidecars or in-file writes
-    if bool(media_detail.get("is_video")) or (suffix not in EMBEDDED_EXT_SET and suffix not in RAW_EXT_SET):
+    # Catalog-only formats & videos (when not Tier-2 ExifTool-writable) never get sidecars or in-file writes
+    if not is_tier2_exiftool and (is_vid or (suffix not in EMBEDDED_EXT_SET and suffix not in RAW_EXT_SET)):
         if engine is not None and "id" in media_detail:
             CatalogRepository(engine).mark_media_clean([int(media_detail["id"])])
         return None
 
     allow_raw = get_write_raw_sidecars_enabled() if write_raw_sidecars is None else bool(write_raw_sidecars)
-    if suffix in RAW_EXT_SET and not allow_raw:
+    if not is_tier2_exiftool and suffix in RAW_EXT_SET and not allow_raw:
         return None
 
     if not file_path.exists() or not file_path.is_file():
@@ -964,7 +998,21 @@ def _sync_single_media_item(
             pass
 
     ok = False
-    if suffix in RAW_EXT_SET:
+    if is_tier2_exiftool:
+        if is_vid or suffix in {".mp4", ".mov", ".m4v"}:
+            if _is_video_file_locked(file_path, active_video_path):
+                logger.debug("Skipping locked video metadata write-back (retry later): %s", file_path)
+                return None
+        ok = get_exiftool_service().write_metadata(
+            file_path,
+            media_detail,
+            preserve_mtime=True,
+            is_video=is_vid,
+        )
+        if not ok:
+            logger.warning("ExifTool in-file write failed for %s (skipping without sidecar fallback)", file_path)
+            return None
+    elif suffix in RAW_EXT_SET:
         # Camera RAW (opt-in only): write to .xmp sidecar, NEVER modify RAW container directly
         sidecar = _resolve_sidecar_write_path(file_path)
         sidecar_exists = sidecar.is_file()

@@ -379,6 +379,74 @@ class OcrEngine:
         except Exception:
             pass
 
+    @classmethod
+    def peek_available_backend(
+        cls,
+        requested_backend: str = "auto",
+        custom_model_dir: str | Path | None = None,
+        tesseract_cmd: str | None = None,
+    ) -> str:
+        """
+        Inspect configured/available OCR backends without constructing any
+        onnxruntime.InferenceSession on the calling thread.
+        """
+        import importlib.util
+
+        req = (requested_backend or "auto").strip().lower()
+        if req == "auto":
+            pref = cls.get_preferred_backend()
+            if pref != "auto":
+                req = pref
+        if req == "stub":
+            return "stub"
+
+        def _has_rapidocr() -> bool:
+            if importlib.util.find_spec("rapidocr_onnxruntime") is not None:
+                return True
+            saved_dir, _ = cls.get_saved_ocr_paths()
+            model_dir = custom_model_dir or saved_dir
+            if model_dir and Path(model_dir).is_dir():
+                det, rec, _ = _find_rapidocr_files(Path(model_dir))
+                if det and rec and Path(det).is_file() and Path(rec).is_file():
+                    return True
+            st = get_rapidocr_model_status()
+            det, rec = st.get("det_path"), st.get("rec_path")
+            return bool(det and rec and Path(det).is_file() and Path(rec).is_file())
+
+        def _has_winocr(*, allow_powershell: bool = False) -> bool:
+            if sys.platform != "win32":
+                return False
+            if importlib.util.find_spec("winocr") is not None:
+                return True
+            return bool(allow_powershell and (shutil.which("powershell.exe") or shutil.which("pwsh")))
+
+        def _has_tesseract() -> bool:
+            _, saved_tess = cls.get_saved_ocr_paths()
+            cmd = (
+                resolve_tesseract_executable(tesseract_cmd)
+                or resolve_tesseract_executable(saved_tess)
+                or detect_tesseract_executable()
+            )
+            return bool(cmd and Path(cmd).is_file())
+
+        if req == "rapidocr":
+            return "rapidocr" if _has_rapidocr() else "stub"
+        if req in ("winocr", "windows_media_ocr"):
+            if sys.platform == "win32" and importlib.util.find_spec("winocr") is not None:
+                return "winocr"
+            if req == "windows_media_ocr" and _has_winocr(allow_powershell=True):
+                return "windows_media_ocr"
+            return "stub"
+        if req in ("pytesseract", "tesseract"):
+            return "pytesseract" if _has_tesseract() else "stub"
+        if _has_rapidocr():
+            return "rapidocr"
+        if _has_winocr(allow_powershell=False):
+            return "winocr"
+        if _has_tesseract():
+            return "pytesseract"
+        return "stub"
+
     @property
     def backend_name(self) -> str:
         if self._backend_name is None:
