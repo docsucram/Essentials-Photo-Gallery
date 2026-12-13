@@ -1189,6 +1189,10 @@ class DualDatabaseEngine:
                 "WHERE state = 1 AND person_id IS NOT NULL;"
             )
             cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_media_people_person_state_media "
+                "ON media_people(person_id, state, media_id);"
+            )
+            cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_media_tags_tag_media "
                 "ON media_tags(tag_id, media_id);"
             )

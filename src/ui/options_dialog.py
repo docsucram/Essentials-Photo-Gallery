@@ -1028,14 +1028,14 @@ def apply_face_addon_status(dialog: QWidget, res: dict[str, Any]) -> None:
 
     owner = dialog.parent().window() if dialog.parent() is not None else None
     if hasattr(dialog, "btn_opt_exiftool_scan"):
-        dialog.btn_opt_exiftool_scan.setVisible(avail)
-        dialog.btn_opt_exiftool_scan.setEnabled(avail)
+        dialog.btn_opt_exiftool_scan.setVisible(installed)
+        dialog.btn_opt_exiftool_scan.setEnabled(installed)
         from src.ui.exiftool_enrichment_helper import (
             get_library_exiftool_backfill_status,
             is_library_exiftool_backfill_running,
         )
 
-        running = avail and owner is not None and is_library_exiftool_backfill_running(owner)
+        running = installed and owner is not None and is_library_exiftool_backfill_running(owner)
         dialog.btn_opt_exiftool_scan.setText(
             "Stop scan" if running else "Scan existing library (RAWs, DSLR && videos)"
         )

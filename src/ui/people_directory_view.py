@@ -20,6 +20,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QIcon,
+    QImage,
     QPainter,
     QPainterPath,
     QPen,
@@ -49,6 +50,7 @@ from PySide6.QtWidgets import (
 
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository, ThumbnailRepository
+from src.ui.people_grid_canvas import PersonGridRecord, VirtualizedPeopleGridCanvas
 from src.ui.person_header_bar import _AutoPopupLineEdit, make_circular_avatar
 from src.ui.icon_provider import make_wlpg_icon
 
@@ -434,153 +436,58 @@ class _MergeConfirmDialog(QDialog):
         layout.addLayout(h_btn)
 
 
-class _NamedPersonCard(QFrame):
-    """108x108 circular avatar card for named people (Immich-styled with smart elision)."""
+class _AvatarDecodeSignals(QObject):
+    decoded = Signal(int, int, QImage)  # (gen_id, person_id, circular_qimage)
 
-    clicked = Signal(int)                   # person_id
-    rename_requested = Signal(int, str)     # (person_id, current_name)
-    merge_requested = Signal(int, str)      # (person_id, name)
-    review_requested = Signal(int)          # person_id
-    cover_requested = Signal(int)           # person_id
 
-    CARD_WIDTH = 162
-    CARD_HEIGHT = 198
+class _AvatarDecodeWorker(QRunnable):
+    """Decodes and circular-crops a person's thumbnail blob off the GUI thread."""
 
     def __init__(
         self,
+        gen_id: int,
         person_id: int,
-        name: str,
-        photo_count: int,
-        suggestion_count: int,
-        thumb_blob: bytes | None,
-        parent: QWidget | None = None,
+        blob: bytes,
+        size: int,
+        signals: _AvatarDecodeSignals,
     ) -> None:
-        super().__init__(parent)
-        self.person_id = person_id
-        self.person_name = name
-        self.photo_count = photo_count
-        self.suggestion_count = suggestion_count
-        self.thumb_blob = thumb_blob
+        super().__init__()
+        self._gen_id = gen_id
+        self._person_id = person_id
+        self._blob = blob
+        self._size = size
+        self._signals = signals
 
-        self.setFixedSize(self.CARD_WIDTH, self.CARD_HEIGHT)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setObjectName("NamedPersonCard")
-        self.setStyleSheet(
-            """
-            #NamedPersonCard {
-                background-color: transparent;
-                border: 1px solid transparent;
-                border-radius: 12px;
-            }
-            #NamedPersonCard:hover {
-                background-color: #F1F5F9;
-            }
-            """
+    def run(self) -> None:
+        img = QImage()
+        if self._blob:
+            img.loadFromData(self._blob)
+        if img.isNull():
+            self._signals.decoded.emit(self._gen_id, self._person_id, QImage())
+            return
+        size = self._size
+        scaled = img.scaled(
+            size,
+            size,
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.TransformationMode.SmoothTransformation,
         )
-
-        v_layout = QVBoxLayout(self)
-        v_layout.setContentsMargins(6, 8, 6, 8)
-        v_layout.setSpacing(4)
-        v_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        # 1. Avatar Container with Suggestion Badge
-        self.avatar_container = QWidget(self)
-        self.avatar_container.setFixedSize(130, 130)
-        av_layout = QVBoxLayout(self.avatar_container)
-        av_layout.setContentsMargins(0, 0, 0, 0)
-
-        self.lbl_avatar = QLabel(self.avatar_container)
-        self.lbl_avatar.setFixedSize(130, 130)
-        self.lbl_avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pix = make_circular_avatar(thumb_blob, name, size=130)
-        self.lbl_avatar.setPixmap(pix)
-        av_layout.addWidget(self.lbl_avatar)
-
-        # Pending suggestions badge
-        if suggestion_count > 0:
-            self.lbl_badge = QLabel(f"+{suggestion_count}", self.avatar_container)
-            self.lbl_badge.setStyleSheet(
-                "QLabel { background-color: #F59E0B; color: #FFFFFF; font-weight: bold; "
-                "font-size: 9px; border-radius: 8px; padding: 1px 5px; border: 1.5px solid #FFFFFF; }"
-            )
-            self.lbl_badge.adjustSize()
-            self.lbl_badge.move(self.avatar_container.width() - self.lbl_badge.width() - 2, 2)
-            self.lbl_badge.show()
-
-        v_layout.addWidget(self.avatar_container, 0, Qt.AlignmentFlag.AlignCenter)
-
-        # 2. Name Label with smart elision (starts with name, ends with ...)
-        name_font = QFont("Segoe UI", 10, QFont.Weight.Bold)
-        fm = QFontMetrics(name_font)
-        elided_name = fm.elidedText(name, Qt.TextElideMode.ElideRight, self.CARD_WIDTH - 10)
-
-        self.lbl_name = QLabel(elided_name, self)
-        self.lbl_name.setFont(name_font)
-        self.lbl_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_name.setStyleSheet("color: #0F172A;")
-        self.lbl_name.setToolTip(name)
-        v_layout.addWidget(self.lbl_name)
-
-        # 3. Photo Count Label
-        cnt_str = f"{photo_count:,} photo{'s' if photo_count != 1 else ''}"
-        self.lbl_count = QLabel(cnt_str, self)
-        self.lbl_count.setFont(QFont("Segoe UI", 8))
-        self.lbl_count.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_count.setStyleSheet("color: #64748B;")
-        v_layout.addWidget(self.lbl_count)
-
-    def mousePressEvent(self, event: Any) -> None:
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.person_id)
-        super().mousePressEvent(event)
-
-    def contextMenuEvent(self, event: Any) -> None:
-        menu = QMenu(self)
-        menu.setStyleSheet(
-            """
-            QMenu {
-                background-color: #FFFFFF;
-                border: 1px solid #CBD5E1;
-                border-radius: 6px;
-                padding: 4px;
-                color: #0F172A;
-                font-family: 'Segoe UI', sans-serif;
-                font-size: 12px;
-            }
-            QMenu::item {
-                padding: 6px 20px 6px 12px;
-                border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: #F1F5F9;
-                color: #0F172A;
-            }
-            QMenu::separator {
-                height: 1px;
-                background-color: #E2E8F0;
-                margin: 4px 6px;
-            }
-            """
-        )
-        act_open = menu.addAction(f"Open {self.person_name}'s photos")
-        act_rename = menu.addAction("Rename person...")
-        act_merge = menu.addAction("Merge with another person...")
-        act_review = menu.addAction(f"Review suggestions ({self.suggestion_count})")
-        menu.addSeparator()
-        act_cover = menu.addAction("Set as cover face")
-
-        chosen = menu.exec(event.globalPos())
-        if chosen == act_open:
-            self.clicked.emit(self.person_id)
-        elif chosen == act_rename:
-            self.rename_requested.emit(self.person_id, self.person_name)
-        elif chosen == act_merge:
-            self.merge_requested.emit(self.person_id, self.person_name)
-        elif chosen == act_review:
-            self.review_requested.emit(self.person_id)
-        elif chosen == act_cover:
-            self.cover_requested.emit(self.person_id)
+        result = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+        result.fill(Qt.GlobalColor.transparent)
+        p = QPainter(result)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        path = QPainterPath()
+        path.addEllipse(0, 0, size, size)
+        p.setClipPath(path)
+        sx = (scaled.width() - size) // 2
+        sy = (scaled.height() - size) // 2
+        p.drawImage(0, 0, scaled, sx, sy, size, size)
+        p.setClipping(False)
+        p.setPen(QPen(QColor(0, 0, 0, 40), 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(0, 0, size - 1, size - 1)
+        p.end()
+        self._signals.decoded.emit(self._gen_id, self._person_id, result)
 
 
 class _UnnamedPersonCard(QFrame):
@@ -889,6 +796,14 @@ class PeopleDirectoryView(QWidget):
         self._cluster_signals.clusters_ready.connect(self._on_unnamed_clusters_ready)
         self._cluster_signals.finished.connect(self._on_cluster_worker_finished)
 
+        self._avatar_cache: dict[int, QPixmap] = {}
+        self._avatar_decoding: set[int] = set()
+        self._avatar_gen: int = 0
+        self._avatar_pool = QThreadPool(self)
+        self._avatar_pool.setMaxThreadCount(2)
+        self._avatar_signals = _AvatarDecodeSignals(self)
+        self._avatar_signals.decoded.connect(self._on_avatar_decoded)
+
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -1130,15 +1045,11 @@ class PeopleDirectoryView(QWidget):
         self.lbl_sec1_title.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         v_sec1.addWidget(self.lbl_sec1_title)
 
-        self.named_grid_container = QWidget(self.sec1_container)
-        self.named_grid_container.setStyleSheet("background-color: transparent;")
-        self.named_grid_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.grid_named = QGridLayout(self.named_grid_container)
-        self.grid_named.setContentsMargins(0, 0, 0, 0)
-        self.grid_named.setHorizontalSpacing(10)
-        self.grid_named.setVerticalSpacing(10)
-        self.grid_named.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        v_sec1.addWidget(self.named_grid_container)
+        self.named_canvas = VirtualizedPeopleGridCanvas(self.sec1_container)
+        self.named_canvas.person_selected.connect(self.person_selected.emit)
+        self.named_canvas.person_context_menu_requested.connect(self._on_named_context_menu)
+        self.named_canvas.person_merge_requested.connect(self._on_drag_merge_person)
+        v_sec1.addWidget(self.named_canvas)
 
         self.sec1_container.hide()
         self.content_layout.addWidget(self.sec1_container, 0, Qt.AlignmentFlag.AlignTop)
@@ -1193,6 +1104,10 @@ class PeopleDirectoryView(QWidget):
         self._directory_dirty = True
         self._named_cache_ts = 0.0
         self._unnamed_cache_ts = 0.0
+        self._avatar_gen += 1
+        self._avatar_cache.clear()
+        self._avatar_decoding.clear()
+        self._avatar_pool.clear()
 
     def invalidate_cache(self) -> None:
         """Backward-compatible alias for mark_dirty()."""
@@ -1469,147 +1384,73 @@ class PeopleDirectoryView(QWidget):
             )
         return sorted(people, key=lambda p: (-int(p.get("photo_count") or 0), str(p.get("name") or "").lower()))
 
-    def _render_named_grid(self, *, batch_size: int | None = None) -> None:
+    def _sync_sec1_height(self) -> None:
+        if not self.sec1_container.isVisible() or self.named_canvas.count() == 0:
+            self.sec1_container.setFixedHeight(0)
+            return
+        title_h = max(self.lbl_sec1_title.sizeHint().height(), self.lbl_sec1_title.minimumHeight())
+        self.sec1_container.setFixedHeight(title_h + 10 + self.named_canvas.height())
+
+    def _queue_avatar_decodes(self, people: list[dict[str, Any]]) -> None:
+        gen = self._avatar_gen
+        size = VirtualizedPeopleGridCanvas.AVATAR_SIZE
+        for p in people:
+            pid = int(p["id"])
+            if pid in self._avatar_cache or pid in self._avatar_decoding:
+                continue
+            blob = p.get("thumbnail_blob")
+            if not blob:
+                continue
+            self._avatar_decoding.add(pid)
+            worker = _AvatarDecodeWorker(gen, pid, bytes(blob), size, self._avatar_signals)
+            self._avatar_pool.start(worker)
+
+    def _on_avatar_decoded(self, gen_id: int, person_id: int, img: QImage) -> None:
+        if gen_id != self._avatar_gen:
+            return
+        self._avatar_decoding.discard(person_id)
+        if img.isNull():
+            return
+        pm = QPixmap.fromImage(img)
+        self._avatar_cache[person_id] = pm
+        self.named_canvas.set_avatar_pixmap(person_id, pm)
+
+    def _render_named_grid(self) -> None:
         search_filter = self.txt_search.text().strip().lower()
         cols = self._calc_cols()
         self._last_rendered_cols = cols
-        self._named_render_gen = getattr(self, "_named_render_gen", 0) + 1
-        render_gen = self._named_render_gen
 
-        self.sec1_container.setUpdatesEnabled(False)
-        self.named_grid_container.setUpdatesEnabled(False)
-        try:
-            self._clear_layout(self.grid_named)
+        filtered_named = self._sort_named_people([
+            p for p in self._all_named_people
+            if (int(p.get("photo_count") or 0) > 0 or int(p.get("suggestion_count") or 0) > 0)
+            and (not search_filter or search_filter in p["name"].lower())
+        ])
+        self.lbl_sec1_title.setText(f"Named People ({len(filtered_named)})")
+        self.sec1_container.setVisible(bool(filtered_named))
 
-            filtered_named = self._sort_named_people([
-                p for p in self._all_named_people
-                if (int(p.get("photo_count") or 0) > 0 or int(p.get("suggestion_count") or 0) > 0)
-                and (not search_filter or search_filter in p["name"].lower())
-            ])
-            self.lbl_sec1_title.setText(f"Named People ({len(filtered_named)})")
-            self.sec1_container.setVisible(bool(filtered_named))
-            if filtered_named:
-                total_rows = (len(filtered_named) + cols - 1) // cols
-                v_sp = max(0, self.grid_named.verticalSpacing())
-                grid_h = self._compute_grid_height(
-                    len(filtered_named), cols, _NamedPersonCard.CARD_HEIGHT, v_sp
+        if filtered_named:
+            vw = self.scroll_area.viewport().width() if self.scroll_area.viewport().width() > 100 else self.width()
+            target_w = max(200, vw - 50)
+            if self.named_canvas.width() < 200 and target_w > self.named_canvas.width():
+                self.named_canvas.resize(target_w, self.named_canvas.height())
+            records = [
+                PersonGridRecord(
+                    person_id=int(p["id"]),
+                    name=str(p["name"]),
+                    photo_count=int(p.get("photo_count") or 0),
+                    pending_count=int(p.get("suggestion_count") or 0),
+                    cover_face_id=p.get("cover_face_id"),
+                    avatar_pixmap=self._avatar_cache.get(int(p["id"])),
+                    thumbnail_blob=p.get("thumbnail_blob"),
                 )
-                self.named_grid_container.setFixedHeight(grid_h)
-                title_h = max(self.lbl_sec1_title.sizeHint().height(), self.lbl_sec1_title.minimumHeight())
-                self.sec1_container.setFixedHeight(title_h + 10 + grid_h)
-                for r in range(total_rows):
-                    self.grid_named.setRowMinimumHeight(r, _NamedPersonCard.CARD_HEIGHT)
-                # Enforce exact column width alignment across both grids
-                for c in range(cols):
-                    self.grid_named.setColumnMinimumWidth(c, _NamedPersonCard.CARD_WIDTH)
-                if batch_size is not None:
-                    initial_batch = max(1, int(batch_size))
-                else:
-                    initial_batch = (
-                        len(filtered_named)
-                        if "PYTEST_CURRENT_TEST" in os.environ
-                        else 36
-                    )
-                self._append_named_cards_batch(
-                    filtered_named,
-                    start_idx=0,
-                    batch_size=initial_batch,
-                    cols=cols,
-                )
-                if len(filtered_named) > initial_batch:
-                    QTimer.singleShot(
-                        15,
-                        lambda: self._continue_named_cards_batch(
-                            render_gen,
-                            filtered_named,
-                            initial_batch,
-                            cols,
-                        ),
-                    )
-            else:
-                self.named_grid_container.setFixedHeight(0)
-                self.sec1_container.setFixedHeight(0)
-        finally:
-            self.named_grid_container.setUpdatesEnabled(True)
-            self.sec1_container.setUpdatesEnabled(True)
-
-    def _append_named_cards_batch(
-        self,
-        filtered_named: list[dict[str, Any]],
-        *,
-        start_idx: int,
-        batch_size: int,
-        cols: int,
-    ) -> int:
-        is_dark = bool(getattr(self, "_is_dark", False))
-        end_idx = min(len(filtered_named), start_idx + batch_size)
-        for idx in range(start_idx, end_idx):
-            p = filtered_named[idx]
-            card = _NamedPersonCard(
-                person_id=p["id"],
-                name=p["name"],
-                photo_count=p["photo_count"],
-                suggestion_count=p["suggestion_count"],
-                thumb_blob=p["thumbnail_blob"],
-                parent=self.named_grid_container,
-            )
-            if is_dark:
-                card.setStyleSheet(
-                    """
-                    #NamedPersonCard {
-                        background-color: transparent;
-                        border: 1px solid transparent;
-                        border-radius: 12px;
-                    }
-                    #NamedPersonCard:hover {
-                        background-color: #242A36;
-                    }
-                    """
-                )
-                card.lbl_name.setStyleSheet("color: #E2E8F0;")
-                card.lbl_count.setStyleSheet("color: #94A3B8;")
-            card.clicked.connect(self.person_selected.emit)
-            card.rename_requested.connect(self._on_rename_person)
-            card.merge_requested.connect(self._on_merge_person)
-            card.review_requested.connect(self._on_review_person)
-            card.cover_requested.connect(self._on_set_cover_face)
-            self.grid_named.addWidget(
-                card,
-                idx // cols,
-                idx % cols,
-                Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft,
-            )
-        return end_idx
-
-    def _continue_named_cards_batch(
-        self,
-        render_gen: int,
-        filtered_named: list[dict[str, Any]],
-        start_idx: int,
-        cols: int,
-    ) -> None:
-        if render_gen != getattr(self, "_named_render_gen", 0):
-            return
-        self.named_grid_container.setUpdatesEnabled(False)
-        try:
-            next_idx = self._append_named_cards_batch(
-                filtered_named,
-                start_idx=start_idx,
-                batch_size=30,
-                cols=cols,
-            )
-        finally:
-            self.named_grid_container.setUpdatesEnabled(True)
-        if next_idx < len(filtered_named):
-            QTimer.singleShot(
-                15,
-                lambda: self._continue_named_cards_batch(
-                    render_gen,
-                    filtered_named,
-                    next_idx,
-                    cols,
-                ),
-            )
+                for p in filtered_named
+            ]
+            self.named_canvas.set_people(records)
+            self._sync_sec1_height()
+            self._queue_avatar_decodes(filtered_named)
+        else:
+            self.named_canvas.set_people([])
+            self.sec1_container.setFixedHeight(0)
 
     def _render_unnamed_grid(self) -> None:
         search_filter = self.txt_search.text().strip().lower()
@@ -1788,8 +1629,10 @@ class PeopleDirectoryView(QWidget):
         super().resizeEvent(event)
         if getattr(self, "_loading_named", False) or not getattr(self, "_has_loaded_once", False):
             return
+        self._sync_sec1_height()
         if self._calc_cols() != getattr(self, "_last_rendered_cols", -1):
-            self._render_grids()
+            self._render_unnamed_grid()
+            self._last_rendered_cols = self._calc_cols()
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
@@ -1848,8 +1691,9 @@ class PeopleDirectoryView(QWidget):
         )
         self.btn_refresh.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))
         self._apply_face_banner_theme(is_dark=tok.is_dark)
+        self.named_canvas.apply_theme(tok)
         if self.isVisible() and not getattr(self, "_loading_named", False) and getattr(self, "_has_loaded_once", False):
-            self._render_grids()
+            self._render_unnamed_grid()
 
     def _apply_face_banner_theme(self, is_dark: bool) -> None:
         """Styles the amber face-model notice banner from ThemeTokens."""
@@ -2068,25 +1912,63 @@ class PeopleDirectoryView(QWidget):
         src_p = next((p for p in self._all_named_people if int(p["id"]) == int(src_id)), None)
         dst_p = next((p for p in self._all_named_people if int(p["id"]) == int(dst_id)), None)
         self._all_named_people = [p for p in self._all_named_people if int(p["id"]) != int(src_id)]
+        self._avatar_cache.pop(int(src_id), None)
         if dst_p is not None and src_p is not None:
             dst_p["photo_count"] = int(dst_p.get("photo_count") or 0) + int(src_p.get("photo_count") or 0)
             dst_p["suggestion_count"] = int(dst_p.get("suggestion_count") or 0) + int(src_p.get("suggestion_count") or 0)
-        for i in range(self.grid_named.count() - 1, -1, -1):
-            item = self.grid_named.itemAt(i)
-            w = item.widget() if item is not None else None
-            if w is None:
-                continue
-            wpid = getattr(w, "person_id", None)
-            if wpid == int(src_id):
-                self.grid_named.takeAt(i)
-                w.setParent(None)
-                w.deleteLater()
-            elif wpid == int(dst_id) and dst_p is not None and hasattr(w, "lbl_count"):
-                pc = int(dst_p.get("photo_count") or 0)
-                w.lbl_count.setText(f"{pc:,} photo{'s' if pc != 1 else ''}")
+        self.named_canvas.remove_person(int(src_id))
+        if dst_p is not None:
+            self.named_canvas.update_person(
+                int(dst_id),
+                photo_count=int(dst_p.get("photo_count") or 0),
+                pending_count=int(dst_p.get("suggestion_count") or 0),
+            )
+        self._sync_sec1_height()
         if hasattr(self, "lbl_sec1_title"):
-            self.lbl_sec1_title.setText(f"People ({len(self._all_named_people)})")
+            self.lbl_sec1_title.setText(f"Named People ({self.named_canvas.count()})")
         self.sec1_container.update()
+
+    def _on_named_context_menu(self, person_id: int, global_pos: QPoint) -> None:
+        rec = self.named_canvas.record_for_id(person_id)
+        if rec is None:
+            return
+        from src.ui.theme_tokens import menu_stylesheet
+
+        menu = QMenu(self)
+        menu.setStyleSheet(
+            menu_stylesheet(
+                theme_name=getattr(self, "_theme_name", None),
+                is_dark=bool(getattr(self, "_is_dark", False)),
+            )
+        )
+        act_open = menu.addAction(f"Open {rec.name}'s photos")
+        act_rename = menu.addAction("Rename person...")
+        act_merge = menu.addAction("Merge with another person...")
+        act_review = menu.addAction(f"Review suggestions ({rec.pending_count})")
+        menu.addSeparator()
+        act_cover = menu.addAction("Set as cover face")
+
+        chosen = menu.exec(global_pos)
+        if chosen == act_open:
+            self.person_selected.emit(person_id)
+        elif chosen == act_rename:
+            self._on_rename_person(person_id, rec.name)
+        elif chosen == act_merge:
+            self._on_merge_person(person_id, rec.name)
+        elif chosen == act_review:
+            self._on_review_person(person_id)
+        elif chosen == act_cover:
+            self._on_set_cover_face(person_id)
+
+    def _on_drag_merge_person(self, src_id: int, dst_id: int) -> None:
+        if src_id == dst_id:
+            return
+        try:
+            self.repo.merge_people(src_id, dst_id)
+            self._apply_merge_in_place(src_id, dst_id)
+            self._emit_directory_updated_debounced()
+        except Exception as e:
+            QMessageBox.warning(self, "Merge Failed", f"Could not merge people: {e}")
 
     def _on_ignore_cluster_faces(self, face_ids: list[int]) -> None:
         self.repo.ignore_face(face_ids)

@@ -684,8 +684,10 @@ class BottomFilmstripDock(QDockWidget):
         )
 
     def _build_override_records(self, media_ids: Sequence[int]) -> list[Any]:
-        from pathlib import Path
-        from types import SimpleNamespace
+        cache_key = tuple(int(m) for m in media_ids)
+        cached = getattr(self, "_override_records_cache", None)
+        if cached is not None and cached[0] == cache_key:
+            return list(cached[1])
 
         by_id: dict[int, Any] = {}
         if self._catalog_model is not None:
@@ -694,29 +696,19 @@ class BottomFilmstripDock(QDockWidget):
                 if rid is not None and not getattr(rec, "is_group_header", False):
                     by_id[int(rid)] = rec
 
-        mw = self.window()
-        repo = getattr(mw, "catalog_repo", None)
-        out: list[Any] = []
-        for raw_mid in media_ids:
-            mid = int(raw_mid)
-            if mid in by_id:
-                out.append(by_id[mid])
-                continue
-            if repo is not None:
+        missing_ids = [mid for mid in cache_key if mid not in by_id]
+        if missing_ids:
+            mw = self.window()
+            repo = getattr(mw, "catalog_repo", None)
+            if repo is not None and hasattr(repo, "get_filmstrip_records_by_ids"):
                 try:
-                    det = repo.get_media_detail(mid)
-                    fp = str(Path(det["folder_path"]) / str(det["filename"]))
-                    out.append(
-                        SimpleNamespace(
-                            id=mid,
-                            is_video=bool(det.get("is_video", 0)),
-                            filename=str(det.get("filename", "")),
-                            file_path=fp,
-                            is_favourite=bool(det.get("is_favourite", 0)),
-                        )
-                    )
+                    for rec in repo.get_filmstrip_records_by_ids(missing_ids):
+                        by_id[int(rec.id)] = rec
                 except Exception:
-                    continue
+                    pass
+
+        out = [by_id[mid] for mid in cache_key if mid in by_id]
+        self._override_records_cache = (cache_key, list(out))
         return out
 
     def refresh_items(self) -> None:

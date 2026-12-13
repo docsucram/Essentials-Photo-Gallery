@@ -8612,6 +8612,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.ribbon.set_active_mode("batch_people")
         if hasattr(self, "batch_people_view"):
             self.batch_people_view.set_use_ribbon_mode(True)
+            from src.ui.batch_people_zoom_helpers import enter_batch_people_zoom; enter_batch_people_zoom(self)
         # Ensure face detection worker runs if enabled or if no unassigned faces exist yet
         if getattr(self, "find_people_enabled", True) and "PYTEST_CURRENT_TEST" not in os.environ:
             has_pending = bool(self.engine.catalog_conn().execute(
@@ -8639,6 +8640,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def close_batch_people_view(self) -> None:
         """Returns to parent view (Person Grid, People Directory, or Grid View) from BatchPeopleView."""
+        from src.ui.batch_people_zoom_helpers import restore_gallery_zoom_slider; restore_gallery_zoom_slider(self)
         was_modified = bool(getattr(self, "_batch_people_modified", False))
         if was_modified:
             dirty = getattr(self, "_nav_dirty_sections", None)
@@ -10862,7 +10864,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.media_viewer.zoom_in()
             elif hasattr(self, "duplicate_finder_view") and self.central_stack.currentWidget() == self.duplicate_finder_view:
                 self.duplicate_finder_view._zoom_in()
-            else:
+            elif not __import__("src.ui.batch_people_zoom_helpers", fromlist=["step_batch_people_zoom"]).step_batch_people_zoom(self, 16):
                 self.slider_status_zoom.setValue(
                     min(self.slider_status_zoom.maximum(), self.slider_status_zoom.value() + 25)
                 )
@@ -10874,7 +10876,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.media_viewer.zoom_out()
             elif hasattr(self, "duplicate_finder_view") and self.central_stack.currentWidget() == self.duplicate_finder_view:
                 self.duplicate_finder_view._zoom_out()
-            else:
+            elif not __import__("src.ui.batch_people_zoom_helpers", fromlist=["step_batch_people_zoom"]).step_batch_people_zoom(self, -16):
                 self.slider_status_zoom.setValue(
                     max(self.slider_status_zoom.minimum(), self.slider_status_zoom.value() - 25)
                 )
@@ -13235,12 +13237,17 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.ribbon.slider_zoom.blockSignals(False)
 
     def _on_ribbon_zoom_changed(self, size_px: int) -> None:
+        from src.ui.batch_people_zoom_helpers import handle_ribbon_zoom_changed, handle_status_zoom_changed
+        if handle_ribbon_zoom_changed(self, size_px):
+            return
         self.slider_status_zoom.blockSignals(True)
         self.slider_status_zoom.setValue(size_px)
         self.slider_status_zoom.blockSignals(False)
         self.grid_view.set_thumbnail_size(size_px)
 
     def _on_status_zoom_changed(self, size_px: int) -> None:
+        if __import__("src.ui.batch_people_zoom_helpers", fromlist=["handle_status_zoom_changed"]).handle_status_zoom_changed(self, size_px):
+            return
         ws = getattr(self, "_active_create_workspace", None)
         if ws is not None:
             factor = (size_px / 150.0) ** 2.0

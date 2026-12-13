@@ -4766,34 +4766,8 @@ class CatalogRepository:
         now = _time.monotonic()
         if cache is not None and cache[0] == hidden_fids and (now - cache[1]) < 15.0:
             return cache[2]
-        candidate_pids: set[int] = set()
-        for chunk in _iter_id_chunks(hidden_fids, 900):
-            ph = ",".join("?" for _ in chunk)
-            rows = conn.execute(
-                f"SELECT mp.person_id, mp.suggested_person_id FROM media m "
-                f"JOIN media_people mp ON mp.media_id = m.id "
-                f"WHERE m.folder_id IN ({ph}) AND (mp.person_id IS NOT NULL OR mp.suggested_person_id IS NOT NULL);",
-                list(chunk),
-            ).fetchall()
-            for pid, spid in rows:
-                if pid is not None: candidate_pids.add(int(pid))
-                if spid is not None: candidate_pids.add(int(spid))
-        if not candidate_pids:
-            self._restricted_pids_cache = (hidden_fids, now, frozenset())
-            return frozenset()
-        visible_pids: set[int] = set()
-        priv_clause = self._private_folder_clause("f")
-        for chunk in _iter_id_chunks(list(candidate_pids), 900):
-            ph = ",".join("?" for _ in chunk)
-            vis_rows = conn.execute(
-                f"SELECT DISTINCT mp.person_id FROM media_people mp "
-                f"JOIN media m ON m.id = mp.media_id JOIN folders f ON f.id = m.folder_id "
-                f"WHERE mp.person_id IN ({ph}) AND mp.state = 1 AND m.is_missing = 0 AND {priv_clause};",
-                list(chunk),
-            ).fetchall()
-            for (vpid,) in vis_rows:
-                if vpid is not None: visible_pids.add(int(vpid))
-        restricted_pids = frozenset(candidate_pids - visible_pids)
+        from src.db.filmstrip_queries import compute_restricted_person_ids
+        restricted_pids = compute_restricted_person_ids(conn, hidden_fids, self._private_folder_clause("f"))
         self._restricted_pids_cache = (hidden_fids, now, restricted_pids)
         return restricted_pids
 
@@ -6969,6 +6943,10 @@ class CatalogRepository:
         row = self.engine.catalog_conn().execute(sql, (norm_parent, p.name)).fetchone()
         return int(row[0]) if row else None
 
+    def get_filmstrip_records_by_ids(self, media_ids: Sequence[int]) -> list[MediaItemRecord]:
+        from src.db.filmstrip_queries import fetch_filmstrip_records_by_ids
+        return fetch_filmstrip_records_by_ids(self.engine.catalog_conn(), media_ids, MediaItemRecord)
+
     def get_media_detail(self, media_id: int) -> dict[str, Any]:
         conn = self.engine.catalog_conn()
         row = conn.execute(
@@ -7032,8 +7010,8 @@ class CatalogRepository:
                 float(r["rect_w"] or 0.0),
                 float(r["rect_h"] or 0.0),
             )
-            has_valid_rect = rect[2] > 0.005 and rect[3] > 0.005
-            blob = (face_thumbs.get(fid) if has_valid_rect else None) or r["person_thumbnail_blob"]
+            has_valid_rect = rect[2] > 0.001 and rect[3] > 0.001
+            blob = face_thumbs.get(fid) if has_valid_rect else r["person_thumbnail_blob"]
             reg_dict = {
                 "id": pid if pid is not None else fid,
                 "region_id": fid,

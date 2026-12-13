@@ -90,6 +90,16 @@ def get_custom_exiftool_path() -> str:
         return ""
 
 
+_UNSET = object()
+_CACHED_EXIFTOOL_PATH: Any = _UNSET
+
+
+def invalidate_exiftool_path_cache() -> None:
+    """Clears the cached resolved ExifTool path."""
+    global _CACHED_EXIFTOOL_PATH
+    _CACHED_EXIFTOOL_PATH = _UNSET
+
+
 def set_custom_exiftool_path(path: Path | str | None) -> None:
     """Persist or clear `exiftool/custom_path` in QSettings."""
     from PySide6.QtCore import QSettings
@@ -100,6 +110,7 @@ def set_custom_exiftool_path(path: Path | str | None) -> None:
     else:
         settings.setValue(EXIFTOOL_CUSTOM_PATH_KEY, str(Path(path)))
     settings.sync()
+    invalidate_exiftool_path_cache()
 
 
 def resolve_exiftool_path() -> Path | None:
@@ -108,33 +119,42 @@ def resolve_exiftool_path() -> Path | None:
       1. Explicit `QSettings("exiftool/custom_path")` (if valid file).
       2. App-managed add-on `<app_data>/tools/exiftool/exiftool.exe`.
       3. System `PATH` via `shutil.which("exiftool")`.
+    Cached in memory until invalidated by set/download/uninstall.
     """
+    global _CACHED_EXIFTOOL_PATH
+    if _CACHED_EXIFTOOL_PATH is not _UNSET:
+        return _CACHED_EXIFTOOL_PATH
+
+    resolved: Path | None = None
     custom_raw = get_custom_exiftool_path()
     if custom_raw:
         p = Path(custom_raw)
         try:
             if p.is_file():
-                return p
+                resolved = p
         except OSError:
             pass
 
-    addon_exe = get_addon_exiftool_exe()
-    try:
-        if addon_exe.is_file():
-            return addon_exe
-    except OSError:
-        pass
-
-    which_hit = shutil.which("exiftool")
-    if which_hit:
-        p = Path(which_hit)
+    if resolved is None:
+        addon_exe = get_addon_exiftool_exe()
         try:
-            if p.is_file():
-                return p
+            if addon_exe.is_file():
+                resolved = addon_exe
         except OSError:
             pass
 
-    return None
+    if resolved is None:
+        which_hit = shutil.which("exiftool")
+        if which_hit:
+            p = Path(which_hit)
+            try:
+                if p.is_file():
+                    resolved = p
+            except OSError:
+                pass
+
+    _CACHED_EXIFTOOL_PATH = resolved
+    return resolved
 
 
 def get_exiftool_source() -> str | None:
@@ -974,6 +994,8 @@ def download_exiftool_addon(
     """
     from src.utils.downloader import download_file_resumable
 
+    invalidate_exiftool_path_cache()
+
     target_dir = get_addon_exiftool_dir()
     tools_root = target_dir.parent
     tools_root.mkdir(parents=True, exist_ok=True)
@@ -1050,6 +1072,7 @@ def download_exiftool_addon(
         except OSError:
             pass
 
+        invalidate_exiftool_path_cache()
         final_exe = get_addon_exiftool_exe()
         return final_exe if final_exe.is_file() else None
     except InterruptedError:
@@ -1066,6 +1089,7 @@ def download_exiftool_addon(
 def uninstall_exiftool_addon() -> bool:
     """Remove the app-managed `<app_data>/tools/exiftool/` installation."""
     get_exiftool_service().shutdown()
+    invalidate_exiftool_path_cache()
     target_dir = get_addon_exiftool_dir()
     if not target_dir.exists():
         return False

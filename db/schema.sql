@@ -213,6 +213,9 @@ CREATE INDEX IF NOT EXISTS idx_media_people_suggested
 CREATE INDEX IF NOT EXISTS idx_media_people_state
     ON media_people(state);
 
+CREATE INDEX IF NOT EXISTS idx_media_people_person_state_media
+    ON media_people(person_id, state, media_id);
+
 -- Tracks rejected suggestions to prevent 'Not this person' rejections from reappearing on centroid updates
 CREATE TABLE IF NOT EXISTS face_rejected_suggestions (
     face_id     INTEGER NOT NULL REFERENCES media_people(id) ON DELETE CASCADE,

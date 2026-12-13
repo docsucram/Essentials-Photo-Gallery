@@ -208,9 +208,17 @@ class _FaceCardDelegate(QStyledItemDelegate):
         self.hover_btn: str | None = None  # "confirm" or "reject"
         self.dark_mode: bool = False
         self._backfill_requested_ids: set[int] = set()
+        self.tile_width: int = TILE_WIDTH
+        self.tile_height: int = TILE_HEIGHT
+        self.thumb_size: int = THUMB_SIZE
+
+    def set_card_size(self, tile_width: int, tile_height: int, thumb_size: int) -> None:
+        self.tile_width = int(tile_width)
+        self.tile_height = int(tile_height)
+        self.thumb_size = int(thumb_size)
 
     def sizeHint(self, option, index) -> QSize:
-        return QSize(TILE_WIDTH, TILE_HEIGHT)
+        return QSize(self.tile_width, self.tile_height)
 
     def paint(self, painter: QPainter, option, index: QModelIndex) -> None:
         rec: FaceCardRecord | None = index.data(Qt.UserRole)
@@ -266,10 +274,11 @@ class _FaceCardDelegate(QStyledItemDelegate):
         painter.setPen(QPen(border_color, 1.8 if (is_selected or is_outlier or is_conf) else 1.0))
         painter.drawPath(path)
 
-        # 2. Draw 96x96 Face Thumbnail
-        thumb_x = card_rect.x() + (card_rect.width() - THUMB_SIZE) // 2
+        # 2. Draw Face Thumbnail
+        ts = self.thumb_size
+        thumb_x = card_rect.x() + (card_rect.width() - ts) // 2
         thumb_y = card_rect.y() + 4
-        thumb_rect = QRect(thumb_x, thumb_y, THUMB_SIZE, THUMB_SIZE)
+        thumb_rect = QRect(thumb_x, thumb_y, ts, ts)
 
         pix = self.pixmap_cache.get(rec.face_id)
         if pix is None:
@@ -333,8 +342,8 @@ class _FaceCardDelegate(QStyledItemDelegate):
                 badge_bg = QColor("#D97706")
 
             fm = painter.fontMetrics()
-            elided = fm.elidedText(badge_text, Qt.TextElideMode.ElideRight, THUMB_SIZE - 8)
-            bw = min(THUMB_SIZE - 6, fm.horizontalAdvance(elided) + 8)
+            elided = fm.elidedText(badge_text, Qt.TextElideMode.ElideRight, self.thumb_size - 8)
+            bw = min(self.thumb_size - 6, fm.horizontalAdvance(elided) + 8)
             bh = 15
             badge_rect = QRect(thumb_x + 3, thumb_y + 3, bw, bh)
             badge_path = QPainterPath()
@@ -384,7 +393,7 @@ class _FaceCardDelegate(QStyledItemDelegate):
             has_swap = bool(getattr(rec, "swap_person_name", None)) or ("Looks like" in outlier_reason)
             if has_swap:
                 # Switch person button (top right - 58px)
-                s_rect = QRect(thumb_x + THUMB_SIZE - 58, thumb_y + 3, 16, 16)
+                s_rect = QRect(thumb_x + self.thumb_size - 58, thumb_y + 3, 16, 16)
                 s_hover = (is_hovered and self.hover_btn == "switch")
                 s_draw = s_rect.adjusted(-1, -1, 1, 1) if s_hover else s_rect
                 s_bg = QColor("#0284C7") if s_hover else QColor(0, 0, 0, 160)
@@ -396,7 +405,7 @@ class _FaceCardDelegate(QStyledItemDelegate):
                 painter.drawText(s_draw, Qt.AlignCenter, "⇄")
 
             # Checkmark button (top right - 38px)
-            c_rect = QRect(thumb_x + THUMB_SIZE - 38, thumb_y + 3, 16, 16)
+            c_rect = QRect(thumb_x + self.thumb_size - 38, thumb_y + 3, 16, 16)
             c_hover = (is_hovered and self.hover_btn == "confirm")
             c_draw = c_rect.adjusted(-1, -1, 1, 1) if c_hover else c_rect
             c_bg = QColor("#16A34A") if c_hover else QColor(0, 0, 0, 150)
@@ -411,7 +420,7 @@ class _FaceCardDelegate(QStyledItemDelegate):
             painter.drawLine(cx + 7, cy + 12, cx + 12, cy + 5)
 
             # Reject cross button (top right - 18px)
-            r_rect = QRect(thumb_x + THUMB_SIZE - 18, thumb_y + 3, 16, 16)
+            r_rect = QRect(thumb_x + self.thumb_size - 18, thumb_y + 3, 16, 16)
             r_hover = (is_hovered and self.hover_btn == "reject")
             r_draw = r_rect.adjusted(-1, -1, 1, 1) if r_hover else r_rect
             r_bg = QColor("#DC2626") if r_hover else QColor(0, 0, 0, 150)
@@ -437,11 +446,11 @@ class _FaceCardDelegate(QStyledItemDelegate):
 
         outlier_reason = getattr(rec, "outlier_reason", None) or ""
         has_swap = bool(getattr(rec, "swap_person_name", None)) or ("Looks like" in outlier_reason)
-        thumb_x = option.rect.x() + 4 + (option.rect.width() - 8 - THUMB_SIZE) // 2
+        thumb_x = option.rect.x() + 4 + (option.rect.width() - 8 - self.thumb_size) // 2
         thumb_y = option.rect.y() + 8
-        s_rect = QRect(thumb_x + THUMB_SIZE - 58, thumb_y + 3, 16, 16) if has_swap else QRect()
-        c_rect = QRect(thumb_x + THUMB_SIZE - 38, thumb_y + 3, 16, 16)
-        r_rect = QRect(thumb_x + THUMB_SIZE - 18, thumb_y + 3, 16, 16)
+        s_rect = QRect(thumb_x + self.thumb_size - 58, thumb_y + 3, 16, 16) if has_swap else QRect()
+        c_rect = QRect(thumb_x + self.thumb_size - 38, thumb_y + 3, 16, 16)
+        r_rect = QRect(thumb_x + self.thumb_size - 18, thumb_y + 3, 16, 16)
 
         if event.type() == QEvent.MouseMove:
             pos = event.pos()
@@ -672,9 +681,12 @@ class _AutoHeightListView(QListView):
             vw = self.width()
         if vw <= 50:
             vw = 1000
-        cols = max(1, vw // TILE_WIDTH)
+        gs = self.gridSize()
+        tw = gs.width() if gs.width() > 0 else TILE_WIDTH
+        th = gs.height() if gs.height() > 0 else TILE_HEIGHT
+        cols = max(1, vw // tw)
         rows = (count + cols - 1) // cols
-        return QSize(vw, rows * TILE_HEIGHT + 12)
+        return QSize(vw, rows * th + 12)
 
     def update_height(self) -> None:
         sh = self.sizeHint()
@@ -880,6 +892,14 @@ class _PersonGroupSectionWidget(QWidget):
         self.list_view.update_height()
         v_layout.addWidget(self.list_view)
         self._update_header_text()
+
+    def set_card_size(self, tile_width: int, tile_height: int, thumb_size: int) -> None:
+        self.delegate.set_card_size(tile_width, tile_height, thumb_size)
+        self.list_view.setGridSize(QSize(tile_width, tile_height))
+        self.list_view.setIconSize(QSize(thumb_size, thumb_size))
+        self.list_view.update_height()
+        if self.list_view.viewport():
+            self.list_view.viewport().update()
 
     def _update_header_text(self) -> None:
         records = self.model._records
@@ -1644,6 +1664,11 @@ class BatchPeopleView(QWidget):
     open_media_requested = Signal(int)         # (media_id)
     open_media_queue_requested = Signal(int, list)  # (media_id, ordered_nav_media_ids)
     card_selection_changed = Signal(str, object, str)  # (mode, swap_suggested_name, person_name)
+    card_size_changed = Signal(int)
+
+    MIN_CARD_SIZE = 88
+    MAX_CARD_SIZE = 220
+    DEFAULT_CARD_SIZE = 112
 
     def __init__(
         self,
@@ -1660,6 +1685,12 @@ class BatchPeopleView(QWidget):
         from PySide6.QtCore import QSettings
         settings = QSettings("PhotoGallery64", "PhotoGallery64")
         self._min_confidence_threshold: float = float(settings.value("face_match_threshold", 0.52))
+        try:
+            raw_sz = int(settings.value("ui/batch_people_thumb_size", self.DEFAULT_CARD_SIZE))
+        except Exception:
+            raw_sz = self.DEFAULT_CARD_SIZE
+        self._card_size: int = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, raw_sz))
+        self._theme_name: str | None = None
 
         self._sections: dict[int | None, _PersonGroupSectionWidget] = {}
         self._all_records: list[FaceCardRecord] = []
@@ -1929,55 +1960,18 @@ class BatchPeopleView(QWidget):
         # ---------------------------------------------------------------------
         # 4. Scrollable Container for Group Sections
         # ---------------------------------------------------------------------
+        from src.ui.theme_tokens import get_theme_tokens, scrollbar_qss
+
         self.scroll_area = QScrollArea(self)
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.scroll_area.viewport().installEventFilter(self)
+        tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=bool(getattr(self, "_is_dark", False)))
+        sb_qss = scrollbar_qss(is_dark=tok.is_dark, theme_name=tok.name)
         self.scroll_area.setStyleSheet(
-            """
-            QScrollArea {
-                border: none;
-                background-color: #FFFFFF;
-            }
-            QScrollBar:vertical {
-                border: none;
-                background: transparent;
-                width: 8px;
-                margin: 0px;
-            }
-            QScrollBar::handle:vertical {
-                background: #CBD5E1;
-                min-height: 28px;
-                border-radius: 4px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: #94A3B8;
-            }
-            QScrollBar::handle:vertical:pressed {
-                background: #64748B;
-            }
-            QScrollBar::sub-line:vertical, QScrollBar::add-line:vertical {
-                border: none;
-                background: transparent;
-                height: 0px;
-                width: 0px;
-            }
-            QScrollBar::sub-page:vertical, QScrollBar::add-page:vertical {
-                border: none;
-                background: transparent;
-            }
-            QScrollBar:horizontal {
-                border: none;
-                background: transparent;
-                height: 0px;
-                width: 0px;
-            }
-            QAbstractScrollArea::corner {
-                background: transparent;
-                border: none;
-            }
-            """
+            f"QScrollArea {{ border: none; background-color: {tok.bg_elevated}; }}\n" + sb_qss
         )
 
         self.scroll_content = QWidget()
@@ -2032,24 +2026,12 @@ class BatchPeopleView(QWidget):
                     "border-radius: 11px; padding: 0px 10px; font-size: 11px; font-weight: 600; }"
                     "QPushButton:hover { background-color: #2563EB; border-color: #60A5FA; }"
                 )
+            from src.ui.theme_tokens import get_theme_tokens, scrollbar_qss
+
+            tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=True)
             self.scroll_area.setStyleSheet(
-                """
-                QScrollArea {
-                    border: none;
-                    background-color: #121417;
-                }
-                QScrollBar:vertical {
-                    border: none;
-                    background: transparent;
-                    width: 8px;
-                    margin: 0px;
-                }
-                QScrollBar::handle:vertical {
-                    background: #3E4756;
-                    min-height: 28px;
-                    border-radius: 4px;
-                }
-                """
+                "QScrollArea { border: none; background-color: #121417; }\n"
+                + scrollbar_qss(is_dark=True, theme_name=tok.name)
             )
             self.scroll_content.setStyleSheet("background-color: #121417;")
             self.lbl_empty_state.setStyleSheet(
@@ -2087,24 +2069,12 @@ class BatchPeopleView(QWidget):
                     "border-radius: 11px; padding: 0px 10px; font-size: 11px; font-weight: 600; }"
                     "QPushButton:hover { background-color: #DBEAFE; border-color: #60A5FA; }"
                 )
+            from src.ui.theme_tokens import get_theme_tokens, scrollbar_qss
+
+            tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=False)
             self.scroll_area.setStyleSheet(
-                """
-                QScrollArea {
-                    border: none;
-                    background-color: #FFFFFF;
-                }
-                QScrollBar:vertical {
-                    border: none;
-                    background: transparent;
-                    width: 8px;
-                    margin: 0px;
-                }
-                QScrollBar::handle:vertical {
-                    background: #CBD5E1;
-                    min-height: 28px;
-                    border-radius: 4px;
-                }
-                """
+                f"QScrollArea {{ border: none; background-color: {tok.bg_elevated}; }}\n"
+                + scrollbar_qss(is_dark=False, theme_name=tok.name)
             )
             self.scroll_content.setStyleSheet("")
             self.lbl_empty_state.setStyleSheet(
@@ -2113,6 +2083,49 @@ class BatchPeopleView(QWidget):
         for sec in getattr(self, "_sections", {}).values():
             if hasattr(sec, "set_dark_mode"):
                 sec.set_dark_mode(self._is_dark)
+
+    def apply_theme_mode(self, theme_name: str) -> None:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        self._theme_name = tok.name
+        self.set_dark_mode(tok.is_dark)
+
+    def card_size(self) -> int:
+        return int(getattr(self, "_card_size", self.DEFAULT_CARD_SIZE))
+
+    def _card_metrics(self, size_px: int | None = None) -> tuple[int, int, int]:
+        w = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, int(size_px if size_px is not None else self._card_size)))
+        thumb_sz = max(72, w - 16)
+        tile_h = thumb_sz + 22
+        return w, tile_h, thumb_sz
+
+    def set_card_size(self, size_px: int) -> None:
+        clamped = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, int(size_px)))
+        if clamped != self._card_size:
+            self._card_size = clamped
+            QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/batch_people_thumb_size", clamped)
+            self.card_size_changed.emit(clamped)
+        tile_w, tile_h, thumb_sz = self._card_metrics(clamped)
+        for sec in getattr(self, "_sections", {}).values():
+            if hasattr(sec, "set_card_size"):
+                sec.set_card_size(tile_w, tile_h, thumb_sz)
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if (
+            hasattr(self, "scroll_area")
+            and obj is self.scroll_area.viewport()
+            and event.type() == QEvent.Type.Wheel
+        ):
+            we = event  # type: ignore[assignment]
+            if hasattr(we, "modifiers") and (we.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                delta = we.angleDelta().y() if hasattr(we, "angleDelta") else 0
+                if delta != 0:
+                    step = 12 if delta > 0 else -12
+                    self.set_card_size(self._card_size + step)
+                event.accept()
+                return True
+        return super().eventFilter(obj, event)
 
     def set_scan_progress(self, current: int, total: int) -> None:
         """Updates live face detection progress indicator in BatchPeopleView."""
@@ -2197,7 +2210,7 @@ class BatchPeopleView(QWidget):
             else:
                 self.btn_confirm.setText("✓ Confirm (Enter)")
                 self.btn_reject.setText("✕ Not this person (Del)")
-        self.refresh_suggestions()
+        self.refresh_suggestions(debounce=("PYTEST_CURRENT_TEST" not in os.environ))
         self._on_selection_changed()
 
     def _update_empty_state_label(self) -> None:
@@ -2798,6 +2811,7 @@ class BatchPeopleView(QWidget):
                 sec.list_view.selectionModel().selectionChanged.connect(lambda *args: self._on_selection_changed())
 
                 sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
+                sec.set_card_size(*self._card_metrics())
                 idx = max(0, self.scroll_layout.count() - 1)
                 self.scroll_layout.insertWidget(idx, sec)
                 sec.show()
@@ -2872,6 +2886,7 @@ class BatchPeopleView(QWidget):
                     sec.list_view.selectionModel().selectionChanged.connect(lambda *args: self._on_selection_changed())
 
                     sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
+                    sec.set_card_size(*self._card_metrics())
                     idx = max(0, self.scroll_layout.count() - 1)
                     self.scroll_layout.insertWidget(idx, sec)
                     sec.show()
@@ -3120,6 +3135,7 @@ class BatchPeopleView(QWidget):
                 sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
                 sec.list_view.selectionModel().selectionChanged.connect(lambda *args: self._on_selection_changed())
                 sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
+                sec.set_card_size(*self._card_metrics())
                 idx = max(0, self.scroll_layout.count() - 1)
                 self.scroll_layout.insertWidget(idx, sec)
                 sec.show()

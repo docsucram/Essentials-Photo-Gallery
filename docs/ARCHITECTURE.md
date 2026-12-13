@@ -34,7 +34,7 @@ Gallery/
 │   ├── CODE_HEALTH_AUDIT.md                     # Read-only AST maintainability, coupling & complexity audit baseline
 │   ├── editing_engine.md                        # Unified Edit & Create engine spec (math, LUTs, Depth & Light, markup UX)
 │   ├── BENCHMARKS.md                            # Verified 100k & 500k synthetic catalog benchmark report
-│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.28 backlog & feature concepts)
+│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.29 backlog & feature concepts)
 │   └── images/                                  # Screenshots referenced by README.md (excluded from PyInstaller dist)
 ├── db/
 │   └── schema.sql                               # Complete SQLite DDL: WAL, R*Tree, closure tables, albums, indexes, triggers
@@ -50,7 +50,7 @@ Gallery/
 │   │   ├── __init__.py
 │   │   ├── af_area_parser.py                    # On-demand, LRU-cached EXIF SubjectArea & MakerNote AF box parser with ExifTool fallback (FocusPixel/FacePositions)
 │   │   ├── duplicate_finder.py                  # Exact hashing, pHash/dHash, 10-colour bitmask, progressive + semantic Find Similar, Preferred Folder keep rules
-│   │   ├── exiftool_service.py                  # Zero-boot-cost lazy ExifTool v13.x `-stay_open` service, 180s idle shutdown, read/write helpers & SourceForge add-on downloader
+│   │   ├── exiftool_service.py                  # Zero-boot-cost lazy ExifTool v13.x `-stay_open` service, in-memory resolved path cache, 180s idle shutdown, read/write helpers & SourceForge add-on downloader
 │   │   ├── face_engine.py                       # InsightFace SCRFD + ArcFace ONNX wrapper (session-cached, detection+recognition) & OpenCV fallback
 │   │   ├── face_matcher.py                      # NumPy N×512 BLAS cosine similarity & incremental cluster centroids
 │   │   ├── gazetteer_data.py                    # Fallback built-in offline gazetteer (12,800+ world cities & UK settlements)
@@ -68,6 +68,7 @@ Gallery/
 │   │   ├── __init__.py
 │   │   ├── album_filter_ops.py                  # Union SQL builder for single and multi-selected Static Albums & Smart Albums
 │   │   ├── connection.py                        # DualDatabaseEngine: WAL connections, schema migrations, relocatable DBs & PRAGMA quick_check
+│   │   ├── filmstrip_queries.py                 # Batched filmstrip override query (`fetch_filmstrip_records_by_ids`) & short-circuiting `compute_restricted_person_ids()`
 │   │   ├── folder_tree_ops.py                   # Extracted Navigation Pane folder move/copy/tree DB helpers
 │   │   ├── geotag_ops.py                        # Library-place suggestions, home-centroid proximity bias & 100 m reverse_geocode_cache DB helpers
 │   │   └── repository.py                        # CatalogRepository & ThumbnailRepository: faceted EXIF/Colour queries, Smart Albums, map cells, stacks
@@ -87,9 +88,10 @@ Gallery/
 │   │   ├── album_delete_helper.py               # Multi-album and Smart Album confirmation & delete helpers extracted from main_window
 │   │   ├── albums_view.py                       # AlbumsView: Stack preview cards for static & smart albums
 │   │   ├── app_state_helper.py                  # Persistence helpers for grid/view preferences (group, sort, zoom, layout, details)
-│   │   ├── batch_people_view.py                 # Virtualised face grid: async suggestions, avatar-pill cache, idle coalescing, missing-crop backfill & album-style Left/Right navigation
+│   │   ├── batch_people_view.py                 # Virtualised face grid: 88–220 px zoom resizing, Gallery-matched pill scrollbar, async `set_view_mode()`, avatar-pill cache, idle coalescing & album-style navigation
+│   │   ├── batch_people_zoom_helpers.py         # MainWindow zoom slider / ribbon / shortcut sync helpers for BatchPeopleView
 │   │   ├── batch_rename_dialog.py               # Token-driven Batch Rename dialog with Windows validation, XMP sync & atomic rollback
-│   │   ├── bottom_filmstrip_dock.py             # Animated bottom Filmstrip dock with attached pull-tab for Single Media Viewer
+│   │   ├── bottom_filmstrip_dock.py             # Animated bottom Filmstrip dock with attached pull-tab, batched `get_filmstrip_records_by_ids()` & cached override records
 │   │   ├── compare_view.py                      # CompareMediaView: Multi-photo Light Table (2-Up, 3-Up, Quad, Wipe slider, Sync zoom, Minimap, Lens/Film EXIF diff & AF overlay)
 │   │   ├── create_studio/                       # Integrated full-window Create Studio workspaces (base, panorama, collage, photo_fuse, colour_pop, cinematic, shared_widgets, workers)
 │   │   ├── crop_tool.py                         # Interactive Rule-of-Thirds CropOverlayItem with Guided Upright 4-line perspective, fixed-ratio bounds & Uncrop
@@ -117,7 +119,8 @@ Gallery/
 │   │   ├── media_viewer.py                      # SingleMediaViewer: Async proxy/master studio, ROI markup baking, video playback, Live/Motion, AF overlay, Minimap
 │   │   ├── options_dialog.py                    # FaceRecognitionOptionsTab & Add-ons lifecycle controls (incl. ExifTool download/locate/library scan)
 │   │   ├── people_autocomplete.py               # `RankedPeopleCompleter`: prefix-first, photo-count-weighted autocomplete for people tagging
-│   │   ├── people_directory_view.py             # PeopleDirectoryView: 130px circular cards, dirty-flag repeat-visit cache, fixed-height batching & unnamed clusters
+│   │   ├── people_directory_view.py             # PeopleDirectoryView: hosts `VirtualizedPeopleGridCanvas` + `_AvatarDecodeWorker`, dirty-flag repeat-visit cache & unnamed clusters
+│   │   ├── people_grid_canvas.py                # Single virtualized `QPainter` canvas (`VirtualizedPeopleGridCanvas`) for 60 FPS Named People grid, drag-to-merge & instant 4-theme repainting
 │   │   ├── person_header_bar.py                 # Timeline strip with 1-click [Confirm all] verification
 │   │   ├── picasa_auto_prompt.py                # Non-blocking background Picasa .picasa.ini folder scan & import prompt controller
 │   │   ├── picasa_import_dialog.py              # Interactive .picasa.ini import preview & confirmation dialog
@@ -127,7 +130,7 @@ Gallery/
 │   │   ├── quick_preview_dialog.py              # Spacebar QuickLook preview popover for rapid Grid View culling
 │   │   ├── ribbon_menus_helper.py               # Extracted menu builders (View Theme/Icons, Find Subjects, Find Media type split, Doc override menus)
 │   │   ├── ribbon_toolbar.py                    # RibbonToolbar: Integrated Title Bar, QAT, streamlined Home/Edit/Find/Create/View (Group/Sort, Views ▾, Theme ▾, Zoom) & contextual tabs
-│   │   ├── right_tag_dock.py                    # TagAndCaptionDock: Info (Ctrl+I, conditional Lens/Film rows), Fine Tune (Ctrl+F), Depth & Light 2.0, hidden histogram short-circuit & ranked people autocomplete
+│   │   ├── right_tag_dock.py                    # TagAndCaptionDock: Info (Ctrl+I, conditional Lens/Film rows & actual-photo face crop fallback), Fine Tune (Ctrl+F), Depth & Light 2.0, hidden histogram short-circuit & ranked people autocomplete
 │   │   ├── search_scope_bar.py                  # 2-row SearchScopeBar: search input + Smart toggle, clickable + / / OR/AND toggle, Quick Filter/Sort/Group pills, Find Similar slider
 │   │   ├── secondary_view_factory.py            # Lazy view factory & signal wiring keeping SingleMediaViewer/cv2 out of cold boot
 │   │   ├── shortcuts_dialog.py                  # KeyboardShortcutsDialog: searchable F1 shortcut sheet & type-to-filter Alt+1..9 Quick-Tag configurator
@@ -136,7 +139,7 @@ Gallery/
 │   │   ├── split_curtain.py                     # Shared image-constrained Split-Curtain Compare state (full 0.0..1.0 edge drag & auto-off guards), chrome painter & viewer overlay
 │   │   ├── tag_hierarchy_dialog.py              # Interactive 2-column tag tree editor, Alt+1..9 shortcut badges, Delete tag & Duplicate Root Tags merger
 │   │   ├── tag_someone_dialog.py                # Ranked-autocomplete face-tagging dialog with fade-out & click-outside dismissal
-│   │   ├── theme_tokens.py                      # Centralized ThemeTokens (Light Aero, Light Modern, Dark Studio, Dark Modern), universal tooltip filter & shared uiRole popup/chrome QSS
+│   │   ├── theme_tokens.py                      # Centralized ThemeTokens (Light Aero, Light Modern, Dark Studio, Dark Modern), Gallery-matched `scrollbar_qss()`, universal tooltip filter & shared uiRole popup/chrome QSS
 │   │   ├── video_playback_helper.py             # BoundedVideoWidget sizing guard, QMediaPlayer/hover handle release for safe Windows delete/rename & video_playback.log diagnostics
 │   │   ├── welcome_overlay.py                   # Theme-aware 3-card WelcomeEmptyOverlay for empty libraries
 │   │   ├── win32_frame.py                       # Windows 11 DWM frameless window & custom title bar integration
@@ -165,7 +168,7 @@ Gallery/
 │       ├── thumb_scheduler.py                   # Two-tier viewport-center priority scheduler & ThumbnailWriteCoalescer
 │       ├── win32_dir_watcher.py                 # Minimal-root Windows ReadDirectoryChangesW subtree watcher (zero subfolder handles)
 │       └── xmp_sync_worker.py                   # MetadataSyncDaemon: Tier-1 lossless JPEG/PNG/WebP XMP, optional Tier-2 ExifTool HEIC/AVIF/JXL/TIFF/DNG/MP4/MOV + video lock deferral, opt-in RAW sidecars
-└── tests/                                       # Automated pytest regression suites (194 suites incl. test_architecture_boundaries.py) & scale benchmark harness
+└── tests/                                       # Automated pytest regression suites (196 suites incl. test_architecture_boundaries.py) & scale benchmark harness
 ```
 
 ---
@@ -232,6 +235,7 @@ CREATE INDEX idx_media_face_scan ON media(face_scan_version) WHERE is_video = 0;
 CREATE INDEX idx_media_is_missing ON media(is_missing) WHERE is_missing = 1;
 CREATE INDEX idx_media_people_suggested ON media_people(suggested_person_id, similarity_score DESC) WHERE state = 0;
 CREATE INDEX idx_media_people_pending_named ON media_people(suggested_person_id, similarity_score DESC) WHERE state = 0 AND suggested_person_id IS NOT NULL;
+CREATE INDEX idx_media_people_person_state_media ON media_people(person_id, state, media_id);
 CREATE INDEX idx_album_items_media ON album_items(media_id);
 ```
 
@@ -286,7 +290,7 @@ CREATE INDEX idx_album_items_media ON album_items(media_id);
 3. **Multi-Photo Compare / Light Table View (`compare_view.py`):** Multi-pane split workspace (2-Up, 3-Up, 4-Up Quad, interactive Before/After Wipe Slider), candidate filmstrip with status badges (`P`, `⚑`, `★N`), synchronized normalized pan/zoom, 1-click zoom to face cycling, focus peaking, highlight/shadow clipping warnings, camera RAW decoding via `rawpy`, non-destructive ratings/flags/rotation, and auto-advance culling.
 4. **Single Media Viewer (`media_viewer.py`):** Hardware-accelerated full-res viewer + integrated video player (with click-to-jump `_ClickJumpSeekSlider` seek bar, video-aware Info/Fine Tune gating, and Spacebar Quick Preview / Compare video playability), 1920px interactive proxy / full-res master adjustment pipeline, ROI-patched Markup Studio, hover/click-to-rename face tagging overlay, Crop/Uncrop, Spot Fix, optional bottom Filmstrip dock (`bottom_filmstrip_dock.py`), and Immersive Mode (`F4`, full-bleed dark viewing with clean exit restoration).
 5. **Batch People Tag View (`batch_people_view.py`):** $96 \times 96$ face crop confirmation grid, `Space` non-modal full-photo preview popover (with purple sibling highlight for double-tagged photos), **Review Outliers** category filter strip (**All**, **Wrong person ⇄**, **Low match**, **Double-tagged**, **No face**), paired duplicate cards with `Dup (XX%)` badges, one-click **✨ Auto-Clean Overlapping Duplicates** (`IoU ≥ 0.70`), and `Enter`/`Del`/`I`/`Esc` shortcuts.
-6. **People Directory View (`people_directory_view.py`):** Immich-style 130px circular cards, unnamed clusters ($\ge 3$ faces) with inline naming, and horizontal person timeline strip (`person_header_bar.py`).
+6. **People Directory View (`people_directory_view.py`, `people_grid_canvas.py`):** Virtualized 60 FPS `QPainter` canvas (`VirtualizedPeopleGridCanvas`) with 120px circular avatars, drag-to-merge, instant 4-theme repainting, unnamed clusters ($\ge 3$ faces) with inline naming, and horizontal person timeline strip (`person_header_bar.py`).
 7. **World Map View (`map_view.py`):** Full-height `QWebEngineView` Leaflet canvas driven by contextual Map Ribbon controls, R*Tree bounding-box clustering, coalesced non-cancelling background cluster thumbnail generation (`_flush_scheme_thumb_misses`), drag-rectangle zoom, persistent disk tile caching (`Clean`, `Street`, `Satellite`), offline vector canvas fallback, and status bar geotagged/cluster reporting.
 8. **Fullscreen Slideshow (`slideshow_view.py`):** Ken Burns Pan/Zoom, cross-fades, and floating HUD controls.
 

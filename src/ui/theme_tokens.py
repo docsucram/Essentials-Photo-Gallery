@@ -90,8 +90,8 @@ AERO_TOKENS = ThemeTokens(
     banner_info_border="#F59E0B",
     banner_info_text="#78350F",
     scrollbar_bg="#F1F5F9",
-    scrollbar_handle="#CBD5E1",
-    scrollbar_handle_hover="#94A3B8",
+    scrollbar_handle="#94A3B8",
+    scrollbar_handle_hover="#64748B",
     base_qss_name="wlpg_aero",
     nav_sel_bg="#BDDDFB",
     nav_sel_text="#0F172A",
@@ -133,8 +133,8 @@ MODERN_TOKENS = ThemeTokens(
     banner_info_border="#60A5FA",
     banner_info_text="#1E3A8A",
     scrollbar_bg="#F1F5F9",
-    scrollbar_handle="#CBD5E1",
-    scrollbar_handle_hover="#94A3B8",
+    scrollbar_handle="#94A3B8",
+    scrollbar_handle_hover="#64748B",
     base_qss_name="modern",
     nav_sel_bg="#D6E6F6",
     nav_sel_text="#0F172A",
@@ -175,9 +175,9 @@ DARK_TOKENS = ThemeTokens(
     banner_info_bg="#2A2416",
     banner_info_border="#B45309",
     banner_info_text="#FDE68A",
-    scrollbar_bg="#14171C",
-    scrollbar_handle="#334155",
-    scrollbar_handle_hover="#475569",
+    scrollbar_bg="#181C22",
+    scrollbar_handle="#64748B",
+    scrollbar_handle_hover="#94A3B8",
     base_qss_name="dark",
     nav_sel_bg="#2F4A6D",
     nav_sel_text="#FFFFFF",
@@ -218,9 +218,9 @@ DARK_MODERN_TOKENS = ThemeTokens(
     banner_info_bg="#172554",
     banner_info_border="#3B82F6",
     banner_info_text="#BFDBFE",
-    scrollbar_bg="#13161B",
-    scrollbar_handle="#334155",
-    scrollbar_handle_hover="#475569",
+    scrollbar_bg="#181C22",
+    scrollbar_handle="#64748B",
+    scrollbar_handle_hover="#94A3B8",
     base_qss_name="dark",
     nav_sel_bg="#273C56",
     nav_sel_text="#FFFFFF",
@@ -293,21 +293,27 @@ def scrollbar_qss(
     theme_name: str | None = None,
     width: int = 10,
 ) -> str:
-    """Shared slim QScrollBar stylesheet derived from ThemeTokens."""
+    """Shared slim QScrollBar stylesheet matching the Gallery .qss scrollbar across all 4 themes."""
     tok = get_theme_tokens(theme_name, is_dark=is_dark)
-    bg = tok.scrollbar_bg or tok.bg_card
-    handle = tok.scrollbar_handle or tok.border_subtle
-    hover = tok.scrollbar_handle_hover or tok.accent
-    rad = max(3, width // 2)
+    bg = tok.scrollbar_bg or ("#181C22" if tok.is_dark else "#F1F5F9")
+    handle = tok.scrollbar_handle or ("#64748B" if tok.is_dark else "#94A3B8")
+    hover = tok.scrollbar_handle_hover or ("#94A3B8" if tok.is_dark else "#64748B")
+    pressed = "#CBD5E1" if tok.is_dark else "#475569"
+    rad = 4 if width <= 10 else max(4, width // 2)
     return (
-        f"QScrollBar:vertical {{ background: {bg}; width: {width}px; margin: 0px; }}"
-        f"QScrollBar::handle:vertical {{ background: {handle}; min-height: 24px; border-radius: {rad}px; margin: 1px; }}"
+        f"QScrollBar:vertical {{ border: none; background: {bg}; width: {width}px; margin: 0px 2px 0px 0px; }}"
+        f"QScrollBar::handle:vertical {{ background: {handle}; min-height: 28px; border-radius: {rad}px; margin: 0px; }}"
         f"QScrollBar::handle:vertical:hover {{ background: {hover}; }}"
-        f"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}"
-        f"QScrollBar:horizontal {{ background: {bg}; height: {width}px; margin: 0px; }}"
-        f"QScrollBar::handle:horizontal {{ background: {handle}; min-width: 24px; border-radius: {rad}px; margin: 1px; }}"
+        f"QScrollBar::handle:vertical:pressed {{ background: {pressed}; }}"
+        "QScrollBar::sub-line:vertical, QScrollBar::add-line:vertical { border: none; background: transparent; height: 0px; width: 0px; }"
+        "QScrollBar::sub-page:vertical, QScrollBar::add-page:vertical { border: none; background: transparent; }"
+        f"QScrollBar:horizontal {{ border: none; background: {bg}; height: {width}px; margin: 0px; }}"
+        f"QScrollBar::handle:horizontal {{ background: {handle}; min-width: 28px; border-radius: {rad}px; margin: 1px; }}"
         f"QScrollBar::handle:horizontal:hover {{ background: {hover}; }}"
-        f"QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0px; }}"
+        f"QScrollBar::handle:horizontal:pressed {{ background: {pressed}; }}"
+        "QScrollBar::sub-line:horizontal, QScrollBar::add-line:horizontal { border: none; background: transparent; width: 0px; height: 0px; }"
+        "QScrollBar::sub-page:horizontal, QScrollBar::add-page:horizontal { border: none; background: transparent; }"
+        "QAbstractScrollArea::corner { background: transparent; border: none; }"
     )
 
 

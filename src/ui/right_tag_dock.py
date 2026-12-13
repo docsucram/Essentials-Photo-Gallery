@@ -3026,6 +3026,84 @@ class TagAndCaptionDock(QDockWidget):
         if hasattr(self, "txt_geotag") and isinstance(self.txt_geotag, _GeotagInput):
             self.txt_geotag._db_engine = engine
 
+    def _crop_face_pixmap_from_photo(
+        self,
+        summary: dict[str, Any],
+        face_reg: dict[str, Any],
+        *,
+        face_id: int = 0,
+        size: int = 34,
+    ) -> QPixmap:
+        """Crops a boxed face from the photo's cached thumbnail or local file as fallback."""
+        import os
+        from PySide6.QtCore import QBuffer, QIODevice, QRunnable, QThreadPool
+        from PySide6.QtGui import QImage, QImageReader
+        from src.workers.thumb_scheduler import compute_centered_face_crop_rect
+
+        rx = float(face_reg.get("rect_x") or 0.0)
+        ry = float(face_reg.get("rect_y") or 0.0)
+        rw = float(face_reg.get("rect_w") or 0.0)
+        rh = float(face_reg.get("rect_h") or 0.0)
+        if rw <= 0.001 or rh <= 0.001:
+            return QPixmap()
+
+        src_img = QImage()
+        eng = getattr(self, "_db_engine", None)
+        media_id = int(summary.get("id") or 0)
+        if eng is not None and media_id > 0:
+            try:
+                from src.db.repository import ThumbnailRepository
+
+                t_blob = ThumbnailRepository(eng).get_webp_blob(media_id)
+                if t_blob:
+                    src_img.loadFromData(bytes(t_blob))
+            except Exception:
+                pass
+
+        if src_img.isNull() and not summary.get("volume_offline"):
+            folder_p = str(summary.get("folder_path") or "")
+            fname = str(summary.get("filename") or "")
+            full_p = os.path.join(folder_p, fname) if folder_p and fname else ""
+            if full_p and os.path.isfile(full_p):
+                reader = QImageReader(full_p)
+                reader.setAutoTransform(True)
+                src_img = reader.read()
+
+        if src_img.isNull():
+            return QPixmap()
+
+        ix, iy, side, side_h = compute_centered_face_crop_rect(
+            src_img.width(), src_img.height(), rx, ry, rw, rh
+        )
+        if side <= 0 or side_h <= 0:
+            return QPixmap()
+        cropped = src_img.copy(ix, iy, side, side_h)
+        if cropped.isNull():
+            return QPixmap()
+
+        if eng is not None and face_id > 0:
+            crop_96 = cropped.scaled(
+                96, 96, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
+            )
+            buf = QBuffer()
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            if crop_96.save(buf, "WEBP", 85):
+                webp_bytes = bytes(buf.data())
+
+                class _SaveFaceThumbTask(QRunnable):
+                    def run(self_task) -> None:
+                        try:
+                            from src.db.repository import ThumbnailRepository
+
+                            ThumbnailRepository(eng).put_face_thumbnail(face_id, webp_bytes)
+                        except Exception:
+                            pass
+
+                QThreadPool.globalInstance().start(_SaveFaceThumbTask())
+
+        scaled = cropped.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        return QPixmap.fromImage(scaled)
+
     # -------------------------------------------------------------------------
     # Page 1: Information & Tag Pane (docs/reference_ui/main_ui.png & media_1792165701201_517fc7f1.png)
     # -------------------------------------------------------------------------
@@ -7028,8 +7106,20 @@ class TagAndCaptionDock(QDockWidget):
                 fid = int(p.get("face_id") or p.get("region_id") or p.get("id") or 0)
                 pid = int(p.get("person_id") or p.get("id") or 0) if (p.get("person_id") or (p.get("id") and pname)) else None
                 st = int(p.get("state", 1 if (pid and not p.get("is_unconfirmed")) else 0))
+                rw = float(p.get("rect_w") or 0.0)
+                rh = float(p.get("rect_h") or 0.0)
+                has_valid_rect = rw > 0.001 and rh > 0.001
                 blob = p.get("thumbnail_blob")
-                pix = make_person_avatar_pixmap(pname or "Unknown", blob, size=34, circular=False)
+                if has_valid_rect:
+                    pix = QPixmap()
+                    if blob:
+                        pix.loadFromData(bytes(blob))
+                    if pix.isNull():
+                        pix = self._crop_face_pixmap_from_photo(summary, p, face_id=fid, size=34)
+                    if pix.isNull():
+                        pix = make_person_avatar_pixmap(pname or "Unknown", None, size=34, circular=False)
+                else:
+                    pix = make_person_avatar_pixmap(pname or "Unknown", blob, size=34, circular=False)
 
                 if st == 0 and not pname:
                     # Detected unknown face ("Who is this?")
