@@ -154,6 +154,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     app = create_app(argv, defer_startup_hooks=True)
+    from src.ui.single_instance import SingleInstanceServer, try_handoff_to_running_instance
+
+    if try_handoff_to_running_instance(args.file_path):
+        return 0
     if args.db_dir is not None:
         db_dir = args.db_dir
     else:
@@ -203,6 +207,11 @@ def main(argv: list[str] | None = None) -> int:
         start_xmp_daemon=True,
         defer_initial_load=(args.file_path is None),
     )
+    single_server = SingleInstanceServer(app)
+    single_server.external_request_received.connect(window.handle_external_instance_request)
+    if single_server.start():
+        app.aboutToQuit.connect(single_server.close)
+        window._single_instance_server = single_server
     if args.theme:
         window.apply_theme(args.theme)
     window.show()

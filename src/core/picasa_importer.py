@@ -334,15 +334,21 @@ def apply_picasa_import(
         stats["stars"] = len(star_ids)
 
     if import_albums and album_media:
-        existing_albums = {a["name"].lower(): int(a["id"]) for a in repo.get_albums_with_counts()}
+        existing_albums = {a["name"].lower(): a for a in repo.get_albums_with_counts()}
         for tok, mids in album_media.items():
             alb_info = plan.albums.get(tok)
             aname = alb_info.name if alb_info else f"Picasa Album ({tok[:8]})"
-            aid = existing_albums.get(aname.lower())
-            if aid is None:
-                aid = repo.create_album(aname)
-                existing_albums[aname.lower()] = aid
+            existing = existing_albums.get(aname.lower())
+            first_valid_mid = int(mids[0]) if mids else None
+            if existing is None:
+                aid = repo.create_album(aname, cover_media_id=first_valid_mid)
+                existing_albums[aname.lower()] = {"id": aid, "cover_media_id": first_valid_mid}
+            else:
+                aid = int(existing["id"])
             repo.add_media_to_album(aid, mids)
+            if first_valid_mid is not None and existing is not None and existing.get("cover_media_id") is None:
+                repo.set_album_cover(aid, first_valid_mid)
+                existing["cover_media_id"] = first_valid_mid
             stats["albums"] += 1
 
     return stats

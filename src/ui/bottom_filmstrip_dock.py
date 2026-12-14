@@ -2,18 +2,29 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from typing import Any
+import os
+from pathlib import Path
+import threading
+from typing import Any, Sequence
 
 from PySide6.QtCore import (
     QAbstractListModel,
+    QBuffer,
+    QByteArray,
     QEvent,
+    QIODevice,
     QModelIndex,
+    QObject,
     QRect,
+    QRunnable,
     QSize,
     Qt,
+    QThreadPool,
+    QTimer,
     Signal,
+    Slot,
 )
-from PySide6.QtGui import QColor, QFont, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDockWidget,
@@ -95,6 +106,110 @@ class _FilmstripListModel(QAbstractListModel):
         return None
 
 
+class _FilmstripThumbSignals(QObject):
+    """Plain-bytes signals emitted by _FilmstripThumbWorker (never QPixmap off-thread)."""
+
+    thumb_ready = Signal(int, int, bytes)  # (generation, media_id, webp_bytes)
+    finished = Signal(int)                 # (generation,)
+
+
+class _FilmstripThumbWorker(QRunnable):
+    """Bounded background worker decoding missing filmstrip thumbnails into thumbnails.db."""
+
+    def __init__(
+        self,
+        engine: Any,
+        generation: int,
+        media_ids: list[int],
+        cancel_flag: threading.Event,
+    ) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self.engine = engine
+        self.generation = int(generation)
+        self.media_ids = [int(m) for m in media_ids]
+        self.cancel_flag = cancel_flag
+        self.signals = _FilmstripThumbSignals()
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            if self.cancel_flag.is_set() or not self.media_ids:
+                return
+            from src.db.repository import ThumbnailRepository
+            from src.utils.paths import is_cloud_only_stat
+            from src.workers.scanner_thumb_worker import THUMB_WEBP_QUALITY, ThumbnailDecodeWorker
+
+            conn = self.engine.catalog_conn()
+            ph = ",".join("?" for _ in self.media_ids)
+            rows = conn.execute(
+                f"""
+                SELECT m.id, f.path AS folder_path, m.filename,
+                       COALESCE(m.mtime, 0) AS mtime,
+                       COALESCE(m.is_video, 0) AS is_video,
+                       COALESCE(m.orientation, 1) AS orientation,
+                       COALESCE(f.volume_offline, 0) AS volume_offline
+                FROM media m
+                JOIN folders f ON f.id = m.folder_id
+                WHERE m.id IN ({ph}) AND COALESCE(m.is_missing, 0) = 0;
+                """,
+                self.media_ids,
+            ).fetchall()
+            by_id = {int(r["id"]): r for r in rows}
+            thumb_repo = ThumbnailRepository(self.engine)
+
+            for mid in self.media_ids:
+                if self.cancel_flag.is_set():
+                    return
+                existing = thumb_repo.get_webp_blob(mid)
+                if existing:
+                    try:
+                        self.signals.thumb_ready.emit(self.generation, mid, existing)
+                    except RuntimeError:
+                        return
+                    continue
+                r = by_id.get(mid)
+                if r is None or bool(r["volume_offline"]):
+                    continue
+                fpath = Path(str(r["folder_path"])) / str(r["filename"])
+                try:
+                    st = os.stat(fpath)
+                except OSError:
+                    continue
+                if is_cloud_only_stat(st):
+                    continue
+                is_vid = bool(r["is_video"])
+                mtime = int(r["mtime"] or 0)
+                orient = int(r["orientation"] or 1)
+                decoder = ThumbnailDecodeWorker(
+                    self.engine, mid, fpath, mtime, is_video=is_vid, orientation=orient, skip_cache_lookup=True
+                )
+                qimg = decoder._decode_video_thumbnail() if is_vid else decoder._decode_image_thumbnail()
+                if qimg is None or qimg.isNull() or self.cancel_flag.is_set():
+                    continue
+                ba = QByteArray()
+                buf = QBuffer(ba)
+                buf.open(QIODevice.OpenModeFlag.WriteOnly)
+                qimg.save(buf, "WEBP", THUMB_WEBP_QUALITY)
+                buf.close()
+                webp_bytes = bytes(ba.data())
+                if not webp_bytes:
+                    continue
+                thumb_repo.put_webp_blob(mid, webp_bytes, mtime, width=qimg.width(), height=qimg.height())
+                if not self.cancel_flag.is_set():
+                    try:
+                        self.signals.thumb_ready.emit(self.generation, mid, webp_bytes)
+                    except RuntimeError:
+                        return
+        except Exception:
+            pass
+        finally:
+            try:
+                self.signals.finished.emit(self.generation)
+            except RuntimeError:
+                pass
+
+
 class _FilmstripItemDelegate(QStyledItemDelegate):
     """Crisp rounded thumbnail item delegate for Single Image View Filmstrip."""
 
@@ -131,6 +246,30 @@ class _FilmstripItemDelegate(QStyledItemDelegate):
     def sizeHint(self, _option: QStyleOptionViewItem, _index: QModelIndex) -> QSize:
         return QSize(self.ITEM_W, self.ITEM_H)
 
+    def put_decoded_blob(self, media_id: int, webp_bytes: bytes) -> bool:
+        """Convert WebP bytes to QPixmap on the GUI thread and cache for immediate repaint."""
+        if not webp_bytes:
+            return False
+        qimg = QImage.fromData(webp_bytes)
+        if qimg.isNull():
+            return False
+        pm = QPixmap.fromImage(qimg)
+        if pm.isNull():
+            return False
+        mid = int(media_id)
+        self._local_thumbs[mid] = pm
+        self._local_thumbs.move_to_end(mid)
+        if len(self._local_thumbs) > 256:
+            self._local_thumbs.popitem(last=False)
+        if self._pixmap_cache is not None:
+            try:
+                self._pixmap_cache[mid] = pm
+            except Exception:
+                pass
+        for sk in [k for k in self._scaled_cache if k[0] == mid]:
+            self._scaled_cache.pop(sk, None)
+        return True
+
     def _resolve_pixmap(self, media_id: int, file_path: str = "", is_video: bool = False) -> QPixmap | None:
         if self._pixmap_cache is not None and media_id in self._pixmap_cache:
             pm = self._pixmap_cache[media_id]
@@ -150,23 +289,6 @@ class _FilmstripItemDelegate(QStyledItemDelegate):
                         if len(self._local_thumbs) > 256:
                             self._local_thumbs.popitem(last=False)
                         return pm
-            except Exception:
-                pass
-        if file_path and not is_video:
-            try:
-                reader = QImageReader(file_path)
-                reader.setAutoTransform(True)
-                orig = reader.size()
-                if orig.isValid() and orig.width() > 0 and orig.height() > 0:
-                    scaled_sz = orig.scaled(220, 165, Qt.AspectRatioMode.KeepAspectRatioByExpanding)
-                    reader.setScaledSize(scaled_sz)
-                qimg = reader.read()
-                if not qimg.isNull():
-                    pm = QPixmap.fromImage(qimg)
-                    self._local_thumbs[media_id] = pm
-                    if len(self._local_thumbs) > 256:
-                        self._local_thumbs.popitem(last=False)
-                    return pm
             except Exception:
                 pass
         return None
@@ -377,6 +499,14 @@ class BottomFilmstripDock(QDockWidget):
         self._last_viewport_width: int = 0
         self._saved_filmstrip_height: int = 96
         self._animating_visibility: bool = False
+        self._thumb_gen: int = 0
+        self._active_thumb_workers: dict[int, tuple[_FilmstripThumbWorker, threading.Event]] = {}
+        self._thumb_pool = QThreadPool(self)
+        self._thumb_pool.setMaxThreadCount(2)
+        self._thumb_backfill_timer = QTimer(self)
+        self._thumb_backfill_timer.setSingleShot(True)
+        self._thumb_backfill_timer.setInterval(40)
+        self._thumb_backfill_timer.timeout.connect(self._schedule_visible_thumb_backfill)
 
         self.container = QFrame(self)
         self.container.setObjectName("BottomDockContainer")
@@ -444,6 +574,10 @@ class BottomFilmstripDock(QDockWidget):
         self.page_filmstrip.installEventFilter(self)
         self.filmstrip_view.selectionModel().currentChanged.connect(self._on_filmstrip_current_changed)
         self.filmstrip_view.clicked.connect(self._on_filmstrip_clicked)
+        if self.filmstrip_view.horizontalScrollBar() is not None:
+            self.filmstrip_view.horizontalScrollBar().valueChanged.connect(
+                lambda _v: self._request_visible_thumb_backfill()
+            )
         p0_lay.addWidget(self.filmstrip_view, 1)
 
         from PySide6.QtGui import QIcon
@@ -800,11 +934,104 @@ class BottomFilmstripDock(QDockWidget):
         if sb is not None:
             sb.setValue(sb.value() + step_items * _FilmstripItemDelegate.ITEM_W)
 
+    def _cancel_thumb_backfill(self) -> None:
+        self._thumb_backfill_timer.stop()
+        for _w, flag in list(self._active_thumb_workers.values()):
+            flag.set()
+
+    def _request_visible_thumb_backfill(self) -> None:
+        if self.isVisible() and self.stack.currentIndex() == 0 and self.filmstrip_model.rowCount() > 0:
+            self._thumb_backfill_timer.start()
+
+    def _schedule_visible_thumb_backfill(self) -> None:
+        if not self.isVisible() or self.stack.currentIndex() != 0:
+            return
+        if self._thumb_repo is None or not hasattr(self._thumb_repo, "engine"):
+            return
+        total = self.filmstrip_model.rowCount()
+        if total <= 0:
+            return
+        item_w = max(1, int(self.filmstrip_delegate.ITEM_W))
+        vp_w = max(item_w, self.filmstrip_view.viewport().width())
+        sb = self.filmstrip_view.horizontalScrollBar()
+        scroll_x = sb.value() if sb is not None else 0
+        first_row = max(0, (scroll_x // item_w) - 6)
+        last_row = min(total - 1, ((scroll_x + vp_w) // item_w) + 6)
+        center_row = self.filmstrip_model.row_for_media_id(self._active_media_id)
+        if center_row is None or not (first_row <= center_row <= last_row):
+            center_row = (first_row + last_row) // 2
+
+        rows = sorted(range(first_row, last_row + 1), key=lambda r: abs(r - center_row))
+        cand_ids: list[int] = []
+        for r in rows:
+            mid = self.filmstrip_model.media_id_at_row(r)
+            if mid is None:
+                continue
+            if self._pixmap_cache is not None and mid in self._pixmap_cache:
+                continue
+            if mid in self.filmstrip_delegate._local_thumbs:
+                continue
+            cand_ids.append(mid)
+        if not cand_ids:
+            return
+
+        cached_blobs = self._thumb_repo.get_webp_blobs_batch(cand_ids) if hasattr(self._thumb_repo, "get_webp_blobs_batch") else {}
+        missing_ids: list[int] = []
+        repainted = False
+        for mid in cand_ids:
+            blob = cached_blobs.get(mid)
+            if blob:
+                if self.filmstrip_delegate.put_decoded_blob(mid, blob):
+                    repainted = True
+            else:
+                missing_ids.append(mid)
+        if repainted:
+            self.filmstrip_view.viewport().update()
+        if not missing_ids:
+            return
+
+        self._cancel_thumb_backfill()
+        self._thumb_gen += 1
+        gen = self._thumb_gen
+        cancel_flag = threading.Event()
+        worker = _FilmstripThumbWorker(self._thumb_repo.engine, gen, missing_ids, cancel_flag)
+        worker.signals.thumb_ready.connect(
+            self._on_filmstrip_thumb_ready, Qt.ConnectionType.QueuedConnection
+        )
+        worker.signals.finished.connect(
+            self._on_filmstrip_thumb_finished, Qt.ConnectionType.QueuedConnection
+        )
+        self._active_thumb_workers[gen] = (worker, cancel_flag)
+        self._thumb_pool.start(worker)
+
+    @Slot(int, int, bytes)
+    def _on_filmstrip_thumb_ready(self, generation: int, media_id: int, webp_bytes: bytes) -> None:
+        if generation != self._thumb_gen:
+            return
+        if self.filmstrip_delegate.put_decoded_blob(media_id, webp_bytes):
+            row = self.filmstrip_model.row_for_media_id(media_id)
+            if row is not None:
+                self.filmstrip_view.update(self.filmstrip_model.index(row, 0))
+
+    @Slot(int)
+    def _on_filmstrip_thumb_finished(self, generation: int) -> None:
+        self._active_thumb_workers.pop(int(generation), None)
+
+    def hideEvent(self, event: QEvent) -> None:
+        self._cancel_thumb_backfill()
+        super().hideEvent(event)
+
+    def closeEvent(self, event: QEvent) -> None:
+        self._cancel_thumb_backfill()
+        self._thumb_pool.waitForDone(1500)
+        super().closeEvent(event)
+
     def showEvent(self, event: QEvent) -> None:
         super().showEvent(event)
-        if self.stack.currentIndex() == 0 and self._active_media_id is not None:
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(0, self._center_active_media)
+        if self.stack.currentIndex() == 0:
+            if self._active_media_id is not None:
+                QTimer.singleShot(0, self._center_active_media)
+            self._request_visible_thumb_backfill()
 
     def _center_active_media(self) -> None:
         """Scroll the filmstrip so the active item sits centered in the viewport,
@@ -833,6 +1060,7 @@ class BottomFilmstripDock(QDockWidget):
                 sb.setValue(target)
         finally:
             self._syncing_selection = False
+        self._request_visible_thumb_backfill()
 
     def set_active_media_id(self, media_id: int | None) -> None:
         self._active_media_id = int(media_id) if media_id is not None else None

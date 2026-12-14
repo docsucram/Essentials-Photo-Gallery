@@ -35,5 +35,7 @@
 ## Documentation & Release Notes
 
 - In `RELEASES.md`, write the intro (1–2 short sentences), **What's New**, and **Improvements & Fixes** in plain, scannable user-facing English matching `v0.22.0` / `v0.23.0` (no source file paths, class/method names, Qt widget names, `QSettings` keys, or SQL column/index names above the fold).
+- **No hyperbole or marketing fluff:** Never use exaggerated words like `"instantaneous"`, `"instant"`, `"blazing"`, `"seamless"`, or `"effortless"` unless backed by a measured latency. Describe changes plainly and accurately (e.g., `"faster stepping between photos"`, `"reuses your open window"`).
+- **Flat single-level bullets above the fold:** Keep **What's New** and **Improvements & Fixes** strictly as flat, single-level bullet lists (matching `v0.22.0` / `v0.21.0`) — no nested/indented sub-bullets above `<details>`.
 - Put all code-level, schema, module, and implementation details inside `<details><summary>Full Technical Changelog</summary>` so the About dialog's *"Show full technical changelog"* toggle separates user notes from developer notes cleanly.
 

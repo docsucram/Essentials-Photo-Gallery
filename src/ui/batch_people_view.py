@@ -764,6 +764,8 @@ class _PersonGroupSectionWidget(QWidget):
         self.thumb_repo = thumb_repo
         self.pixmap_cache = pixmap_cache
         self.is_collapsed: bool = False
+        self._is_dark: bool = False
+        self._theme_name: str | None = None
         self.is_unknown_cluster: bool = bool(not person_id and str(person_name).startswith("Unknown Person"))
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
 
@@ -824,16 +826,28 @@ class _PersonGroupSectionWidget(QWidget):
         h_layout.addStretch(1)
 
         if self.person_id is not None:
+            self.btn_confirm_selected = QPushButton("✓ Confirm Selected (0)", self.header_frame)
+            self.btn_confirm_selected.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.btn_confirm_selected.setVisible(False)
+            self.btn_confirm_selected.clicked.connect(self._on_confirm_selected_clicked)
+            h_layout.addWidget(self.btn_confirm_selected)
+
+            self.btn_reject_selected = QPushButton("✕ Not This Person (0)", self.header_frame)
+            self.btn_reject_selected.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.btn_reject_selected.setVisible(False)
+            self.btn_reject_selected.clicked.connect(self._on_reject_selected_clicked)
+            h_layout.addWidget(self.btn_reject_selected)
+
             self.btn_confirm_all = QPushButton("✓ Confirm All", self.header_frame)
-            self.btn_confirm_all.setStyleSheet(
-                "QPushButton { background-color: #2E8B57; color: white; font-weight: bold; padding: 4px 10px; border-radius: 3px; border: 1px solid #236B42; }"
-                "QPushButton:hover { background-color: #3CB371; }"
-            )
+            self.btn_confirm_all.setCursor(Qt.CursorShape.PointingHandCursor)
             self.btn_confirm_all.clicked.connect(self._on_confirm_all_clicked)
             h_layout.addWidget(self.btn_confirm_all)
+            self._apply_header_action_button_styles(0)
             self.txt_name = None
             self.btn_save_name = None
         elif self.is_unknown_cluster:
+            self.btn_confirm_selected = None
+            self.btn_reject_selected = None
             self.btn_confirm_all = None
             self.txt_name = QLineEdit(self.header_frame)
             self.txt_name.setPlaceholderText("Name this person...")
@@ -852,6 +866,8 @@ class _PersonGroupSectionWidget(QWidget):
             h_layout.addWidget(self.txt_name)
             h_layout.addWidget(self.btn_save_name)
         else:
+            self.btn_confirm_selected = None
+            self.btn_reject_selected = None
             self.btn_confirm_all = None
             self.txt_name = None
             self.btn_save_name = None
@@ -919,6 +935,10 @@ class _PersonGroupSectionWidget(QWidget):
             (getattr(self, "model", None), "modelReset"),
             (getattr(self, "model", None), "rowsInserted"),
             (getattr(self, "model", None), "rowsRemoved"),
+            (getattr(self, "btn_confirm_selected", None), "clicked"),
+            (getattr(self, "btn_reject_selected", None), "clicked"),
+            (getattr(self, "btn_confirm_all", None), "clicked"),
+            (getattr(self, "btn_toggle", None), "clicked"),
         ):
             if obj is not None:
                 try:
@@ -996,6 +1016,14 @@ class _PersonGroupSectionWidget(QWidget):
             if self.btn_confirm_all:
                 self.btn_confirm_all.setText(btn_text)
                 self.btn_confirm_all.setEnabled(btn_enabled)
+            show_sel_btns = sel_cnt > 0 and not outliers and not boxless
+            if self.btn_confirm_selected is not None:
+                self.btn_confirm_selected.setText(f"✓ Confirm Selected ({sel_cnt})")
+                self.btn_confirm_selected.setVisible(show_sel_btns)
+            if self.btn_reject_selected is not None:
+                self.btn_reject_selected.setText(f"✕ Not This Person ({sel_cnt})")
+                self.btn_reject_selected.setVisible(show_sel_btns)
+            self._apply_header_action_button_styles(sel_cnt if show_sel_btns else 0)
         elif self.is_unknown_cluster:
             total_cnt = len(self.model._records)
             title_text = f"{self.person_name} ({total_cnt} face{'s' if total_cnt != 1 else ''}{sel_text})"
@@ -1042,6 +1070,57 @@ class _PersonGroupSectionWidget(QWidget):
         self.btn_toggle.setText("▶" if self.is_collapsed else "▼")
         if not self.is_collapsed:
             self.list_view.update_height()
+
+    def _apply_header_action_button_styles(self, active_selection_count: int) -> None:
+        """Apply ThemeTokens-compliant styles to section header action buttons."""
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=bool(getattr(self, "_is_dark", False)))
+        rad = tok.radius_sm
+        if tok.is_dark:
+            primary_green_qss = (
+                f"QPushButton {{ background-color: #15803D; color: #FFFFFF; font-weight: bold; "
+                f"padding: 4px 10px; border-radius: {rad}px; border: 1px solid #22C55E; }}"
+                f"QPushButton:hover {{ background-color: #16A34A; }}"
+            )
+            subtle_danger_qss = (
+                f"QPushButton {{ background-color: #3B1A1E; color: #FCA5A5; font-weight: bold; "
+                f"padding: 4px 10px; border-radius: {rad}px; border: 1px solid #991B1B; }}"
+                f"QPushButton:hover {{ background-color: {tok.danger}; color: #FFFFFF; border-color: #EF4444; }}"
+            )
+        else:
+            primary_green_qss = (
+                f"QPushButton {{ background-color: #15803D; color: #FFFFFF; font-weight: bold; "
+                f"padding: 4px 10px; border-radius: {rad}px; border: 1px solid #166534; }}"
+                f"QPushButton:hover {{ background-color: #16A34A; }}"
+            )
+            subtle_danger_qss = (
+                f"QPushButton {{ background-color: #FEF2F2; color: #B91C1C; font-weight: bold; "
+                f"padding: 4px 10px; border-radius: {rad}px; border: 1px solid #FCA5A5; }}"
+                f"QPushButton:hover {{ background-color: {tok.danger}; color: #FFFFFF; border-color: {tok.danger_hover}; }}"
+            )
+        secondary_qss = (
+            f"QPushButton {{ background-color: {tok.bg_elevated}; color: {tok.text_secondary}; font-weight: 600; "
+            f"padding: 4px 10px; border-radius: {rad}px; border: 1px solid {tok.border_subtle}; }}"
+            f"QPushButton:hover {{ background-color: {tok.bg_hover}; color: {tok.text_primary}; border-color: {tok.border_strong or tok.border_subtle}; }}"
+        )
+
+        if getattr(self, "btn_confirm_selected", None) is not None:
+            self.btn_confirm_selected.setStyleSheet(primary_green_qss)
+        if getattr(self, "btn_reject_selected", None) is not None:
+            self.btn_reject_selected.setStyleSheet(subtle_danger_qss)
+        if getattr(self, "btn_confirm_all", None) is not None:
+            self.btn_confirm_all.setStyleSheet(secondary_qss if active_selection_count > 0 else primary_green_qss)
+
+    def _on_confirm_selected_clicked(self) -> None:
+        face_ids = [r.face_id for r in self.get_selected_records()]
+        if face_ids and self.person_id is not None:
+            self.confirm_faces_requested.emit(self.person_id, face_ids)
+
+    def _on_reject_selected_clicked(self) -> None:
+        face_ids = [r.face_id for r in self.get_selected_records()]
+        if face_ids and self.person_id is not None:
+            self.reject_faces_requested.emit(self.person_id, face_ids)
 
     def _on_confirm_all_clicked(self) -> None:
         face_ids = [r.face_id for r in self.model._records]
@@ -1179,6 +1258,9 @@ class _PersonGroupSectionWidget(QWidget):
             elif hasattr(self, "lbl_title"):
                 self.lbl_title.setStyleSheet("font-weight: bold; font-size: 12px; color: #1E395B; background: transparent; border: none;")
             self.btn_toggle.setStyleSheet("border: none; font-size: 10px; color: #55687C; background: transparent;")
+        sel_cnt = len(self.list_view.selectionModel().selectedIndexes()) if hasattr(self, "list_view") and self.list_view.selectionModel() is not None else 0
+        show_sel_btns = bool(getattr(self, "btn_confirm_selected", None) is not None and self.btn_confirm_selected.isVisible())
+        self._apply_header_action_button_styles(sel_cnt if show_sel_btns else 0)
         if hasattr(self, "list_view") and self.list_view.viewport() is not None:
             self.list_view.viewport().update()
 

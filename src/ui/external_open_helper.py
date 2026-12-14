@@ -214,8 +214,10 @@ def load_external_standalone_index(win: Any, index: int) -> bool:
 
     win.central_stack.setCurrentWidget(win.media_viewer)
     win.media_viewer.setFocus()
-    if not is_vid:
+    if not is_vid and not (hasattr(win.media_viewer, "is_zoom_locked") and win.media_viewer.is_zoom_locked()):
         win.media_viewer.set_zoom_mode("fit")
+    from src.ui.viewer_prefetch_cache import schedule_viewer_neighbor_prefetch
+    schedule_viewer_neighbor_prefetch(win)
 
     from src.ui.theme_tokens import get_theme_tokens
 

@@ -8,9 +8,10 @@ context menus for opening, renaming, editing rules, and deleting albums.
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -183,6 +184,7 @@ class _AlbumStackCard(QFrame):
         self.lbl_stack = QLabel(self)
         self.lbl_stack.setFixedSize(176, 136)
         self.lbl_stack.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._thumb_count = len(thumbs)
         self.lbl_stack.setPixmap(render_album_stack_pixmap(thumbs, is_smart=is_smart, is_dark=is_dark))
         v.addWidget(self.lbl_stack, 0, Qt.AlignmentFlag.AlignHCenter)
 
@@ -200,6 +202,13 @@ class _AlbumStackCard(QFrame):
         v.addWidget(self.lbl_count)
 
         self._apply_style()
+
+    def update_thumbs(self, thumbs: list[QPixmap]) -> None:
+        """Re-render and update this card's 3-photo stack pixmap in place."""
+        self._thumb_count = len(thumbs)
+        self.lbl_stack.setPixmap(
+            render_album_stack_pixmap(thumbs, is_smart=self.is_smart, is_dark=self._is_dark)
+        )
 
     def _apply_style(self) -> None:
         if self._is_dark:
@@ -278,6 +287,13 @@ class _CreateAlbumCard(QFrame):
 
         self._apply_style()
 
+    def update_thumbs(self, thumbs: list[QPixmap]) -> None:
+        """Re-render and update this card's 3-photo stack pixmap in place."""
+        self._thumb_count = len(thumbs)
+        self.lbl_stack.setPixmap(
+            render_album_stack_pixmap(thumbs, is_smart=self.is_smart, is_dark=self._is_dark)
+        )
+
     def _apply_style(self) -> None:
         if self._is_dark:
             self.setStyleSheet(
@@ -329,7 +345,13 @@ class AlbumsView(QWidget):
         self._section_filter: str = "all"
         self._static_albums: list[dict[str, Any]] = []
         self._smart_albums: list[dict[str, Any]] = []
+        self._static_cards: dict[int, _AlbumStackCard] = {}
+        self._smart_cards: dict[int, _AlbumStackCard] = {}
         self._last_cols: int = 0
+        self._load_generation: int = 0
+        self._active_workers: dict[int, tuple[Any, threading.Event]] = {}
+        self._cover_pool = QThreadPool(self)
+        self._cover_pool.setMaxThreadCount(1)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -495,13 +517,25 @@ class AlbumsView(QWidget):
         if cols != self._last_cols and (self._static_albums or self._smart_albums):
             self._rebuild_grids()
 
-    def _load_preview_pixmaps(self, media_ids: list[int]) -> list[QPixmap]:
-        if not media_ids:
-            return []
-        blobs = self.thumb_repo.get_webp_blobs_batch(media_ids)
+    def _cancel_backfill(self) -> None:
+        for _worker, flag in list(self._active_workers.values()):
+            flag.set()
+
+    def closeEvent(self, event: Any) -> None:
+        self._cancel_backfill()
+        super().closeEvent(event)
+
+    @staticmethod
+    def _pixmaps_from_ordered_blobs(
+        cand_ids: list[int],
+        blobs_by_mid: dict[int, bytes],
+        limit: int = 3,
+    ) -> list[QPixmap]:
         pixmaps: list[QPixmap] = []
-        for mid in media_ids:
-            blob = blobs.get(mid)
+        for mid in cand_ids:
+            if len(pixmaps) >= limit:
+                break
+            blob = blobs_by_mid.get(mid)
             if not blob:
                 continue
             pm = QPixmap()
@@ -509,13 +543,44 @@ class AlbumsView(QWidget):
                 pixmaps.append(pm)
         return pixmaps
 
+    def _on_backfill_thumbs_ready(
+        self,
+        generation: int,
+        is_smart: bool,
+        album_id: int,
+        items: list[tuple[int, bytes]],
+    ) -> None:
+        if generation != self._load_generation or not items:
+            return
+        albums = self._smart_albums if is_smart else self._static_albums
+        target = next((a for a in albums if int(a["id"]) == int(album_id)), None)
+        if target is None:
+            return
+        blobs_map: dict[int, bytes] = target.setdefault("_thumb_blobs", {})
+        for mid, blob in items:
+            if blob:
+                blobs_map[int(mid)] = blob
+        cand_ids: list[int] = target.get("_cand_ids") or []
+        pixmaps = self._pixmaps_from_ordered_blobs(cand_ids, blobs_map, limit=3)
+        target["_thumbs"] = pixmaps
+        card_map = self._smart_cards if is_smart else self._static_cards
+        card = card_map.get(int(album_id))
+        if card is not None:
+            card.update_thumbs(pixmaps)
+
+    def _on_backfill_finished(self, generation: int) -> None:
+        self._active_workers.pop(int(generation), None)
+
     def refresh(self) -> None:
-        """Reload static and smart albums + stack preview thumbnails from catalog.db."""
+        """Reload static and smart albums + cached-first stack preview thumbnails + async backfill."""
+        self._cancel_backfill()
+        self._load_generation += 1
+        gen = self._load_generation
+
         try:
             self._static_albums = self.repo.get_albums_with_counts()
             for a in self._static_albums:
-                preview_ids = self.repo.get_album_preview_media_ids(int(a["id"]), limit=3)
-                a["_thumbs"] = self._load_preview_pixmaps(preview_ids)
+                a["_cand_ids"] = self.repo.get_album_preview_media_ids(int(a["id"]), limit=20)
         except Exception as exc:
             logger.debug("Failed to load static albums: %s", exc)
             self._static_albums = []
@@ -523,17 +588,59 @@ class AlbumsView(QWidget):
         try:
             self._smart_albums = self.repo.get_smart_albums_with_counts()
             for s in self._smart_albums:
-                preview_ids = self.repo.get_smart_album_preview_media_ids(
+                # Smart Albums always resolve preview covers dynamically from live matching results.
+                s["_cand_ids"] = self.repo.get_smart_album_preview_media_ids(
                     s.get("rules_dict") or s.get("rules_json") or {},
-                    limit=3,
-                    cover_media_id=s.get("cover_media_id"),
+                    limit=20,
+                    cover_media_id=None,
                 )
-                s["_thumbs"] = self._load_preview_pixmaps(preview_ids)
         except Exception as exc:
             logger.debug("Failed to load smart albums: %s", exc)
             self._smart_albums = []
 
+        all_cand_ids: list[int] = []
+        for a in self._static_albums:
+            all_cand_ids.extend(a.get("_cand_ids") or [])
+        for s in self._smart_albums:
+            all_cand_ids.extend(s.get("_cand_ids") or [])
+
+        all_blobs = self.thumb_repo.get_webp_blobs_batch(list(dict.fromkeys(all_cand_ids))) if all_cand_ids else {}
+        backfill_tasks: list[tuple[bool, int, int, list[int]]] = []
+
+        for is_smart, album_list in ((False, self._static_albums), (True, self._smart_albums)):
+            for alb in album_list:
+                cand_ids: list[int] = alb.get("_cand_ids") or []
+                album_blobs: dict[int, bytes] = {
+                    mid: all_blobs[mid] for mid in cand_ids if mid in all_blobs
+                }
+                alb["_thumb_blobs"] = album_blobs
+                thumbs = self._pixmaps_from_ordered_blobs(cand_ids, album_blobs, limit=3)
+                alb["_thumbs"] = thumbs
+
+                uncached = [mid for mid in cand_ids if mid not in album_blobs]
+                needed = 3 - len(thumbs)
+                if needed > 0 and uncached:
+                    backfill_tasks.append((is_smart, int(alb["id"]), needed, uncached))
+                elif not is_smart and uncached:
+                    explicit_cover = alb.get("cover_media_id")
+                    if explicit_cover is not None and int(explicit_cover) in uncached:
+                        backfill_tasks.append((False, int(alb["id"]), 1, [int(explicit_cover)]))
+
         self._rebuild_grids()
+
+        if backfill_tasks:
+            from src.workers.album_cover_worker import AlbumCoverBackfillWorker
+
+            cancel_flag = threading.Event()
+            worker = AlbumCoverBackfillWorker(self.engine, gen, backfill_tasks, cancel_flag)
+            worker.signals.album_thumbs_ready.connect(
+                self._on_backfill_thumbs_ready, Qt.ConnectionType.QueuedConnection
+            )
+            worker.signals.finished.connect(
+                self._on_backfill_finished, Qt.ConnectionType.QueuedConnection
+            )
+            self._active_workers[gen] = (worker, cancel_flag)
+            self._cover_pool.start(worker)
 
     def _clear_grid(self, grid: QGridLayout) -> None:
         while grid.count() > 0:
@@ -560,6 +667,7 @@ class AlbumsView(QWidget):
         self.lbl_smart_hdr.setText(f"Smart Albums ({len(filtered_smart)})")
 
         # 1. Static Albums grid
+        self._static_cards.clear()
         self._clear_grid(self.static_grid)
         idx = 0
         for alb in filtered_static:
@@ -580,6 +688,7 @@ class AlbumsView(QWidget):
             card.rename_requested.connect(self.rename_album_requested.emit)
             card.delete_requested.connect(self.delete_album_requested.emit)
             self.static_grid.addWidget(card, idx // cols, idx % cols)
+            self._static_cards[aid] = card
             idx += 1
 
         if not query:
@@ -588,6 +697,7 @@ class AlbumsView(QWidget):
             self.static_grid.addWidget(create_static, idx // cols, idx % cols)
 
         # 2. Smart Albums grid
+        self._smart_cards.clear()
         self._clear_grid(self.smart_grid)
         s_idx = 0
         for salb in filtered_smart:
@@ -609,6 +719,7 @@ class AlbumsView(QWidget):
             card.rename_requested.connect(self.rename_smart_album_requested.emit)
             card.delete_requested.connect(self.delete_smart_album_requested.emit)
             self.smart_grid.addWidget(card, s_idx // cols, s_idx % cols)
+            self._smart_cards[sid] = card
             s_idx += 1
 
         if not query:

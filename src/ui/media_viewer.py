@@ -1812,6 +1812,10 @@ class SingleMediaViewer(QWidget):
         self.current_recipe: PhotoAdjustmentRecipe = PhotoAdjustmentRecipe()
         self._recipe_before_slider: PhotoAdjustmentRecipe | None = None
         self.current_zoom_mode: Literal["fit", "fill", "100", "custom"] = "fit"
+        self._zoom_locked: bool = False
+        self._logical_image_size: tuple[int, int] | None = None
+        from src.ui.viewer_prefetch_cache import ViewerPrefetchCache
+        self._prefetch_cache = ViewerPrefetchCache(self)
         self.is_crop_mode: bool = False
         self.is_face_tag_mode: bool = False
         self.is_wb_eyedropper_mode: bool = False
@@ -1899,7 +1903,8 @@ class SingleMediaViewer(QWidget):
         self.scene.setBackgroundBrush(QBrush(QColor("#FFFFFF")))
         self.graphics_view.zoomChanged.connect(self.zoom_percent_changed.emit)
         from src.imaging.raw_zoom_helper import maybe_upgrade_raw_for_zoom
-        self.graphics_view.zoomChanged.connect(lambda pct: maybe_upgrade_raw_for_zoom(self, pct))
+        from src.ui.viewer_prefetch_cache import maybe_promote_display_proxy_for_zoom
+        self.graphics_view.zoomChanged.connect(lambda pct: (maybe_upgrade_raw_for_zoom(self, pct), maybe_promote_display_proxy_for_zoom(self, pct)))
         self.graphics_view.zoomChanged.connect(lambda _: self._position_tag_someone_popup())
         self.graphics_view.zoomChanged.connect(lambda _: self._position_adjust_toolbar())
         self.graphics_view.zoomChanged.connect(lambda _: (self._update_zoom_minimap(), self._split_curtain_overlay.sync_geometry_and_update()))
@@ -3575,6 +3580,13 @@ class SingleMediaViewer(QWidget):
         metadata_dirty: int = 0,
     ) -> bool:
         """Loads a static image or video into the SingleMediaViewer."""
+        from src.ui.viewer_prefetch_cache import (
+            apply_locked_zoom_state,
+            capture_locked_zoom_state,
+            decode_still_image_frame,
+            try_apply_prefetched_frame,
+        )
+        _locked_zoom = capture_locked_zoom_state(self)
         self.current_media_id = int(media_id) if media_id is not None else None
         self.current_file_path = Path(file_path)
         self.current_is_video = bool(is_video)
@@ -3607,75 +3619,45 @@ class SingleMediaViewer(QWidget):
         if not self.current_file_path.exists():
             return False
 
-        ext = self.current_file_path.suffix.lstrip(".").lower()
-        loaded = False
-        is_anim = False
-        delta_angle = 0
         self._raw_needs_full_demosaic = False
         self._raw_sensor_size = None
         self._raw_upgrade_in_progress = False
         self._pre_cutout_rgb = None
         self._pre_cutout_alpha = None
-        if ext in RAW_EXT_SET:
-            rgb_raw, is_preview, sensor_size = decode_raw_embedded_preview_with_sensor_size(self.current_file_path)
-            if rgb_raw is not None:
-                self.master_np_rgb = rgb_raw
-                self.master_alpha = None
-                self.master_pil_image = Image.fromarray(self.master_np_rgb)
-                self._raw_needs_full_demosaic = bool(is_preview)
-                self._raw_sensor_size = sensor_size
-                loaded = True
-
+        loaded, is_anim, delta_angle = try_apply_prefetched_frame(
+            self, self.current_file_path, orientation, metadata_dirty
+        )
         if not loaded:
-            try:
-                is_anim = is_animated_image_file(self.current_file_path)
-                with Image.open(self.current_file_path) as img:
-                    disk_orient = 1
-                    if not is_anim:
-                        try:
-                            disk_exif = img.getexif()
-                            disk_orient = int(disk_exif.get(0x0112) or 1)
-                        except Exception:
-                            disk_orient = 1
-                    rgb_arr, alpha_arr = decode_pil_to_srgb_and_alpha(img)
-                    target_orient = int(orientation or 1)
-                    if disk_orient != 1 and target_orient == 1 and int(metadata_dirty or 0) == 0:
-                        self.current_orientation = disk_orient
-                    elif target_orient != disk_orient and (
-                        int(metadata_dirty or 0) == 1 or target_orient in (3, 6, 8)
-                    ):
-                        orient_to_angle = {1: 0, 6: 90, 3: 180, 8: 270}
-                        delta_angle = (
-                            orient_to_angle.get(target_orient, 0)
-                            - orient_to_angle.get(disk_orient, 0)
-                        ) % 360
-                        if delta_angle != 0:
-                            k = {90: -1, 180: 2, 270: 1}[delta_angle]
-                            rgb_arr = np.ascontiguousarray(np.rot90(rgb_arr, k))
-                            if alpha_arr is not None:
-                                alpha_arr = np.ascontiguousarray(np.rot90(alpha_arr, k))
-                    self.master_np_rgb = rgb_arr
-                    self.master_alpha = alpha_arr
-                    self.master_pil_image = Image.fromarray(self.master_np_rgb)
-            except Exception:
-                rgb_raw = decode_raw_to_srgb(self.current_file_path)
-                if rgb_raw is not None:
-                    self.master_np_rgb = rgb_raw
-                    self.master_alpha = None
-                    self.master_pil_image = Image.fromarray(self.master_np_rgb)
-                else:
-                    return False
+            frame = decode_still_image_frame(
+                self.current_file_path, orientation=orientation, metadata_dirty=metadata_dirty
+            )
+            if frame is None:
+                return False
+            self.master_np_rgb = frame.rgb
+            self.master_alpha = frame.alpha
+            self.master_pil_image = Image.fromarray(self.master_np_rgb)
+            self._raw_needs_full_demosaic = frame.raw_needs_full_demosaic
+            self._raw_sensor_size = frame.raw_sensor_size
+            self.current_orientation = frame.effective_orient
+            is_anim, delta_angle = frame.is_anim, frame.delta_angle
+            self._update_display_proxy()
+        elif getattr(self, "display_proxy_rgb", None) is None:
+            self._update_display_proxy()
 
-        self._update_display_proxy()
         self._original_pixmap = None
         self._adjusted_pixmap = None
+        self._using_display_proxy_pixmap = False
+        self._is_thumbnail_preview_only = False
         self.current_recipe = PhotoAdjustmentRecipe()
         if not getattr(self, "_preserve_undo_on_load", False):
             self.undo_stack.clear()
-        self._render_current_recipe()
+        from src.ui.viewer_prefetch_cache import render_display_proxy_fast
+        if not (loaded and not is_anim and render_display_proxy_fast(self)):
+            self._render_current_recipe()
         if is_anim and delta_angle == 0:
             self._start_animated_image(self.current_file_path)
-        self.set_zoom_mode("fit")
+        if not apply_locked_zoom_state(self, _locked_zoom):
+            self.set_zoom_mode("fit")
         self.recipe_changed.emit(self.current_recipe)
 
         # Draw face regions strictly for static images (is_video == 0)
@@ -3871,6 +3853,7 @@ class SingleMediaViewer(QWidget):
         if abs(self.pixmap_item.scale() - 1.0) > 1e-4:
             self.pixmap_item.setScale(1.0)
         self.pixmap_item.setPixmap(pix)
+        self._logical_image_size = (pix.width(), pix.height())
         self._update_alpha_backdrop(pix.width(), pix.height(), rendered_alpha is not None)
         self.scene.setSceneRect(QRectF(0, 0, pix.width(), pix.height()))
         self.scene.crop_rect_item.set_image_rect(QRectF(0, 0, pix.width(), pix.height()))
@@ -4255,6 +4238,12 @@ class SingleMediaViewer(QWidget):
         elif mode == "100":
             self.graphics_view.set_zoom(1.0)
 
+    def set_zoom_locked(self, locked: bool) -> None:
+        self._zoom_locked = bool(locked)
+
+    def is_zoom_locked(self) -> bool:
+        return bool(getattr(self, "_zoom_locked", False))
+
     def zoom_in(self) -> None:
         self.current_zoom_mode = "custom"
         self.graphics_view.zoom(1.25)
@@ -4280,6 +4269,9 @@ class SingleMediaViewer(QWidget):
 
     def _update_face_overlays_visibility(self) -> None:
         in_edit = self.is_in_edit_mode()
+        if in_edit and getattr(self, "_using_display_proxy_pixmap", False):
+            from src.ui.viewer_prefetch_cache import ensure_full_res_pixmap
+            ensure_full_res_pixmap(self)
         for item in getattr(self, "_face_overlay_items", []):
             if isinstance(item, _FaceHoverRegionItem):
                 item.setEnabled(not in_edit)
@@ -8688,6 +8680,7 @@ class SingleMediaViewer(QWidget):
         if abs(self.pixmap_item.scale() - 1.0) > 1e-4:
             self.pixmap_item.setScale(1.0)
         self.pixmap_item.setPixmap(pix)
+        self._logical_image_size = (pix.width(), pix.height())
         self._update_alpha_backdrop(pix.width(), pix.height(), rendered_alpha is not None)
         self.scene.setSceneRect(QRectF(0, 0, pix.width(), pix.height()))
         self.scene.crop_rect_item.set_image_rect(QRectF(0, 0, pix.width(), pix.height()))
@@ -9988,6 +9981,7 @@ class SingleMediaViewer(QWidget):
         self._render_current_recipe()
 
         if self.current_media_id is not None: self.pixel_edit_saved.emit(int(self.current_media_id), str(backup_path))
+        self._prefetch_cache.invalidate(self.current_file_path)
         self._purge_all_transient_scene_items()
         self.update_revert_state()
         return str(backup_path)
@@ -10613,6 +10607,7 @@ class SingleMediaViewer(QWidget):
             original_file_bytes=original_bytes,
         )
         self.undo_stack.push(cmd)
+        self._prefetch_cache.invalidate(self.current_file_path)
         return True
 
     # -------------------------------------------------------------------------
@@ -11688,7 +11683,7 @@ class SingleMediaViewer(QWidget):
 
         mid = self.current_media_id
 
-        open_with_menu = menu.addMenu(make_wlpg_icon("view_file", 16), "Open with")
+        open_with_menu = menu.addMenu(make_wlpg_icon("open_with", 16), "Open with")
         open_with_menu.setFont(QFont("Segoe UI", 9))
         act_default = open_with_menu.addAction("System default player")
         act_choose = open_with_menu.addAction("Choose another app...")
@@ -11715,7 +11710,7 @@ class SingleMediaViewer(QWidget):
 
         from src.ui.gallery_navigation_helper import add_go_to_folder_action, open_file_location_or_fallback
 
-        act_loc = menu.addAction(make_wlpg_icon("folder_open", 16), "Open file location")
+        act_loc = menu.addAction(make_wlpg_icon("open_file_location", 16), "Open file location")
         act_loc.triggered.connect(lambda: open_file_location_or_fallback(main_win, mid, self.current_file_path))
         add_go_to_folder_action(menu, main_win, mid, make_wlpg_icon)
 
@@ -12310,6 +12305,16 @@ class SingleMediaViewer(QWidget):
             event.accept()
             return True
 
+        if (
+            event.type() == QEvent.MouseButtonDblClick
+            and watched in (self.graphics_view, self.graphics_view.viewport())
+            and getattr(event, "button", lambda: None)() == Qt.LeftButton
+        ):
+            from src.ui.viewer_prefetch_cache import handle_viewer_double_click_zoom
+            if handle_viewer_double_click_zoom(self, event):
+                event.accept()
+                return True
+
         if event.type() == QEvent.KeyPress and isinstance(event, QKeyEvent):
             focus_w_pre = QApplication.focusWidget()
             is_text_entry_pre = isinstance(focus_w_pre, (QLineEdit, QTextEdit, QPlainTextEdit))
@@ -12661,7 +12666,7 @@ class SingleMediaViewer(QWidget):
         is_vid = getattr(self, "current_is_video", False)
 
         # 1. Open: Open with ▸, Open file location
-        open_with_menu = menu.addMenu(make_wlpg_icon("folder_open", 16), "Open with")
+        open_with_menu = menu.addMenu(make_wlpg_icon("open_with", 16), "Open with")
         menu._open_with_menu = open_with_menu
         open_with_menu.setFont(QFont("Segoe UI", 9))
 
@@ -12711,7 +12716,7 @@ class SingleMediaViewer(QWidget):
 
         from src.ui.gallery_navigation_helper import add_go_to_folder_action
 
-        act_loc = menu.addAction(make_wlpg_icon("folder", 16), "Open file location")
+        act_loc = menu.addAction(make_wlpg_icon("open_file_location", 16), "Open file location")
         if hasattr(mw, "open_file_location_for_media") and mid is not None:
             act_loc.triggered.connect(lambda: mw.open_file_location_for_media(mid))
         add_go_to_folder_action(menu, mw, mid, make_wlpg_icon)

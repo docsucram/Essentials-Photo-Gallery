@@ -8092,8 +8092,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.media_viewer.setFocus()
             if self.centralWidget() is not None and self.centralWidget().layout() is not None:
                 self.centralWidget().layout().activate()
-            if not bool(detail["is_video"]):
+            if not bool(detail["is_video"]) and not self.media_viewer.is_zoom_locked():
                 self.media_viewer.set_zoom_mode("fit")
+            from src.ui.viewer_prefetch_cache import schedule_viewer_neighbor_prefetch
+            schedule_viewer_neighbor_prefetch(self)
             want_dark = _is_dark_theme(getattr(self, "current_theme", ""))
             if getattr(self.media_viewer, "_applied_theme_state", None) != (want_dark, getattr(self.media_viewer, "_theme_name", None)):
                 self.media_viewer.set_dark_mode(want_dark)
@@ -8200,10 +8202,12 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.ribbon.effects_gallery.update_live_thumbnails(pixmaps)
 
     def open_file_on_startup(self, file_path: Path | str) -> bool:
-        """Opens a CLI/'Open with...' file: uses catalog if in library, else standalone mode (zero DB writes)."""
         from src.ui.external_open_helper import open_file_on_startup_safe
-
         return open_file_on_startup_safe(self, file_path)
+
+    def handle_external_instance_request(self, file_path: str | None) -> bool:
+        from src.ui.single_instance import route_external_instance_request
+        return route_external_instance_request(self, file_path)
 
     def show_grid_view(self) -> None:
         if getattr(self, "_external_standalone_files", None):
@@ -8231,12 +8235,16 @@ class PhotoGalleryMainWindow(QMainWindow):
                         or (cur_after is not None and self.catalog_model.record_index_for_id(cur_after) is None)
                     ):
                         self.rebuild_and_run_query()
+            from src.ui.viewer_prefetch_cache import cancel_viewer_glide_settle
+            cancel_viewer_glide_settle(self)
             mv.release_video_source()
             mv._stop_animated_image()
             mv.set_markup_mode(False)
             mv.set_retouch_mode(False)
             mv.set_red_eye_mode(False)
             mv.set_crop_mode(False)
+            mv.set_zoom_locked(False)
+            if hasattr(self.ribbon, "btn_lock_zoom"): self.ribbon.btn_lock_zoom.setChecked(False)
             if hasattr(mv, "set_split_compare_enabled"):
                 mv.set_split_compare_enabled(False)
         if hasattr(self.ribbon, "set_video_viewer_mode"):
@@ -8731,42 +8739,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         if hasattr(self, "ribbon") and hasattr(self.ribbon, "update_batch_action_labels"):
             self.ribbon.update_batch_action_labels(mode, swap_name, person_name)
 
-    def navigate_single_viewer(self, delta: int) -> bool:
+    def navigate_single_viewer(self, delta: int, *, is_repeat: bool = False) -> bool:
         if getattr(self, "_external_standalone_files", None):
             from src.ui.external_open_helper import navigate_external_standalone
-
             return navigate_external_standalone(self, delta)
-        curr_id = self.media_viewer.current_media_id
-        if curr_id is None:
-            return False
-        if self.central_stack.currentWidget() == self.media_viewer and self.media_viewer.has_unsaved_adjustments():
-            if not self.media_viewer.prompt_save_changes_if_needed("navigate"):
-                return False
-            curr_id = self.media_viewer.current_media_id
-            if (
-                self._sort_by in ("date_modified", "mtime")
-                or (curr_id is not None and self.catalog_model.record_index_for_id(curr_id) is None)
-            ):
-                self.rebuild_and_run_query()
-        from src.ui.gallery_navigation_helper import resolve_viewer_step_target
-
-        next_id = resolve_viewer_step_target(self, curr_id, delta)
-        if next_id is None:
-            return False
-        self._selected_ids = [next_id]
-        self._lead_selected_id = next_id
-        summary = self.catalog_repo.get_selection_summary([next_id])
-        self.right_tag_dock.bind_selection([next_id], summary)
-        ok = self.open_single_viewer(next_id)
-        if (
-            ok
-            and self.right_tag_dock.isVisible()
-            and self.right_tag_dock.current_mode() == "fine_tune"
-        ):
-            self.right_tag_dock.histogram_widget.set_histogram_data(
-                self.media_viewer.current_pil_image
-            )
-        return ok
+        from src.ui.viewer_prefetch_cache import navigate_single_viewer_fast
+        return navigate_single_viewer_fast(self, delta, is_repeat=is_repeat)
 
     def _apply_active_map_filters_to_grid(self) -> bool:
         """Carry active Map Ribbon filters (year, person, rating) into Grid and SearchScopeBar."""
@@ -10882,6 +10860,10 @@ class PhotoGalleryMainWindow(QMainWindow):
                 else:
                     self.media_viewer.set_zoom_mode("fit_window")
                 self._update_status_zoom_toggle_button()
+        elif action_id == "toggle_lock_zoom":
+            if self.central_stack.currentWidget() == self.media_viewer:
+                locked = bool(self.ribbon.btn_lock_zoom.isChecked()) if hasattr(self.ribbon, "btn_lock_zoom") else (not self.media_viewer.is_zoom_locked())
+                self.media_viewer.set_zoom_locked(locked)
         elif action_id == "toggle_pause_write_back":
             self.toggle_pause_write_back()
         elif action_id == "print":
@@ -14674,7 +14656,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                             and event.key() in (Qt.Key_Left, Qt.Key_Right)
                             and event.modifiers() in (Qt.NoModifier, Qt.KeypadModifier)
                         ):
-                            self.navigate_single_viewer(-1 if event.key() == Qt.Key_Left else 1)
+                            self.navigate_single_viewer(-1 if event.key() == Qt.Key_Left else 1, is_repeat=bool(event.isAutoRepeat()))
                             event.accept()
                             return True
                     elif not is_input_w and self.central_stack.currentWidget() == self.grid_view:
@@ -15209,6 +15191,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                 if not mv_v.prompt_save_changes_if_needed("close"):
                     event.ignore()
                     return
+        if getattr(self, "_single_instance_server", None) is not None: self._single_instance_server.close()
+        if mv_v is not None and hasattr(mv_v, "_prefetch_cache"): mv_v._prefetch_cache.shutdown()
         self._save_app_state()
         self.hide()
         self.shutdown()

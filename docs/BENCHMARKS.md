@@ -277,3 +277,41 @@ All bottlenecks identified in the 100,000- and 500,000-item scale benchmark have
 | **Total Nav Tree SQL (`total_nav_sql_ms`)** | 100k / 500k | `26.16` / `221.42 ms` | `41.64` / `250.98 ms` | `+13.3%` at 500k |
 | **Grouped Mosaic 100k (`switch` / `scroll p95` / `scroll max` / `zoom`)** | 100k | — | `153.08 ms` / `17.33 ms` / `19.71 ms` / `103.09 ms` | `~60 FPS` scroll |
 | **RSS Progression (`before 100k` → `after 100k recs` → `after mosaic`)** | 100k | — | `138.5 MB` → `233.2 MB` → `253.3 MB` | `+114.8 MB` for 100k records + mosaic |
+
+---
+
+## 8. v0.31.0 (Prerelease) Viewer Fluidity, Single-Instance Handoff & Cold-Start Benchmarks
+
+*Measured: 2026-12-14 (`QT_QPA_PLATFORM=offscreen`, `SingleMediaViewer` end-to-end `load_media() + processEvents()` on realistic textured 12 MP & 24 MP JPEGs, cross-process `QLocalServer`/`QLocalSocket` handoff, and fresh-subprocess empty-DB cold start with `defer_initial_load=True`)*
+
+### A. Single Image View JPEG Flip Fluidity (`ViewerPrefetchCache` Before vs. After)
+
+Tests step sequentially through a folder of JPEGs comparing pre-v0.31.0 synchronous disk decoding against v0.31.0's bounded `ViewerPrefetchCache` (`max_entries=7`, `<= 128 MB` RAM cap, 1-thread sequential background decoder, forward-first `(1, 2, -1, -2)` priority, selective cancellation, priority-protected eviction, and off-thread `1280px`/`960px` proxy pre-computation).
+
+| Resolution & Flip Scenario | Before (No Prefetch) Median / p95 / Max | After (v0.31.0 Prefetch) Median / p95 / Max | Cache Hits / RAM | Speedup |
+| :--- | :---: | :---: | :---: | :--- |
+| **12 MP (`4000×3000`, ~2.4 MB) — Interactive step (`200 ms` dwell)** | `144.9` / `148.7` / `150.3 ms` | **`47.5`** / **`53.0`** / **`72.1 ms`** | `13/13` (`103.0 MB`) | **3.05× faster** |
+| **12 MP (`4000×3000`, ~2.4 MB) — Hold `→` rapid fly-through (`60 ms` cadence)** | `136.3` / `140.8` / `141.7 ms` | **`65.1`** / `196.2` / `201.9 ms` | `8/13` (`103.0 MB`) | **2.09× faster** |
+| **12 MP (`4000×3000`, ~2.4 MB) — Lock zoom `150%` step (`200 ms` dwell)** | `129.2` / `136.3` / `140.7 ms` | **`48.2`** / **`60.3`** / **`68.0 ms`** | `13/13` (`103.0 MB`) | **2.68× faster** |
+| **12 MP (`4000×3000`, ~2.4 MB) — Zero-dwell burst (`0 ms` cadence)** | `139.0` / `148.4` / `151.2 ms` | `165.1` / `179.1` / `180.1 ms` | `3/13` (`103.0 MB`) | `0.84×` (burst GIL overlap) |
+| **24 MP (`6000×4000`, ~4.9 MB) — Interactive step (`200 ms` dwell)** | `248.5` / `255.7` / `255.7 ms` | **`138.2`** / `421.7` / `421.7 ms` | `7/9` (`68.7 MB`) | **1.80× faster** |
+| **24 MP (`6000×4000`, ~4.9 MB) — Lock zoom `150%` step (`200 ms` dwell)** | `242.4` / `274.0` / `274.0 ms` | **`124.6`** / `369.5` / `369.5 ms` | `8/9` (`68.7 MB`) | **1.95× faster** |
+| **24 MP (`6000×4000`, ~4.9 MB) — Hold `→` (`60 ms`) / Zero-dwell (`0 ms`)** | `240.3` / `239.4 ms` | `330.9` / `338.9 ms` | `1/9` / `0/9` (`68.7 MB`) | `0.73×` / `0.71×` (decode > cadence) |
+
+> **Key Takeaways:**
+> - For typical interactive browsing (`>= 200 ms` dwell) and `Lock zoom` burst inspection, v0.31.0 is **2.7×–3.05× faster** on 12 MP JPEGs (`~48 ms` median, `100%` hit rate) and **1.8×–1.95× faster** on 24 MP JPEGs (`~125–138 ms` median).
+> - Holding `→` rapidly (`60 ms` cadence) on 12 MP JPEGs is **2.09× faster** (`136.3 ms → 65.1 ms` median).
+> - When stepping faster than a single 24 MP JPEG can decode from disk (`<= 60 ms` cadence or `0 ms` synthetic bursts), the background worker cannot finish ahead of the key repeat and briefly contends with the foreground decode (`0.71×–0.84×`); once the user pauses for even `~150 ms`, the next step hits cache immediately.
+
+### B. Single-Instance `"Open with"` IPC Handoff & Cold-Start / RSS Regression Check
+
+| Measurement | v0.26.0 (2026-12-06) | v0.28.0-dev (2026-12-07) | v0.31.0-pre (2026-12-14) | Delta / Notes |
+| :--- | :---: | :---: | :---: | :--- |
+| **`import main` + UI modules** | `546.0 ms` | `721.8 ms` | `1,043.6 ms` | `Heavy modules loaded: ['cv2']` (`skimage`, `onnxruntime`, `face_engine`, `opencv_engine`, `media_viewer` remain unloaded) |
+| **`create_app()`** | `19.9 ms` | `64.0 ms` | `61.3 ms` | Flat vs. v0.28.0-dev |
+| **`DualDatabaseEngine` init (empty DB)** | `33.6 ms` | `40.8 ms` | `57.9 ms` | Includes schema & index checks |
+| **`MainWindow(defer_initial_load=True).__init__`** | `733.1 ms` | `2,276.0 ms` | **`1,130.1 ms`** | **2.0× faster vs. v0.28.0-dev** |
+| **`show()` + initial events** | `182.0 ms` | `340.9 ms` | **`303.5 ms`** | `-11%` vs. v0.28.0-dev |
+| **Full Cold Boot (`import main` → first paint)** | `1,514.7 ms` | `3,443.5 ms` | **`2,596.4 ms`** | **`-847 ms` faster vs. v0.28.0-dev** |
+| **Working-Set RSS (empty DB)** | `172.7 MB` | `370.2 MB` | **`174.5 MB`** | Back to v0.26.0 baseline (`-53%` vs. v0.28.0-dev) |
+| **Single-Instance `"Open with"` IPC Handoff (fresh subprocess → primary)** | — | `~3,444 ms` (new process) | **`184.4 ms`** | **~14× faster** than spawning a cold second window (exits before SQLite / `MainWindow`) |

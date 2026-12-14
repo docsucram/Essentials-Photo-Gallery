@@ -7662,22 +7662,17 @@ class CatalogRepository:
     def get_smart_album_preview_media_ids(
         self, rules_dict: dict[str, Any] | str, limit: int = 3, cover_media_id: int | None = None
     ) -> list[int]:
-        """Return up to `limit` non-missing media IDs matching a Smart Album's rules, cover first."""
+        """Return up to `limit` live non-missing media IDs matching a Smart Album's rules."""
         where_sql, params = compile_smart_album_where(rules_dict, alias="m")
         conn = self.engine.catalog_conn()
-        if cover_media_id is not None:
-            order_sql = "ORDER BY CASE WHEN m.id = ? THEN 0 ELSE 1 END ASC, m.date_taken DESC, m.id DESC"
-            q_params = (*params, int(cover_media_id), int(limit))
-        else:
-            order_sql = "ORDER BY m.date_taken DESC, m.id DESC"
-            q_params = (*params, int(limit))
+        priv_clause = self._private_folder_clause("f")
+        order_sql = "ORDER BY CASE WHEN m.id = ? THEN 0 ELSE 1 END ASC, m.date_taken DESC, m.id DESC" if cover_media_id is not None else "ORDER BY m.date_taken DESC, m.id DESC"
+        q_params = (*params, int(cover_media_id), int(limit)) if cover_media_id is not None else (*params, int(limit))
         rows = conn.execute(
             f"""
-            SELECT m.id
-            FROM media m
-            WHERE COALESCE(m.is_missing, 0) = 0 AND ({where_sql})
-            {order_sql}
-            LIMIT ?;
+            SELECT m.id FROM media m JOIN folders f ON f.id = m.folder_id
+            WHERE COALESCE(m.is_missing, 0) = 0 AND m.live_companion_for_id IS NULL AND (m.stack_parent_id IS NULL OR m.stack_parent_id = m.id) AND {priv_clause} AND ({where_sql})
+            {order_sql} LIMIT ?;
             """,
             q_params,
         ).fetchall()

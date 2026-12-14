@@ -3874,7 +3874,7 @@ class ThumbnailGridView(QListView):
             act_view.triggered.connect(lambda: main_win.open_single_viewer(media_id))
 
         # 6. Open file location & Go to Folder in Gallery
-        act_loc = menu.addAction("Open file location")
+        act_loc = menu.addAction(make_wlpg_icon("open_file_location", 16), "Open file location")
         if hasattr(main_win, "open_file_location_for_media"):
             act_loc.triggered.connect(lambda: main_win.open_file_location_for_media(media_id))
         from src.ui.gallery_navigation_helper import add_go_to_folder_action
@@ -4003,7 +4003,7 @@ class ThumbnailGridView(QListView):
                 act_play.triggered.connect(lambda: self.media_activated.emit(media_id))
 
             # 2. Open with ▸ (Populated with Windows registered apps)
-            open_with_menu = menu.addMenu(make_wlpg_icon("folder_open", 16), "Open with")
+            open_with_menu = menu.addMenu(make_wlpg_icon("open_with", 16), "Open with")
             menu._open_with_menu = open_with_menu
             open_with_menu.setFont(QFont("Segoe UI", 9))
 
@@ -4025,7 +4025,7 @@ class ThumbnailGridView(QListView):
                 act_choose.triggered.connect(lambda: main_win.open_with_app_for_media(media_id, "choose"))
 
             # 3. Open file location & Go to Folder in Gallery
-            act_loc = menu.addAction(make_wlpg_icon("folder", 16), "Open file location")
+            act_loc = menu.addAction(make_wlpg_icon("open_file_location", 16), "Open file location")
             if is_mw:
                 act_loc.triggered.connect(lambda: main_win.open_file_location_for_media(media_id))
             from src.ui.gallery_navigation_helper import add_go_to_folder_action
@@ -4087,7 +4087,7 @@ class ThumbnailGridView(QListView):
                 act_cmp.setShortcut("C")
                 act_cmp.triggered.connect(lambda _chk=False, ids=list(sel_mids): self.compare_requested.emit(ids))
 
-            open_with_menu = menu.addMenu(make_wlpg_icon("folder_open", 16), "Open with")
+            open_with_menu = menu.addMenu(make_wlpg_icon("open_with", 16), "Open with")
             menu._open_with_menu = open_with_menu
             open_with_menu.setFont(QFont("Segoe UI", 9))
 
@@ -4127,7 +4127,7 @@ class ThumbnailGridView(QListView):
             if is_mw:
                 act_choose.triggered.connect(lambda: main_win.open_with_app_for_media(media_id, "choose"))
 
-            act_loc = menu.addAction(make_wlpg_icon("folder", 16), "Open file location")
+            act_loc = menu.addAction(make_wlpg_icon("open_file_location", 16), "Open file location")
             if is_mw:
                 act_loc.triggered.connect(lambda: main_win.open_file_location_for_media(media_id))
             from src.ui.gallery_navigation_helper import add_go_to_folder_action

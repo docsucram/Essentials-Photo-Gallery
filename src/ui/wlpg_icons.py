@@ -298,7 +298,32 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         _ICON_CACHE[key] = icon
         return icon
 
-    if kind in ("folder", "folder_add", "folder_open"):
+    if kind == "open_with":
+        # Small Aero app window + subtle outgoing launch arrow
+        win_rect = QRectF(s * 0.08, s * 0.16, s * 0.72, s * 0.68)
+        p.setPen(QPen(QColor("#3B6EA5"), 1.0))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(win_rect, 2.0, 2.0)
+        # Blue Aero title bar
+        title_grad = QLinearGradient(0, s * 0.16, 0, s * 0.34)
+        title_grad.setColorAt(0.0, QColor("#6EB4F7"))
+        title_grad.setColorAt(1.0, QColor("#2B74C7"))
+        p.setPen(Qt.NoPen)
+        p.setBrush(title_grad)
+        p.drawRoundedRect(QRectF(s * 0.09, s * 0.17, s * 0.70, s * 0.18), 1.5, 1.5)
+        # Subtle window content lines
+        p.setPen(QPen(QColor("#CBD5E1"), 1.0))
+        p.drawLine(QPointF(s * 0.18, s * 0.50), QPointF(s * 0.54, s * 0.50))
+        p.drawLine(QPointF(s * 0.18, s * 0.66), QPointF(s * 0.46, s * 0.66))
+        # Outgoing launch arrow badge (top-right / right)
+        p.setPen(QPen(QColor("#FFFFFF"), 2.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawLine(QPointF(s * 0.50, s * 0.56), QPointF(s * 0.88, s * 0.18))
+        p.setPen(QPen(QColor("#0F6CBD"), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawLine(QPointF(s * 0.50, s * 0.56), QPointF(s * 0.88, s * 0.18))
+        p.drawLine(QPointF(s * 0.66, s * 0.18), QPointF(s * 0.88, s * 0.18))
+        p.drawLine(QPointF(s * 0.88, s * 0.18), QPointF(s * 0.88, s * 0.40))
+
+    elif kind in ("folder", "folder_add", "folder_open", "open_file_location", "go_to_folder"):
         grad = QLinearGradient(0, s * 0.2, 0, s * 0.88)
         grad.setColorAt(0.0, QColor("#FFE88C"))
         grad.setColorAt(1.0, QColor("#E2B034"))
@@ -307,7 +332,7 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawRoundedRect(QRectF(s * 0.10, s * 0.20, s * 0.36, s * 0.22), 2.0, 2.0)
         p.drawRoundedRect(QRectF(s * 0.08, s * 0.30, s * 0.84, s * 0.56), 2.2, 2.2)
 
-        if kind == "folder_open":
+        if kind in ("folder_open", "open_file_location"):
             # Document sheet peeking out
             p.setPen(QPen(QColor("#CBD5E1"), 0.8))
             p.setBrush(QColor("#FFFFFF"))
@@ -325,6 +350,35 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
             p.setPen(QPen(QColor("#B6851A"), 1.0))
             p.setBrush(flap_grad)
             p.drawPolygon(flap)
+            if kind == "open_file_location":
+                # Small blue external-arrow cue at bottom-right
+                badge = QRectF(s * 0.54, s * 0.50, s * 0.42, s * 0.42)
+                p.setPen(QPen(QColor("#1D4ED8"), 0.9))
+                p.setBrush(QColor("#EFF6FF"))
+                p.drawRoundedRect(badge, 2.5, 2.5)
+                p.setPen(QPen(QColor("#1D4ED8"), 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.drawLine(QPointF(s * 0.64, s * 0.82), QPointF(s * 0.86, s * 0.60))
+                p.drawLine(QPointF(s * 0.72, s * 0.60), QPointF(s * 0.86, s * 0.60))
+                p.drawLine(QPointF(s * 0.86, s * 0.60), QPointF(s * 0.86, s * 0.74))
+
+        elif kind == "go_to_folder":
+            # Small gallery-grid / photo-frame badge at bottom-right
+            badge = QRectF(s * 0.50, s * 0.46, s * 0.46, s * 0.46)
+            p.setPen(QPen(QColor("#1E40AF"), 1.0))
+            p.setBrush(QColor("#FFFFFF"))
+            p.drawRoundedRect(badge, 2.2, 2.2)
+            # 2x2 gallery thumbnail grid inside the badge
+            cell_w = s * 0.14
+            cell_h = s * 0.14
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#3B82F6"))
+            p.drawRect(QRectF(s * 0.57, s * 0.53, cell_w, cell_h))
+            p.setBrush(QColor("#10B981"))
+            p.drawRect(QRectF(s * 0.75, s * 0.53, cell_w, cell_h))
+            p.setBrush(QColor("#60A5FA"))
+            p.drawRect(QRectF(s * 0.57, s * 0.71, cell_w, cell_h))
+            p.setBrush(QColor("#2563EB"))
+            p.drawRect(QRectF(s * 0.75, s * 0.71, cell_w, cell_h))
 
         elif kind == "folder_add":
             cx, cy, r = s * 0.74, s * 0.72, s * 0.22
@@ -864,7 +918,7 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.setBrush(QColor("#2563EB"))
         p.drawPolygon(head)
 
-    elif kind in ("zoom_out", "zoom_in"):
+    elif kind in ("zoom_out", "zoom_in", "lock_zoom"):
         # Magnifying glass with metallic frame and glass reflection
         p.setPen(QPen(QColor("#7A96B2"), 1.4))
         glass_grad = QLinearGradient(s * 0.2, s * 0.2, s * 0.7, s * 0.7)
@@ -875,11 +929,23 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         # Handle
         p.setPen(QPen(QColor("#5A6E82"), 3.2, Qt.SolidLine, Qt.RoundCap))
         p.drawLine(QPointF(s * 0.68, s * 0.68), QPointF(s * 0.88, s * 0.88))
-        # Plus or minus sign inside
-        p.setPen(QPen(QColor("#1976D2"), 2.2, Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(QPointF(s * 0.28, s * 0.44), QPointF(s * 0.60, s * 0.44))
-        if kind == "zoom_in":
-            p.drawLine(QPointF(s * 0.44, s * 0.28), QPointF(s * 0.44, s * 0.60))
+        if kind == "lock_zoom":
+            # Small golden padlock badge at bottom-right
+            p.setPen(QPen(QColor("#92400E"), 1.3))
+            p.setBrush(Qt.NoBrush)
+            p.drawArc(QRectF(s * 0.57, s * 0.48, s * 0.22, s * 0.22), 0, 180 * 16)
+            p.setPen(QPen(QColor("#92400E"), 1.0))
+            p.setBrush(QColor("#F59E0B"))
+            p.drawRoundedRect(QRectF(s * 0.52, s * 0.59, s * 0.32, s * 0.27), 2.0, 2.0)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#FEF3C7"))
+            p.drawEllipse(QPointF(s * 0.68, s * 0.72), s * 0.045, s * 0.045)
+        else:
+            # Plus or minus sign inside
+            p.setPen(QPen(QColor("#1976D2"), 2.2, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(s * 0.28, s * 0.44), QPointF(s * 0.60, s * 0.44))
+            if kind == "zoom_in":
+                p.drawLine(QPointF(s * 0.44, s * 0.28), QPointF(s * 0.44, s * 0.60))
 
     elif kind in ("fit_window", "fit_photos"):
         p.setPen(QPen(QColor("#2B78C5"), 1.6, Qt.SolidLine, Qt.RoundCap))

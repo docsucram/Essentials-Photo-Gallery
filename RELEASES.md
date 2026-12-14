@@ -4,24 +4,64 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.31.0
+
+**Essentials Photo Gallery 0.31.0** speeds up stepping through photos in Single Image View, adds **Lock zoom** and double-click **1:1** toggling, and reuses your open window when launching another image with **"Open with"**. It also backfills filmstrip and album cover thumbnails in the background, adds a filename right-click menu in the Info Pane, adds inline selection buttons in **Batch People Tag**, and differentiates right-click folder icons.
+
+### What's New
+
+- **Faster Photo Stepping & Key-Hold Glide:** Preloads neighboring photos in the background, renders Fit-to-Window views from a pre-scaled display proxy until you zoom in or edit, shows cached previews while holding `Left` / `Right` rapidly (upgrading to full resolution once you pause), and defers right-pane updates during rapid stepping while skipping cloud-only OneDrive placeholders.
+- **Lock Zoom & Double-Click `1:1` Toggle:** Click **Lock zoom** in the **View** ribbon to keep your zoom level and pan position as you step between shots, and double-click a photo in Single Image View to toggle between **1:1 Actual Size** and **Fit to Window**.
+- **Single-Instance `"Open with"` Window Reuse:** Opening another image from Windows Explorer now activates and opens in your running Essentials Photo Gallery window instead of launching a second copy.
+- **Inline Selection Actions in Batch People Tag:** Selecting one or more face suggestions inside a person's section now reveals compact **Confirm Selected** and **Not This Person** buttons with live selection counts beside **Confirm All**, while toning down **Confirm All** to prevent accidental clicks.
+- **Distinct Folder Context-Menu Icons:** **Open with**, **Open file location**, and **Go to Folder in Gallery** now display three distinct icons across Aero, Fluent, and Minimalist icon packs.
+- **Right-Click Filename Menu in Information Pane:** Right-clicking the filename in the Right Info Pane now offers **Rename** and **Copy file path** (copying the full file path to the clipboard).
+
+### Improvements & Fixes
+
+- **Automatic Filmstrip Thumbnail Backfill:** Fixed blank tiles in the Single Image View bottom filmstrip for photos not yet scrolled in Grid View; visible filmstrip thumbnails (plus nearby lookahead tiles) now decode in the background into the thumbnail cache (skipping OneDrive cloud-only placeholders), which also speeds up rapid key-hold stepping.
+- **Accurate Fit-to-Window Sizing for Preview & Proxy Frames:** Fixed rapid key-hold preview thumbnails and display proxies shrinking smaller than the viewport by fitting against each photo's true dimensions while keeping genuinely small images capped at 1:1.
+- **Dynamic Album Covers & Automatic Thumbnail Backfill:** Fixed blank stack covers on Static Albums, Picasa-imported albums, and Smart Albums (including *On This Day* and *All Videos*). Smart Albums now always preview live matching photos, Albums View displays already-cached thumbnails across the top 20 items right away, and uncached local covers decode in the background without triggering OneDrive cloud downloads.
+- **Automatic Picasa Album Cover Seeding:** Importing albums from Google Picasa now automatically sets the album cover to its first valid photo when no cover is set yet.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Fly-Through Neighbor Prefetch, Proxy-First Rendering, Rapid Key-Hold Glide, Lock Zoom & Double-Click `1:1 ↔ Fit` (`src/ui/viewer_prefetch_cache.py`, `src/ui/media_viewer.py`, `src/ui/ribbon_toolbar.py`, `src/ui/wlpg_icons.py`, `src/ui/icon_provider.py`, `src/ui/external_open_helper.py`, `src/ui/main_window.py`):**
+  - Created `ViewerPrefetchCache` (`max_entries=7`, `max_bytes=192 MB`, `(norm_path, mtime_ns, size, orientation, metadata_dirty)` key, 1-thread sequential `QThreadPool`, `100 ms` prefetch debounce, selective cancellation, priority-protected eviction, off-thread `1280px`/`960px` proxy pre-computation, module-level `_PrefetchWorker` with `setAutoDelete(False)` and `QueuedConnection` delivery, zero off-thread `QPixmap`, skipping videos / offline volumes / `is_cloud_only_stat()` stubs, and `invalidate()` / `shutdown()` on save, revert, or close).
+  - Added Fit-to-Window display-proxy-first rendering (`render_display_proxy_fast()`) with automatic full-res `QPixmap` promotion (`maybe_promote_display_proxy_for_zoom()` / `ensure_full_res_pixmap()`) when zooming past proxy scale or entering edit modes; added `navigate_single_viewer_fast()` with `thumbnails.db` WebP preview glide on cache misses during rapid key-hold (`isAutoRepeat()` or `< 140 ms` cadence) and a `120 ms` single-shot settle timer for full-res upgrade and debounced `TagAndCaptionDock.bind_selection()` / `RibbonToolbar` Effects preview updates.
+  - Added checkable `btn_lock_zoom` (`toggle_lock_zoom`, `lock_zoom` icon across Aero/Fluent/Minimalist) in `RibbonToolbar` `View → Zoom` with responsive compaction, `SingleMediaViewer.set_zoom_locked()` / `is_zoom_locked()`, normalized `(zoom_factor, norm_cx, norm_cy)` carry-over across still-photo switches, and neutral-mode double-click `1:1 ↔ Fit` centered on click (`handle_viewer_double_click_zoom()`).
+- **Single-Instance `"Open with"` IPC Handoff (`src/ui/single_instance.py`, `main.py`, `src/ui/main_window.py`):**
+  - Implemented per-user `QLocalServer` / `QLocalSocket` IPC (`SingleInstanceServer`, `try_handoff_to_running_instance()`, `route_external_instance_request()`) with `PYTEST_CURRENT_TEST` / `EPG_ALLOW_MULTI_INSTANCE=1` bypass, stale-socket recovery (`QLocalServer.removeServer()`), early pre-DB exit on secondary launch in `main.py`, and safe window activation + catalog-vs-standalone routing via `MainWindow.handle_external_instance_request()`.
+- **Dynamic Album Covers, Async Backfill & Picasa Seeding (`src/ui/albums_view.py`, `src/workers/album_cover_worker.py`, `src/db/repository.py`, `src/core/picasa_importer.py`):**
+  - Updated `CatalogRepository.get_smart_album_preview_media_ids()` to join `folders` and match `count_smart_album_matches()` visibility/companion/stack filters; updated `AlbumsView.refresh()` to resolve Smart Album previews dynamically (`cover_media_id=None`), fetch up to 20 candidates per album with single-batch `get_webp_blobs_batch()` cached-first rendering, and queue missing local/online thumbnails onto `AlbumCoverBackfillWorker` (`QRunnable`, `setAutoDelete(False)`, generation-guarded, skipping `is_cloud_only_stat()` stubs and `volume_offline` folders, emitting plain `(media_id, webp_bytes)` over `QueuedConnection` to `_AlbumStackCard.update_thumbs()` with zero off-thread `QPixmap` creation); and updated `apply_picasa_import()` to seed `cover_media_id` on newly created or cover-less existing albums.
+- **Batch People Section Inline Selection Actions (`src/ui/batch_people_view.py`):**
+  - Added contextual `btn_confirm_selected` (`✓ Confirm Selected (K)`) and `btn_reject_selected` (`✕ Not This Person (K)`) buttons to `_PersonGroupSectionWidget` headers in Suggestions mode, emitting `confirm_faces_requested` / `reject_faces_requested` for selected `face_id`s, switching `btn_confirm_all` to a secondary `ThemeTokens` outline style while `selected_count > 0`, and disconnecting button signals cleanly in `_PersonGroupSectionWidget.cleanup()`.
+- **Distinct Context-Menu Folder Icons (`src/ui/wlpg_icons.py`, `src/ui/icon_provider.py`, `src/ui/grid_view.py`, `src/ui/media_viewer.py`, `src/ui/gallery_navigation_helper.py`):**
+  - Added distinct `open_with`, `open_file_location`, and `go_to_folder` icon definitions across Aero (`_render_aero_raw`) and Fluent/Minimalist (`_FLUENT_MAP`), wired into `ThumbnailGridView`, `SingleMediaViewer`, and `add_go_to_folder_action()`.
+- **Filmstrip Async Thumbnail Backfill, Logical Fit-to-Window Sizing & Info Pane Filename Menu (`src/ui/bottom_filmstrip_dock.py`, `src/ui/viewer_prefetch_cache.py`, `src/ui/media_viewer.py`, `src/ui/right_tag_dock.py`):**
+  - Added bounded `_FilmstripThumbWorker` (`QRunnable`, `setAutoDelete(False)`, `maxThreadCount=2`, center-out visible + `±6` lookahead priority, `is_cloud_only_stat()` and `volume_offline` guards, persisting WebP blobs to `thumbnails.db` and repainting rows via `QueuedConnection`) and removed synchronous `QImageReader` disk reads from `_FilmstripItemDelegate._resolve_pixmap()`.
+  - Added `_logical_image_size` / `resolve_logical_image_size()` so `load_media_thumbnail_preview()` and `render_display_proxy_fast()` scale `pixmap_item` into true EXIF-oriented scene coordinates, preserving the `<= 1.0` no-upscale cap for genuinely small images.
+  - Added `CustomContextMenu` (`_build_filename_context_menu()`, `get_current_full_file_path()`, `_copy_filename_full_path()`) on `TagAndCaptionDock.stack_filename.view_label` offering **Rename** and **Copy file path**.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.30.0
 
 **Essentials Photo Gallery 0.30.0** redesigns the **Folder Manager** with per-folder AI search controls, upgrades **Smart & Semantic Search** with `NOT`/`OR` queries, exact phrases, and one-click Smart Album saving, makes **Lens** and **Film / Profile** metadata searchable and clickable throughout the app, and hardens stability in Batch People Tag.
 
 ### What's New
 
-- **Redesigned Folder Manager & Per-Folder AI Control:**
-  - **Exclude Folders from AI Search:** Turn off the new **AI** column on any folder to skip it during **Semantic Search & AI Subjects** indexing and immediately remove its existing AI index entries.
-  - **Cleaner, Faster Layout:** Opens with top-level folders collapsed by default (with **Expand** / **Collapse** buttons and automatic expansion while filtering), hides internal backup folders, and uses clickable **Faces**, **OCR**, **AI**, and **Private** icon columns with a resizable side panel.
-  - **Automatic Subfolder Inheritance:** **Apply changes to subfolders automatically** is enabled by default so toggling any policy icon or setting updates all nested subfolders immediately.
-- **Smart & Semantic Search v2:**
-  - **Boolean `NOT` / `-term`, `AND`, and `OR` Queries:** Exclude people, places, dates, ratings, media types, or visual concepts (e.g. `Alex NOT Ava`, `England NOT London`, `2025 NOT screenshots`, `beach NOT people`, `sunset -cars`) and combine alternatives with `OR` (`London OR Dover`, `cat OR dog`).
-  - **Exact-Phrase Quotes & Smarter Visual AI:** Wrap terms in quotes (`"Camp 1"`, `"May"`) for exact literal matching across filenames, captions, tags, and OCR text, while improved multi-prompt visual encoding boosts AI search accuracy immediately without re-indexing.
-  - **Richer Dates, Ratings, EXIF & File Size Filters:** Search by specific calendar dates and ranges (`18 December`, `14-16 March 2025`, `28 Mar to 2 Apr 2025`, `2025-12-18`), rating ranges (`>3 stars`, `4-5 stars`, `rated`, `NOT unrated`), flexible dates (`today`, `this week`, `last 30 days`, `between 2020 and 2023`, `2020..2023`, `since 2022`), camera specs (`ISO > 3200`, `<= f/2.8`, `24-70mm`, `>20MP`), and file sizes (`>50MB`, `10-50MB`, `>1.5GB`).
-  - **Save as Smart Album:** Recognized exclusions and connectors appear as colour-coded pills below the search box alongside a one-click **Save as Smart Album…** button.
-- **Interactive Lens & Film / Profile Metadata:**
-  - **Search, Filter & Group by Lens and Film / Profile:** Search by lens name or film simulation in Smart Search and Smart Albums (with autocomplete), filter via **Find → Camera & EXIF**, and **Group by: Lens** or **Film / Profile** (automatically hidden when your library has no film profiles).
-  - **Clickable Info Pane Links & Video Camera Info:** Click any **Camera**, **Lens**, or **Film / Profile** value in the Right Info Pane to filter matching photos in the gallery immediately, and view camera make/model on videos in **Properties → General** when ExifTool is installed.
+- **Exclude Folders from AI Search:** Turn off the new **AI** column on any folder in the redesigned **Folder Manager** to skip it during **Semantic Search & AI Subjects** indexing and remove its existing AI index entries.
+- **Redesigned Folder Manager Layout:** Opens with top-level folders collapsed by default (with **Expand** / **Collapse** buttons and automatic expansion while filtering), hides internal backup folders, uses clickable **Faces**, **OCR**, **AI**, and **Private** icon columns with a resizable side panel, and applies changes to nested subfolders automatically by default.
+- **Boolean `NOT` / `-term`, `AND`, and `OR` Search Queries:** Exclude people, places, dates, ratings, media types, or visual concepts (e.g. `Alex NOT Ava`, `England NOT London`, `2025 NOT screenshots`, `beach NOT people`, `sunset -cars`) and combine alternatives with `OR` (`London OR Dover`, `cat OR dog`).
+- **Exact-Phrase Quotes & Improved Visual AI Search:** Wrap terms in quotes (`"Camp 1"`, `"May"`) for exact literal matching across filenames, captions, tags, and OCR text, while multi-prompt visual encoding improves AI search accuracy without re-indexing.
+- **Richer Dates, Ratings, EXIF & File Size Search Filters:** Search by calendar dates and ranges (`18 December`, `14-16 March 2025`, `28 Mar to 2 Apr 2025`, `2025-12-18`), rating ranges (`>3 stars`, `4-5 stars`, `rated`, `NOT unrated`), flexible dates (`today`, `this week`, `last 30 days`, `between 2020 and 2023`, `2020..2023`, `since 2022`), camera specs (`ISO > 3200`, `<= f/2.8`, `24-70mm`, `>20MP`), and file sizes (`>50MB`, `10-50MB`, `>1.5GB`).
+- **Save Search as Smart Album:** Recognized exclusions and connectors appear as colour-coded pills below the search box alongside a one-click **Save as Smart Album…** button.
+- **Search, Filter & Group by Lens and Film / Profile:** Search by lens name or film simulation in Smart Search and Smart Albums (with autocomplete), filter via **Find → Camera & EXIF**, and **Group by: Lens** or **Film / Profile** (automatically hidden when your library has no film profiles).
+- **Clickable Info Pane Links & Video Camera Info:** Click any **Camera**, **Lens**, or **Film / Profile** value in the Right Info Pane to filter matching photos in the gallery, and view camera make/model on videos in **Properties → General** when ExifTool is installed.
 
 ### Improvements & Fixes
 
@@ -58,20 +98,19 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ### What's New
 
-- **Optional ExifTool Add-on (Enthusiast Metadata & Expanded Write-Back):**
-  - **Easy Install & Zero Startup Cost:** Install or update ExifTool anytime in **Options → Add-ons**. It stays idle until needed, skips OneDrive cloud-only files, automatically enriches newly imported RAWs and videos, and includes a pausable **Scan existing library** option for existing libraries.
-  - **Lens, Film / Profile & Shutter Count:** Reads lens models, 35 mm equivalent focal lengths, film simulations (including Fujifilm monochrome/Acros), and shutter counts, surfacing **Lens** and **Film / Profile** in the Right Info Pane and highlighting differences in **Compare View** (with autofocus-area fallback).
-  - **Two-Tab Properties Dialog:** Replaces the basic Windows popup with a themed **General** summary and a searchable **All Metadata** tab with one-click copy actions (with a built-in fallback even without ExifTool).
-  - **Expanded In-File Write-Back & Video GPS:** Safely embeds ratings, captions, tags, GPS, capture dates, and confirmed still-image faces directly inside **HEIC/HEIF/AVIF/JXL, TIFF, DNG, and MP4/MOV/M4V** files, while preserving accurate local video capture times and reverse-geocoded locations.
-- **Smooth Virtualized People Directory:** Rebuilt the **People Directory** canvas for instant 60 FPS scrolling, resizing, drag-to-merge, and theme switching even with hundreds of named people.
-- **Resizable Batch People Tag & Album-Style Navigation:** Scale face tiles smoothly (`88–220 px`) using the zoom slider, View ribbon, or `Ctrl+Wheel`, with a matching rounded scrollbar. Double-clicking a tile now opens the viewer scoped to that batch so `Left`/`Right` steps through pending suggestions and `Esc` returns cleanly (and `Left`/`Right` also steps inside the `Space` preview).
-- **Actual-Photo Face Crops in the Info Pane:** Boxed faces in the Right Info Pane now always show that exact face cropped from the current photo instead of a generic silhouette or global person avatar.
+- **Optional ExifTool Add-on:** Install or update ExifTool anytime in **Options → Add-ons** with zero startup overhead; it stays idle until needed, skips OneDrive cloud-only files, enriches newly imported RAWs and videos automatically, and includes a pausable **Scan existing library** option.
+- **Lens, Film / Profile & Shutter Count Metadata:** Reads lens models, 35 mm equivalent focal lengths, film simulations (including Fujifilm monochrome/Acros), and shutter counts, surfacing **Lens** and **Film / Profile** in the Right Info Pane and highlighting differences in **Compare View** (with autofocus-area fallback).
+- **Two-Tab Properties Dialog:** Replaces the basic Windows popup with a themed **General** summary and a searchable **All Metadata** tab with one-click copy actions (with a built-in fallback even without ExifTool).
+- **Expanded In-File Write-Back & Video GPS:** Safely embeds ratings, captions, tags, GPS, capture dates, and confirmed still-image faces directly inside **HEIC/HEIF/AVIF/JXL, TIFF, DNG, and MP4/MOV/M4V** files, while preserving accurate local video capture times and reverse-geocoded locations.
+- **Virtualized People Directory Canvas:** Rebuilt the **People Directory** canvas for smooth 60 FPS scrolling, resizing, drag-to-merge, and theme switching even with hundreds of named people.
+- **Resizable Batch People Tag & Album-Style Navigation:** Scale face tiles (`88–220 px`) using the zoom slider, View ribbon, or `Ctrl+Wheel`, with a matching rounded scrollbar. Double-clicking a tile now opens the viewer scoped to that batch so `Left`/`Right` steps through pending suggestions and `Esc` returns cleanly (and `Left`/`Right` also steps inside the `Space` preview).
+- **Actual-Photo Face Crops in the Info Pane:** Boxed faces in the Right Info Pane now show that exact face cropped from the current photo instead of a generic silhouette or global person avatar.
 - **Go to Folder in Gallery:** Right-click any cataloged photo in Grid View or Single Image View and choose **Go to Folder in Gallery** to clear active filters, jump to its parent folder, and scroll directly to that photo.
-- **Edge-to-Edge Split View & Smart People Autocomplete:** Drag the Fine Tune before/after curtain all the way to either edge (`0%` or `100%`) with automatic turn-off when leaving edit modes or changing photos, and enjoy smarter people autocomplete that prioritizes exact/prefix matches and your most-tagged people first.
+- **Edge-to-Edge Split View & Smart People Autocomplete:** Drag the Fine Tune before/after curtain all the way to either edge (`0%` or `100%`) with automatic turn-off when leaving edit modes or changing photos, plus people autocomplete that prioritizes exact/prefix matches and your most-tagged people first.
 
 ### Improvements & Fixes
 
-- **Faster Viewer & Filmstrip Navigation:** Eliminated pauses when flipping between photos in Single Image View and Batch People album navigation, and made theme switching instantaneous in People View.
+- **Faster Viewer & Filmstrip Navigation:** Reduced pauses when flipping between photos in Single Image View and Batch People album navigation, and sped up theme switching in People View.
 - **Faster Background & UI Responsiveness:** Reduced overhead when checking hidden-person filters, skipped histogram calculation while the histogram panel is hidden, moved OCR backend detection off the UI thread, and chunked face-suggestion saves so tagging stays responsive.
 - **People View & Options Fixes:** Disabled **Gallery Layout** while in People View so it cannot accidentally switch back to the gallery, and fixed an error when updating Face Recognition add-on status in Options.
 
@@ -136,19 +175,16 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ### What's New
 
-- **Expanded Offline Gazetteer (Cities, Towns & Landmarks):**
-  - Expanded the bundled offline place index from ~12,800 entries to **275,630 populated places** and **48,985 parks, beaches, museums, castles, and airports** with improved high-latitude accuracy.
-  - Photos taken inside major parks or landmarks now display `<Landmark>, <City>, <State>, <Country>` while keeping the Navigation Pane **Places** tree clean (`Country → State → City`).
-- **Overhauled Geotag Search & Location Refresh:**
-  - Instant suggestions from places already in your library, followed by typo-tolerant **Komoot Photon** autocomplete and **OpenStreetMap Nominatim** fallback with clear offline/no-match states and direct **Pick on Map...** / custom place name fallbacks.
-  - Added **Refine Location (Online)** to photo right-click **Scan**, **Home → Map**, and **Adjust Location on Map...** (with `Ctrl+Z` undo), plus **Refresh Place Names (Offline)** in **Options → Database** to re-match existing geotagged photos without internet access.
+- **Expanded Offline Gazetteer (Cities, Towns & Landmarks):** Expanded the bundled offline place index from ~12,800 entries to **275,630 populated places** and **48,985 parks, beaches, museums, castles, and airports** with improved high-latitude accuracy; photos taken inside major landmarks display `<Landmark>, <City>, <State>, <Country>` while keeping the Navigation Pane **Places** tree clean (`Country → State → City`).
+- **Overhauled Geotag Search:** Offers fast suggestions from places already in your library, followed by typo-tolerant **Komoot Photon** autocomplete and **OpenStreetMap Nominatim** fallback with clear offline/no-match states and direct **Pick on Map...** or custom place name fallbacks.
+- **Online & Offline Location Refresh:** Added **Refine Location (Online)** to photo right-click **Scan**, **Home → Map**, and **Adjust Location on Map...** (with `Ctrl+Z` undo), plus **Refresh Place Names (Offline)** in **Options → Database** to re-match existing geotagged photos without internet access.
 - **Multi-Select Albums & Additive Range Selection:** `Ctrl`/`Shift`-click multiple Static or Smart Albums in the Navigation Pane to view them together (or delete multiple albums at once), and use `Ctrl+Shift+Click` in the gallery to add a new range to your existing selection.
 - **Larger Gallery Thumbnails & People Sorting:** Raised maximum gallery thumbnail zoom from `320 px` to `420 px` (~30% larger), and added persistent Sort dropdowns to both **People Directory** and **Review Face Suggestions**.
 
 ### Improvements & Fixes
 
 - **Streamlined Options & Setup Wizard:** Combined **Originals** and **Save** into **Save & Originals**, unified all optional AI downloads (including Face Recognition) under **Options → Add-ons** and **Setup Wizard Step 3**, made database maintenance buttons run immediately on click, and made **Fresh Start** clean up all leftover catalog/cache files while keeping your photos and downloaded add-ons intact.
-- **Instant Theme Switching & Leaner Face Storage:** Eliminated an 11–13 second freeze when switching themes in Options or the Setup Wizard, cut new face-recognition storage in half (with automatic compaction in **Optimize Databases**), and immediately cleared stored face data for ignored or dismissed faces.
+- **Faster Theme Switching & Leaner Face Storage:** Eliminated an 11–13 second freeze when switching themes in Options or the Setup Wizard, cut new face-recognition storage in half (with automatic compaction in **Optimize Databases**), and cleared stored face data for ignored or dismissed faces.
 - **Fixed Windows File Locks & External Folder Sync:** Stopped played or hovered videos from locking files against delete, rename, or move in-app or in Windows Explorer; switched Windows folder watching to root-only monitoring so Explorer folder moves/renames are never blocked; and fixed missing or blank tiles after large external deletions in Explorer.
 - **Eliminated Large-Selection & UI Freezes:** Fixed 60+ second stalls when restoring large multi-selections, moved Picasa face import and Smart Search vector scoring off the UI thread, and sped up gallery deletions and Navigation Pane updates.
 - **Safer Face Tagging & Merging:** Prevented whole-photo person tags from snapping onto the wrong face during scans, skipped duplicate overlapping Picasa face imports, preserved real face boxes over boxless tags when merging people, and fixed a crash when clicking albums with `Shift` held.
@@ -182,12 +218,11 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ### What's New
 
-- **Much Faster Cold Startup:** Secondary views, AI engines, and next-gen image codecs now load on demand instead of at launch, while subject indexing runs in the background so the gallery opens faster and stays responsive immediately.
-- **Documents vs. Screenshots Split & Sticky Clutter Hiding:**
-  - **Separate Filters & Smart Search:** Filter specifically by **All Docs & Screenshots**, **Documents & Receipts**, or **Screenshots** across Quick Filter, **Find → Media type**, **Smart Search**, and **Smart Albums**, plus 6 new optional **Documents** sub-categories in **AI Subjects** (*Receipts & Bills*, *Notes & Whiteboards*, *IDs & Cards*, *Recipes & Menus*, *Books & Pages*, *Tickets & Passes*).
-  - **Sticky `Hide Docs & Screenshots`:** Hide clutter across **All**, **Images Only**, **Favourites**, **Folders**, and **Tags** (saved across restarts and automatically paused whenever you intentionally browse a Docs/Screenshots filter or folder).
-  - **Smarter Local Detection & One-Click Override:** Accurately catches screenshots and receipts even without an AI add-on (including EXIF-stripped messaging images), and lets you right-click any photo to mark it **Not a Document / Screenshot**, **Mark as Document**, **Mark as Screenshot**, or **Reset to Automatic**.
-- **Side-by-Side Split-Curtain Compare (`Y`) in Single Image Editor:** Press **`Y`** (even while dragging sliders in **Fine Tune** or **Depth & Light**) or click **Split View (Y)** in the redesigned compare footer or **Crop** toolbar to drag a live **Original / Edited** divider across the visible photo (double-click to reset to 50%).
+- **Faster Cold Startup:** Secondary views, AI engines, and next-gen image codecs now load on demand instead of at launch, while subject indexing runs in the background so the gallery opens faster and stays responsive.
+- **Separate Documents & Screenshots Filters:** Filter specifically by **All Docs & Screenshots**, **Documents & Receipts**, or **Screenshots** across Quick Filter, **Find → Media type**, **Smart Search**, and **Smart Albums**, plus 6 optional **Documents** sub-categories in **AI Subjects** (*Receipts & Bills*, *Notes & Whiteboards*, *IDs & Cards*, *Recipes & Menus*, *Books & Pages*, *Tickets & Passes*).
+- **Sticky `Hide Docs & Screenshots`:** Hide clutter across **All**, **Images Only**, **Favourites**, **Folders**, and **Tags** (saved across restarts and automatically paused whenever you intentionally browse a Docs/Screenshots filter or folder).
+- **Local Document Detection & One-Click Override:** Detects screenshots and receipts even without an AI add-on (including EXIF-stripped messaging images), and lets you right-click any photo to mark it **Not a Document / Screenshot**, **Mark as Document**, **Mark as Screenshot**, or **Reset to Automatic**.
+- **Side-by-Side Split-Curtain Compare (`Y`) in Single Image Editor:** Press **`Y`** (even while dragging sliders in **Fine Tune** or **Depth & Light**) or click **Split View (Y)** in the compare footer or **Crop** toolbar to drag a live **Original / Edited** divider across the visible photo (double-click to reset to 50%).
 - **Unified Non-Blocking Add-on Downloads:** All optional AI add-ons (**MobileCLIP2-S2**, **AI Object Eraser**, **RapidOCR**, and **Face Recognition**) now share a single background downloader with live progress, resumable retries, working **Cancel Download** controls, and streaming integrity verification that fixes 99% stalls on slower drives.
 
 <details>

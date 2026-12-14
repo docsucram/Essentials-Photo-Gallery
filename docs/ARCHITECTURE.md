@@ -34,7 +34,7 @@ Gallery/
 │   ├── CODE_HEALTH_AUDIT.md                     # Read-only AST maintainability, coupling & complexity audit baseline
 │   ├── editing_engine.md                        # Unified Edit & Create engine spec (math, LUTs, Depth & Light, markup UX)
 │   ├── BENCHMARKS.md                            # Verified 100k & 500k synthetic catalog benchmark report
-│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.30 backlog & feature concepts)
+│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.31 backlog & feature concepts)
 │   └── images/                                  # Screenshots referenced by README.md (excluded from PyInstaller dist)
 ├── db/
 │   └── schema.sql                               # Complete SQLite DDL: WAL, R*Tree, closure tables, albums, indexes, triggers
@@ -88,12 +88,12 @@ Gallery/
 │   ├── ui/
 │   │   ├── __init__.py
 │   │   ├── album_delete_helper.py               # Multi-album and Smart Album confirmation & delete helpers extracted from main_window
-│   │   ├── albums_view.py                       # AlbumsView: Stack preview cards for static & smart albums
+│   │   ├── albums_view.py                       # AlbumsView: Stack preview cards with dynamic Smart Album covers, cached-first top-20 selection & async cover backfill
 │   │   ├── app_state_helper.py                  # Persistence helpers for grid/view preferences (group, sort, zoom, layout, details)
-│   │   ├── batch_people_view.py                 # Virtualised face grid: 88–220 px zoom resizing, Gallery-matched pill scrollbar, async `set_view_mode()`, in-place section reconciliation, module-level async fetch worker, GC-safe section teardown & coalesced rematch
+│   │   ├── batch_people_view.py                 # Virtualised face grid: 88–220 px zoom resizing, inline section selection actions (Confirm Selected / Not This Person), in-place reconciliation, async fetch worker & coalesced rematch
 │   │   ├── batch_people_zoom_helpers.py         # MainWindow zoom slider / ribbon / shortcut sync helpers for BatchPeopleView
 │   │   ├── batch_rename_dialog.py               # Token-driven Batch Rename dialog with Windows validation, XMP sync & atomic rollback
-│   │   ├── bottom_filmstrip_dock.py             # Animated bottom Filmstrip dock with attached pull-tab, skip-reset navigation fast path, batched `get_filmstrip_records_by_ids()` & cached override records
+│   │   ├── bottom_filmstrip_dock.py             # Animated bottom Filmstrip dock with attached pull-tab, skip-reset navigation fast path, batched `get_filmstrip_records_by_ids()`, cached override records & async visible + ±6 thumbnail backfill into `thumbnails.db`
 │   │   ├── compare_view.py                      # CompareMediaView: Multi-photo Light Table (2-Up, 3-Up, Quad, Wipe slider, Sync zoom, Minimap, Lens/Film EXIF diff & AF overlay)
 │   │   ├── create_studio/                       # Integrated full-window Create Studio workspaces (base, panorama, collage, photo_fuse, colour_pop, cinematic, shared_widgets, workers)
 │   │   ├── crop_tool.py                         # Interactive Rule-of-Thirds CropOverlayItem with Guided Upright 4-line perspective, fixed-ratio bounds & Uncrop
@@ -119,7 +119,7 @@ Gallery/
 │   │   ├── main_window_nav_helpers.py           # Extracted section-scoped nav dirty tracking, People entry filter clear & hierarchical Esc navigation
 │   │   ├── map_view.py                          # WorldMapView: QWebEngineView + bundled Leaflet + gallerythumb:// + Web Worker Supercluster
 │   │   ├── markup_overlay.py                    # MarkupOverlayView: Select/move/rotate, Pen, WYSIWYG Text, Shapes, Lines, Obscure, Stickers, Magnify & Stamp
-│   │   ├── media_viewer.py                      # SingleMediaViewer: Async proxy/master studio, ROI markup baking, video playback, Live/Motion, AF overlay, Minimap
+│   │   ├── media_viewer.py                      # SingleMediaViewer: Async proxy/master studio, ±2 neighbor prefetch hits, Lock zoom & double-click 1:1↔Fit, ROI markup, video, Live/Motion, AF overlay, Minimap
 │   │   ├── options_dialog.py                    # FaceRecognitionOptionsTab & Add-ons lifecycle controls (incl. ExifTool download/locate/library scan)
 │   │   ├── people_autocomplete.py               # `RankedPeopleCompleter`: prefix-first, photo-count-weighted autocomplete for people tagging
 │   │   ├── people_directory_view.py             # PeopleDirectoryView: hosts `VirtualizedPeopleGridCanvas` + `_AvatarDecodeWorker`, dirty-flag repeat-visit cache & unnamed clusters
@@ -132,11 +132,12 @@ Gallery/
 │   │   ├── query_interpretation_bar.py          # Interactive Smart Search pill strip (NOT/OR/quote/size badges, Save as Smart Album), strictness slider & async two-stage controller
 │   │   ├── quick_preview_dialog.py              # Spacebar QuickLook preview popover for rapid Grid View culling
 │   │   ├── ribbon_menus_helper.py               # Extracted menu builders (View Theme/Icons, Find Subjects, Find Media type split, Doc override menus)
-│   │   ├── ribbon_toolbar.py                    # RibbonToolbar: Integrated Title Bar, QAT, streamlined Home/Edit/Find/Create/View (Group/Sort, Views ▾, Theme ▾, Zoom) & contextual tabs
-│   │   ├── right_tag_dock.py                    # TagAndCaptionDock: Info (Ctrl+I, clickable Camera/Lens/Film/Folder pivot links & async local-file face crop offload), Fine Tune (Ctrl+F), Depth & Light 2.0, hidden histogram short-circuit & ranked people autocomplete
+│   │   ├── ribbon_toolbar.py                    # RibbonToolbar: Integrated Title Bar, QAT, streamlined Home/Edit/Find/Create/View (Group/Sort, Views ▾, Theme ▾, Zoom + Lock zoom) & contextual tabs
+│   │   ├── right_tag_dock.py                    # TagAndCaptionDock: Info (Ctrl+I, clickable Camera/Lens/Film/Folder pivot links, filename right-click Rename/Copy file path & async local-file face crop offload), Fine Tune (Ctrl+F), Depth & Light 2.0, hidden histogram short-circuit & ranked people autocomplete
 │   │   ├── search_scope_bar.py                  # 2-row SearchScopeBar: search input + Smart toggle, clickable + / / OR/AND toggle, Quick Filter/Sort/lazy Group pills, Find Similar slider & cached `has_any_film_mode()`
 │   │   ├── secondary_view_factory.py            # Lazy view factory & signal wiring keeping SingleMediaViewer/cv2 out of cold boot
 │   │   ├── shortcuts_dialog.py                  # KeyboardShortcutsDialog: searchable F1 shortcut sheet & type-to-filter Alt+1..9 Quick-Tag configurator
+│   │   ├── single_instance.py                   # Per-user QLocalServer/QLocalSocket single-instance IPC handoff & primary-window activation/routing
 │   │   ├── slideshow_view.py                    # FullscreenSlideshowDialog: Ken Burns Pan/Zoom, Cross-fade & HUD
 │   │   ├── smart_album_dialog.py                # SmartAlbumDialog: Interactive Boolean rule builder with EXIF SteppedRangeSlider & live match preview
 │   │   ├── split_curtain.py                     # Shared image-constrained Split-Curtain Compare state (full 0.0..1.0 edge drag & auto-off guards), chrome painter & viewer overlay
@@ -144,6 +145,7 @@ Gallery/
 │   │   ├── tag_someone_dialog.py                # Ranked-autocomplete face-tagging dialog with fade-out & click-outside dismissal
 │   │   ├── theme_tokens.py                      # Centralized ThemeTokens (Light Aero, Light Modern, Dark Studio, Dark Modern), Gallery-matched `scrollbar_qss()`, universal tooltip filter & shared uiRole popup/chrome QSS
 │   │   ├── video_playback_helper.py             # BoundedVideoWidget sizing guard, QMediaPlayer/hover handle release for safe Windows delete/rename & video_playback.log diagnostics
+│   │   ├── viewer_prefetch_cache.py             # Bounded LRU ±2 neighbor prefetch cache (<=7 entries / 128 MB, 2-thread pool, cloud-only guard), Lock-zoom framing & double-click 1:1↔Fit helpers
 │   │   ├── welcome_overlay.py                   # Theme-aware 3-card WelcomeEmptyOverlay for empty libraries
 │   │   ├── win32_frame.py                       # Windows 11 DWM frameless window & custom title bar integration
 │   │   ├── wlpg_icons.py                        # Pure-leaf procedural WLPG Aero vector icon painter, stickers & avatar helpers
@@ -161,6 +163,7 @@ Gallery/
 │   └── workers/
 │       ├── __init__.py
 │       ├── addon_download_worker.py             # Shared non-blocking background Add-on downloader (LaMa, RapidOCR, InsightFace buffalo_l, ExifTool v13.x)
+│       ├── album_cover_worker.py                # Bounded generation-guarded QRunnable backfilling missing static/smart album cover WebP thumbnails into thumbnails.db
 │       ├── face_worker.py                       # 3-stage ONNX face detector, 96x96 WebP crop extractor & backfill
 │       ├── focal35_backfill_worker.py           # Asynchronous background backfill for media.focal_length_35mm 35mm-equivalent focal length
 │       ├── folder_watcher.py                    # Startup delta reconciliation & QFileSystemWatcher fallback (Windows delegates to Win32SubtreeWatcher in win32_dir_watcher.py)
@@ -171,7 +174,7 @@ Gallery/
 │       ├── thumb_scheduler.py                   # Two-tier viewport-center priority scheduler & ThumbnailWriteCoalescer
 │       ├── win32_dir_watcher.py                 # Minimal-root Windows ReadDirectoryChangesW subtree watcher (zero subfolder handles)
 │       └── xmp_sync_worker.py                   # MetadataSyncDaemon: Tier-1 lossless JPEG/PNG/WebP XMP, optional Tier-2 ExifTool HEIC/AVIF/JXL/TIFF/DNG/MP4/MOV + video lock deferral, opt-in RAW sidecars
-└── tests/                                       # Automated pytest regression suites (200 suites incl. test_architecture_boundaries.py) & scale benchmark harness
+└── tests/                                       # Automated pytest regression suites (202 suites incl. test_architecture_boundaries.py) & scale benchmark harness
 ```
 
 ---

@@ -176,7 +176,7 @@ def add_go_to_folder_action(
     """Add 'Go to Folder in Gallery' to a photo/video context menu for cataloged items."""
     if media_id is None or not hasattr(main_win, "go_to_folder_in_gallery"):
         return None
-    act = menu.addAction(icon_fn("folder", 16), "Go to Folder in Gallery")
+    act = menu.addAction(icon_fn("go_to_folder", 16), "Go to Folder in Gallery")
     enabled = True
     if hasattr(main_win, "can_go_to_folder_in_gallery"):
         enabled = bool(main_win.can_go_to_folder_in_gallery(int(media_id)))

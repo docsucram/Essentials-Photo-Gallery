@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 # Ensure QtPy uses PySide6 if imported via qtawesome
 os.environ.setdefault("QT_API", "pyside6")
 
-from PySide6.QtCore import QObject, QPointF, Qt, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
 from src.utils.paths import get_icons_dir
@@ -31,6 +31,9 @@ _FLUENT_MAP: dict[str, tuple[str, str]] = {
     # File / Folder / Import
     "folder": ("msc.folder", "#0078D4"),
     "folder_open": ("msc.folder-opened", "#0078D4"),
+    "open_with": ("ri.external-link-line", "#0078D4"),
+    "open_file_location": ("ri.folder-shared-line", "#D97706"),
+    "go_to_folder": ("mdi6.folder-image", "#0078D4"),
     "folder_add": ("msc.new-folder", "#107C41"),
     "pictures_library": ("mdi6.image-album", "#0078D4"),
     "albums": ("mdi6.image-album", "#0078D4"),
@@ -139,6 +142,7 @@ _FLUENT_MAP: dict[str, tuple[str, str]] = {
     "tag_caption_pane": ("msc.layout-sidebar-right", "#0078D4"),
     "zoom_in": ("msc.zoom-in", "#0078D4"),
     "zoom_out": ("msc.zoom-out", "#0078D4"),
+    "lock_zoom": ("mdi6.lock-outline", "#0078D4"),
     "fit_window": ("ri.aspect-ratio-line", "#0078D4"),
     "fit_photos": ("ri.focus-3-line", "#0078D4"),
     "actual_size": ("ri.fullscreen-line", "#0078D4"),
@@ -277,6 +281,29 @@ def _render_fluent_slash_icon(color: str = "#0078D4") -> QIcon:
     return icon
 
 
+def _render_fluent_lock_zoom_icon(color: str = "#0078D4") -> QIcon:
+    """Renders a crisp Fluent/Minimalist magnifying glass with a small padlock badge."""
+    icon = QIcon()
+    for sz in (16, 20, 24, 32, 48):
+        pm = QPixmap(sz, sz)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        s = float(sz)
+        pen = QPen(QColor(color), max(1.4, s * 0.08), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(s * 0.42, s * 0.42), s * 0.27, s * 0.27)
+        p.drawLine(QPointF(s * 0.62, s * 0.62), QPointF(s * 0.84, s * 0.84))
+        # Small padlock badge at bottom-right
+        p.drawArc(QRectF(s * 0.56, s * 0.48, s * 0.22, s * 0.22), 0, 180 * 16)
+        p.setBrush(QColor(color))
+        p.drawRoundedRect(QRectF(s * 0.52, s * 0.60, s * 0.30, s * 0.24), 1.8, 1.8)
+        p.end()
+        icon.addPixmap(pm)
+    return icon
+
+
 _THEME_ASSET_FILES: dict[str, set[str]] = {}
 
 
@@ -319,10 +346,13 @@ def get_icon(kind: str, size: int = 20, color_override: str | None = None) -> QI
     elif f"{kind}.svg" in theme_files:
         icon = QIcon(str(theme_dir / f"{kind}.svg"))
 
-    # Fluent Theme custom forward slash for boolean OR
+    # Fluent Theme custom forward slash for boolean OR and lock_zoom badge
     if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal") and kind in ("boolean_or", "slash"):
         tint = color_override if color_override else ("#333333" if _CURRENT_ICON_THEME == "minimal" else "#0078D4")
         icon = _render_fluent_slash_icon(tint)
+    if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal") and kind == "lock_zoom":
+        tint = color_override if color_override else ("#333333" if _CURRENT_ICON_THEME == "minimal" else "#0078D4")
+        icon = _render_fluent_lock_zoom_icon(tint)
 
     # Fluent Theme via QtAwesome
     if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal"):

@@ -3002,6 +3002,45 @@ class TagAndCaptionDock(QDockWidget):
         self.set_split_compare_checked(False)
         self.split_compare_toggled.emit(False)
 
+    def get_current_full_file_path(self) -> str:
+        """Return the normalized full file path for the active single selection, or ''."""
+        import os
+
+        fname = (self._original_filename or "").strip()
+        folder = (getattr(self, "_current_folder_path", "") or "").strip()
+        if not fname or not folder or getattr(self, "_folder_is_multiple", False):
+            return ""
+        return os.path.normpath(os.path.join(folder, fname))
+
+    def _copy_filename_full_path(self) -> bool:
+        full_path = self.get_current_full_file_path()
+        if not full_path:
+            return False
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setText(full_path)
+            return True
+        return False
+
+    def _build_filename_context_menu(self) -> QMenu:
+        menu = QMenu(self.stack_filename.view_label)
+        act_rename = menu.addAction(make_wlpg_icon("edited", 16), "Rename")
+        can_rename = bool(
+            getattr(self.stack_filename, "_editable", False)
+            and (self._original_filename or "").strip()
+        )
+        act_rename.setEnabled(can_rename)
+        act_rename.triggered.connect(self.focus_filename_rename)
+
+        act_copy = menu.addAction(make_wlpg_icon("copy", 16), "Copy file path")
+        act_copy.setEnabled(bool(self.get_current_full_file_path()))
+        act_copy.triggered.connect(self._copy_filename_full_path)
+        return menu
+
+    def _show_filename_context_menu(self, pos: QPoint) -> None:
+        menu = self._build_filename_context_menu()
+        menu.exec(self.stack_filename.view_label.mapToGlobal(pos))
+
     def focus_filename_rename(self) -> None:
         """Switches to Information mode, reveals dock, and focuses filename input with select-all."""
         self.set_mode("info")
@@ -3349,6 +3388,8 @@ class TagAndCaptionDock(QDockWidget):
         self.stack_filename = _ClickToEditWidget(
             self.txt_filename, self.info_form_frame, empty_placeholder="-"
         )
+        self.stack_filename.view_label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.stack_filename.view_label.customContextMenuRequested.connect(self._show_filename_context_menu)
         form.addRow(make_field_lbl("Filename:"), self.stack_filename)
 
         self._current_folder_path: str = ""

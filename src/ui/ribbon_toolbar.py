@@ -5356,6 +5356,7 @@ class RibbonToolbar(QWidget):
                 getattr(self, "btn_toggle_nav_pane", None),
                 getattr(self, "btn_toggle_tag_pane", None),
                 getattr(self, "btn_view_theme", None),
+                getattr(self, "btn_lock_zoom", None),
             )
             if b is not None
         ]
@@ -7776,6 +7777,13 @@ class RibbonToolbar(QWidget):
         self.btn_zoom_fit.clicked.connect(lambda: self.action_triggered.emit("viewer_zoom_fit"))
         self.btn_zoom_fit.setVisible(False)
         grp_zoom.content_layout.addWidget(self.btn_zoom_fit)
+
+        self.btn_lock_zoom = self._make_btn("Lock\nzoom", "lock_zoom", grp_zoom, large=True)
+        self.btn_lock_zoom.setCheckable(True)
+        self.btn_lock_zoom.setToolTip("Keep current zoom level and pan position when switching photos")
+        self.btn_lock_zoom.clicked.connect(lambda: self.action_triggered.emit("toggle_lock_zoom"))
+        self.btn_lock_zoom.setVisible(False)
+        grp_zoom.content_layout.addWidget(self.btn_lock_zoom)
 
         # Thumbnail zoom slider kept for API/status bar compatibility, hidden from ribbon to match WLPG
         self.slider_zoom = QSlider(Qt.Horizontal, self)
@@ -11840,6 +11848,7 @@ class RibbonToolbar(QWidget):
                 ("slider_zoom", False),
                 ("btn_zoom_actual", True),
                 ("btn_zoom_fit", True),
+                ("btn_lock_zoom", True),
             ):
                 if hasattr(self, attr):
                     getattr(self, attr).setVisible(vis)
@@ -11883,10 +11892,9 @@ class RibbonToolbar(QWidget):
                 self.grp_panes.adjust_to_content()
             if hasattr(self, "slider_zoom"):
                 self.slider_zoom.setVisible(False)
-            if hasattr(self, "btn_zoom_actual"):
-                self.btn_zoom_actual.setVisible(True)
-            if hasattr(self, "btn_zoom_fit"):
-                self.btn_zoom_fit.setVisible(True)
+            for _zb in ("btn_zoom_actual", "btn_zoom_fit", "btn_lock_zoom"):
+                if hasattr(self, _zb):
+                    getattr(self, _zb).setVisible(True)
             if hasattr(self, "grp_zoom"):
                 self.grp_zoom.adjust_to_content()
             if hasattr(self, "_set_zoom_compact"):
@@ -11986,10 +11994,9 @@ class RibbonToolbar(QWidget):
                 self.grp_panes.adjust_to_content()
             if hasattr(self, "slider_zoom"):
                 self.slider_zoom.setVisible(False)
-            if hasattr(self, "btn_zoom_actual"):
-                self.btn_zoom_actual.setVisible(True)
-            if hasattr(self, "btn_zoom_fit"):
-                self.btn_zoom_fit.setVisible(True)
+            for _zb in ("btn_zoom_actual", "btn_zoom_fit", "btn_lock_zoom"):
+                if hasattr(self, _zb):
+                    getattr(self, _zb).setVisible(True)
             if hasattr(self, "grp_zoom"):
                 self.grp_zoom.adjust_to_content()
             if hasattr(self, "_set_zoom_compact"):
@@ -12030,10 +12037,9 @@ class RibbonToolbar(QWidget):
                 self.grp_panes.adjust_to_content()
             if hasattr(self, "slider_zoom"):
                 self.slider_zoom.setVisible(False)
-            if hasattr(self, "btn_zoom_actual"):
-                self.btn_zoom_actual.setVisible(False)
-            if hasattr(self, "btn_zoom_fit"):
-                self.btn_zoom_fit.setVisible(False)
+            for _zb in ("btn_zoom_actual", "btn_zoom_fit", "btn_lock_zoom"):
+                if hasattr(self, _zb):
+                    getattr(self, _zb).setVisible(False)
             if hasattr(self, "grp_zoom"):
                 self.grp_zoom.adjust_to_content()
             if hasattr(self, "_set_zoom_compact"):
