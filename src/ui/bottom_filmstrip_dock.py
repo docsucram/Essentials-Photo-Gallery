@@ -711,21 +711,74 @@ class BottomFilmstripDock(QDockWidget):
         self._override_records_cache = (cache_key, list(out))
         return out
 
+    @staticmethod
+    def _catalog_records_sig(records: Sequence[Any]) -> tuple[int, int | None, int | None]:
+        n = len(records)
+        if n == 0:
+            return (0, None, None)
+        first_id: int | None = None
+        for rec in records:
+            if not getattr(rec, "is_group_header", False):
+                rid = getattr(rec, "id", None)
+                if rid is not None:
+                    first_id = int(rid)
+                    break
+        last_id: int | None = None
+        for rec in reversed(records):
+            if not getattr(rec, "is_group_header", False):
+                rid = getattr(rec, "id", None)
+                if rid is not None:
+                    last_id = int(rid)
+                    break
+        return (n, first_id, last_id)
+
     def refresh_items(self) -> None:
         override = getattr(self, "_override_media_ids", None)
         if override is not None:
+            override_key = tuple(override)
+            if (
+                override_key == getattr(self, "_last_override_key", None)
+                and self.filmstrip_model._items
+                and len(self.filmstrip_model._items) == len(override)
+            ):
+                self.filmstrip_view.viewport().update()
+                cnt = self.filmstrip_model.rowCount()
+                self.lbl_count.setText(f"({cnt:,} items)" if cnt else "")
+                if self._active_media_id is not None and cnt > 0:
+                    self._center_active_media()
+                return
+            self._last_override_key = override_key
+            self._last_source_sig = None
+            self._last_source_records = None
             filtered = self._build_override_records(override)
         else:
+            self._last_override_key = None
             if self._catalog_model is None:
+                self._last_source_sig = None
+                self._last_source_records = None
                 self.filmstrip_model.set_records([])
                 self.lbl_count.setText("")
                 return
-            records = list(getattr(self._catalog_model, "_records", []) or [])
+            records = getattr(self._catalog_model, "_records", None) or []
+            sig = self._catalog_records_sig(records)
+            if (
+                self.filmstrip_model._items
+                and sig == getattr(self, "_last_source_sig", None)
+                and (records is getattr(self, "_last_source_records", None) or sig[0] > 0)
+            ):
+                self.filmstrip_view.viewport().update()
+                cnt = self.filmstrip_model.rowCount()
+                self.lbl_count.setText(f"({cnt:,} items)" if cnt else "")
+                if self._active_media_id is not None and cnt > 0:
+                    self._center_active_media()
+                return
             filtered = [
                 rec
                 for rec in records
                 if not getattr(rec, "is_group_header", False) and getattr(rec, "id", None) is not None
             ]
+            self._last_source_records = records
+            self._last_source_sig = sig
         # Avoid resetting the QListView model (and its scrollbar/layout) on every
         # Next/Previous navigation when the ordered list of media IDs is unchanged.
         same_order = len(filtered) == len(self.filmstrip_model._items) and all(

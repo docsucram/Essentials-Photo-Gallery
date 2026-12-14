@@ -92,10 +92,14 @@ class SemanticIndexWorker(QRunnable):
             if self.candidates is None:
                 rows = self.db_engine.catalog_conn().execute(
                     """
-                    SELECT id, mtime
-                    FROM media
-                    WHERE is_video = 0 AND is_missing = 0
-                    ORDER BY date_taken DESC, id DESC;
+                    SELECT m.id, m.mtime
+                    FROM media m
+                    JOIN folders f ON f.id = m.folder_id
+                    WHERE m.is_video = 0
+                      AND m.is_missing = 0
+                      AND COALESCE(f.scan_semantic, 1) = 1
+                      AND COALESCE(f.monitor_mode, 'always') != 'excluded'
+                    ORDER BY m.date_taken DESC, m.id DESC;
                     """
                 ).fetchall()
                 candidates = [(int(r[0]), int(r[1])) for r in rows]

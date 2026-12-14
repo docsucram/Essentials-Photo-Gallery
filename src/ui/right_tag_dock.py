@@ -2571,6 +2571,9 @@ class TagAndCaptionDock(QDockWidget):
     change_time_requested = Signal()        # user clicked Date Taken link
     filename_committed = Signal(str)        # renamed filename
     folder_open_requested = Signal(str)     # user clicked Folder link to open in Explorer
+    camera_filter_requested = Signal(str)   # user clicked Camera link to filter gallery
+    lens_filter_requested = Signal(str)     # user clicked Lens link to filter gallery
+    film_mode_filter_requested = Signal(str)  # user clicked Film / Profile link to filter gallery
     date_taken_edited = Signal(int)         # new timestamp (epoch seconds)
     author_committed = Signal(str)          # author string
     tag_filter_requested = Signal(int)      # tag_id clicked to filter gallery
@@ -3034,10 +3037,11 @@ class TagAndCaptionDock(QDockWidget):
         face_id: int = 0,
         size: int = 34,
     ) -> QPixmap:
-        """Crops a boxed face from the photo's cached thumbnail or local file as fallback."""
+        """Fast-path face crop from cached thumbnail; offloads full-res disk decode off the GUI thread."""
         import os
-        from PySide6.QtCore import QBuffer, QIODevice, QRunnable, QThreadPool
-        from PySide6.QtGui import QImage, QImageReader
+        from PySide6.QtCore import QBuffer, QIODevice
+        from PySide6.QtGui import QImage
+        from src.ui.face_crop_async_helper import start_async_face_crop_task, start_save_face_thumb_task
         from src.workers.thumb_scheduler import compute_centered_face_crop_rect
 
         rx = float(face_reg.get("rect_x") or 0.0)
@@ -3060,16 +3064,26 @@ class TagAndCaptionDock(QDockWidget):
             except Exception:
                 pass
 
-        if src_img.isNull() and not summary.get("volume_offline"):
-            folder_p = str(summary.get("folder_path") or "")
-            fname = str(summary.get("filename") or "")
-            full_p = os.path.join(folder_p, fname) if folder_p and fname else ""
-            if full_p and os.path.isfile(full_p):
-                reader = QImageReader(full_p)
-                reader.setAutoTransform(True)
-                src_img = reader.read()
+        if not hasattr(self, "_inflight_face_tasks"):
+            self._inflight_face_tasks: set[Any] = set()
 
         if src_img.isNull():
+            if not summary.get("volume_offline") and face_id > 0:
+                folder_p = str(summary.get("folder_path") or "")
+                fname = str(summary.get("filename") or "")
+                full_p = os.path.join(folder_p, fname) if folder_p and fname else ""
+                if full_p:
+                    start_async_face_crop_task(
+                        self,
+                        self._inflight_face_tasks,
+                        int(getattr(self, "_face_crop_gen", 0)),
+                        face_id,
+                        full_p,
+                        (rx, ry, rw, rh),
+                        size,
+                        eng,
+                        self._on_async_face_crop_ready,
+                    )
             return QPixmap()
 
         ix, iy, side, side_h = compute_centered_face_crop_rect(
@@ -3082,27 +3096,29 @@ class TagAndCaptionDock(QDockWidget):
             return QPixmap()
 
         if eng is not None and face_id > 0:
-            crop_96 = cropped.scaled(
-                96, 96, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
-            )
+            crop_96 = cropped.scaled(96, 96, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
             buf = QBuffer()
             buf.open(QIODevice.OpenModeFlag.WriteOnly)
             if crop_96.save(buf, "WEBP", 85):
-                webp_bytes = bytes(buf.data())
-
-                class _SaveFaceThumbTask(QRunnable):
-                    def run(self_task) -> None:
-                        try:
-                            from src.db.repository import ThumbnailRepository
-
-                            ThumbnailRepository(eng).put_face_thumbnail(face_id, webp_bytes)
-                        except Exception:
-                            pass
-
-                QThreadPool.globalInstance().start(_SaveFaceThumbTask())
+                start_save_face_thumb_task(
+                    self, self._inflight_face_tasks, eng, face_id, bytes(buf.data())
+                )
 
         scaled = cropped.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
         return QPixmap.fromImage(scaled)
+
+    def _on_async_face_crop_ready(self, gen: int, face_id: int, img: QImage) -> None:
+        if gen != int(getattr(self, "_face_crop_gen", 0)) or img.isNull():
+            return
+        chip_map = getattr(self, "_face_chip_by_id", None)
+        if not chip_map:
+            return
+        chip = chip_map.get(int(face_id))
+        if chip is not None and hasattr(chip, "icon_lbl"):
+            try:
+                chip.icon_lbl.setPixmap(QPixmap.fromImage(img))
+            except RuntimeError:
+                pass
 
     # -------------------------------------------------------------------------
     # Page 1: Information & Tag Pane (docs/reference_ui/main_ui.png & media_1792165701201_517fc7f1.png)
@@ -3451,13 +3467,19 @@ class TagAndCaptionDock(QDockWidget):
         self.lbl_frame_rate = make_val_lbl()
         form.addRow(make_field_lbl("Frame rate:"), self.lbl_frame_rate)
 
-        self.lbl_camera = make_val_lbl()
+        self.lbl_camera = _ClickableFolderLabel("-", self.info_form_frame)
+        self.lbl_camera.setObjectName("InfoPivotLinkLabel")
+        self.lbl_camera.clicked.connect(lambda: self._emit_pivot_filter(self.lbl_camera, self.camera_filter_requested))
         form.addRow(make_field_lbl("Camera:"), self.lbl_camera)
 
-        self.lbl_lens = make_val_lbl()
+        self.lbl_lens = _ClickableFolderLabel("", self.info_form_frame)
+        self.lbl_lens.setObjectName("InfoPivotLinkLabel")
+        self.lbl_lens.clicked.connect(lambda: self._emit_pivot_filter(self.lbl_lens, self.lens_filter_requested))
         form.addRow(make_field_lbl("Lens:"), self.lbl_lens)
 
-        self.lbl_film_mode = make_val_lbl()
+        self.lbl_film_mode = _ClickableFolderLabel("", self.info_form_frame)
+        self.lbl_film_mode.setObjectName("InfoPivotLinkLabel")
+        self.lbl_film_mode.clicked.connect(lambda: self._emit_pivot_filter(self.lbl_film_mode, self.film_mode_filter_requested))
         form.addRow(make_field_lbl("Film / Profile:"), self.lbl_film_mode)
 
         self.txt_author = QLineEdit(self.info_form_frame)
@@ -7068,8 +7090,9 @@ class TagAndCaptionDock(QDockWidget):
                 self.lbl_dimensions.setText("-")
                 self.lbl_published.setText("-")
                 self.lbl_camera.setText("-")
-                self.lbl_lens.setText("")
-                self.lbl_film_mode.setText("")
+                self._set_pivot_link(self.lbl_camera, "", "")
+                self._set_pivot_link(self.lbl_lens, "", "")
+                self._set_pivot_link(self.lbl_film_mode, "", "")
                 self._apply_video_info_rows(None)
                 self.txt_author.setText("")
                 self.txt_author.setEnabled(False)
@@ -7101,6 +7124,8 @@ class TagAndCaptionDock(QDockWidget):
                 and (float(p.get("rect_w") or 0.0) <= 0.005 or float(p.get("rect_h") or 0.0) <= 0.005)
                 and (p.get("person_name") or p.get("name"))
             ]
+            self._face_crop_gen = int(getattr(self, "_face_crop_gen", 0)) + 1
+            self._face_chip_by_id: dict[int, QWidget] = {}
             for p in face_regions:
                 pname = str(p.get("person_name") or p.get("name") or "").strip()
                 fid = int(p.get("face_id") or p.get("region_id") or p.get("id") or 0)
@@ -7138,6 +7163,8 @@ class TagAndCaptionDock(QDockWidget):
                         lambda fid_val, hov: self.face_region_hovered.emit(fid_val if hov else None)
                     )
                     unknown_chip.show()
+                    if fid > 0:
+                        self._face_chip_by_id[fid] = unknown_chip
                     self.people_chips_layout.addWidget(unknown_chip)
                 else:
                     # Confirmed person (state == 1) or unconfirmed suggestion (state == 0 with person_name)
@@ -7182,6 +7209,8 @@ class TagAndCaptionDock(QDockWidget):
                         lambda pid_val, hov: self.person_hovered.emit(pid_val, hov)
                     )
                     chip.show()
+                    if has_valid_rect and fid > 0:
+                        self._face_chip_by_id[fid] = chip
                     self.people_chips_layout.addWidget(chip)
 
             # Display-level tag deduplication: if both 'Subject/Occasions/Christmas' and 'Christmas' exist, keep only the hierarchical one
@@ -7277,11 +7306,11 @@ class TagAndCaptionDock(QDockWidget):
 
                 make = str(summary.get("camera_make") or "").strip()
                 model = str(summary.get("camera_model") or "").strip()
-                self.lbl_camera.setText(format_camera_display_name(make, model) or "-")
+                self._set_pivot_link(self.lbl_camera, format_camera_display_name(make, model), "Show all photos taken with this camera")
                 lens_val = str(summary.get("lens_model") or "").strip()
                 film_val = str(summary.get("film_mode") or "").strip()
-                self.lbl_lens.setText(lens_val)
-                self.lbl_film_mode.setText(film_val)
+                self._set_pivot_link(self.lbl_lens, lens_val, "Show all photos taken with this lens")
+                self._set_pivot_link(self.lbl_film_mode, film_val, "Show all photos with this film profile")
 
                 author_val = str(summary.get("author") or "").strip()
                 self.txt_author.setText(author_val)
@@ -7387,9 +7416,9 @@ class TagAndCaptionDock(QDockWidget):
 
                 self.lbl_dimensions.setText("-")
                 self.lbl_published.setText("-")
-                self.lbl_camera.setText("-")
-                self.lbl_lens.setText("")
-                self.lbl_film_mode.setText("")
+                self._set_pivot_link(self.lbl_camera, "", "")
+                self._set_pivot_link(self.lbl_lens, "", "")
+                self._set_pivot_link(self.lbl_film_mode, "", "")
                 self.txt_author.setText("-")
                 self.txt_author.setEnabled(False)
                 self.stack_author.set_display_text("-")
@@ -7465,11 +7494,11 @@ class TagAndCaptionDock(QDockWidget):
             return
         lens_val = str(enriched.get("lens_model") or "").strip()
         if lens_val:
-            self.lbl_lens.setText(lens_val)
+            self._set_pivot_link(self.lbl_lens, lens_val, "Show all photos taken with this lens")
             form.setRowVisible(self.lbl_lens, True)
         film_val = str(enriched.get("film_mode") or "").strip()
         if film_val:
-            self.lbl_film_mode.setText(film_val)
+            self._set_pivot_link(self.lbl_film_mode, film_val, "Show all photos with this film profile")
             form.setRowVisible(self.lbl_film_mode, True)
         fl35 = enriched.get("focal_length_35mm")
         if fl35:
@@ -7695,6 +7724,37 @@ class TagAndCaptionDock(QDockWidget):
     def _on_folder_label_clicked(self) -> None:
         if getattr(self, "_current_folder_path", ""):
             self.folder_open_requested.emit(self._current_folder_path)
+
+    def _emit_pivot_filter(self, lbl: _ClickableFolderLabel, sig: Any) -> None:
+        val = lbl.text().strip()
+        if val and val != "-":
+            sig.emit(val)
+
+    def _set_pivot_link(self, lbl: _ClickableFolderLabel, value: str, tooltip: str) -> None:
+        clean = str(value or "").strip()
+        if clean and clean != "-":
+            lbl.setText(clean)
+            lbl.setToolTip(tooltip)
+            lbl.set_clickable(True)
+        else:
+            lbl.setText("-" if lbl is getattr(self, "lbl_camera", None) else "")
+            lbl.setToolTip("")
+            lbl.set_clickable(False)
+        self._update_pivot_link_style(lbl)
+
+    def _update_pivot_link_style(self, lbl: _ClickableFolderLabel) -> None:
+        is_dark = getattr(self, "_is_dark", False)
+        if lbl.is_clickable():
+            col, hover_col = ("#60A5FA", "#93C5FD") if is_dark else ("#0066CC", "#004C99")
+            lbl.setStyleSheet(
+                f"QLabel#InfoPivotLinkLabel {{ color: {col}; font-family: 'Segoe UI'; font-size: 9pt; background: transparent; border: none; }} "
+                f"QLabel#InfoPivotLinkLabel:hover {{ color: {hover_col}; text-decoration: underline; }}"
+            )
+        else:
+            col = "#E2E8F0" if is_dark else "#1E293B"
+            lbl.setStyleSheet(
+                f"QLabel#InfoPivotLinkLabel {{ color: {col}; font-family: 'Segoe UI'; font-size: 9pt; background: transparent; border: none; }}"
+            )
 
     def _on_datetime_committed(self) -> None:
         if self._updating_ui or not self._selected_ids:
@@ -8026,13 +8086,21 @@ class TagAndCaptionDock(QDockWidget):
                 fld_item = form.itemAt(row, QFormLayout.FieldRole)
                 if fld_item and isinstance(fld_item.widget(), QLabel):
                     fld_widget = fld_item.widget()
-                    if hasattr(self, "lbl_folder") and fld_widget is self.lbl_folder:
+                    if fld_widget in (
+                        getattr(self, "lbl_folder", None),
+                        getattr(self, "lbl_camera", None),
+                        getattr(self, "lbl_lens", None),
+                        getattr(self, "lbl_film_mode", None),
+                    ):
                         continue
                     fld_widget.setStyleSheet(
                         f"color: {'#E2E8F0' if is_dark else '#1E293B'}; font-family: 'Segoe UI'; font-size: 9pt;"
                     )
         if hasattr(self, "lbl_folder"):
             self._update_folder_link_style()
+        for _pl in (getattr(self, "lbl_camera", None), getattr(self, "lbl_lens", None), getattr(self, "lbl_film_mode", None)):
+            if _pl is not None:
+                self._update_pivot_link_style(_pl)
 
         # Update existing people/tag chips only if visible
         if hasattr(self, "people_chips_layout") and self.isVisible():

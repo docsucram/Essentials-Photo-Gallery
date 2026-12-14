@@ -68,7 +68,17 @@ _TOKEN_ICONS: dict[str, str] = {
     "month": "📅",
     "month_year": "📅",
     "date_range": "📅",
+    "month_day_range": "📅",
     "day_of_week": "📅",
+    "file_size": "💾",
+    "lens_model": "🔭",
+    "film_mode": "🎞",
+    "iso": "📷",
+    "aperture": "📷",
+    "focal_length": "🔭",
+    "megapixels": "🖼",
+    "quoted_phrase": '""',
+    "visual_exclude": "✕",
     "literal": "Aa",
 }
 
@@ -80,7 +90,10 @@ _ALT_LABELS: dict[str, str] = {
     "month": "Month",
     "month_year": "Date",
     "date_range": "Date",
+    "month_day_range": "Date",
     "day_of_week": "Day",
+    "lens_model": "Lens",
+    "film_mode": "Film / Profile",
     "literal": "Literal text",
     "dismissed": "Ignore token",
 }
@@ -99,7 +112,7 @@ class _SemanticEncodeSignals(QObject):
 
 
 class _SemanticEncodeRunnable(QRunnable):
-    """Encodes natural-language visual residual phrase and scores floor vectors off the GUI thread."""
+    """Encodes natural-language visual residual phrase (including OR / NOT) off the GUI thread."""
 
     def __init__(
         self,
@@ -110,6 +123,8 @@ class _SemanticEncodeRunnable(QRunnable):
         semantic_repo: Any = None,
         get_scope_ids: Any = None,
         run_floor_query: bool = False,
+        visual_or_groups: tuple[tuple[str, ...], ...] = (),
+        exclude_visual_queries: tuple[str, ...] = (),
     ) -> None:
         super().__init__()
         self.setAutoDelete(True)
@@ -119,7 +134,14 @@ class _SemanticEncodeRunnable(QRunnable):
         self.semantic_repo = semantic_repo
         self.get_scope_ids = get_scope_ids
         self.run_floor_query = bool(run_floor_query)
+        self.visual_or_groups = tuple(visual_or_groups or ())
+        self.exclude_visual_queries = tuple(exclude_visual_queries or ())
         self.signals = _SemanticEncodeSignals()
+
+    def _encode_phrase(self, phrase: str) -> Any:
+        if hasattr(self.semantic_engine, "encode_text_ensemble"):
+            return self.semantic_engine.encode_text_ensemble(phrase)
+        return self.semantic_engine.encode_text(phrase)
 
     def run(self) -> None:
         vec = None
@@ -127,8 +149,28 @@ class _SemanticEncodeRunnable(QRunnable):
         min_t = _FLOOR_THRESHOLD
         try:
             if self.semantic_engine is not None and self.semantic_engine.is_available():
-                vec = self.semantic_engine.encode_text(self.visual_query)
-                if vec is not None and self.run_floor_query and self.semantic_repo is not None:
+                pos_or_vecs: list[list[Any]] = []
+                if self.visual_or_groups:
+                    for grp in self.visual_or_groups:
+                        gvecs = [v for b in grp if (v := self._encode_phrase(b)) is not None]
+                        if gvecs:
+                            pos_or_vecs.append(gvecs)
+                    if pos_or_vecs and pos_or_vecs[0]:
+                        vec = pos_or_vecs[0][0]
+                elif self.visual_query.strip():
+                    vec = self._encode_phrase(self.visual_query)
+                    if vec is not None:
+                        pos_or_vecs = [[vec]]
+
+                neg_vecs = [
+                    v for nq in self.exclude_visual_queries
+                    if nq.strip() and (v := self._encode_phrase(nq)) is not None
+                ]
+                if vec is None and neg_vecs:
+                    # Pure-negative visual query sentinel so Stage 2 runs
+                    vec = neg_vecs[0]
+
+                if (pos_or_vecs or neg_vecs) and self.run_floor_query and self.semantic_repo is not None:
                     mid = (
                         self.semantic_engine.active_model_id()
                         if hasattr(self.semantic_engine, "active_model_id")
@@ -136,13 +178,24 @@ class _SemanticEncodeRunnable(QRunnable):
                     )
                     min_t, _def_t, _max_t = get_model_threshold_bounds(mid)
                     scope_ids = self.get_scope_ids() if callable(self.get_scope_ids) else None
-                    floor_scored = self.semantic_engine.query_by_vector(
-                        self.semantic_repo,
-                        vec,
-                        threshold=min_t,
-                        limit=2000,
-                        scope_ids=scope_ids,
-                    )
+                    if (self.visual_or_groups or neg_vecs) and hasattr(self.semantic_engine, "query_boolean_vectors"):
+                        floor_scored = self.semantic_engine.query_boolean_vectors(
+                            self.semantic_repo,
+                            pos_or_vecs or None,
+                            neg_vectors=neg_vecs or None,
+                            threshold=min_t,
+                            neg_floor=min_t,
+                            limit=50000 if not pos_or_vecs else 2000,
+                            scope_ids=scope_ids,
+                        )
+                    elif vec is not None:
+                        floor_scored = self.semantic_engine.query_by_vector(
+                            self.semantic_repo,
+                            vec,
+                            threshold=min_t,
+                            limit=2000,
+                            scope_ids=scope_ids,
+                        )
         except Exception as exc:
             logger.debug("Async CLIP encode_text failed: %s", exc)
         try:
@@ -176,6 +229,12 @@ def _run_hybrid_sql_pipeline(
 
     stage1_spec = merge_parsed_query_into_spec(base_spec, parsed, stage1_text=True)
     stage1_records = catalog_repo.query_media_records(stage1_spec)
+
+    # Pure-negative visual query (e.g. "2025 NOT people"): filter Stage 1 by non-excluded IDs
+    if not parsed.visual_query.strip() and parsed.exclude_visual_queries:
+        allowed_neg_ids = {int(mid) for mid, _sc in floor_scored_all}
+        filtered = [r for r in stage1_records if int(r.id) in allowed_neg_ids]
+        return stage1_records, {}, floor_scored_all, filtered, filtered, len(filtered), False
 
     struct_spec = merge_parsed_query_into_spec(base_spec, parsed, stage1_text=False)
     pool_records = catalog_repo.query_media_records(_dc_replace(struct_spec, group_by="none"))
@@ -263,6 +322,7 @@ class QueryInterpretationBar(QFrame):
     override_changed = Signal(str, str)     # (token_key, override_kind)
     sensitivity_changed = Signal(float)     # threshold in [0.10, 0.28]
     visibility_changed = Signal()
+    save_as_smart_album_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -336,6 +396,16 @@ class QueryInterpretationBar(QFrame):
         self.visual_slider_host.setVisible(False)
         outer.addWidget(self.visual_slider_host, 0)
 
+        self.btn_save_smart_album = QPushButton("Save as Smart Album…", self)
+        self.btn_save_smart_album.setObjectName("BtnSaveSmartAlbum")
+        self.btn_save_smart_album.setFixedHeight(22)
+        self.btn_save_smart_album.setCursor(Qt.PointingHandCursor)
+        self.btn_save_smart_album.setFont(QFont("Segoe UI", 8))
+        self.btn_save_smart_album.setToolTip("Save this Smart Search as a live Smart Album")
+        self.btn_save_smart_album.clicked.connect(self.save_as_smart_album_requested.emit)
+        self.btn_save_smart_album.setVisible(False)
+        outer.addWidget(self.btn_save_smart_album, 0)
+
     def sync_sensitivity_bounds(self, model_id: str | None = None) -> None:
         """Sync slider range & default threshold to active SemanticEngine model specs."""
         min_t, def_t, max_t = get_model_threshold_bounds(model_id)
@@ -377,6 +447,14 @@ class QueryInterpretationBar(QFrame):
             f"QSlider::handle:horizontal {{ width: 11px; height: 11px; margin: -4px 0; "
             f"border-radius: 5px; background: {tok.bg_elevated}; border: 2px solid {tok.accent}; }}"
         )
+        self.btn_save_smart_album.setStyleSheet(
+            f"QPushButton#BtnSaveSmartAlbum {{"
+            f" background: {tok.bg_elevated}; color: {tok.text_primary};"
+            f" border: 1px solid {tok.border_subtle}; border-radius: 10px;"
+            f" padding: 1px 9px; font-family: 'Segoe UI'; font-size: 8pt;"
+            f"}}"
+            f"QPushButton#BtnSaveSmartAlbum:hover {{ border-color: {tok.accent}; background: {tok.bg_hover}; }}"
+        )
         if self._last_parsed is not None:
             self._last_pill_sig = None
             self._rebuild_pills()
@@ -386,10 +464,15 @@ class QueryInterpretationBar(QFrame):
         *,
         is_visual: bool = False,
         is_literal: bool = False,
+        is_negated: bool = False,
         has_dropdown: bool = False,
     ) -> str:
         tok = self._tokens
-        if is_literal:
+        if is_negated:
+            bg = "#3B181C" if tok.is_dark else "#FEE2E2"
+            fg = "#FCA5A5" if tok.is_dark else "#991B1B"
+            brd = "#991B1B" if tok.is_dark else "#FCA5A5"
+        elif is_literal:
             bg, fg, brd = tok.bg_elevated, tok.text_secondary, tok.border_subtle
         elif is_visual:
             bg = "#1E293B" if tok.is_dark else "#E8F1FE"
@@ -456,13 +539,15 @@ class QueryInterpretationBar(QFrame):
 
     def _compute_pill_sig(self, parsed: ParsedSearchQuery, show_vis: bool, vq: str) -> tuple[Any, ...]:
         tok_sig = tuple(
-            (t.key, t.kind, t.display, t.ambiguous, t.alternatives)
+            (t.key, t.kind, t.display, t.ambiguous, t.alternatives, t.negated)
             for t in parsed.tokens
             if t.kind != "dismissed"
         )
         return (
             self._theme_name,
             tok_sig,
+            tuple(getattr(parsed, "or_after_keys", ()) or ()),
+            tuple(getattr(parsed, "visual_or_groups", ()) or ()) if show_vis else (),
             bool(show_vis),
             vq if show_vis else "",
             parsed.visual_tag_matches if show_vis else (),
@@ -519,6 +604,7 @@ class QueryInterpretationBar(QFrame):
         if parsed is None or parsed.text_only or not parsed.raw_text.strip():
             self._clear_pills()
             self.visual_slider_host.setVisible(False)
+            self.btn_save_smart_album.setVisible(False)
             self._set_visible_state(False)
             return
 
@@ -532,9 +618,11 @@ class QueryInterpretationBar(QFrame):
         if not (has_tokens or has_visual):
             self._clear_pills()
             self.visual_slider_host.setVisible(False)
+            self.btn_save_smart_album.setVisible(False)
             self._set_visible_state(False)
             return
 
+        self.btn_save_smart_album.setVisible(bool(parsed.has_structured_tokens or has_visual))
         sig = self._compute_pill_sig(parsed, has_visual, vq)
         if sig != self._last_pill_sig:
             self._rebuild_pills()
@@ -592,19 +680,26 @@ class QueryInterpretationBar(QFrame):
             return
 
         menu_qss = popup_chrome_qss(self._tokens)
+        or_after = set(getattr(parsed, "or_after_keys", ()) or ())
         for tok_item in parsed.tokens:
             if tok_item.kind == "dismissed":
                 continue
-            icon = _TOKEN_ICONS.get(tok_item.kind, "•")
+            is_neg = bool(getattr(tok_item, "negated", False))
+            icon = "✕" if is_neg else _TOKEN_ICONS.get(tok_item.kind, "•")
+            disp_txt = tok_item.display
+            if not is_neg and icon and disp_txt.startswith(f"{icon} "):
+                disp_txt = disp_txt[len(icon) + 1 :]
+            lbl_core = f"NOT {tok_item.display}" if is_neg else disp_txt
             if tok_item.ambiguous and tok_item.alternatives:
                 btn = QToolButton(self.pills_host)
-                btn.setText(f"{icon} {tok_item.display}")
+                btn.setText(f"{icon} {lbl_core}")
                 btn.setPopupMode(QToolButton.InstantPopup)
                 btn.setFixedHeight(22)
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.setStyleSheet(
                     self._pill_stylesheet(
                         is_literal=(tok_item.kind == "literal"),
+                        is_negated=is_neg,
                         has_dropdown=True,
                     )
                 )
@@ -637,7 +732,7 @@ class QueryInterpretationBar(QFrame):
                     if tok_item.kind in ("person", "place", "tag", "month", "month_year", "day_of_week", "date_range")
                     else "dismissed"
                 )
-                btn.setText(f"{icon} {tok_item.display} ×")
+                btn.setText(f"{icon} {lbl_core} ×")
                 btn.setFixedHeight(22)
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.setToolTip(
@@ -645,11 +740,18 @@ class QueryInterpretationBar(QFrame):
                     if dismiss_target == "literal"
                     else f"Dismiss '{tok_item.raw_text}' constraint"
                 )
-                btn.setStyleSheet(self._pill_stylesheet(is_literal=(tok_item.kind == "literal")))
+                btn.setStyleSheet(
+                    self._pill_stylesheet(is_literal=(tok_item.kind == "literal"), is_negated=is_neg)
+                )
                 btn.clicked.connect(
                     lambda _c=False, k=tok_item.key, t=dismiss_target: self.override_changed.emit(k, t)
                 )
                 self.pills_layout.addWidget(btn)
+            if tok_item.key in or_after:
+                or_lbl = QLabel("OR", self.pills_host)
+                or_lbl.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
+                or_lbl.setStyleSheet(f"color: {self._tokens.text_secondary}; background: transparent; padding: 0 2px;")
+                self.pills_layout.addWidget(or_lbl)
 
         vq = parsed.visual_query.strip()
         show_vis = bool(
@@ -659,36 +761,55 @@ class QueryInterpretationBar(QFrame):
             and (self._visual_busy or self._stage1_busy or self._visual_evaluated)
         )
         if show_vis:
-            vpill = QToolButton(self.pills_host)
-            vpill.setText(f'✨ "{vq}"')
-            vpill.setFixedHeight(22)
-            vpill.setCursor(Qt.PointingHandCursor)
-            v_tags = tuple(getattr(parsed, "visual_tag_matches", ()) or ())
-            if v_tags:
-                vpill.setPopupMode(QToolButton.InstantPopup)
-                vpill.setToolTip("Smart search phrase — choose Tag only or Literal text")
-                vpill.setStyleSheet(self._pill_stylesheet(is_visual=True, has_dropdown=True))
-                vmenu = QMenu(vpill)
-                vmenu.setStyleSheet(menu_qss)
-                act_smart = vmenu.addAction(f'✨ Smart search: "{vq}"')
-                act_smart.setCheckable(True)
-                act_smart.setChecked(True)
-                for _tid, tname in v_tags:
-                    act_t = vmenu.addAction(f"🏷 Tag only: {tname}")
-                    act_t.triggered.connect(
-                        lambda _c=False, tk=tname.lower(): self.override_changed.emit(tk, "tag")
-                    )
-                vmenu.addSeparator()
-                act_lit = vmenu.addAction(f'Aa Literal text only: "{vq}"')
-                act_lit.triggered.connect(
-                    lambda _c=False, lk=vq.lower(): self.override_changed.emit(lk, "literal")
-                )
-                vpill.setMenu(vmenu)
+            vis_or_groups = tuple(getattr(parsed, "visual_or_groups", ()) or ())
+            if vis_or_groups and len(vis_or_groups[0]) >= 2:
+                branches = vis_or_groups[0]
+                for bi, branch in enumerate(branches):
+                    if bi > 0:
+                        or_lbl = QLabel("OR", self.pills_host)
+                        or_lbl.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
+                        or_lbl.setStyleSheet(
+                            f"color: {self._tokens.text_secondary}; background: transparent; padding: 0 2px;"
+                        )
+                        self.pills_layout.addWidget(or_lbl)
+                    bpill = QToolButton(self.pills_host)
+                    bpill.setText(f'✨ "{branch}"')
+                    bpill.setFixedHeight(22)
+                    bpill.setCursor(Qt.PointingHandCursor)
+                    bpill.setToolTip("AI visual OR branch")
+                    bpill.setStyleSheet(self._pill_stylesheet(is_visual=True))
+                    self.pills_layout.addWidget(bpill)
             else:
-                vpill.setToolTip("AI visual phrase — click to search as literal text")
-                vpill.setStyleSheet(self._pill_stylesheet(is_visual=True))
-                vpill.clicked.connect(lambda _c=False, k=vq.lower(): self.override_changed.emit(k, "literal"))
-            self.pills_layout.addWidget(vpill)
+                vpill = QToolButton(self.pills_host)
+                vpill.setText(f'✨ "{vq}"')
+                vpill.setFixedHeight(22)
+                vpill.setCursor(Qt.PointingHandCursor)
+                v_tags = tuple(getattr(parsed, "visual_tag_matches", ()) or ())
+                if v_tags:
+                    vpill.setPopupMode(QToolButton.InstantPopup)
+                    vpill.setToolTip("Smart search phrase — choose Tag only or Literal text")
+                    vpill.setStyleSheet(self._pill_stylesheet(is_visual=True, has_dropdown=True))
+                    vmenu = QMenu(vpill)
+                    vmenu.setStyleSheet(menu_qss)
+                    act_smart = vmenu.addAction(f'✨ Smart search: "{vq}"')
+                    act_smart.setCheckable(True)
+                    act_smart.setChecked(True)
+                    for _tid, tname in v_tags:
+                        act_t = vmenu.addAction(f"🏷 Tag only: {tname}")
+                        act_t.triggered.connect(
+                            lambda _c=False, tk=tname.lower(): self.override_changed.emit(tk, "tag")
+                        )
+                    vmenu.addSeparator()
+                    act_lit = vmenu.addAction(f'Aa Literal text only: "{vq}"')
+                    act_lit.triggered.connect(
+                        lambda _c=False, lk=vq.lower(): self.override_changed.emit(lk, "literal")
+                    )
+                    vpill.setMenu(vmenu)
+                else:
+                    vpill.setToolTip("AI visual phrase — click to search as literal text")
+                    vpill.setStyleSheet(self._pill_stylesheet(is_visual=True))
+                    vpill.clicked.connect(lambda _c=False, k=vq.lower(): self.override_changed.emit(k, "literal"))
+                self.pills_layout.addWidget(vpill)
 
         if not self._embedded_in_scope_bar:
             self.pills_layout.addStretch(1)
@@ -772,6 +893,14 @@ class HybridSearchController(QObject):
         self._bar.override_changed.connect(self._on_override_changed)
         self._bar.sensitivity_changed.connect(self._on_sensitivity_changed)
         self._last_ai_eligible: bool = False
+
+    def build_smart_album_payload(self) -> tuple[str, dict[str, Any]]:
+        """Convert the current parsed query into `(name, rules_dict)` for SmartAlbumDialog."""
+        from src.core.smart_search_to_album import parsed_query_to_smart_album_rules
+
+        if self._parsed is None:
+            return "Smart Search Album", {"match_mode": "all", "rules": []}
+        return parsed_query_to_smart_album_rules(self._parsed, self._parsed.raw_text)
 
     def invalidate_entity_index(self) -> None:
         self._entity_index = None
@@ -950,9 +1079,10 @@ class HybridSearchController(QObject):
         if self._parsed is None or self._parsed.text_only:
             return False
         vq = self._parsed.visual_query.strip()
-        if len(vq) < 2 or not self._is_semantic_installed():
+        has_neg_vis = bool(getattr(self._parsed, "exclude_visual_queries", ()))
+        if (len(vq) < 2 and not has_neg_vis) or not self._is_semantic_installed():
             return False
-        if self._overrides.get(vq.lower()) == "literal":
+        if vq and self._overrides.get(vq.lower()) == "literal":
             return False
         return "PYTEST_CURRENT_TEST" not in os.environ
 
@@ -961,11 +1091,14 @@ class HybridSearchController(QObject):
         if self._parsed is None or self._parsed.text_only:
             return
         vq = self._parsed.visual_query.strip()
-        if len(vq) < 2 or not self._is_semantic_installed():
+        vis_or = tuple(getattr(self._parsed, "visual_or_groups", ()) or ())
+        neg_vis = tuple(getattr(self._parsed, "exclude_visual_queries", ()) or ())
+        if (len(vq) < 2 and not neg_vis) or not self._is_semantic_installed():
             return
-        if self._overrides.get(vq.lower()) == "literal":
+        if vq and self._overrides.get(vq.lower()) == "literal":
             return
-        if self._encoded_query == vq and self._encoded_vec is not None:
+        cache_key = f"{vq}|{vis_or}|{neg_vis}"
+        if self._encoded_query == cache_key and self._encoded_vec is not None:
             self._score_floor_vectors()
             self.query_updated.emit()
             return
@@ -984,6 +1117,8 @@ class HybridSearchController(QObject):
             semantic_repo=rep,
             get_scope_ids=self._get_scope_ids,
             run_floor_query=run_floor_async,
+            visual_or_groups=vis_or,
+            exclude_visual_queries=neg_vis,
         )
         runnable.signals.finished.connect(self._on_encode_finished)
         QThreadPool.globalInstance().start(runnable)
@@ -1006,7 +1141,9 @@ class HybridSearchController(QObject):
             self._clear_visual_cache()
             self._sync_bar()
             return
-        self._encoded_query = vq
+        vis_or = tuple(getattr(self._parsed, "visual_or_groups", ()) or ())
+        neg_vis = tuple(getattr(self._parsed, "exclude_visual_queries", ()) or ())
+        self._encoded_query = f"{vq}|{vis_or}|{neg_vis}"
         self._encoded_vec = vec
         if floor_scored is not None:
             self._floor_threshold = float(floor_threshold)

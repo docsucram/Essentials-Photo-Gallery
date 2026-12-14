@@ -251,3 +251,40 @@ def add_doc_override_to_context_menu(
         current_override=cur_override,
         on_set_override=on_set_override,
     )
+
+
+def filter_group_by_criteria(
+    criteria: Sequence[tuple[str, str]],
+    has_film_modes: bool,
+    current_group: str = "",
+) -> list[tuple[str, str]]:
+    """Hide 'Film / Profile' Group by option when catalog has 0 film_mode rows (unless active)."""
+    if has_film_modes or str(current_group or "").lower() == "film_mode":
+        return list(criteria)
+    return [(lbl, key) for lbl, key in criteria if key != "film_mode"]
+
+
+def populate_exif_facet_submenu(
+    sub_menu: QMenu,
+    provider: Callable[[], Sequence[tuple[str, int]]] | None,
+    active_value: str,
+    on_select: Callable[[str], None],
+) -> None:
+    """Populate Lens or Film / Profile submenu with counts and hide it when empty."""
+    sub_menu.clear()
+    items: list[tuple[str, int]] = []
+    if callable(provider):
+        try:
+            items = [(str(v), int(c)) for v, c in (provider() or ()) if str(v).strip()]
+        except Exception:
+            items = []
+    sub_menu.menuAction().setVisible(bool(items))
+    if not items:
+        return
+    act_low = active_value.strip().lower()
+    for name, cnt in items[:50]:
+        act = QAction(f"{name} ({cnt:,})", sub_menu)
+        act.setCheckable(True)
+        act.setChecked(bool(act_low and name.strip().lower() == act_low))
+        act.triggered.connect(lambda _c=False, v=name: on_select(v))
+        sub_menu.addAction(act)

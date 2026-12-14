@@ -649,6 +649,16 @@ class ExifToolService:
             "-Composite:GPSLatitude",
             "-Composite:GPSLongitude",
             "-QuickTime:GPSCoordinates",
+            "-QuickTime:Make",
+            "-QuickTime:Model",
+            "-Keys:Make",
+            "-Keys:Model",
+            "-UserData:Make",
+            "-UserData:Model",
+            "-EXIF:Make",
+            "-EXIF:Model",
+            "-QuickTime:AndroidManufacturer",
+            "-QuickTime:AndroidModel",
             str(filepath),
         ]
         try:
@@ -692,10 +702,38 @@ class ExifToolService:
             lat = None
             lon = None
 
+        camera_make: str | None = None
+        for key in (
+            "QuickTime:Make",
+            "Keys:Make",
+            "UserData:Make",
+            "EXIF:Make",
+            "QuickTime:AndroidManufacturer",
+        ):
+            val = str(row.get(key) or "").strip()
+            if val:
+                camera_make = val
+                break
+
+        camera_model: str | None = None
+        for key in (
+            "QuickTime:Model",
+            "Keys:Model",
+            "UserData:Model",
+            "EXIF:Model",
+            "QuickTime:AndroidModel",
+        ):
+            val = str(row.get(key) or "").strip()
+            if val:
+                camera_model = val
+                break
+
         return {
             "date_taken": date_taken,
             "lat": lat,
             "lon": lon,
+            "camera_make": camera_make,
+            "camera_model": camera_model,
         }
 
     def write_metadata(
@@ -1116,6 +1154,8 @@ def update_exiftool_enrichment_db(
     location_country: str | None = None,
     location_state: str | None = None,
     location_city: str | None = None,
+    camera_make: str | None = None,
+    camera_model: str | None = None,
 ) -> None:
     """
     Persist ExifTool enthusiast/video enrichment fields for a single media row.
@@ -1125,7 +1165,7 @@ def update_exiftool_enrichment_db(
     """
     conn = engine.catalog_conn()
     row = conn.execute(
-        "SELECT lens_model, focal_length_35mm, film_mode, shutter_count, lat, lon, location_name FROM media WHERE id = ?;",
+        "SELECT lens_model, focal_length_35mm, film_mode, shutter_count, lat, lon, location_name, camera_make, camera_model FROM media WHERE id = ?;",
         (int(media_id),),
     ).fetchone()
     if row is None:
@@ -1178,6 +1218,16 @@ def update_exiftool_enrichment_db(
         if location_city:
             updates.append("location_city = ?")
             params.append(str(location_city).strip())
+
+    new_make = str(camera_make).strip() if camera_make else ""
+    if new_make and not str(row["camera_make"] or "").strip():
+        updates.append("camera_make = ?")
+        params.append(new_make)
+
+    new_model = str(camera_model).strip() if camera_model else ""
+    if new_model and not str(row["camera_model"] or "").strip():
+        updates.append("camera_model = ?")
+        params.append(new_model)
 
     params.append(int(media_id))
     with engine.write_lock:

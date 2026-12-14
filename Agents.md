@@ -32,3 +32,8 @@
 
 \- Metadata write-back: lossless in-file XMP embedding for JPEG/PNG/WebP only; zero sidecars for BMP/GIF/HEIC/TIFF/videos; Camera RAW `.xmp` sidecars strictly opt-in (`metadata/write\_raw\_sidecars`); never set `metadata\_dirty = 1` on scans, moves, or catalog-only flags.
 
+## Documentation & Release Notes
+
+- In `RELEASES.md`, write the intro (1–2 short sentences), **What's New**, and **Improvements & Fixes** in plain, scannable user-facing English matching `v0.22.0` / `v0.23.0` (no source file paths, class/method names, Qt widget names, `QSettings` keys, or SQL column/index names above the fold).
+- Put all code-level, schema, module, and implementation details inside `<details><summary>Full Technical Changelog</summary>` so the About dialog's *"Show full technical changelog"* toggle separates user notes from developer notes cleanly.
+

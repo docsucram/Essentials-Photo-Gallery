@@ -33,8 +33,11 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QRadioButton,
+    QScrollArea,
     QSplitter,
     QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -162,6 +165,8 @@ def format_folder_badges(folder: dict[str, Any]) -> str:
         badges.append("No Faces")
     if int(folder.get("scan_ocr") if folder.get("scan_ocr") is not None else 1) == 0:
         badges.append("No OCR")
+    if int(folder.get("scan_semantic") if folder.get("scan_semantic") is not None else 1) == 0:
+        badges.append("No AI")
     if mode == "excluded":
         badges.append("Excluded")
 
@@ -247,7 +252,7 @@ def _make_folder_row_icon(mode: str) -> QIcon:
 
 
 def _make_feature_icon(kind: str, enabled: bool) -> QIcon:
-    """Paint compact 16x16 right-side indicator icons for Faces, OCR, and Private."""
+    """Paint compact 16x16 indicator icons for Faces, OCR, AI, and Private."""
     key = (kind, bool(enabled))
     cached = _FEATURE_ICON_CACHE.get(key)
     if cached is not None:
@@ -259,12 +264,20 @@ def _make_feature_icon(kind: str, enabled: bool) -> QIcon:
     p.setRenderHint(QPainter.Antialiasing, True)
 
     if kind == "private":
-        color = QColor("#D97706")
-        p.setPen(QPen(color, 1.5))
-        p.setBrush(Qt.NoBrush)
-        p.drawArc(QRectF(5, 2, 6, 6), 0, 180 * 16)
-        p.setBrush(color)
-        p.drawRoundedRect(QRectF(3.5, 6.5, 9, 7.5), 1.5, 1.5)
+        if enabled:
+            color = QColor("#D97706")
+            p.setPen(QPen(color, 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawArc(QRectF(5, 2, 6, 6), 0, 180 * 16)
+            p.setBrush(color)
+            p.drawRoundedRect(QRectF(3.5, 6.5, 9, 7.5), 1.5, 1.5)
+        else:
+            color = QColor("#94A3B8")
+            p.setPen(QPen(color, 1.3))
+            p.setBrush(Qt.NoBrush)
+            # Open shackle (shifted up & open on right)
+            p.drawArc(QRectF(5.5, 1.5, 6, 6), 20 * 16, 160 * 16)
+            p.drawRoundedRect(QRectF(3.5, 7.0, 9, 7.0), 1.5, 1.5)
     elif kind == "faces":
         color = QColor("#2563EB") if enabled else QColor("#CBD5E1")
         p.setPen(QPen(color, 1.5))
@@ -287,18 +300,96 @@ def _make_feature_icon(kind: str, enabled: bool) -> QIcon:
         if not enabled:
             p.setPen(QPen(QColor("#94A3B8"), 1.5, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(3, 13, 13, 3)
+    elif kind == "ai":
+        color = QColor("#7C3AED") if enabled else QColor("#CBD5E1")
+        p.setPen(QPen(color, 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(color if enabled else Qt.NoBrush)
+        # 4-point sparkle
+        spark = QPolygonF([
+            QPointF(8.0, 1.8),
+            QPointF(9.6, 6.4),
+            QPointF(14.2, 8.0),
+            QPointF(9.6, 9.6),
+            QPointF(8.0, 14.2),
+            QPointF(6.4, 9.6),
+            QPointF(1.8, 8.0),
+            QPointF(6.4, 6.4),
+        ])
+        p.drawPolygon(spark)
+        if not enabled:
+            p.setPen(QPen(QColor("#94A3B8"), 1.5, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(3, 13, 13, 3)
     p.end()
     icon = QIcon(pm)
     _FEATURE_ICON_CACHE[key] = icon
     return icon
 
 
+class _CenteredIconDelegate(QStyledItemDelegate):
+    """Centers QTreeWidgetItem icons inside fixed-width policy columns."""
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        raw_icon = index.data(Qt.DecorationRole)
+        icon = raw_icon if isinstance(raw_icon, QIcon) and not raw_icon.isNull() else opt.icon
+        opt.icon = QIcon()
+        opt.features &= ~QStyleOptionViewItem.HasDecoration
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, opt, painter, opt.widget)
+        if not icon.isNull():
+            pm = icon.pixmap(16, 16)
+            if not pm.isNull():
+                x = opt.rect.x() + (opt.rect.width() - 16) // 2
+                y = opt.rect.y() + (opt.rect.height() - 16) // 2
+                painter.drawPixmap(x, y, pm)
+
+
+class _ElidedPathLabel(QLabel):
+    """Single-line label that middle-elides long folder paths to fit available width."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(text, parent)
+        self._full_text = text
+        self.setMinimumWidth(80)
+
+    def setText(self, text: str) -> None:  # type: ignore[override]
+        self._full_text = text
+        self.setToolTip(text)
+        self._update_elided()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._update_elided()
+
+    def _update_elided(self) -> None:
+        w = max(80, self.width() - 4)
+        elided = self.fontMetrics().elidedText(self._full_text, Qt.ElideMiddle, w)
+        super().setText(elided)
+
+
 class _FolderManagerTree(QTreeWidget):
-    """QTreeWidget with high-contrast branch chevrons and subtle hierarchy guide lines."""
+    """QTreeWidget with high-contrast branch chevrons, guide lines, and pointer cursor on icon columns."""
 
     def __init__(self, parent: QWidget | None = None, is_dark: bool = False) -> None:
         super().__init__(parent)
         self._is_dark = bool(is_dark)
+        self.setMouseTracking(True)
+        if self.viewport() is not None:
+            self.viewport().setMouseTracking(True)
+
+    def mouseMoveEvent(self, event: Any) -> None:
+        idx = self.indexAt(event.pos())
+        if idx.isValid() and idx.column() in (1, 2, 3, 4):
+            self.viewport().setCursor(Qt.PointingHandCursor)
+        else:
+            self.viewport().setCursor(Qt.ArrowCursor)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event: Any) -> None:
+        if self.viewport() is not None:
+            self.viewport().setCursor(Qt.ArrowCursor)
+        super().leaveEvent(event)
 
     def set_dark_mode(self, is_dark: bool) -> None:
         self._is_dark = bool(is_dark)
@@ -381,9 +472,11 @@ class FolderManagerDialog(QDialog):
         *,
         initial_folder_id: int | None = None,
         is_dark: bool | None = None,
+        semantic_repo: Any | None = None,
     ) -> None:
         super().__init__(parent)
         self.repo = repo
+        self._semantic_repo = semantic_repo if semantic_repo is not None else getattr(parent, "semantic_repo", None)
         self._initial_folder_id = initial_folder_id
         self._folder_map: dict[int, dict[str, Any]] = {}
         self._item_map: dict[int, QTreeWidgetItem] = {}
@@ -397,8 +490,15 @@ class FolderManagerDialog(QDialog):
         self._is_dark = bool(is_dark)
 
         self.setWindowTitle("Folder Manager")
-        self.resize(860, 680)
-        self.setMinimumSize(780, 620)
+        default_h = 715
+        try:
+            scr = self.screen() or QApplication.primaryScreen()
+            if scr is not None:
+                default_h = max(540, min(715, scr.availableGeometry().height() - 40))
+        except Exception:
+            default_h = 715
+        self.resize(880, default_h)
+        self.setMinimumSize(700, 540)
         self._setup_ui()
         self._apply_theme_styles()
         self.refresh_tree(select_folder_id=initial_folder_id)
@@ -415,6 +515,7 @@ class FolderManagerDialog(QDialog):
         root_layout.addWidget(header)
 
         splitter = QSplitter(Qt.Horizontal, self)
+        splitter.setChildrenCollapsible(False)
         root_layout.addWidget(splitter, 1)
 
         # Left Pane: Hierarchical Folder Tree
@@ -445,18 +546,30 @@ class FolderManagerDialog(QDialog):
 
         self.tree_folders = _FolderManagerTree(left_frame, is_dark=self._is_dark)
         self.tree_folders.setIndentation(20)
-        self.tree_folders.setColumnCount(4)
-        self.tree_folders.setHeaderHidden(True)
+        self.tree_folders.setColumnCount(5)
+        self.tree_folders.setHeaderHidden(False)
+        col_labels = ["Folder", "Faces", "OCR", "AI", "Private"]
+        self.tree_folders.setHeaderLabels(col_labels)
         self.tree_folders.setAlternatingRowColors(True)
         self.tree_folders.setUniformRowHeights(True)
         self.tree_folders.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree_folders.setIconSize(QSize(36, 16))
+        self.tree_folders.setViewportMargins(0, 0, 4, 0)
+        hdr_item = self.tree_folders.headerItem()
+        if hdr_item is not None:
+            hdr_item.setTextAlignment(0, Qt.AlignLeft | Qt.AlignVCenter)
+            for col in (1, 2, 3, 4):
+                hdr_item.setTextAlignment(col, Qt.AlignCenter)
         hdr = self.tree_folders.header()
         hdr.setStretchLastSection(False)
         hdr.setSectionResizeMode(0, QHeaderView.Stretch)
-        for col in (1, 2, 3):
+        header_fm = hdr.fontMetrics()
+        self._col_icon_delegate = _CenteredIconDelegate(self.tree_folders)
+        for col in (1, 2, 3, 4):
             hdr.setSectionResizeMode(col, QHeaderView.Fixed)
-            self.tree_folders.setColumnWidth(col, 24)
+            col_w = max(36, header_fm.horizontalAdvance(col_labels[col]) + 16)
+            self.tree_folders.setColumnWidth(col, col_w)
+            self.tree_folders.setItemDelegateForColumn(col, self._col_icon_delegate)
         self.tree_folders.itemSelectionChanged.connect(self._on_tree_item_selection_changed)
         self.tree_folders.itemClicked.connect(self._on_tree_item_clicked)
         left_layout.addWidget(self.tree_folders, 1)
@@ -476,48 +589,69 @@ class FolderManagerDialog(QDialog):
         folder_ops_row.addStretch(1)
         left_layout.addLayout(folder_ops_row)
 
-        self.legend_label = QLabel("↻ Scan Always  •  ✓ Scan Once  •  ✕ Exclude  |  Click Faces/OCR icons to toggle  •  Ctrl/Shift: multi-select")
+        self.legend_label = QLabel("↻ Always  •  ✓ Once  •  × Excluded")
         self.legend_label.setStyleSheet("font-size: 11px;")
         set_ui_role(self.legend_label, "muted")
         left_layout.addWidget(self.legend_label)
 
-        # Right Pane: Settings for Selected Folder
-        right_frame = QFrame(splitter)
-        right_layout = QVBoxLayout(right_frame)
-        right_layout.setContentsMargins(8, 0, 0, 0)
-        right_layout.setSpacing(10)
+        # Right Pane: Settings for Selected Folder (wrapped in frameless vertical QScrollArea)
+        right_scroll = QScrollArea(splitter)
+        right_scroll.setFrameShape(QFrame.NoFrame)
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
 
-        self.lbl_selected_title = QLabel("Settings for Selected Folder")
+        right_frame = QWidget(right_scroll)
+        right_layout = QVBoxLayout(right_frame)
+        right_layout.setContentsMargins(8, 0, 6, 4)
+        right_layout.setSpacing(10)
+        right_scroll.setWidget(right_frame)
+
+        self.lbl_selected_title = QLabel("Settings for Selected Folder", right_frame)
         self.lbl_selected_title.setStyleSheet("font-size: 13px;")
         set_ui_role(self.lbl_selected_title, "title")
         right_layout.addWidget(self.lbl_selected_title)
 
-        self.lbl_selected_path = QLabel("Select a folder on the left.")
-        self.lbl_selected_path.setWordWrap(True)
+        self.lbl_selected_path = _ElidedPathLabel("Select a folder on the left.", right_frame)
         self.lbl_selected_path.setStyleSheet("font-size: 11px;")
         set_ui_role(self.lbl_selected_path, "muted")
         right_layout.addWidget(self.lbl_selected_path)
 
+        def _add_helper_note(parent_layout: QVBoxLayout, text: str, parent_w: QWidget) -> QLabel:
+            lbl = QLabel(text, parent_w)
+            lbl.setWordWrap(True)
+            lbl.setContentsMargins(22, 0, 0, 2)
+            lbl.setStyleSheet("font-size: 11px;")
+            set_ui_role(lbl, "muted")
+            parent_layout.addWidget(lbl)
+            return lbl
+
         # 1. Monitoring Policy Radio Group
         grp_monitor = QGroupBox("Monitoring Policy", right_frame)
         mon_layout = QVBoxLayout(grp_monitor)
-        self.radio_always = QRadioButton("Scan Always (Monitor for new or changed files)", grp_monitor)
+        mon_layout.setSpacing(3)
+        self.radio_always = QRadioButton("Scan Always", grp_monitor)
         self.radio_always.setIcon(_make_status_icon("always"))
-        self.radio_once = QRadioButton(
-            "Scan Once (Keep in catalog, skip live file watcher & startup rescans)", grp_monitor
-        )
+        mon_layout.addWidget(self.radio_always)
+        self._lbl_always_hint = _add_helper_note(mon_layout, "Monitor for new or changed files", grp_monitor)
+
+        self.radio_once = QRadioButton("Scan Once", grp_monitor)
         self.radio_once.setIcon(_make_status_icon("once"))
-        self.radio_excluded = QRadioButton(
-            "Exclude from catalog (keeps files on disk)", grp_monitor
+        mon_layout.addWidget(self.radio_once)
+        self._lbl_once_hint = _add_helper_note(
+            mon_layout, "Keep in catalog; skip live watching and startup rescans", grp_monitor
         )
+
+        self.radio_excluded = QRadioButton("Exclude from catalog", grp_monitor)
         self.radio_excluded.setIcon(_make_status_icon("excluded"))
+        mon_layout.addWidget(self.radio_excluded)
+        self._lbl_excluded_hint = _add_helper_note(
+            mon_layout, "Hides from catalog; keeps files on disk", grp_monitor
+        )
+
         self.monitor_group = QButtonGroup(grp_monitor)
         self.monitor_group.addButton(self.radio_always)
         self.monitor_group.addButton(self.radio_once)
         self.monitor_group.addButton(self.radio_excluded)
-        mon_layout.addWidget(self.radio_always)
-        mon_layout.addWidget(self.radio_once)
-        mon_layout.addWidget(self.radio_excluded)
         right_layout.addWidget(grp_monitor)
 
         self.radio_always.toggled.connect(self._on_policy_control_changed)
@@ -527,7 +661,8 @@ class FolderManagerDialog(QDialog):
         # 2. Background AI Indexing Checkboxes
         grp_ai = QGroupBox("Background AI Indexing", right_frame)
         ai_layout = QVBoxLayout(grp_ai)
-        self.chk_scan_faces = QCheckBox("Scan this folder for Faces & People", grp_ai)
+        ai_layout.setSpacing(6)
+        self.chk_scan_faces = QCheckBox("Scan for Faces && People", grp_ai)
         self.chk_scan_faces.stateChanged.connect(self._on_policy_control_changed)
         ai_layout.addWidget(self.chk_scan_faces)
 
@@ -535,13 +670,17 @@ class FolderManagerDialog(QDialog):
         self.btn_clear_faces.clicked.connect(self._on_clear_unconfirmed_faces)
         ai_layout.addWidget(self.btn_clear_faces)
 
-        self.chk_scan_ocr = QCheckBox("Scan this folder for Text in Photos (OCR)", grp_ai)
+        self.chk_scan_ocr = QCheckBox("Scan for Text in Photos (OCR)", grp_ai)
         self.chk_scan_ocr.stateChanged.connect(self._on_scan_ocr_toggled)
         ai_layout.addWidget(self.chk_scan_ocr)
 
         self.btn_scan_ocr_now = QPushButton("Scan Folder for Text Now", grp_ai)
         self.btn_scan_ocr_now.clicked.connect(self._on_scan_ocr_now)
         ai_layout.addWidget(self.btn_scan_ocr_now)
+
+        self.chk_scan_semantic = QCheckBox("Include in Semantic Search && AI Subjects", grp_ai)
+        self.chk_scan_semantic.stateChanged.connect(self._on_policy_control_changed)
+        ai_layout.addWidget(self.chk_scan_semantic)
 
         ocr_cfg_row = QHBoxLayout()
         self.lbl_ocr_backend = QLabel("OCR Engine: detecting...", grp_ai)
@@ -557,29 +696,40 @@ class FolderManagerDialog(QDialog):
         right_layout.addWidget(grp_ai)
 
         # 3. Private Folders Checkbox + Unlock / Auto-Lock
-        grp_priv = QGroupBox("Private Folders & Access", right_frame)
+        grp_priv = QGroupBox("Private Folders && Access", right_frame)
         priv_layout = QVBoxLayout(grp_priv)
-        self.chk_is_private = QCheckBox(
-            "Private Folder (Hide photos, people, tags & places when Private Mode is locked)",
-            grp_priv,
-        )
+        priv_layout.setSpacing(4)
+        self.chk_is_private = QCheckBox("Private Folder", grp_priv)
         self.chk_is_private.stateChanged.connect(self._on_policy_control_changed)
         priv_layout.addWidget(self.chk_is_private)
+        self._lbl_private_hint = _add_helper_note(
+            priv_layout,
+            "Hides photos, people, tags, and places when Private Mode is locked.",
+            grp_priv,
+        )
 
-        self.btn_private_lock_settings = QPushButton("Unlock & Auto-Lock Settings...", grp_priv)
+        self.btn_private_lock_settings = QPushButton("Unlock && Auto-Lock Settings...", grp_priv)
         self.btn_private_lock_settings.clicked.connect(self._on_private_lock_settings)
         priv_layout.addWidget(self.btn_private_lock_settings)
         right_layout.addWidget(grp_priv)
 
-        # Subfolder Cascade Button
-        self.btn_apply_subfolders = QPushButton("Apply Settings to All Subfolders", right_frame)
-        self.btn_apply_subfolders.clicked.connect(self._on_apply_to_subfolders)
-        right_layout.addWidget(self.btn_apply_subfolders)
+        # Automatic Subfolder Inheritance Checkbox (default ON)
+        self.chk_auto_cascade = QCheckBox("Apply changes to subfolders automatically", right_frame)
+        saved_cascade = _privacy_settings().value("ui/folder_manager_auto_cascade", True)
+        if isinstance(saved_cascade, str):
+            cascade_on = saved_cascade.strip().lower() not in ("false", "0", "no", "")
+        else:
+            cascade_on = bool(saved_cascade)
+        self.chk_auto_cascade.setChecked(cascade_on)
+        self.chk_auto_cascade.toggled.connect(
+            lambda checked: _privacy_settings().setValue("ui/folder_manager_auto_cascade", bool(checked))
+        )
+        right_layout.addWidget(self.chk_auto_cascade)
 
         right_layout.addStretch(1)
 
-        splitter.setStretchFactor(0, 5)
-        splitter.setStretchFactor(1, 6)
+        splitter.setStretchFactor(0, 6)
+        splitter.setStretchFactor(1, 5)
 
         # Bottom Close row
         btn_row = QHBoxLayout()
@@ -593,76 +743,82 @@ class FolderManagerDialog(QDialog):
         self._set_controls_enabled(False)
 
     def _apply_theme_styles(self) -> None:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(is_dark=self._is_dark)
         if self._is_dark:
-            muted = "#94A3B8"
             self.setStyleSheet(
-                """
-                QDialog {
-                    background-color: #1B1E24;
-                    color: #E2E8F0;
-                }
-                QLabel {
-                    color: #E2E8F0;
+                f"""
+                QDialog {{
+                    background-color: {tok.bg_surface};
+                    color: {tok.text_primary};
+                }}
+                QLabel {{
+                    color: {tok.text_primary};
                     background: transparent;
-                }
-                QGroupBox {
-                    color: #60A5FA;
+                }}
+                QGroupBox {{
+                    color: {tok.accent};
                     font-weight: 600;
-                    border: 1px solid #333A45;
+                    border: 1px solid {tok.border_subtle};
                     border-radius: 5px;
                     margin-top: 8px;
                     padding-top: 10px;
-                    background-color: #20242C;
-                }
-                QGroupBox::title {
+                    background-color: {tok.bg_card};
+                }}
+                QGroupBox::title {{
                     subcontrol-origin: margin;
                     left: 10px;
                     padding: 0 4px;
-                    color: #60A5FA;
-                }
-                QRadioButton, QCheckBox {
-                    color: #E2E8F0;
+                    color: {tok.accent};
+                }}
+                QRadioButton, QCheckBox {{
+                    color: {tok.text_primary};
                     background: transparent;
                     spacing: 6px;
-                }
-                QRadioButton:disabled, QCheckBox:disabled {
-                    color: #64748B;
-                }
-                QPushButton {
-                    background-color: #262B34;
-                    color: #E2E8F0;
-                    border: 1px solid #3B4252;
+                }}
+                QRadioButton:disabled, QCheckBox:disabled {{
+                    color: {tok.text_secondary};
+                }}
+                QPushButton {{
+                    background-color: {tok.bg_elevated};
+                    color: {tok.text_primary};
+                    border: 1px solid {tok.border_subtle};
                     border-radius: 4px;
                     padding: 4px 10px;
-                }
-                QPushButton:hover {
-                    background-color: #2E3440;
-                    border: 1px solid #60A5FA;
-                }
-                QPushButton:disabled {
-                    color: #64748B;
-                    background-color: #1E222A;
-                    border-color: #2D323B;
-                }
-                QTreeWidget {
-                    background-color: #14171C;
-                    alternate-background-color: #191D24;
-                    color: #E2E8F0;
-                    border: 1px solid #2D323B;
-                }
-                QTreeWidget::item:selected {
-                    background-color: #2C415A;
-                    color: #F8FAFC;
-                }
+                }}
+                QPushButton:hover {{
+                    background-color: {tok.bg_hover};
+                    border: 1px solid {tok.accent};
+                }}
+                QPushButton:disabled {{
+                    color: {tok.text_secondary};
+                    background-color: {tok.bg_surface};
+                    border-color: {tok.border_subtle};
+                }}
+                QTreeWidget {{
+                    background-color: {tok.bg_input};
+                    alternate-background-color: {tok.bg_surface};
+                    color: {tok.text_primary};
+                    border: 1px solid {tok.border_subtle};
+                }}
+                QTreeWidget::item:selected {{
+                    background-color: {tok.selection_bg};
+                    color: {tok.selection_text};
+                }}
                 """
             )
-            self.lbl_selected_path.setStyleSheet(f"color: {muted}; font-size: 11px;")
-            self.lbl_ocr_backend.setStyleSheet(f"color: {muted}; font-size: 11px;")
-            self.legend_label.setStyleSheet(f"color: {muted}; font-size: 11px;")
-        else:
-            self.lbl_selected_path.setStyleSheet("color: #555; font-size: 11px;")
-            self.lbl_ocr_backend.setStyleSheet("color: #555; font-size: 11px;")
-            self.legend_label.setStyleSheet("color: #666; font-size: 11px;")
+        muted_css = f"color: {tok.text_secondary}; font-size: 11px;"
+        for lbl in (
+            self.lbl_selected_path,
+            self.lbl_ocr_backend,
+            self.legend_label,
+            self._lbl_always_hint,
+            self._lbl_once_hint,
+            self._lbl_excluded_hint,
+            self._lbl_private_hint,
+        ):
+            lbl.setStyleSheet(muted_css)
 
     def _set_controls_enabled(self, enabled: bool) -> None:
         for w in (
@@ -673,8 +829,9 @@ class FolderManagerDialog(QDialog):
             self.btn_clear_faces,
             self.chk_scan_ocr,
             self.btn_scan_ocr_now,
+            self.chk_scan_semantic,
             self.chk_is_private,
-            self.btn_apply_subfolders,
+            self.chk_auto_cascade,
         ):
             w.setEnabled(enabled)
 
@@ -683,6 +840,7 @@ class FolderManagerDialog(QDialog):
         mode = str(f.get("monitor_mode") or "always").lower()
         faces_on = int(f.get("scan_faces") if f.get("scan_faces") is not None else 1) == 1
         ocr_on = int(f.get("scan_ocr") if f.get("scan_ocr") is not None else 0) == 1
+        sem_on = int(f.get("scan_semantic") if f.get("scan_semantic") is not None else 1) == 1
         is_priv = int(f.get("is_private") or 0) == 1
 
         item.setIcon(0, _make_folder_row_icon(mode))
@@ -694,12 +852,14 @@ class FolderManagerDialog(QDialog):
         item.setIcon(2, _make_feature_icon("ocr", ocr_on))
         item.setToolTip(2, f"Scan Text (OCR): {'On' if ocr_on else 'Off'} (click to toggle)")
 
-        if is_priv:
-            item.setIcon(3, _make_feature_icon("private", True))
-            item.setToolTip(3, "Private Folder (Hidden when locked)")
-        else:
-            item.setIcon(3, QIcon())
-            item.setToolTip(3, "")
+        item.setIcon(3, _make_feature_icon("ai", sem_on))
+        item.setToolTip(3, f"Semantic Search & AI Subjects: {'On' if sem_on else 'Off'} (click to toggle)")
+
+        item.setIcon(4, _make_feature_icon("private", is_priv))
+        item.setToolTip(
+            4,
+            f"Private Folder: {'On (Hidden when locked)' if is_priv else 'Off'} (click to toggle)",
+        )
 
     def refresh_tree(
         self,
@@ -709,7 +869,15 @@ class FolderManagerDialog(QDialog):
         vbar = self.tree_folders.verticalScrollBar()
         prev_scroll = vbar.value() if vbar is not None else 0
 
-        folders = self.repo.get_all_folders_with_policies()
+        raw_folders = self.repo.get_all_folders_with_policies()
+        folders: list[dict[str, Any]] = []
+        for f in raw_folders:
+            fname = str(f.get("name") or Path(str(f.get("path") or "")).name or "")
+            parts_lower = {p.lower() for p in Path(str(f.get("path") or "")).parts}
+            if fname.lower() == ".originalfiles" or ".originalfiles" in parts_lower:
+                continue
+            folders.append(f)
+
         self._folder_map = {int(f["id"]): f for f in folders}
         self._item_map.clear()
 
@@ -722,7 +890,7 @@ class FolderManagerDialog(QDialog):
                 fid = int(f["id"])
                 name = str(f.get("name") or Path(str(f.get("path") or "")).name or f.get("path") or "")
 
-                item = QTreeWidgetItem([name, "", "", ""])
+                item = QTreeWidgetItem([name, "", "", "", ""])
                 item.setData(0, Qt.UserRole, fid)
                 if f.get("parent_id") is None:
                     root_font = item.font(0)
@@ -739,8 +907,6 @@ class FolderManagerDialog(QDialog):
                     self._item_map[int(pid)].addChild(item)
                 else:
                     self.tree_folders.addTopLevelItem(item)
-
-            self.tree_folders.expandAll()
 
             targets: list[int] = []
             if select_folder_ids:
@@ -880,47 +1046,99 @@ class FolderManagerDialog(QDialog):
             return
         self._load_folders_into_controls(ids)
 
+    def _collect_target_ids_with_descendants(self, base_ids: list[int]) -> list[int]:
+        """Return base_ids plus all descendant folder IDs when auto-cascade is enabled."""
+        ordered: list[int] = []
+        seen: set[int] = set()
+        for fid in base_ids:
+            if fid not in seen:
+                seen.add(fid)
+                ordered.append(fid)
+        if not (hasattr(self, "chk_auto_cascade") and self.chk_auto_cascade.isChecked()):
+            return ordered
+
+        children_by_parent: dict[int, list[int]] = {}
+        for cid, f_row in self._folder_map.items():
+            pid = f_row.get("parent_id")
+            if pid is not None:
+                children_by_parent.setdefault(int(pid), []).append(int(cid))
+
+        queue = list(ordered)
+        while queue:
+            cur = queue.pop(0)
+            for child_id in children_by_parent.get(cur, []):
+                if child_id not in seen:
+                    seen.add(child_id)
+                    ordered.append(child_id)
+                    queue.append(child_id)
+        return ordered
+
+    def _purge_semantic_vectors_for_folders(self, folder_ids: list[int]) -> None:
+        """Delete persisted semantic embeddings for all media in folder_ids."""
+        if not folder_ids or not hasattr(self.repo, "get_media_ids_in_folders"):
+            return
+        media_ids = self.repo.get_media_ids_in_folders(folder_ids)
+        if not media_ids:
+            return
+        if self._semantic_repo is not None:
+            self._semantic_repo.delete_vectors(media_ids)
+            return
+        engine = getattr(self.repo, "engine", None)
+        cat_path = getattr(engine, "catalog_path", None)
+        if cat_path is None:
+            return
+        sem_db_path = Path(cat_path).parent / "semantic_vectors.db"
+        if not sem_db_path.is_file():
+            return
+        from src.core.semantic_engine import SemanticVectorRepository
+
+        tmp_repo = SemanticVectorRepository(sem_db_path)
+        try:
+            tmp_repo.delete_vectors(media_ids)
+        finally:
+            tmp_repo.close()
+
     def _on_tree_item_clicked(self, item: QTreeWidgetItem, column: int) -> None:
-        if item is None or column not in (1, 2):
+        if item is None or column not in (1, 2, 3, 4):
             return
         fid_val = item.data(0, Qt.UserRole)
         if fid_val is None:
             return
         clicked_fid = int(fid_val)
         sel_ids = self.selected_folder_ids()
-        target_ids = sel_ids if (len(sel_ids) > 1 and clicked_fid in sel_ids) else [clicked_fid]
+        base_ids = sel_ids if (len(sel_ids) > 1 and clicked_fid in sel_ids) else [clicked_fid]
+        target_ids = self._collect_target_ids_with_descendants(base_ids)
 
         f0 = self._folder_map.get(clicked_fid)
         if not f0:
             return
-        if column == 1:
-            cur_on = int(f0.get("scan_faces") if f0.get("scan_faces") is not None else 1) == 1
-            new_val = not cur_on
-            if hasattr(self.repo, "update_folders_policy_batch"):
-                self.repo.update_folders_policy_batch(target_ids, scan_faces=new_val)
-            else:
-                for tid in target_ids:
-                    self.repo.update_folder_policy(tid, scan_faces=new_val)
-            for tid in target_ids:
-                if tid in self._folder_map:
-                    self._folder_map[tid]["scan_faces"] = 1 if new_val else 0
-                    if tid in self._item_map:
-                        self._apply_folder_to_item(self._item_map[tid], self._folder_map[tid])
-        elif column == 2:
-            cur_on = int(f0.get("scan_ocr") if f0.get("scan_ocr") is not None else 0) == 1
-            new_val = not cur_on
-            if hasattr(self.repo, "update_folders_policy_batch"):
-                self.repo.update_folders_policy_batch(target_ids, scan_ocr=new_val)
-            else:
-                for tid in target_ids:
-                    self.repo.update_folder_policy(tid, scan_ocr=new_val)
-            for tid in target_ids:
-                if tid in self._folder_map:
-                    self._folder_map[tid]["scan_ocr"] = 1 if new_val else 0
-                    if tid in self._item_map:
-                        self._apply_folder_to_item(self._item_map[tid], self._folder_map[tid])
 
-        self._load_folders_into_controls(sel_ids or target_ids)
+        col_map = {
+            1: ("scan_faces", 1),
+            2: ("scan_ocr", 0),
+            3: ("scan_semantic", 1),
+            4: ("is_private", 0),
+        }
+        field, default_val = col_map[column]
+        cur_on = int(f0.get(field) if f0.get(field) is not None else default_val) == 1
+        new_val = not cur_on
+
+        if hasattr(self.repo, "update_folders_policy_batch"):
+            self.repo.update_folders_policy_batch(target_ids, **{field: new_val})
+        else:
+            for tid in target_ids:
+                self.repo.update_folder_policy(tid, **{field: new_val})
+
+        for tid in target_ids:
+            if tid in self._folder_map:
+                self._folder_map[tid][field] = 1 if new_val else 0
+                if tid in self._item_map:
+                    self._apply_folder_to_item(self._item_map[tid], self._folder_map[tid])
+
+        if field == "scan_semantic" and not new_val:
+            self._purge_semantic_vectors_for_folders(target_ids)
+
+        self._load_folders_into_controls(sel_ids or base_ids)
         self.policies_changed.emit()
 
     def _load_folder_into_controls(self, folder_id: int) -> None:
@@ -972,6 +1190,7 @@ class FolderManagerDialog(QDialog):
 
             _apply_check(self.chk_scan_faces, "scan_faces", 1)
             _apply_check(self.chk_scan_ocr, "scan_ocr", 1)
+            _apply_check(self.chk_scan_semantic, "scan_semantic", 1)
             _apply_check(self.chk_is_private, "is_private", 0)
         finally:
             self._loading_ui = False
@@ -1019,30 +1238,35 @@ class FolderManagerDialog(QDialog):
 
         faces_arg = None if self.chk_scan_faces.checkState() == Qt.PartiallyChecked else self.chk_scan_faces.isChecked()
         ocr_arg = None if self.chk_scan_ocr.checkState() == Qt.PartiallyChecked else self.chk_scan_ocr.isChecked()
+        sem_arg = None if self.chk_scan_semantic.checkState() == Qt.PartiallyChecked else self.chk_scan_semantic.isChecked()
         priv_arg = None if self.chk_is_private.checkState() == Qt.PartiallyChecked else self.chk_is_private.isChecked()
+
+        target_ids = self._collect_target_ids_with_descendants(fids)
 
         if hasattr(self.repo, "update_folders_policy_batch"):
             self.repo.update_folders_policy_batch(
-                fids,
+                target_ids,
                 monitor_mode=new_mode,
                 scan_faces=faces_arg,
                 scan_ocr=ocr_arg,
+                scan_semantic=sem_arg,
                 is_private=priv_arg,
             )
         else:
-            for fid in fids:
+            for fid in target_ids:
                 self.repo.update_folder_policy(
                     fid,
                     monitor_mode=new_mode,
                     scan_faces=faces_arg,
                     scan_ocr=ocr_arg,
+                    scan_semantic=sem_arg,
                     is_private=priv_arg,
                 )
 
         if new_mode == "excluded":
             self.refresh_tree(select_folder_ids=fids)
         else:
-            for fid in fids:
+            for fid in target_ids:
                 f_dict = self._folder_map.get(fid)
                 if f_dict is not None:
                     if new_mode is not None:
@@ -1051,11 +1275,16 @@ class FolderManagerDialog(QDialog):
                         f_dict["scan_faces"] = 1 if faces_arg else 0
                     if ocr_arg is not None:
                         f_dict["scan_ocr"] = 1 if ocr_arg else 0
+                    if sem_arg is not None:
+                        f_dict["scan_semantic"] = 1 if sem_arg else 0
                     if priv_arg is not None:
                         f_dict["is_private"] = 1 if priv_arg else 0
                     item = self._item_map.get(fid)
                     if item is not None:
                         self._apply_folder_to_item(item, f_dict)
+
+        if sem_arg is False:
+            self._purge_semantic_vectors_for_folders(target_ids)
         self.policies_changed.emit()
 
     def _on_apply_to_subfolders(self) -> None:

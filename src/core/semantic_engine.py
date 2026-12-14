@@ -541,6 +541,68 @@ def fuse_semantic_and_fts_scores(
     return [mid for mid, _sc in ranked]
 
 
+def score_visual_boolean_query(
+    matrix: np.ndarray,
+    pos_or_vectors: Sequence[Sequence[np.ndarray]] | Sequence[np.ndarray] | None,
+    neg_vectors: Sequence[np.ndarray] | None = None,
+    neg_floor: float | None = None,
+    neg_weight: float = 0.75,
+    neg_hard_threshold: float | None = None,
+) -> np.ndarray:
+    """
+    Score an `(N, D)` L2-normalized embedding matrix against positive `OR` groups
+    (combined via `AND`/minimum across groups) and optional negative concept vectors.
+    """
+    n_rows = int(matrix.shape[0])
+    if n_rows == 0:
+        return np.empty((0,), dtype=np.float32)
+
+    groups: list[list[np.ndarray]] = []
+    if pos_or_vectors:
+        first = pos_or_vectors[0]  # type: ignore[index]
+        if isinstance(first, np.ndarray):
+            groups = [[_l2_normalize_1d(v) for v in pos_or_vectors]]  # type: ignore[arg-type]
+        else:
+            for grp in pos_or_vectors:
+                normed = [_l2_normalize_1d(v) for v in grp]  # type: ignore[union-attr]
+                if normed:
+                    groups.append(normed)
+
+    if groups:
+        pos_scores: np.ndarray | None = None
+        for grp in groups:
+            grp_max: np.ndarray | None = None
+            for vec in grp:
+                if vec.size != matrix.shape[1]:
+                    continue
+                sims = matrix @ vec
+                grp_max = sims if grp_max is None else np.maximum(grp_max, sims)
+            if grp_max is not None:
+                pos_scores = grp_max if pos_scores is None else np.minimum(pos_scores, grp_max)
+        if pos_scores is None:
+            pos_scores = np.zeros((n_rows,), dtype=np.float32)
+    else:
+        # Pure-negative visual query (e.g. "2025 NOT people")
+        pos_scores = np.ones((n_rows,), dtype=np.float32)
+
+    if neg_vectors:
+        floor = float(neg_floor) if neg_floor is not None else float(get_model_threshold_bounds()[0])
+        hard_cut = float(neg_hard_threshold) if neg_hard_threshold is not None else (floor + 0.03)
+        max_neg: np.ndarray | None = None
+        for nvec in neg_vectors:
+            nv = _l2_normalize_1d(nvec)
+            if nv.size != matrix.shape[1]:
+                continue
+            nsim = matrix @ nv
+            max_neg = nsim if max_neg is None else np.maximum(max_neg, nsim)
+        if max_neg is not None:
+            penalty = float(neg_weight) * np.maximum(0.0, max_neg - floor)
+            pos_scores = pos_scores - penalty
+            pos_scores = np.where(max_neg >= hard_cut, -1.0, pos_scores)
+
+    return pos_scores.astype(np.float32, copy=False)
+
+
 class SemanticVectorRepository:
     """
     Thread-safe repository managing `semantic_vectors.db` separately from `catalog.db`.
@@ -791,18 +853,22 @@ class SemanticVectorRepository:
                     out[int(mid)] = int(mt)
             return out
 
-    def delete_vectors(self, media_ids: Sequence[int]) -> None:
+    def delete_vectors(self, media_ids: Sequence[int]) -> int:
         if not media_ids:
-            return
+            return 0
         ids = [int(m) for m in media_ids]
+        deleted = 0
         with self._lock:
             c = self._conn()
             for i in range(0, len(ids), 900):
                 chunk = ids[i : i + 900]
                 ph = ",".join("?" for _ in chunk)
-                c.execute(f"DELETE FROM semantic_vectors WHERE media_id IN ({ph});", chunk)
+                cur = c.execute(f"DELETE FROM semantic_vectors WHERE media_id IN ({ph});", chunk)
+                if cur.rowcount and cur.rowcount > 0:
+                    deleted += int(cur.rowcount)
             c.commit()
             self._matrix_cache.clear()
+        return deleted
 
     def clear_all(self) -> None:
         """Delete all persisted semantic and subject embeddings and invalidate cache."""
@@ -1164,6 +1230,25 @@ class SemanticEngine:
             logger.debug("Batch semantic text encoding failed: %s", exc)
         return results
 
+    def encode_text_ensemble(self, query: str) -> np.ndarray | None:
+        """
+        Batch-encode 3 lightweight CLIP prompt templates (`a photo of ...`,
+        `a photograph of ...`, raw query) and return their L2-normalized average.
+        """
+        q = (query or "").strip()
+        if not q:
+            return None
+        low = q.lower()
+        if low.startswith(("a photo", "a photograph", "picture of", "image of")):
+            return self.encode_text(q, apply_template=False)
+        templates = [f"a photo of {q}", f"a photograph of {q}", q]
+        vecs = self.encode_texts_batch(templates, apply_template=False, batch_size=3)
+        valid = [_l2_normalize_1d(v) for v in vecs if v is not None]
+        if not valid:
+            return None
+        avg = sum(valid) / float(len(valid))
+        return _l2_normalize_1d(avg)
+
     def ensure_subject_vectors(
         self,
         repo: SemanticVectorRepository,
@@ -1223,6 +1308,45 @@ class SemanticEngine:
             return []
         sims = mat @ q
         idx_mask = np.where(sims >= float(threshold))[0]
+        if idx_mask.size == 0:
+            return []
+        cand_scores = sims[idx_mask]
+        order = np.argsort(-cand_scores)
+        results: list[tuple[int, float]] = []
+        for pos in order:
+            orig_i = int(idx_mask[int(pos)])
+            mid = int(media_ids[orig_i])
+            if scope_ids is not None and mid not in scope_ids:
+                continue
+            results.append((mid, float(sims[orig_i])))
+            if len(results) >= int(limit):
+                break
+        return results
+
+    @staticmethod
+    def query_boolean_vectors(
+        repo: SemanticVectorRepository,
+        pos_or_vectors: Sequence[Sequence[np.ndarray]] | Sequence[np.ndarray] | None,
+        *,
+        neg_vectors: Sequence[np.ndarray] | None = None,
+        threshold: float = 0.14,
+        neg_floor: float | None = None,
+        limit: int = 500,
+        scope_ids: set[int] | None = None,
+        model_ver: str | None = None,
+    ) -> list[tuple[int, float]]:
+        """Score indexed embeddings against visual OR/NOT boolean vector groups."""
+        media_ids, mat = repo.load_matrix(model_ver=model_ver)
+        if mat.shape[0] == 0:
+            return []
+        sims = score_visual_boolean_query(
+            mat,
+            pos_or_vectors,
+            neg_vectors=neg_vectors,
+            neg_floor=neg_floor,
+        )
+        eff_thr = float(threshold) if pos_or_vectors else 0.0
+        idx_mask = np.where(sims >= eff_thr)[0]
         if idx_mask.size == 0:
             return []
         cand_scores = sims[idx_mask]

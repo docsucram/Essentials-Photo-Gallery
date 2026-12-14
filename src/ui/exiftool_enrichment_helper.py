@@ -87,6 +87,8 @@ class _ExifToolEnrichWorker(QRunnable):
                     date_taken=vmeta.get("date_taken"),
                     lat=lat,
                     lon=lon,
+                    camera_make=vmeta.get("camera_make"),
+                    camera_model=vmeta.get("camera_model"),
                     **loc_fields,
                 )
                 self.signals.ready.emit(self.generation, self.media_id, {**vmeta, **loc_fields})
@@ -201,6 +203,10 @@ def schedule_exiftool_enrichment(
             dock = getattr(mw, "right_tag_dock", None)
             if dock is not None and hasattr(dock, "update_enthusiast_fields"):
                 dock.update_enthusiast_fields(rmid, enriched)
+            if (enriched.get("lens_model") or enriched.get("film_mode")) and getattr(mw, "_hybrid_search", None) is not None:
+                mw._hybrid_search.invalidate_entity_index()
+            if enriched.get("film_mode") and getattr(mw, "catalog_repo", None) is not None and hasattr(mw.catalog_repo, "invalidate_film_mode_cache"):
+                mw.catalog_repo.invalidate_film_mode_cache()
 
         worker.signals.ready.connect(_on_ready)
         if hasattr(mw, "_release_pool_worker"):
@@ -342,6 +348,8 @@ class LibraryExifToolBackfillWorker(QRunnable):
                             date_taken=vmeta.get("date_taken"),
                             lat=lat,
                             lon=lon,
+                            camera_make=vmeta.get("camera_make"),
+                            camera_model=vmeta.get("camera_model"),
                             **loc_fields,
                         )
                         enriched += 1
@@ -424,8 +432,12 @@ def enqueue_new_media_exiftool_enrichment(mw: Any) -> None:
 
     worker.signals.progress.connect(lambda _d, _t, mid: _refresh_selected_info_if_matches(mw, mid))
 
-    def _on_done(_count: int, _cancelled: bool) -> None:
+    def _on_done(count: int, _cancelled: bool) -> None:
         mw._exiftool_new_import_active = False
+        if count > 0 and getattr(mw, "_hybrid_search", None) is not None:
+            mw._hybrid_search.invalidate_entity_index()
+        if count > 0 and getattr(mw, "catalog_repo", None) is not None and hasattr(mw.catalog_repo, "invalidate_film_mode_cache"):
+            mw.catalog_repo.invalidate_film_mode_cache()
         if hasattr(mw, "_release_pool_worker"):
             mw._release_pool_worker(worker)
 
@@ -488,6 +500,10 @@ def start_library_exiftool_backfill(
     def _on_done(count: int, cancelled: bool) -> None:
         mw._exiftool_lib_backfill_active = False
         mw._exiftool_lib_backfill_status = ""
+        if count > 0 and getattr(mw, "_hybrid_search", None) is not None:
+            mw._hybrid_search.invalidate_entity_index()
+        if count > 0 and getattr(mw, "catalog_repo", None) is not None and hasattr(mw.catalog_repo, "invalidate_film_mode_cache"):
+            mw.catalog_repo.invalidate_film_mode_cache()
         if hasattr(mw, "_release_pool_worker"):
             mw._release_pool_worker(worker)
         if hasattr(mw, "show_status_message"):
@@ -523,3 +539,49 @@ def open_properties_dialog(mw: Any, fpath: Path, detail: dict[str, Any]) -> bool
     dlg.open_addons_requested.connect(_open_addons)
     dlg.exec()
     return True
+
+
+def apply_right_dock_pivot_filter(mw: Any, kind: str, value: str) -> None:
+    """Switch to Gallery Grid and filter by clicked Camera / Lens / Film link."""
+    val = str(value or "").strip()
+    if not val:
+        return
+    if hasattr(mw, "central_stack") and hasattr(mw, "grid_view") and mw.central_stack.currentWidget() != mw.grid_view:
+        mw.show_grid_view()
+    if hasattr(mw, "scope_bar") and (mw.scope_bar.search_text() or "").strip():
+        mw.scope_bar.clear_search_input()
+    nav = mw.left_nav_dock
+    if hasattr(nav, "clear_folder_filter"):
+        nav.clear_folder_filter(emit_signal=False)
+    if kind == "camera":
+        st = nav.current_filter_state()
+        if tuple(st.get("camera_models") or ()) != (val,):
+            nav.set_camera_filter(val)
+        else:
+            mw.rebuild_and_run_query()
+    elif kind == "lens":
+        nav.set_lens_filter(val, toggle=False)
+    elif kind == "film_mode":
+        nav.set_film_mode_filter(val, toggle=False)
+
+
+def wire_exif_scope_and_pivot_signals(mw: Any) -> None:
+    """Connect EXIF scope-chip clear signals, facet providers, and Right Info Pane pivot links."""
+    sb, nav, rib = mw.scope_bar, mw.left_nav_dock, mw.ribbon
+    sb.camera_clear_requested.connect(lambda: nav.clear_camera_filter())
+    sb.exif_iso_clear_requested.connect(lambda: nav.set_iso_bucket(None))
+    sb.exif_focal_clear_requested.connect(lambda: nav.set_focal_bucket(None))
+    sb.exif_aperture_clear_requested.connect(lambda: nav.set_aperture_bucket(None))
+    sb.exif_lens_clear_requested.connect(lambda: nav.set_lens_filter(None))
+    sb.exif_film_mode_clear_requested.connect(lambda: nav.set_film_mode_filter(None))
+    sb.color_clear_requested.connect(lambda cid: nav.remove_color_filter(cid))
+    if hasattr(rib, "set_find_camera_models_provider"):
+        rib.set_find_camera_models_provider(mw.catalog_repo.get_camera_models)
+    if hasattr(rib, "set_find_exif_facet_providers"):
+        rib.set_find_exif_facet_providers(mw.catalog_repo.query_lens_counts, mw.catalog_repo.query_film_mode_counts)
+    if hasattr(sb, "set_has_film_modes_provider"):
+        sb.set_has_film_modes_provider(mw.catalog_repo.has_any_film_mode)
+    dock = mw.right_tag_dock
+    dock.camera_filter_requested.connect(lambda v: apply_right_dock_pivot_filter(mw, "camera", v))
+    dock.lens_filter_requested.connect(lambda v: apply_right_dock_pivot_filter(mw, "lens", v))
+    dock.film_mode_filter_requested.connect(lambda v: apply_right_dock_pivot_filter(mw, "film_mode", v))

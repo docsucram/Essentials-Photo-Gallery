@@ -146,12 +146,20 @@ class Focal35BackfillWorker(QRunnable):
                         conn.commit()
                     updated += len(batch_updates)
 
-                self.signals.progress.emit(done, total_missing)
+                _safe_emit(self.signals.progress, done, total_missing)
                 if self.chunk_sleep_sec > 0 and not self._should_stop():
                     time.sleep(self.chunk_sleep_sec)
 
-            self.signals.finished_stats.emit(updated)
+            _safe_emit(self.signals.finished_stats, updated)
         except Exception as exc:
-            self.signals.error.emit(str(exc))
+            _safe_emit(self.signals.error, str(exc))
         finally:
             self.engine.close_thread_connections()
+
+
+def _safe_emit(sig: Any, *args: Any) -> None:
+    """Emit a Qt signal while ignoring RuntimeError if the receiver/emitter was deleted on shutdown."""
+    try:
+        sig.emit(*args)
+    except RuntimeError:
+        pass

@@ -452,6 +452,7 @@ class _AvatarDecodeWorker(QRunnable):
         signals: _AvatarDecodeSignals,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self._gen_id = gen_id
         self._person_id = person_id
         self._blob = blob
@@ -463,7 +464,10 @@ class _AvatarDecodeWorker(QRunnable):
         if self._blob:
             img.loadFromData(self._blob)
         if img.isNull():
-            self._signals.decoded.emit(self._gen_id, self._person_id, QImage())
+            try:
+                self._signals.decoded.emit(self._gen_id, self._person_id, QImage())
+            except RuntimeError:
+                pass
             return
         size = self._size
         scaled = img.scaled(
@@ -487,7 +491,10 @@ class _AvatarDecodeWorker(QRunnable):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawEllipse(0, 0, size - 1, size - 1)
         p.end()
-        self._signals.decoded.emit(self._gen_id, self._person_id, result)
+        try:
+            self._signals.decoded.emit(self._gen_id, self._person_id, result)
+        except RuntimeError:
+            pass
 
 
 class _UnnamedPersonCard(QFrame):
@@ -1392,6 +1399,8 @@ class PeopleDirectoryView(QWidget):
         self.sec1_container.setFixedHeight(title_h + 10 + self.named_canvas.height())
 
     def _queue_avatar_decodes(self, people: list[dict[str, Any]]) -> None:
+        if not hasattr(self, "_inflight_avatar_workers"):
+            self._inflight_avatar_workers: dict[tuple[int, int], QRunnable] = {}
         gen = self._avatar_gen
         size = VirtualizedPeopleGridCanvas.AVATAR_SIZE
         for p in people:
@@ -1403,9 +1412,12 @@ class PeopleDirectoryView(QWidget):
                 continue
             self._avatar_decoding.add(pid)
             worker = _AvatarDecodeWorker(gen, pid, bytes(blob), size, self._avatar_signals)
+            self._inflight_avatar_workers[(gen, pid)] = worker
             self._avatar_pool.start(worker)
 
     def _on_avatar_decoded(self, gen_id: int, person_id: int, img: QImage) -> None:
+        if hasattr(self, "_inflight_avatar_workers"):
+            self._inflight_avatar_workers.pop((gen_id, person_id), None)
         if gen_id != self._avatar_gen:
             return
         self._avatar_decoding.discard(person_id)

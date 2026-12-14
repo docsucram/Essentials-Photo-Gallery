@@ -27,7 +27,7 @@ from src.ui.theme_tokens import get_theme_tokens
 RAIL_WIDTH = 44
 
 _TEMPORAL_MODES = frozenset({"auto", "date", "month", "year", "trips", "events"})
-_ALPHA_MODES = frozenset({"folder", "tag", "people", "person", "geotag", "camera"})
+_ALPHA_MODES = frozenset({"folder", "tag", "people", "person", "geotag", "camera", "lens", "lens_model", "film_mode"})
 _COLOUR_MODES = frozenset({"colour", "color"})
 
 _YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")

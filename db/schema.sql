@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS folders (
     name            TEXT    NOT NULL,
     parent_id       INTEGER REFERENCES folders(id) ON DELETE CASCADE,
     mtime           INTEGER NOT NULL DEFAULT 0,
-    is_favourite    INTEGER NOT NULL DEFAULT 0 CHECK (is_favourite IN (0, 1))
+    is_favourite    INTEGER NOT NULL DEFAULT 0 CHECK (is_favourite IN (0, 1)),
+    scan_semantic   INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE INDEX IF NOT EXISTS idx_folders_parent_id

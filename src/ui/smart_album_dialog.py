@@ -192,6 +192,19 @@ SMART_FIELD_SPECS: list[tuple[str, str, list[tuple[str, str]], str, Any]] = [
         "e.g. XF 23mm f/2 or 50mm...",
     ),
     (
+        "film_mode",
+        "Film / Profile",
+        [
+            ("contains", "contains"),
+            ("equals", "equals"),
+            ("not_contains", "does not contain"),
+            ("is_empty", "is unknown"),
+            ("is_not_empty", "is known"),
+        ],
+        "autocomplete",
+        "e.g. Classic Chrome, Acros, Provia...",
+    ),
+    (
         "iso",
         "ISO",
         [
@@ -1051,6 +1064,11 @@ class SmartAlbumDialog(QDialog):
             pass
         try:
             out["camera_make"] = self._repo.get_camera_makes()
+        except Exception:
+            pass
+        try:
+            if hasattr(self._repo, "get_distinct_film_modes"):
+                out["film_mode"] = self._repo.get_distinct_film_modes(limit=200)
         except Exception:
             pass
         try:

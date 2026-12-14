@@ -802,10 +802,7 @@ class _PersonGroupSectionWidget(QWidget):
                 "QLabel { font-weight: bold; font-size: 13px; color: #005A9E; background: transparent; border: none; padding: 1px 4px; border-radius: 3px; }"
                 "QLabel:hover { background-color: #E2E8F0; text-decoration: underline; }"
             )
-            self.lbl_name.mousePressEvent = lambda ev: (
-                self.rename_merge_requested.emit(self.person_id, self.person_name)
-                if ev.button() == Qt.MouseButton.LeftButton else None
-            )
+            self.lbl_name.installEventFilter(self)
             self.lbl_name.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             self.lbl_name.customContextMenuRequested.connect(self._show_name_context_menu)
             h_layout.addWidget(self.lbl_name)
@@ -885,13 +882,69 @@ class _PersonGroupSectionWidget(QWidget):
         self.list_view.customContextMenuRequested.connect(self._show_context_menu)
         self.list_view.doubleClicked.connect(self._on_double_clicked)
 
-        self.list_view.selectionModel().selectionChanged.connect(lambda *args: self._update_header_text())
+        self.list_view.selectionModel().selectionChanged.connect(self._on_selection_changed_update_header)
         self.model.modelReset.connect(self.list_view.update_height)
-        self.model.rowsInserted.connect(lambda *args: self.list_view.update_height())
-        self.model.rowsRemoved.connect(lambda *args: self.list_view.update_height())
+        self.model.rowsInserted.connect(self._on_model_rows_changed)
+        self.model.rowsRemoved.connect(self._on_model_rows_changed)
         self.list_view.update_height()
         v_layout.addWidget(self.list_view)
         self._update_header_text()
+
+    def eventFilter(self, obj: QObject, ev: Any) -> bool:
+        if (
+            obj is getattr(self, "lbl_name", None)
+            and ev.type() == QEvent.Type.MouseButtonPress
+            and ev.button() == Qt.MouseButton.LeftButton
+            and self.person_id is not None
+        ):
+            self.rename_merge_requested.emit(self.person_id, self.person_name)
+            return True
+        return super().eventFilter(obj, ev)
+
+    def _on_selection_changed_update_header(self, *_args: Any) -> None:
+        self._update_header_text()
+
+    def _on_model_rows_changed(self, *_args: Any) -> None:
+        self.list_view.update_height()
+
+    def cleanup(self) -> None:
+        """Deterministically disconnect signals and release model/delegate references on GUI thread."""
+        for obj, sig_name in (
+            (getattr(self, "delegate", None), "confirm_clicked"),
+            (getattr(self, "delegate", None), "reject_clicked"),
+            (getattr(self, "delegate", None), "switch_clicked"),
+            (getattr(self, "delegate", None), "missing_thumb_requested"),
+            (getattr(self, "list_view", None), "customContextMenuRequested"),
+            (getattr(self, "list_view", None), "doubleClicked"),
+            (getattr(self, "model", None), "modelReset"),
+            (getattr(self, "model", None), "rowsInserted"),
+            (getattr(self, "model", None), "rowsRemoved"),
+        ):
+            if obj is not None:
+                try:
+                    getattr(obj, sig_name).disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+        if getattr(self, "list_view", None) is not None:
+            try:
+                sel_m = self.list_view.selectionModel()
+                if sel_m is not None:
+                    sel_m.selectionChanged.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+            self.list_view.setModel(None)
+            self.list_view.setItemDelegate(None)
+        if getattr(self, "lbl_name", None) is not None:
+            try:
+                self.lbl_name.removeEventFilter(self)
+                self.lbl_name.customContextMenuRequested.disconnect()
+            except (RuntimeError, TypeError):
+                pass
+        self.thumb_repo = None  # type: ignore[assignment]
+        self.pixmap_cache = None  # type: ignore[assignment]
+        self.hide()
+        self.setParent(None)
+        self.deleteLater()
 
     def set_card_size(self, tile_width: int, tile_height: int, thumb_size: int) -> None:
         self.delegate.set_card_size(tile_width, tile_height, thumb_size)
@@ -1647,6 +1700,54 @@ class _PeopleAvatarPickerStrip(QWidget):
         self.person_selected.emit(person_id)
 
 
+class _SuggestionsFetchSignals(QObject):
+    ready = Signal(int, object)
+
+
+class _SuggestionsFetchWorker(QRunnable):
+    """Background worker fetching pending face suggestions without holding any QWidget reference."""
+
+    def __init__(
+        self,
+        repo_obj: CatalogRepository,
+        gen: int,
+        conf_thresh: float,
+        filter_person_id: int | None,
+        show_tagged: bool,
+        sig: _SuggestionsFetchSignals,
+    ) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self._repo = repo_obj
+        self._gen = gen
+        self._ct = conf_thresh
+        self._fpid = filter_person_id
+        self._st = show_tagged
+        self._sig = sig
+
+    def run(self) -> None:
+        try:
+            payload = BatchPeopleView._fetch_suggestions_payload_from_repo(
+                self._repo,
+                conf_thresh=self._ct,
+                filter_person_id=self._fpid,
+                show_tagged=self._st,
+            )
+        except Exception:
+            logger.exception("Async batch suggestions fetch failed")
+            payload = None
+        finally:
+            if threading.current_thread() is not threading.main_thread():
+                try:
+                    self._repo.engine.close_thread_connections()
+                except Exception:
+                    pass
+        try:
+            self._sig.ready.emit(self._gen, payload)
+        except RuntimeError:
+            pass
+
+
 class BatchPeopleView(QWidget):
     """
     Virtualised 'Batch people tag' Confirmation View ('SPEC.md' Section 5).
@@ -1707,7 +1808,7 @@ class BatchPeopleView(QWidget):
         self._last_render_signature: Any = None
         self._refresh_gen: int = 0
         self._last_user_action_ts: float = 0.0
-        self._idle_coalesce_seconds: float = 3.5
+        self._idle_coalesce_seconds: float = 5.0
         self._pending_idle_refresh: bool = False
         self._deferred_async_payload: tuple[int, dict[str, Any]] | None = None
         self._refresh_pool = QThreadPool(self)
@@ -2227,6 +2328,8 @@ class BatchPeopleView(QWidget):
             self.lbl_empty_state.setText(
                 "✓ No missing face boxes found!\n\nAll person tags either have bounding boxes or have no unassigned detected faces."
             )
+        elif self._current_view_mode == "suggestions" and getattr(self, "_inflight_refresh_workers", None):
+            self.lbl_empty_state.setText("Loading face suggestions…")
         elif self._scan_total > 0 and self._scan_current < self._scan_total:
             self.lbl_empty_state.setText(
                 f"Finding people in your photos... ({self._scan_current:,} of {self._scan_total:,} photos scanned)\n\n"
@@ -2255,11 +2358,28 @@ class BatchPeopleView(QWidget):
         """Records user tagging interaction so background-scan refreshes coalesce until idle."""
         self._last_user_action_ts = time.monotonic()
 
+    def _has_inflight_rematch(self) -> bool:
+        return bool(
+            getattr(self, "_rematch_running", False)
+            or getattr(self, "_inflight_rematch_workers", None)
+            or getattr(self, "_rematch_pending_score", None) is not None
+        )
+
+    def _auto_refresh_defer_ms(self) -> int | None:
+        """Returns defer delay in ms if a rematch worker is in flight or user was recently active."""
+        if self._has_inflight_rematch():
+            return 300
+        last_ts = float(getattr(self, "_last_user_action_ts", 0.0))
+        if last_ts > 0.0:
+            elapsed = time.monotonic() - last_ts
+            if elapsed < self._idle_coalesce_seconds:
+                return max(200, int((self._idle_coalesce_seconds - elapsed) * 1000) + 50)
+        return None
+
     def _on_idle_coalesce_timeout(self) -> None:
-        elapsed = time.monotonic() - float(getattr(self, "_last_user_action_ts", 0.0))
-        if self._last_user_action_ts > 0.0 and elapsed < self._idle_coalesce_seconds:
-            rem_ms = max(200, int((self._idle_coalesce_seconds - elapsed) * 1000) + 50)
-            self._idle_coalesce_timer.start(rem_ms)
+        defer_ms = self._auto_refresh_defer_ms()
+        if defer_ms is not None:
+            self._idle_coalesce_timer.start(defer_ms)
             return
         deferred = getattr(self, "_deferred_async_payload", None)
         self._deferred_async_payload = None
@@ -2275,11 +2395,10 @@ class BatchPeopleView(QWidget):
     def refresh_suggestions(self, debounce: bool = False, *, async_load: bool | None = None) -> None:
         """Reloads unassigned face suggestions from catalog.db and updates UI (optionally debounced)."""
         if debounce:
-            elapsed = time.monotonic() - float(getattr(self, "_last_user_action_ts", 0.0))
-            if self._last_user_action_ts > 0.0 and elapsed < self._idle_coalesce_seconds:
+            defer_ms = self._auto_refresh_defer_ms()
+            if defer_ms is not None:
                 self._pending_idle_refresh = True
-                rem_ms = max(200, int((self._idle_coalesce_seconds - elapsed) * 1000) + 50)
-                self._idle_coalesce_timer.start(rem_ms)
+                self._idle_coalesce_timer.start(defer_ms)
                 return
             self._refresh_timer.start()
         else:
@@ -2529,53 +2648,24 @@ class BatchPeopleView(QWidget):
             filter_pid = self._filter_person_id
             show_tagged = bool(getattr(self, "_show_tagged_faces", False))
             if use_async:
-                class _SugFetchSig(QObject):
-                    ready = Signal(int, object)
-
-                class _SugFetchWorker(QRunnable):
-                    def __init__(self, view: BatchPeopleView, g: int, ct: float, fpid: int | None, st: bool, sig: _SugFetchSig) -> None:
-                        super().__init__()
-                        self.setAutoDelete(False)
-                        self._view = view
-                        self._gen = g
-                        self._ct = ct
-                        self._fpid = fpid
-                        self._st = st
-                        self._sig = sig
-
-                    def run(self) -> None:
-                        try:
-                            payload = self._view._fetch_suggestions_payload(
-                                conf_thresh=self._ct,
-                                filter_person_id=self._fpid,
-                                show_tagged=self._st,
-                            )
-                        except Exception as exc:
-                            logger.debug("Async batch suggestions fetch failed: %s", exc)
-                            payload = None
-                        try:
-                            self._sig.ready.emit(self._gen, payload)
-                        except RuntimeError:
-                            pass
-
-                sig = _SugFetchSig(self)
-                worker = _SugFetchWorker(self, gen, conf_thresh, filter_pid, show_tagged, sig)
+                sig = _SuggestionsFetchSignals(self)
+                worker = _SuggestionsFetchWorker(self.repo, gen, conf_thresh, filter_pid, show_tagged, sig)
                 self._inflight_refresh_workers.add(worker)
 
-                def _on_ready(g: int, payload: Any, _w: QRunnable = worker, _s: _SugFetchSig = sig) -> None:
+                def _on_ready(g: int, payload: Any, _w: QRunnable = worker, _s: _SuggestionsFetchSignals = sig) -> None:
                     self._inflight_refresh_workers.discard(_w)
                     _s.deleteLater()
                     if payload is None or g != self._refresh_gen or self._current_view_mode != "suggestions":
+                        self._update_empty_state_label()
                         return
-                    elapsed = time.monotonic() - float(getattr(self, "_last_user_action_ts", 0.0))
-                    if self._last_user_action_ts > 0.0 and elapsed < self._idle_coalesce_seconds:
+                    defer_ms = self._auto_refresh_defer_ms()
+                    if defer_ms is not None:
                         self._deferred_async_payload = (g, payload)
-                        rem_ms = max(200, int((self._idle_coalesce_seconds - elapsed) * 1000) + 50)
-                        self._idle_coalesce_timer.start(rem_ms)
+                        self._idle_coalesce_timer.start(defer_ms)
                         return
                     self._apply_suggestions_payload(payload)
 
-                sig.ready.connect(_on_ready)
+                sig.ready.connect(_on_ready, Qt.ConnectionType.QueuedConnection)
                 self._refresh_pool.start(worker)
                 return
 
@@ -2769,8 +2859,7 @@ class BatchPeopleView(QWidget):
             # Clear existing section widgets immediately so layout ordering stays exact
             for sec in self._sections.values():
                 self.scroll_layout.removeWidget(sec)
-                sec.hide()
-                sec.deleteLater()
+                sec.cleanup()
             self._sections.clear()
             self._sections_filtered_at_build = self._filter_person_id
 
@@ -2805,10 +2894,10 @@ class BatchPeopleView(QWidget):
                 sec.tag_as_requested.connect(self._on_section_tag_as)
                 sec.rename_merge_requested.connect(self._on_rename_merge_person)
                 sec.view_person_photos_requested.connect(self.view_person_photos_requested.emit)
-                sec.open_media_requested.connect(lambda mid, s=sec: self._on_section_open_media(s, mid))
-                sec.preview_requested.connect(lambda rec, s=sec: self._open_quick_preview(rec, s))
+                sec.open_media_requested.connect(self._on_section_open_media_sender)
+                sec.preview_requested.connect(self._open_quick_preview_sender)
                 sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
-                sec.list_view.selectionModel().selectionChanged.connect(lambda *args: self._on_selection_changed())
+                sec.list_view.selectionModel().selectionChanged.connect(self._on_section_selection_changed)
 
                 sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
                 sec.set_card_size(*self._card_metrics())
@@ -2880,10 +2969,10 @@ class BatchPeopleView(QWidget):
                     sec.not_a_face_requested.connect(self._on_section_not_a_face)
                     sec.ignore_faces_requested.connect(self._on_section_ignore_faces)
                     sec.tag_as_requested.connect(self._on_section_tag_as)
-                    sec.open_media_requested.connect(lambda mid, s=sec: self._on_section_open_media(s, mid))
-                    sec.preview_requested.connect(lambda rec, s=sec: self._open_quick_preview(rec, s))
+                    sec.open_media_requested.connect(self._on_section_open_media_sender)
+                    sec.preview_requested.connect(self._open_quick_preview_sender)
                     sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
-                    sec.list_view.selectionModel().selectionChanged.connect(lambda *args: self._on_selection_changed())
+                    sec.list_view.selectionModel().selectionChanged.connect(self._on_section_selection_changed)
 
                     sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
                     sec.set_card_size(*self._card_metrics())
@@ -2908,11 +2997,26 @@ class BatchPeopleView(QWidget):
         filter_person_id: int | None,
         show_tagged: bool,
     ) -> dict[str, Any]:
+        return self._fetch_suggestions_payload_from_repo(
+            self.repo,
+            conf_thresh=conf_thresh,
+            filter_person_id=filter_person_id,
+            show_tagged=show_tagged,
+        )
+
+    @staticmethod
+    def _fetch_suggestions_payload_from_repo(
+        repo: CatalogRepository,
+        *,
+        conf_thresh: float,
+        filter_person_id: int | None,
+        show_tagged: bool,
+    ) -> dict[str, Any]:
         """Thread-safe DB fetch and unnamed clustering for suggestions mode."""
-        raw_rows = self.repo.get_pending_face_suggestions(limit=5000, min_confidence=conf_thresh, include_unnamed=True)
+        raw_rows = repo.get_pending_face_suggestions(limit=5000, min_confidence=conf_thresh, include_unnamed=True)
         if filter_person_id is not None and filter_person_id != -1:
             seen_ids = {int(r["id"]) for r in raw_rows}
-            person_rows = self.repo.get_pending_face_suggestions(
+            person_rows = repo.get_pending_face_suggestions(
                 limit=5000, min_confidence=0.0, person_id=filter_person_id
             )
             for pr in person_rows:
@@ -2921,7 +3025,7 @@ class BatchPeopleView(QWidget):
                     seen_ids.add(int(pr["id"]))
         if show_tagged:
             target_pid = None if (filter_person_id is None or filter_person_id == -1) else filter_person_id
-            confirmed_rows = self.repo.get_confirmed_faces(limit=5000, person_id=target_pid)
+            confirmed_rows = repo.get_confirmed_faces(limit=5000, person_id=target_pid)
         else:
             confirmed_rows = []
 
@@ -2952,7 +3056,7 @@ class BatchPeopleView(QWidget):
             if pid is not None and rec.suggested_name:
                 person_names[pid] = rec.suggested_name
 
-        conn = self.engine.catalog_conn()
+        conn = repo.engine.catalog_conn()
         confirmed_counts: dict[int, int] = {}
         if person_names:
             p_rows = conn.execute(
@@ -3085,61 +3189,58 @@ class BatchPeopleView(QWidget):
                 section_specs.append((sec_key, None, cluster_name, 0, records))
 
         target_keys = [spec[0] for spec in section_specs]
-        if (
-            self._sections
-            and list(self._sections.keys()) == target_keys
-            and getattr(self, "_sections_filtered_at_build", None) == self._filter_person_id
-        ):
-            # Incremental in-place section update (no widget teardown/recreation!)
-            for sec_key, _pid, p_name, conf_cnt, records in section_specs:
-                self._sections[sec_key].update_records(records, confirmed_count=conf_cnt, person_name=p_name)
-            self._update_empty_state_label()
-            self._update_filter_banner(
-                person_names.get(self._filter_person_id) if self._filter_person_id not in (None, -1) else None
-            )
-            return
-
+        target_keys_set = set(target_keys)
         v_scroll = self.scroll_area.verticalScrollBar().value() if hasattr(self, "scroll_area") else 0
         self.scroll_content.setUpdatesEnabled(False)
         try:
-            for sec in self._sections.values():
-                self.scroll_layout.removeWidget(sec)
-                sec.hide()
-                sec.deleteLater()
-            self._sections.clear()
-            self._sections_filtered_at_build = self._filter_person_id
+            # Reconcile existing sections in-place: only remove sections whose suggestion list is now empty.
+            for old_key in list(self._sections.keys()):
+                if old_key not in target_keys_set:
+                    sec = self._sections.pop(old_key)
+                    self.scroll_layout.removeWidget(sec)
+                    sec.cleanup()
 
-            for sec_key, pid, p_name, conf_cnt, records in section_specs:
-                sec = _PersonGroupSectionWidget(
-                    person_id=pid,
-                    person_name=p_name,
-                    confirmed_count=conf_cnt,
-                    records=records,
-                    thumb_repo=self.thumb_repo,
-                    pixmap_cache=self.pixmap_cache,
-                    parent=self.scroll_content,
-                )
-                if pid is None:
-                    sec.name_cluster_requested.connect(self._on_section_name_cluster)
+            reconciled: dict[Any, _PersonGroupSectionWidget] = {}
+            for target_idx, (sec_key, pid, p_name, conf_cnt, records) in enumerate(section_specs):
+                sec = self._sections.get(sec_key)
+                if sec is not None:
+                    sec.update_records(records, confirmed_count=conf_cnt, person_name=p_name)
+                    if self.scroll_layout.indexOf(sec) != target_idx:
+                        self.scroll_layout.removeWidget(sec)
+                        self.scroll_layout.insertWidget(target_idx, sec)
                 else:
-                    sec.rename_merge_requested.connect(self._on_rename_merge_person)
-                    sec.view_person_photos_requested.connect(self.view_person_photos_requested.emit)
-                sec.confirm_all_requested.connect(self._on_section_confirm_all)
-                sec.confirm_faces_requested.connect(self._on_section_confirm_faces)
-                sec.reject_faces_requested.connect(self._on_section_reject_faces)
-                sec.not_a_face_requested.connect(self._on_section_not_a_face)
-                sec.ignore_faces_requested.connect(self._on_section_ignore_faces)
-                sec.tag_as_requested.connect(self._on_section_tag_as)
-                sec.open_media_requested.connect(lambda mid, s=sec: self._on_section_open_media(s, mid))
-                sec.preview_requested.connect(lambda rec, s=sec: self._open_quick_preview(rec, s))
-                sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
-                sec.list_view.selectionModel().selectionChanged.connect(lambda *args: self._on_selection_changed())
-                sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
-                sec.set_card_size(*self._card_metrics())
-                idx = max(0, self.scroll_layout.count() - 1)
-                self.scroll_layout.insertWidget(idx, sec)
-                sec.show()
-                self._sections[sec_key] = sec
+                    sec = _PersonGroupSectionWidget(
+                        person_id=pid,
+                        person_name=p_name,
+                        confirmed_count=conf_cnt,
+                        records=records,
+                        thumb_repo=self.thumb_repo,
+                        pixmap_cache=self.pixmap_cache,
+                        parent=self.scroll_content,
+                    )
+                    if pid is None:
+                        sec.name_cluster_requested.connect(self._on_section_name_cluster)
+                    else:
+                        sec.rename_merge_requested.connect(self._on_rename_merge_person)
+                        sec.view_person_photos_requested.connect(self.view_person_photos_requested.emit)
+                    sec.confirm_all_requested.connect(self._on_section_confirm_all)
+                    sec.confirm_faces_requested.connect(self._on_section_confirm_faces)
+                    sec.reject_faces_requested.connect(self._on_section_reject_faces)
+                    sec.not_a_face_requested.connect(self._on_section_not_a_face)
+                    sec.ignore_faces_requested.connect(self._on_section_ignore_faces)
+                    sec.tag_as_requested.connect(self._on_section_tag_as)
+                    sec.open_media_requested.connect(self._on_section_open_media_sender)
+                    sec.preview_requested.connect(self._open_quick_preview_sender)
+                    sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
+                    sec.list_view.selectionModel().selectionChanged.connect(self._on_section_selection_changed)
+                    sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
+                    sec.set_card_size(*self._card_metrics())
+                    self.scroll_layout.insertWidget(target_idx, sec)
+                    sec.show()
+                reconciled[sec_key] = sec
+
+            self._sections = reconciled
+            self._sections_filtered_at_build = self._filter_person_id
 
             self._update_empty_state_label()
             self._update_filter_banner(
@@ -3494,6 +3595,7 @@ class BatchPeopleView(QWidget):
         all_people = self.repo.get_people_list()
         name, pid = TagSomeoneDialog.prompt(all_people, self, title="Tag someone")
         if name and name.strip():
+            self._mark_user_tagging_activity()
             clean_name = name.strip()
             if pid is None or pid < 0:
                 pid = self.repo.upsert_person(clean_name)
@@ -3547,6 +3649,7 @@ class BatchPeopleView(QWidget):
         clean_name = name.strip()
         if not clean_name or not face_ids:
             return
+        self._mark_user_tagging_activity()
         pid = self.repo.upsert_person(clean_name)
         self._confirm_and_update_centroid(pid, face_ids)
 
@@ -3695,21 +3798,32 @@ class BatchPeopleView(QWidget):
                     except RuntimeError:
                         pass
 
+        if getattr(self, "_rematch_running", False):
+            self._rematch_pending_score = float(min_score)
+            return
+        self._rematch_running = True
+        self._rematch_pending_score = None
+
         sig = _RematchSig(self)
         worker = _RematchWorker(self.engine, min_score, sig)
         self._inflight_rematch_workers.add(worker)
 
         def _on_done(w: QRunnable = worker, s: QObject = sig) -> None:
             self._inflight_rematch_workers.discard(w)
+            self._rematch_running = False
             try:
                 s.deleteLater()
             except RuntimeError:
                 pass
+            pending_score = getattr(self, "_rematch_pending_score", None)
+            if pending_score is not None:
+                self._rematch_pending_score = None
+                self._schedule_async_rematch(float(pending_score))
+                return
             if self.isVisible():
                 self.refresh_suggestions(debounce=True)
 
         sig.finished.connect(_on_done)
-        pool.clear()
         pool.start(worker)
 
     def sync_external_face_change(self, face_ids: list[int] | set[int] | None = None) -> None:
@@ -3726,7 +3840,8 @@ class BatchPeopleView(QWidget):
             sec = self._sections[pid]
             remaining = sec.remove_face_ids(face_ids)
             if remaining <= 0:
-                sec.deleteLater()
+                self.scroll_layout.removeWidget(sec)
+                sec.cleanup()
                 del self._sections[pid]
         self._update_empty_state_label()
 
@@ -3760,6 +3875,20 @@ class BatchPeopleView(QWidget):
                 seen.add(mid)
                 ordered.append(mid)
         return ordered
+
+    def _on_section_selection_changed(self, *_args: Any) -> None:
+        self._on_selection_changed()
+
+    def _on_section_open_media_sender(self, media_id: int) -> None:
+        sender = self.sender()
+        sec = sender if isinstance(sender, _PersonGroupSectionWidget) else None
+        if sec is not None:
+            self._on_section_open_media(sec, media_id)
+
+    def _open_quick_preview_sender(self, record: FaceCardRecord) -> None:
+        sender = self.sender()
+        sec = sender if isinstance(sender, _PersonGroupSectionWidget) else None
+        self._open_quick_preview(record, sec)
 
     def _on_section_open_media(self, section: _PersonGroupSectionWidget, media_id: int) -> None:
         nav_ids = self.get_navigation_media_ids(section)

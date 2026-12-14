@@ -7290,6 +7290,9 @@ class RibbonToolbar(QWidget):
         """Registers a callable returning list[str] of camera models for the Find -> Camera & EXIF menu."""
         self._find_camera_models_provider = provider_cb
 
+    def set_find_exif_facet_providers(self, lens_cb: Any, film_cb: Any) -> None:
+        self._find_lens_counts_provider, self._find_film_counts_provider = lens_cb, film_cb
+
     def _build_exif_filter_menu(self, btn: QToolButton) -> None:
         menu = QMenu(btn)
         menu.setFont(QFont("Segoe UI", 9))
@@ -7297,7 +7300,9 @@ class RibbonToolbar(QWidget):
         self._exif_aperture_actions: dict[str, QAction] = {}
         self._exif_focal_actions: dict[str, QAction] = {}
         self._exif_camera_menu = menu.addMenu("Camera")
-        self._active_find_camera: str = ""
+        self._exif_lens_menu = menu.addMenu("Lens")
+        self._exif_film_menu = menu.addMenu("Film / Profile")
+        self._active_find_camera = self._active_find_lens = self._active_find_film = ""
 
         def _populate_cameras() -> None:
             self._exif_camera_menu.clear()
@@ -7323,6 +7328,13 @@ class RibbonToolbar(QWidget):
                 self._exif_camera_menu.addAction(act)
 
         self._exif_camera_menu.aboutToShow.connect(_populate_cameras)
+
+        def _populate_facets() -> None:
+            from src.ui.ribbon_menus_helper import populate_exif_facet_submenu
+            populate_exif_facet_submenu(self._exif_lens_menu, getattr(self, "_find_lens_counts_provider", None), getattr(self, "_active_find_lens", ""), lambda v: self.find_exif_filter_changed.emit("lens", v))
+            populate_exif_facet_submenu(self._exif_film_menu, getattr(self, "_find_film_counts_provider", None), getattr(self, "_active_find_film", ""), lambda v: self.find_exif_filter_changed.emit("film_mode", v))
+
+        menu.aboutToShow.connect(_populate_facets)
 
         iso_sub = menu.addMenu("ISO")
         for key, label in (
@@ -7406,9 +7418,13 @@ class RibbonToolbar(QWidget):
         aperture_bucket: str | None = None,
         color_ids: tuple[str, ...] | list[str] = (),
         camera_model: str | None = None,
+        lens_filter: str | None = None,
+        film_mode_filter: str | None = None,
     ) -> None:
         """Synchronizes checked states of Find tab Camera/EXIF and Colour dropdown actions."""
         self._active_find_camera = str(camera_model or "").strip()
+        self._active_find_lens = str(lens_filter or "").strip()
+        self._active_find_film = str(film_mode_filter or "").strip()
         iso_v = str(iso_bucket or "").strip().lower()
         for k, act in getattr(self, "_exif_iso_actions", {}).items():
             act.setChecked(k == iso_v)
@@ -8026,7 +8042,10 @@ class RibbonToolbar(QWidget):
             gmenu.setFont(QFont("Segoe UI", 9))
             ggrp = QActionGroup(gmenu)
             ggrp.setExclusive(True)
-            for lbl, key in GROUP_BY_CRITERIA:
+            from src.ui.ribbon_menus_helper import filter_group_by_criteria
+            _fprov = getattr(self, "_find_film_counts_provider", None)
+            _has_films = bool(_fprov()) if callable(_fprov) else True
+            for lbl, key in filter_group_by_criteria(GROUP_BY_CRITERIA, _has_films, self._view_group_by):
                 act = gmenu.addAction(make_wlpg_icon(grp_icons.get(key, "calendar"), 16), lbl)
                 act.setCheckable(True)
                 act.setChecked(self._view_group_by == key)

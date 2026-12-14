@@ -314,6 +314,8 @@ class SearchScopeBar(QFrame):
     exif_iso_clear_requested = Signal()
     exif_focal_clear_requested = Signal()
     exif_aperture_clear_requested = Signal()
+    exif_lens_clear_requested = Signal()
+    exif_film_mode_clear_requested = Signal()
     color_clear_requested = Signal(str)
     similarity_threshold_changed = Signal(int)  # 70..98 %
     similar_scan_stop_requested = Signal()
@@ -377,7 +379,7 @@ class SearchScopeBar(QFrame):
             make_wlpg_icon("text_search", 14), QLineEdit.ActionPosition.LeadingPosition
         )
         self.txt_search.setPlaceholderText(
-            'Search photos… e.g. "sunset 2024"'
+            'Search… e.g. "sunset beach", "Alex NOT London", "4-5 stars 2020-2023"'
         )
         self.txt_search.setClearButtonEnabled(True)
         self.txt_search.setMinimumWidth(120)
@@ -1301,6 +1303,21 @@ class SearchScopeBar(QFrame):
             chip.remove_clicked.connect(self.exif_focal_clear_requested.emit)
             self.chips_layout.addWidget(chip)
 
+        lens_val = str(filter_state.get("lens_filter") or "").strip()
+        if lens_val:
+            self.chips_layout.addWidget(self._make_prefix_label("Lens:"))
+            disp_lens = lens_val if len(lens_val) <= 28 else lens_val[:25] + "…"
+            chip = FilterChip(disp_lens, self.chips_widget, dark_mode=self._dark_mode)
+            chip.remove_clicked.connect(self.exif_lens_clear_requested.emit)
+            self.chips_layout.addWidget(chip)
+
+        film_val = str(filter_state.get("film_mode_filter") or "").strip()
+        if film_val:
+            self.chips_layout.addWidget(self._make_prefix_label("Film:"))
+            chip = FilterChip(film_val, self.chips_widget, dark_mode=self._dark_mode)
+            chip.remove_clicked.connect(self.exif_film_mode_clear_requested.emit)
+            self.chips_layout.addWidget(chip)
+
         # 8c. Active Dominant Colour Swatch Chips
         color_ids = list(filter_state.get("color_ids") or ())
         if color_ids:
@@ -1629,12 +1646,26 @@ class SearchScopeBar(QFrame):
             a.triggered.connect(lambda _c=False, r=rev: self.quick_sort_selected.emit(self._quick_sort_by, r))
         self.btn_quick_sort.setMenu(menu)
 
+    def set_has_film_modes_provider(self, cb: Any) -> None:
+        self._has_film_modes_provider = cb
+
     def _rebuild_quick_group_menu(self) -> None:
-        menu = QMenu(self.btn_quick_group)
-        menu.setFont(QFont("Segoe UI", 9))
+        if not hasattr(self, "_quick_group_menu"):
+            self._quick_group_menu = QMenu(self.btn_quick_group)
+            self._quick_group_menu.setFont(QFont("Segoe UI", 9))
+            self._quick_group_menu.aboutToShow.connect(self._populate_quick_group_menu)
+            self.btn_quick_group.setMenu(self._quick_group_menu)
+
+    def _populate_quick_group_menu(self) -> None:
+        from src.ui.ribbon_menus_helper import filter_group_by_criteria
+
+        menu = self._quick_group_menu
+        menu.clear()
         grp = QActionGroup(menu)
         grp.setExclusive(True)
-        for label, key in GROUP_BY_CRITERIA:
+        prov = getattr(self, "_has_film_modes_provider", None)
+        has_films = bool(prov()) if callable(prov) else True
+        for label, key in filter_group_by_criteria(GROUP_BY_CRITERIA, has_films, self._quick_group_by):
             act = menu.addAction(make_wlpg_icon(_GROUP_ICON_KIND.get(key, "calendar"), 16), label)
             act.setCheckable(True)
             act.setChecked(self._quick_group_by == key)
@@ -1649,7 +1680,6 @@ class SearchScopeBar(QFrame):
             a.setChecked(self._quick_group_rev is rev)
             dir_grp.addAction(a)
             a.triggered.connect(lambda _c=False, r=rev: self.quick_group_selected.emit(self._quick_group_by, r))
-        self.btn_quick_group.setMenu(menu)
 
     def set_hide_docs_screenshots(self, enabled: bool) -> None:
         self._hide_docs_screenshots = bool(enabled)
@@ -1708,4 +1738,3 @@ class SearchScopeBar(QFrame):
         label_map["none"] = "None"
         if hasattr(self, "btn_quick_group"):
             self.btn_quick_group.setText(label_map.get(self._quick_group_by, "Month taken"))
-            self._rebuild_quick_group_menu()

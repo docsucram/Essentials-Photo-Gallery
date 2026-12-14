@@ -1913,29 +1913,15 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.scope_bar.exclude_tag_remove_requested.connect(
             lambda tid: self.left_nav_dock.set_tag_filter_state(tid, "neutral")
         )
-        self.scope_bar.camera_clear_requested.connect(
-            lambda: self.left_nav_dock.clear_camera_filter()
-        )
-        self.scope_bar.exif_iso_clear_requested.connect(
-            lambda: self.left_nav_dock.set_iso_bucket(None)
-        )
-        self.scope_bar.exif_focal_clear_requested.connect(
-            lambda: self.left_nav_dock.set_focal_bucket(None)
-        )
-        self.scope_bar.exif_aperture_clear_requested.connect(
-            lambda: self.left_nav_dock.set_aperture_bucket(None)
-        )
-        self.scope_bar.color_clear_requested.connect(
-            lambda cid: self.left_nav_dock.remove_color_filter(cid)
-        )
+        from src.ui.exiftool_enrichment_helper import wire_exif_scope_and_pivot_signals
+
+        wire_exif_scope_and_pivot_signals(self)
         if hasattr(self.ribbon, "find_exif_filter_changed"):
             self.ribbon.find_exif_filter_changed.connect(self._on_find_exif_filter_changed)
         if hasattr(self.ribbon, "find_color_filter_toggled"):
             self.ribbon.find_color_filter_toggled.connect(self._on_find_color_filter_toggled)
         if hasattr(self.ribbon, "find_favourites_toggled"):
             self.ribbon.find_favourites_toggled.connect(self._on_find_favourites_toggled)
-        if hasattr(self.ribbon, "set_find_camera_models_provider"):
-            self.ribbon.set_find_camera_models_provider(self.catalog_repo.get_camera_models)
         self.left_nav_dock.filter_changed.connect(self._sync_ribbon_exif_color_state)
 
         # Quick Access Toolbar & Navigation History Signals
@@ -8684,7 +8670,7 @@ class PhotoGalleryMainWindow(QMainWindow):
     def _on_batch_faces_confirmed(self, face_ids: list[int], person_id: int) -> None:
         """Slot called when faces are confirmed in BatchPeopleView."""
         self._batch_people_modified = True
-        self.refresh_people_navigation_and_autocomplete()
+        (self._mark_nav_dirty({"people"}) if (self.central_stack.currentWidget() == getattr(self, "_batch_people_view", None) and hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden()) else self.refresh_people_navigation_and_autocomplete())
         pdv = getattr(self, "_people_directory_view", None)
         if pdv is not None and self.central_stack.currentWidget() == pdv:
             pdv.refresh_directory()

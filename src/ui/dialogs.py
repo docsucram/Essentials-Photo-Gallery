@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from PIL import Image, ImageOps
-from PySide6.QtCore import QDate, QObject, QRect, QSettings, QSize, QThread, QTime, QTimer, Qt, QUrl, Signal
+from PySide6.QtCore import QDate, QObject, QRect, QSettings, QSize, QThread, QTime, QTimer, Qt, QUrl, Signal, qVersion
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -4928,8 +4928,10 @@ class AboutDialog(QDialog):
         vbox.addWidget(sep)
 
         # Technical details
+        qt_ver_parts = [p for p in (qVersion() or "").split(".")[:2] if p]
+        qt_major_minor = ".".join(qt_ver_parts) if qt_ver_parts else "6.12"
         lbl_tech = QLabel(
-            "Powered by PySide6 (Qt 6.8), OpenCV, ONNX Runtime (DirectML / CPU), "
+            f"Powered by PySide6 (Qt {qt_major_minor}), OpenCV, ONNX Runtime (DirectML / CPU), "
             "and SQLite WAL.\n© 2026 Essentials Photo Gallery Contributors.",
             self,
         )

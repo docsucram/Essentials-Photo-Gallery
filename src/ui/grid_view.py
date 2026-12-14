@@ -4496,7 +4496,17 @@ class ThumbnailGridView(QListView):
         grp_group.setExclusive(True)
 
         from src.db.repository import GROUP_BY_CRITERIA
-        group_criteria = list(GROUP_BY_CRITERIA)
+        from src.ui.ribbon_menus_helper import filter_group_by_criteria
+
+        curr_group = getattr(main_win, "_group_by", "month") if is_mw else "month"
+        has_films = True
+        repo = getattr(main_win, "catalog_repo", None) if is_mw else None
+        if repo is not None and hasattr(repo, "query_film_mode_counts"):
+            try:
+                has_films = bool(repo.query_film_mode_counts())
+            except Exception:
+                has_films = True
+        group_criteria = filter_group_by_criteria(GROUP_BY_CRITERIA, has_films, curr_group)
         grp_icons = {
             "auto": "calendar", "trips": "map_light", "date": "calendar",
             "month": "calendar", "year": "calendar", "time": "calendar",
@@ -4505,11 +4515,10 @@ class ThumbnailGridView(QListView):
             "media_type": "media_type", "rating": "star", "flag": "flag",
             "favourites": "favourite", "folder": "folder", "tag": "tag",
             "people": "person", "published": "published", "geotag": "geotag",
-            "camera": "camera", "iso": "camera", "aperture": "camera",
+            "camera": "camera", "lens": "camera", "film_mode": "media_type",
+            "iso": "camera", "aperture": "camera",
             "focal_length": "camera", "colour": "color_adjust", "none": "layout_grid",
         }
-
-        curr_group = getattr(main_win, "_group_by", "month") if is_mw else "month"
         curr_grp_rev = getattr(main_win, "_group_reverse", False) if is_mw else False
         curr_sort = getattr(main_win, "_sort_by", "date") if is_mw else "date"
         curr_sort_rev = getattr(main_win, "_sort_reverse", False) if is_mw else False

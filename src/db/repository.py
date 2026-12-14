@@ -56,6 +56,8 @@ ArrangeMode = Literal[
     "published",
     "geotag",
     "camera",
+    "lens",
+    "film_mode",
     "iso",
     "aperture",
     "focal_length",
@@ -87,6 +89,8 @@ GROUP_BY_CRITERIA: tuple[tuple[str, str], ...] = (
     ("Published", "published"),
     ("Geotag", "geotag"),
     ("Camera", "camera"),
+    ("Lens", "lens"),
+    ("Film / Profile", "film_mode"),
     ("ISO", "iso"),
     ("Aperture", "aperture"),
     ("Focal length", "focal_length"),
@@ -254,8 +258,11 @@ RAW_EXTENSIONS: tuple[str, ...] = (
 )
 
 
+from src.db.hybrid_sql_filters import HybridFilterSpecMixin, append_hybrid_sql_filters
+
+
 @dataclass(frozen=True, slots=True)
-class FilterQuerySpec:
+class FilterQuerySpec(HybridFilterSpecMixin):
     """Immutable specification of active navigation tree, ribbon, and search filters."""
 
     folder_id: int | None = None
@@ -534,6 +541,7 @@ class CatalogRepository:
                    COALESCE(f.monitor_mode, 'always') AS monitor_mode,
                    COALESCE(f.scan_faces, 1) AS scan_faces,
                    COALESCE(f.scan_ocr, 0) AS scan_ocr,
+                   COALESCE(f.scan_semantic, 1) AS scan_semantic,
                    COALESCE(f.is_private, 0) AS is_private,
                    COALESCE(f.ocr_scanned_count, 0) AS ocr_scanned_count
             FROM folders f
@@ -552,6 +560,7 @@ class CatalogRepository:
                    COALESCE(f.monitor_mode, 'always') AS monitor_mode,
                    COALESCE(f.scan_faces, 1) AS scan_faces,
                    COALESCE(f.scan_ocr, 0) AS scan_ocr,
+                   COALESCE(f.scan_semantic, 1) AS scan_semantic,
                    COALESCE(f.is_private, 0) AS is_private,
                    COALESCE(f.ocr_scanned_count, 0) AS ocr_scanned_count,
                    COALESCE(mc.media_count, 0) AS media_count
@@ -575,6 +584,7 @@ class CatalogRepository:
                    COALESCE(monitor_mode, 'always') AS monitor_mode,
                    COALESCE(scan_faces, 1) AS scan_faces,
                    COALESCE(scan_ocr, 0) AS scan_ocr,
+                   COALESCE(scan_semantic, 1) AS scan_semantic,
                    COALESCE(is_private, 0) AS is_private,
                    COALESCE(ocr_scanned_count, 0) AS ocr_scanned_count
             FROM folders WHERE id = ?;
@@ -590,6 +600,7 @@ class CatalogRepository:
         monitor_mode: str | None = None,
         scan_faces: bool | None = None,
         scan_ocr: bool | None = None,
+        scan_semantic: bool | None = None,
         is_private: bool | None = None,
     ) -> None:
         """Persist Folder Manager policy flags for a single folder."""
@@ -598,6 +609,7 @@ class CatalogRepository:
             monitor_mode=monitor_mode,
             scan_faces=scan_faces,
             scan_ocr=scan_ocr,
+            scan_semantic=scan_semantic,
             is_private=is_private,
         )
 
@@ -608,6 +620,7 @@ class CatalogRepository:
         monitor_mode: str | None = None,
         scan_faces: bool | None = None,
         scan_ocr: bool | None = None,
+        scan_semantic: bool | None = None,
         is_private: bool | None = None,
     ) -> None:
         """Persist Folder Manager policy flags for one or more folders in a single transaction."""
@@ -628,6 +641,9 @@ class CatalogRepository:
         if scan_ocr is not None:
             updates.append("scan_ocr = ?")
             params.append(1 if scan_ocr else 0)
+        if scan_semantic is not None:
+            updates.append("scan_semantic = ?")
+            params.append(1 if scan_semantic else 0)
         if is_private is not None:
             updates.append("is_private = ?")
             params.append(1 if is_private else 0)
@@ -646,7 +662,7 @@ class CatalogRepository:
             self._restricted_pids_cache = None
 
     def apply_folder_policy_to_subfolders(self, folder_id: int) -> int:
-        """Cascade monitor_mode, scan_faces, scan_ocr, and is_private to all descendant folders."""
+        """Cascade monitor_mode, scan_faces, scan_ocr, scan_semantic, and is_private to all descendant folders."""
         with self.engine.write_lock:
             conn = self.engine.catalog_conn()
             row = conn.execute(
@@ -654,6 +670,7 @@ class CatalogRepository:
                 SELECT COALESCE(monitor_mode, 'always') AS monitor_mode,
                        COALESCE(scan_faces, 1) AS scan_faces,
                        COALESCE(scan_ocr, 1) AS scan_ocr,
+                       COALESCE(scan_semantic, 1) AS scan_semantic,
                        COALESCE(is_private, 0) AS is_private
                 FROM folders WHERE id = ?;
                 """,
@@ -678,22 +695,24 @@ class CatalogRepository:
                 return 0
             placeholders = ",".join("?" for _ in desc_ids)
             conn.execute(
-                f"""
-                UPDATE folders
-                SET monitor_mode = ?, scan_faces = ?, scan_ocr = ?, is_private = ?
-                WHERE id IN ({placeholders});
-                """,
-                [
-                    row["monitor_mode"],
-                    int(row["scan_faces"]),
-                    int(row["scan_ocr"]),
-                    int(row["is_private"]),
-                    *desc_ids,
-                ],
+                f"UPDATE folders SET monitor_mode = ?, scan_faces = ?, scan_ocr = ?, scan_semantic = ?, is_private = ? WHERE id IN ({placeholders});",
+                [row["monitor_mode"], int(row["scan_faces"]), int(row["scan_ocr"]), int(row["scan_semantic"]), int(row["is_private"]), *desc_ids],
             )
             conn.commit()
             self._restricted_pids_cache = None
             return len(desc_ids)
+
+    def get_media_ids_in_folders(self, folder_ids: Sequence[int]) -> list[int]:
+        """Return all media IDs belonging to the specified folder IDs."""
+        fids = [int(fid) for fid in folder_ids]
+        if not fids:
+            return []
+        conn = self.engine.catalog_conn()
+        out: list[int] = []
+        for chunk in _iter_id_chunks(fids, 900):
+            ph = ",".join("?" for _ in chunk)
+            out.extend(int(r[0]) for r in conn.execute(f"SELECT id FROM media WHERE folder_id IN ({ph});", list(chunk)).fetchall())
+        return out
 
     def exclude_folder_from_catalog(self, folder_id: int) -> int:
         """
@@ -1486,6 +1505,8 @@ class CatalogRepository:
             if loc_or_parts:
                 where_clauses.append(f"({' OR '.join(loc_or_parts)})")
 
+        append_hybrid_sql_filters(spec, where_clauses, params, RAW_EXTENSIONS)
+
         # 6d. Camera Make / Model filter (single or multi-selection from Cameras nav section)
         eff_cams: list[str] = [
             c.strip() for c in (getattr(spec, "camera_models", ()) or ()) if (c or "").strip()
@@ -1690,6 +1711,14 @@ class CatalogRepository:
             grp_expr = "CASE WHEN (m.camera_make IS NULL OR m.camera_make = '') AND (m.camera_model IS NULL OR m.camera_model = '') THEN 1 ELSE 0 END, COALESCE(NULLIF(CASE WHEN TRIM(COALESCE(m.camera_make, '')) != '' AND (LOWER(TRIM(COALESCE(m.camera_model, ''))) LIKE LOWER(TRIM(m.camera_make)) || '%' OR LOWER(TRIM(COALESCE(m.camera_model, ''))) LIKE LOWER(SUBSTR(TRIM(m.camera_make), 1, CASE WHEN INSTR(TRIM(m.camera_make), ' ') > 0 THEN INSTR(TRIM(m.camera_make), ' ') - 1 ELSE LENGTH(TRIM(m.camera_make)) END)) || ' %') THEN TRIM(m.camera_model) ELSE TRIM(COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, '')) END, ''), NULLIF(m.camera_model, ''), NULLIF(m.camera_make, ''), 'Unknown Camera') COLLATE NOCASE"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
             extra_col = "COALESCE(m.camera_make, '') || char(31) || COALESCE(m.camera_model, '') AS group_name"
+        elif group_mode in ("lens", "lens_model"):
+            grp_expr = "CASE WHEN COALESCE(TRIM(m.lens_model), '') = '' THEN 1 ELSE 0 END, COALESCE(NULLIF(TRIM(m.lens_model), ''), 'Unknown lens') COLLATE NOCASE"
+            grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            extra_col = "COALESCE(NULLIF(TRIM(m.lens_model), ''), 'Unknown lens') AS group_name"
+        elif group_mode in ("film_mode", "film_sim", "film_profile"):
+            grp_expr = "CASE WHEN COALESCE(TRIM(m.film_mode), '') = '' THEN 1 ELSE 0 END, COALESCE(NULLIF(TRIM(m.film_mode), ''), 'No film profile') COLLATE NOCASE"
+            grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            extra_col = "COALESCE(NULLIF(TRIM(m.film_mode), ''), 'No film profile') AS group_name"
         elif group_mode in ("iso",):
             grp_expr = "CASE WHEN m.iso IS NULL OR m.iso <= 0 THEN 6 WHEN m.iso <= 100 THEN 1 WHEN m.iso <= 400 THEN 2 WHEN m.iso <= 1600 THEN 3 WHEN m.iso <= 6400 THEN 4 ELSE 5 END"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
@@ -2115,8 +2144,8 @@ class CatalogRepository:
                     gkey = "No Geotag"
             elif group_mode in ("camera",):
                 gkey = (format_camera_display_name(*g_extra.split("\x1f", 1)) if (g_extra and "\x1f" in g_extra) else camera_name) or "Unknown Camera"
-            elif group_mode in ("iso", "aperture", "f_number", "focal_length", "focal"):
-                gkey = g_extra or "Unknown"
+            elif group_mode in ("iso", "aperture", "f_number", "focal_length", "focal", "lens", "lens_model", "film_mode", "film_sim", "film_profile"):
+                gkey = g_extra or ("Unknown lens" if group_mode in ("lens", "lens_model") else "No film profile" if group_mode in ("film_mode", "film_sim", "film_profile") else "Unknown")
             elif group_mode in ("colour", "color"):
                 gkey = "Unclassified"
             else:
@@ -5893,18 +5922,19 @@ class CatalogRepository:
                 person_vectors.setdefault(pid, []).append(vec)
 
         centroids_dict: dict[int, np.ndarray] = {}
-        with self.engine.write_lock:
-            for pid, vecs in person_vectors.items():
-                if len(vecs) >= 10:
-                    sub_c = FaceVectorMatcher.compute_sub_centroids(np.stack(vecs, axis=0), max_k=5)
-                else:
-                    sub_c = normalize_vector(np.mean(np.stack(vecs, axis=0), axis=0, keepdims=True))
-                centroids_dict[pid] = sub_c
-                conn.execute(
-                    "UPDATE people SET centroid_embedding = ? WHERE id = ?;",
-                    (serialize_embedding(sub_c), pid),
-                )
-            conn.commit()
+        centroid_updates: list[tuple[bytes, int]] = []
+        for pid, vecs in person_vectors.items():
+            if len(vecs) >= 10:
+                sub_c = FaceVectorMatcher.compute_sub_centroids(np.stack(vecs, axis=0), max_k=5)
+            else:
+                sub_c = normalize_vector(np.mean(np.stack(vecs, axis=0), axis=0, keepdims=True))
+            centroids_dict[pid] = sub_c
+            centroid_updates.append((serialize_embedding(sub_c), pid))
+
+        if centroid_updates:
+            with self.engine.write_lock:
+                conn.executemany("UPDATE people SET centroid_embedding = ? WHERE id = ?;", centroid_updates)
+                conn.commit()
 
         if not centroids_dict:
             return 0
@@ -6049,7 +6079,7 @@ class CatalogRepository:
                 conn.executemany(sql, params[start : start + chunk_size])
                 conn.commit()
             if start + chunk_size < len(params):
-                _time.sleep(0.002)
+                _time.sleep(0.005)
 
     def update_face_suggestion(
         self, face_id: int, person_id: int | None, confidence: float | None
@@ -7694,9 +7724,11 @@ class CatalogRepository:
         from src.core.screenshot_detector import set_media_doc_override_db
         return set_media_doc_override_db(self.engine, media_ids, override)
 
-    def update_exiftool_enrichment(self, media_id: int, lens_model: str | None = None, focal_length_35mm: float | None = None, film_mode: str | None = None, shutter_count: int | None = None) -> None:
+    def update_exiftool_enrichment(self, media_id: int, lens_model: str | None = None, focal_length_35mm: float | None = None, film_mode: str | None = None, shutter_count: int | None = None, camera_make: str | None = None, camera_model: str | None = None) -> None:
         from src.core.exiftool_service import update_exiftool_enrichment_db
-        update_exiftool_enrichment_db(self.engine, media_id, lens_model=lens_model, focal_length_35mm=focal_length_35mm, film_mode=film_mode, shutter_count=shutter_count)
+        update_exiftool_enrichment_db(self.engine, media_id, lens_model=lens_model, focal_length_35mm=focal_length_35mm, film_mode=film_mode, shutter_count=shutter_count, camera_make=camera_make, camera_model=camera_model)
+        if film_mode and str(film_mode).strip():
+            self._has_any_film_mode_cache = None
 
     def query_camera_counts(self) -> list[tuple[str, int]]:
         """Return `[(normalized_camera_name, count), ...]` sorted alphabetically, plus '__NO_CAMERA__' if any."""
@@ -7711,46 +7743,46 @@ class CatalogRepository:
             "ELSE COALESCE(TRIM(m.camera_make), '') END)"
         )
         rows = conn.execute(
-            f"""
-            SELECT {norm_cam_expr} AS cam, COUNT(*) AS cnt
-            FROM media m
-            JOIN folders f ON f.id = m.folder_id
-            WHERE COALESCE(m.is_missing, 0) = 0 AND m.live_companion_for_id IS NULL AND {priv_clause}
-              AND (COALESCE(TRIM(m.camera_make), '') != '' OR COALESCE(TRIM(m.camera_model), '') != '')
-            GROUP BY LOWER({norm_cam_expr})
-            ORDER BY cam COLLATE NOCASE ASC;
-            """
+            f"SELECT {norm_cam_expr} AS cam, COUNT(*) AS cnt FROM media m JOIN folders f ON f.id = m.folder_id "
+            f"WHERE COALESCE(m.is_missing, 0) = 0 AND m.live_companion_for_id IS NULL AND {priv_clause} "
+            f"AND (COALESCE(TRIM(m.camera_make), '') != '' OR COALESCE(TRIM(m.camera_model), '') != '') "
+            f"GROUP BY LOWER({norm_cam_expr}) ORDER BY cam COLLATE NOCASE ASC;"
         ).fetchall()
         out = [(str(r[0]), int(r[1])) for r in rows if str(r[0] or "").strip()]
         no_cam_row = conn.execute(
-            f"""
-            SELECT COUNT(*) FROM media m
-            JOIN folders f ON f.id = m.folder_id
-            WHERE COALESCE(m.is_missing, 0) = 0 AND m.live_companion_for_id IS NULL AND {priv_clause}
-              AND COALESCE(TRIM(m.camera_make), '') = '' AND COALESCE(TRIM(m.camera_model), '') = '';
-            """
+            f"SELECT COUNT(*) FROM media m JOIN folders f ON f.id = m.folder_id "
+            f"WHERE COALESCE(m.is_missing, 0) = 0 AND m.live_companion_for_id IS NULL AND {priv_clause} "
+            f"AND COALESCE(TRIM(m.camera_make), '') = '' AND COALESCE(TRIM(m.camera_model), '') = '';"
         ).fetchone()
         no_cnt = int(no_cam_row[0]) if no_cam_row else 0
         if no_cnt > 0:
             out.append(("__NO_CAMERA__", no_cnt))
         return out
 
+    def get_distinct_film_modes(self, limit: int = 200) -> list[str]:
+        from src.db.hybrid_sql_filters import get_distinct_film_modes_db
+        return get_distinct_film_modes_db(self.engine.catalog_conn(), self._private_folder_clause("f"), limit)
+
+    def query_lens_counts(self) -> list[tuple[str, int]]:
+        from src.db.hybrid_sql_filters import query_lens_counts_db
+        return query_lens_counts_db(self.engine.catalog_conn(), self._private_folder_clause("f"))
+
+    def query_film_mode_counts(self) -> list[tuple[str, int]]:
+        from src.db.hybrid_sql_filters import query_film_mode_counts_db
+        return query_film_mode_counts_db(self.engine.catalog_conn(), self._private_folder_clause("f"))
+
+    def has_any_film_mode(self) -> bool:
+        from src.db.hybrid_sql_filters import get_cached_has_any_film_mode
+        return get_cached_has_any_film_mode(self)
+
+    def invalidate_film_mode_cache(self) -> None:
+        self._has_any_film_mode_cache = None
+
     def get_distinct_places(self, limit: int = 200) -> list[str]:
         """Return distinct non-empty place strings for Smart Album autocomplete."""
-        conn = self.engine.catalog_conn()
-        seen: dict[str, str] = {}
+        conn, seen = self.engine.catalog_conn(), {}
         for col in ("location_name", "location_city", "location_state", "location_country"):
-            rows = conn.execute(
-                f"""
-                SELECT DISTINCT TRIM({col}) AS val
-                FROM media
-                WHERE COALESCE(is_missing, 0) = 0
-                  AND {col} IS NOT NULL AND TRIM({col}) != ''
-                LIMIT ?;
-                """,
-                (int(limit),),
-            ).fetchall()
-            for r in rows:
+            for r in conn.execute(f"SELECT DISTINCT TRIM({col}) AS val FROM media WHERE COALESCE(is_missing, 0) = 0 AND {col} IS NOT NULL AND TRIM({col}) != '' LIMIT ?;", (int(limit),)).fetchall():
                 s = str(r[0]).strip()
                 if s and s.lower() not in seen:
                     seen[s.lower()] = s
@@ -7760,12 +7792,8 @@ class CatalogRepository:
         """Return distinct lowercase file extensions in the catalog without leading dots."""
         conn = self.engine.catalog_conn()
         rows = conn.execute(
-            """
-            SELECT DISTINCT LOWER(LTRIM(COALESCE(ext, ''), '.')) AS e
-            FROM media
-            WHERE COALESCE(is_missing, 0) = 0 AND COALESCE(TRIM(ext), '') != ''
-            ORDER BY e ASC;
-            """
+            "SELECT DISTINCT LOWER(LTRIM(COALESCE(ext, ''), '.')) AS e FROM media "
+            "WHERE COALESCE(is_missing, 0) = 0 AND COALESCE(TRIM(ext), '') != '' ORDER BY e ASC;"
         ).fetchall()
         return [str(r[0]) for r in rows if r[0]]
 
@@ -8548,18 +8576,10 @@ def _compile_single_smart_rule(
     if raw_field in ("aperture", "f_number"):
         res = _compile_numeric_expr_rule(f"CAST({alias}.f_number AS REAL)", op, val, scale=1.0)
         return (f"({alias}.f_number IS NOT NULL AND {alias}.f_number > 0 AND {res[0]})", res[1]) if res else None
-    if raw_field in ("lens", "lens_model"):
-        if op == "is_empty":
-            return f"COALESCE(TRIM({alias}.lens_model), '') = ''", []
-        if op == "is_not_empty":
-            return f"COALESCE(TRIM({alias}.lens_model), '') != ''", []
-        if not val_str:
-            return None
-        if op in ("equals", "eq", "is"):
-            return f"LOWER(TRIM(COALESCE({alias}.lens_model, ''))) = LOWER(?)", [val_str]
-        if op in ("not_contains", "excludes"):
-            return f"LOWER(COALESCE({alias}.lens_model, '')) NOT LIKE LOWER(?)", [f"%{val_str}%"]
-        return f"LOWER(COALESCE({alias}.lens_model, '')) LIKE LOWER(?)", [f"%{val_str}%"]
+    if raw_field in ("lens", "lens_model", "film_mode", "film_sim", "film_profile"):
+        from src.db.hybrid_sql_filters import compile_smart_text_column_rule
+        col = "lens_model" if raw_field in ("lens", "lens_model") else "film_mode"
+        return compile_smart_text_column_rule(alias, col, op, val_str)
 
     # 17. Folder (recursive subtree by ID, or folder name/path match)
     if raw_field == "folder":

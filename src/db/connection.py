@@ -1105,6 +1105,8 @@ class DualDatabaseEngine:
                 cur.execute("ALTER TABLE folders ADD COLUMN scan_faces INTEGER NOT NULL DEFAULT 1;")
             if "scan_ocr" not in folder_cols:
                 cur.execute("ALTER TABLE folders ADD COLUMN scan_ocr INTEGER NOT NULL DEFAULT 0;")
+            if "scan_semantic" not in folder_cols:
+                cur.execute("ALTER TABLE folders ADD COLUMN scan_semantic INTEGER NOT NULL DEFAULT 1;")
             if "is_private" not in folder_cols:
                 cur.execute("ALTER TABLE folders ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0;")
             if "ocr_scanned_count" not in folder_cols:

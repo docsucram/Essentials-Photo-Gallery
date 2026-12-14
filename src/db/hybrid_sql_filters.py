@@ -1,0 +1,442 @@
+"""
+SQL WHERE-clause builder for v0.30.0 Hybrid Search v2 extensions.
+
+Handles structured exclusions (`NOT`), structured `OR` groups, exact quoted
+literal phrases, open-ended `date_from`/`date_to` bounds, and byte-level
+file size bounds while keeping `src/db/repository.py` concise.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Sequence
+
+
+@dataclass(frozen=True, slots=True)
+class HybridFilterSpecMixin:
+    """v0.30.0 Part 2 hybrid search filter fields mixed into FilterQuerySpec."""
+
+    literal_phrases: tuple[str, ...] = ()
+    exclude_literal_phrases: tuple[str, ...] = ()
+    exclude_person_ids: tuple[int, ...] = ()
+    exclude_places: tuple[tuple[str, str, str], ...] = ()
+    exclude_media_types: tuple[str, ...] = ()
+    exclude_orientations: tuple[str, ...] = ()
+    exclude_flags: tuple[int, ...] = ()
+    exclude_favourites: bool = False
+    exclude_ratings: tuple[int, ...] = ()
+    person_or_groups: tuple[tuple[int, ...], ...] = ()
+    place_or_groups: tuple[tuple[tuple[str, str, str], ...], ...] = ()
+    media_type_or_groups: tuple[tuple[str, ...], ...] = ()
+    lens_models: tuple[str, ...] = ()
+    exclude_lens_models: tuple[str, ...] = ()
+    lens_or_groups: tuple[tuple[str, ...], ...] = ()
+    film_modes: tuple[str, ...] = ()
+    exclude_film_modes: tuple[str, ...] = ()
+    film_mode_or_groups: tuple[tuple[str, ...], ...] = ()
+    lens_filter: str | None = None
+    film_mode_filter: str | None = None
+    month_day_ranges: tuple[tuple[str, str], ...] = ()
+    exclude_month_day_ranges: tuple[tuple[str, str], ...] = ()
+    exclude_date_ranges: tuple[tuple[int, int], ...] = ()
+    min_iso: int | None = None
+    max_iso: int | None = None
+    min_aperture: float | None = None
+    max_aperture: float | None = None
+    min_focal_mm: float | None = None
+    max_focal_mm: float | None = None
+    min_megapixels: float | None = None
+    max_megapixels: float | None = None
+    min_size_bytes: int | None = None
+    max_size_bytes: int | None = None
+
+_UK_ALIASES_MAP: dict[str, tuple[str, str]] = {
+    "England": ("ENG", "ENGLAND"),
+    "Wales": ("WLS", "WALES"),
+    "Scotland": ("SCT", "SCOTLAND"),
+    "Northern Ireland": ("NIR", "NORTHERN IRELAND"),
+}
+
+
+def _place_tuple_clause(
+    loc_c: str,
+    loc_s: str,
+    loc_ci: str,
+    params: list[Any],
+) -> str | None:
+    sub: list[str] = []
+    if loc_c:
+        sub.append("TRIM(COALESCE(m.location_country, '')) = ?")
+        params.append(loc_c)
+    if loc_s:
+        if loc_c in ("United Kingdom", "GB", "UK") and loc_s in _UK_ALIASES_MAP:
+            sub.append("UPPER(TRIM(COALESCE(m.location_state, ''))) IN (?, ?)")
+            params.extend(_UK_ALIASES_MAP[loc_s])
+        else:
+            sub.append("TRIM(COALESCE(m.location_state, '')) = ?")
+            params.append(loc_s)
+    if loc_ci:
+        sub.append("TRIM(COALESCE(m.location_city, '')) = ?")
+        params.append(loc_ci)
+    return f"({' AND '.join(sub)})" if sub else None
+
+
+def _media_type_clause(
+    mt: str,
+    spec: Any,
+    raw_extensions: Sequence[str],
+) -> str | None:
+    if mt == "image":
+        raw_cl = " OR ".join(f"m.filename LIKE '%.{ext}'" for ext in raw_extensions)
+        return f"(m.is_video = 0 AND NOT ({raw_cl}))"
+    if mt == "video":
+        return "m.is_video = 1"
+    if mt == "raw":
+        raw_cl = " OR ".join(f"m.filename LIKE '%.{ext}'" for ext in raw_extensions)
+        return f"(m.is_video = 0 AND ({raw_cl}))"
+    if mt == "motion":
+        return "(m.is_video = 0 AND COALESCE(m.is_live_photo, 0) = 1)"
+    if mt in ("docs_screenshots", "documents", "screenshots"):
+        from src.core.screenshot_detector import screenshot_doc_sql_clause
+
+        mt_mode = "all" if mt == "docs_screenshots" else mt
+        return screenshot_doc_sql_clause(
+            "m",
+            include=True,
+            mode=mt_mode,
+            pixel_media_ids=getattr(spec, "screenshot_pixel_ids", ()),
+            extra_media_ids=getattr(spec, "screenshot_boost_ids", ()),
+            doc_boost_ids=getattr(spec, "doc_boost_ids", ()),
+            screenshot_boost_ids=getattr(spec, "screenshot_only_boost_ids", ()),
+        )
+    return None
+
+
+def _phrase_match_clause(phrase: str, params: list[Any]) -> str:
+    like_pat = f"%{phrase.lower()}%"
+    params.extend([like_pat, like_pat, like_pat, like_pat])
+    return (
+        "(LOWER(COALESCE(m.filename, '')) LIKE ? "
+        "OR LOWER(COALESCE(m.caption, '')) LIKE ? "
+        "OR LOWER(COALESCE(m.ocr_text, '')) LIKE ? "
+        "OR EXISTS (SELECT 1 FROM media_tags mt JOIN tags t ON t.id = mt.tag_id "
+        "WHERE mt.media_id = m.id AND LOWER(t.name) LIKE ?))"
+    )
+
+
+def append_hybrid_sql_filters(
+    spec: Any,
+    where_clauses: list[str],
+    params: list[Any],
+    raw_extensions: Sequence[str],
+) -> None:
+    """Append v0.30.0 Part 2 hybrid search filters to `where_clauses` and `params`."""
+    # Open-ended date bounds (e.g. "before 2020", "after 2023")
+    d_from = getattr(spec, "date_from", None)
+    d_to = getattr(spec, "date_to", None)
+    if d_from is not None and d_to is None:
+        where_clauses.append("m.date_taken >= ?")
+        params.append(int(d_from))
+    elif d_to is not None and d_from is None:
+        where_clauses.append("m.date_taken <= ?")
+        params.append(int(d_to))
+
+    # File size bounds (bytes)
+    min_sz = getattr(spec, "min_size_bytes", None)
+    max_sz = getattr(spec, "max_size_bytes", None)
+    if min_sz is not None:
+        where_clauses.append("COALESCE(m.size, 0) >= ?")
+        params.append(int(min_sz))
+    if max_sz is not None:
+        where_clauses.append("COALESCE(m.size, 0) <= ?")
+        params.append(int(max_sz))
+
+    # Structured exclusions
+    ex_people = tuple(getattr(spec, "exclude_person_ids", ()) or ())
+    if ex_people:
+        ph = ",".join("?" for _ in ex_people)
+        where_clauses.append(
+            f"NOT EXISTS (SELECT 1 FROM media_people mp WHERE mp.media_id = m.id AND mp.person_id IN ({ph}) AND mp.state = 1)"
+        )
+        params.extend(int(p) for p in ex_people)
+
+    for loc_c, loc_s, loc_ci in getattr(spec, "exclude_places", ()) or ():
+        cl = _place_tuple_clause(
+            (loc_c or "").strip(),
+            (loc_s or "").strip(),
+            (loc_ci or "").strip(),
+            params,
+        )
+        if cl:
+            where_clauses.append(f"NOT {cl}")
+
+    for mt in getattr(spec, "exclude_media_types", ()) or ():
+        cl = _media_type_clause(str(mt), spec, raw_extensions)
+        if cl:
+            where_clauses.append(f"NOT {cl}")
+
+    for ori in getattr(spec, "exclude_orientations", ()) or ():
+        if ori == "landscape":
+            where_clauses.append("NOT (COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND m.width > m.height)")
+        elif ori == "portrait":
+            where_clauses.append("NOT (COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND m.height > m.width)")
+        elif ori == "panorama":
+            where_clauses.append("NOT (COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND CAST(m.width AS REAL) >= CAST(m.height AS REAL) * 2.0)")
+
+    for fl in getattr(spec, "exclude_flags", ()) or ():
+        if int(fl) == -1:
+            where_clauses.append("COALESCE(m.is_rejected, 0) = 0")
+        elif int(fl) == 1:
+            where_clauses.append("COALESCE(m.flag, 0) != 1")
+        elif int(fl) == 0:
+            where_clauses.append("(COALESCE(m.flag, 0) != 0 OR COALESCE(m.is_rejected, 0) != 0)")
+
+    if getattr(spec, "exclude_favourites", False):
+        where_clauses.append("COALESCE(m.is_favourite, 0) = 0")
+
+    ex_ratings = tuple(getattr(spec, "exclude_ratings", ()) or ())
+    if ex_ratings:
+        ph = ",".join("?" for _ in ex_ratings)
+        where_clauses.append(f"COALESCE(m.rating, 0) NOT IN ({ph})")
+        params.extend(int(r) for r in ex_ratings)
+
+    # Structured OR groups
+    for grp in getattr(spec, "person_or_groups", ()) or ():
+        if grp:
+            ph = ",".join("?" for _ in grp)
+            where_clauses.append(
+                f"EXISTS (SELECT 1 FROM media_people mp WHERE mp.media_id = m.id AND mp.person_id IN ({ph}) AND mp.state = 1)"
+            )
+            params.extend(int(p) for p in grp)
+
+    for grp in getattr(spec, "place_or_groups", ()) or ():
+        or_parts: list[str] = []
+        for loc_c, loc_s, loc_ci in grp:
+            cl = _place_tuple_clause(
+                (loc_c or "").strip(),
+                (loc_s or "").strip(),
+                (loc_ci or "").strip(),
+                params,
+            )
+            if cl:
+                or_parts.append(cl)
+        if or_parts:
+            where_clauses.append(f"({' OR '.join(or_parts)})")
+
+    for grp in getattr(spec, "media_type_or_groups", ()) or ():
+        or_parts = []
+        for mt in grp:
+            cl = _media_type_clause(str(mt), spec, raw_extensions)
+            if cl:
+                or_parts.append(cl)
+        if or_parts:
+            where_clauses.append(f"({' OR '.join(or_parts)})")
+
+    # Exact quoted literal phrases (AND-ed) and negated quoted phrases
+    for ph_txt in getattr(spec, "literal_phrases", ()) or ():
+        s = str(ph_txt).strip()
+        if s:
+            where_clauses.append(_phrase_match_clause(s, params))
+
+    for ph_txt in getattr(spec, "exclude_literal_phrases", ()) or ():
+        s = str(ph_txt).strip()
+        if s:
+            where_clauses.append(f"NOT {_phrase_match_clause(s, params)}")
+
+    # v0.30.0 Part 3: Lens & Film / Profile facet and hybrid search filters
+    lf = str(getattr(spec, "lens_filter", "") or "").strip()
+    if lf:
+        where_clauses.append("LOWER(TRIM(COALESCE(m.lens_model, ''))) = LOWER(TRIM(?))")
+        params.append(lf)
+
+    ff = str(getattr(spec, "film_mode_filter", "") or "").strip()
+    if ff:
+        where_clauses.append("LOWER(TRIM(COALESCE(m.film_mode, ''))) = LOWER(TRIM(?))")
+        params.append(ff)
+
+    for lm in getattr(spec, "lens_models", ()) or ():
+        s = str(lm).strip()
+        if s:
+            where_clauses.append("LOWER(TRIM(COALESCE(m.lens_model, ''))) = LOWER(TRIM(?))")
+            params.append(s)
+
+    for lm in getattr(spec, "exclude_lens_models", ()) or ():
+        s = str(lm).strip()
+        if s:
+            where_clauses.append("LOWER(TRIM(COALESCE(m.lens_model, ''))) != LOWER(TRIM(?))")
+            params.append(s)
+
+    for grp in getattr(spec, "lens_or_groups", ()) or ():
+        vals = [str(v).strip() for v in grp if str(v).strip()]
+        if vals:
+            ph = ",".join("LOWER(TRIM(?))" for _ in vals)
+            where_clauses.append(f"LOWER(TRIM(COALESCE(m.lens_model, ''))) IN ({ph})")
+            params.extend(vals)
+
+    for fm in getattr(spec, "film_modes", ()) or ():
+        s = str(fm).strip()
+        if s:
+            where_clauses.append("LOWER(TRIM(COALESCE(m.film_mode, ''))) = LOWER(TRIM(?))")
+            params.append(s)
+
+    for fm in getattr(spec, "exclude_film_modes", ()) or ():
+        s = str(fm).strip()
+        if s:
+            where_clauses.append("LOWER(TRIM(COALESCE(m.film_mode, ''))) != LOWER(TRIM(?))")
+            params.append(s)
+
+    for grp in getattr(spec, "film_mode_or_groups", ()) or ():
+        vals = [str(v).strip() for v in grp if str(v).strip()]
+        if vals:
+            ph = ",".join("LOWER(TRIM(?))" for _ in vals)
+            where_clauses.append(f"LOWER(TRIM(COALESCE(m.film_mode, ''))) IN ({ph})")
+            params.extend(vals)
+
+    # Unit-anchored EXIF & Megapixel numeric bounds
+    min_iso, max_iso = getattr(spec, "min_iso", None), getattr(spec, "max_iso", None)
+    if min_iso is not None or max_iso is not None:
+        where_clauses.append("m.iso IS NOT NULL AND m.iso > 0")
+        if min_iso is not None:
+            where_clauses.append("m.iso >= ?")
+            params.append(int(min_iso))
+        if max_iso is not None:
+            where_clauses.append("m.iso <= ?")
+            params.append(int(max_iso))
+
+    min_ap, max_ap = getattr(spec, "min_aperture", None), getattr(spec, "max_aperture", None)
+    if min_ap is not None or max_ap is not None:
+        where_clauses.append("m.f_number IS NOT NULL AND m.f_number > 0")
+        if min_ap is not None:
+            where_clauses.append("m.f_number >= ?")
+            params.append(float(min_ap))
+        if max_ap is not None:
+            where_clauses.append("m.f_number <= ?")
+            params.append(float(max_ap))
+
+    min_fl, max_fl = getattr(spec, "min_focal_mm", None), getattr(spec, "max_focal_mm", None)
+    if min_fl is not None or max_fl is not None:
+        fl_expr = "COALESCE(m.focal_length_35mm, m.focal_length)"
+        where_clauses.append(f"({fl_expr} IS NOT NULL AND {fl_expr} > 0)")
+        if min_fl is not None:
+            where_clauses.append(f"{fl_expr} >= ?")
+            params.append(float(min_fl))
+        if max_fl is not None:
+            where_clauses.append(f"{fl_expr} <= ?")
+            params.append(float(max_fl))
+
+    min_mp, max_mp = getattr(spec, "min_megapixels", None), getattr(spec, "max_megapixels", None)
+    if min_mp is not None or max_mp is not None:
+        mp_expr = "((CAST(COALESCE(m.width, 0) AS REAL) * CAST(COALESCE(m.height, 0) AS REAL)) / 1000000.0)"
+        where_clauses.append("COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0")
+        if min_mp is not None:
+            where_clauses.append(f"{mp_expr} >= ?")
+            params.append(float(min_mp))
+        if max_mp is not None:
+            where_clauses.append(f"{mp_expr} <= ?")
+            params.append(float(max_mp))
+
+    # Yearless month-day ranges & negated calendar date ranges
+    ts_expr = "COALESCE(m.date_taken, m.mtime, 0)"
+    md_expr = f"strftime('%m-%d', {ts_expr}, 'unixepoch', 'localtime')"
+    for s_md, e_md in getattr(spec, "month_day_ranges", ()) or ():
+        if s_md == e_md:
+            where_clauses.append(f"({ts_expr} > 0 AND {md_expr} = ?)")
+            params.append(str(s_md))
+        elif s_md <= e_md:
+            where_clauses.append(f"({ts_expr} > 0 AND {md_expr} BETWEEN ? AND ?)")
+            params.extend([str(s_md), str(e_md)])
+        else:
+            where_clauses.append(f"({ts_expr} > 0 AND ({md_expr} >= ? OR {md_expr} <= ?))")
+            params.extend([str(s_md), str(e_md)])
+
+    for s_md, e_md in getattr(spec, "exclude_month_day_ranges", ()) or ():
+        if s_md == e_md:
+            where_clauses.append(f"NOT ({ts_expr} > 0 AND {md_expr} = ?)")
+            params.append(str(s_md))
+        elif s_md <= e_md:
+            where_clauses.append(f"NOT ({ts_expr} > 0 AND {md_expr} BETWEEN ? AND ?)")
+            params.extend([str(s_md), str(e_md)])
+        else:
+            where_clauses.append(f"NOT ({ts_expr} > 0 AND ({md_expr} >= ? OR {md_expr} <= ?))")
+            params.extend([str(s_md), str(e_md)])
+
+    for t0, t1 in getattr(spec, "exclude_date_ranges", ()) or ():
+        where_clauses.append(f"NOT ({ts_expr} BETWEEN ? AND ?)")
+        params.extend([int(t0), int(t1)])
+
+
+def compile_smart_text_column_rule(
+    alias: str,
+    col: str,
+    op: str,
+    val_str: str,
+) -> tuple[str, list[Any]] | None:
+    """Compile Smart Album text/equality/emptiness rule for a media column (e.g. lens_model, film_mode)."""
+    if op == "is_empty":
+        return f"COALESCE(TRIM({alias}.{col}), '') = ''", []
+    if op == "is_not_empty":
+        return f"COALESCE(TRIM({alias}.{col}), '') != ''", []
+    if not val_str:
+        return None
+    if op in ("equals", "eq", "is"):
+        return f"LOWER(TRIM(COALESCE({alias}.{col}, ''))) = LOWER(?)", [val_str]
+    if op in ("not_contains", "excludes"):
+        return f"LOWER(COALESCE({alias}.{col}, '')) NOT LIKE LOWER(?)", [f"%{val_str}%"]
+    return f"LOWER(COALESCE({alias}.{col}, '')) LIKE LOWER(?)", [f"%{val_str}%"]
+
+
+def get_distinct_film_modes_db(conn: Any, priv_clause: str, limit: int = 200) -> list[str]:
+    """Return distinct non-empty film_mode strings for Smart Album autocomplete."""
+    rows = conn.execute(
+        f"SELECT DISTINCT TRIM(m.film_mode) AS fm FROM media m "
+        f"JOIN folders f ON f.id = m.folder_id "
+        f"WHERE COALESCE(m.is_missing, 0) = 0 AND m.live_companion_for_id IS NULL "
+        f"AND {priv_clause} AND TRIM(COALESCE(m.film_mode, '')) != '' "
+        f"ORDER BY fm COLLATE NOCASE ASC LIMIT ?;",
+        (int(limit),),
+    ).fetchall()
+    return [str(r[0]) for r in rows if str(r[0] or "").strip()]
+
+
+def query_lens_counts_db(conn: Any, priv_clause: str) -> list[tuple[str, int]]:
+    """Return `[(lens_model, count), ...]` sorted alphabetically for non-empty lenses."""
+    rows = conn.execute(
+        f"SELECT TRIM(m.lens_model) AS lens, COUNT(*) AS cnt "
+        f"FROM media m JOIN folders f ON f.id = m.folder_id "
+        f"WHERE COALESCE(m.is_missing, 0) = 0 AND m.live_companion_for_id IS NULL "
+        f"AND {priv_clause} AND TRIM(COALESCE(m.lens_model, '')) != '' "
+        f"GROUP BY LOWER(TRIM(m.lens_model)) ORDER BY lens COLLATE NOCASE ASC;"
+    ).fetchall()
+    return [(str(r[0]), int(r[1])) for r in rows if str(r[0] or "").strip()]
+
+
+def query_film_mode_counts_db(conn: Any, priv_clause: str) -> list[tuple[str, int]]:
+    """Return `[(film_mode, count), ...]` sorted alphabetically for non-empty film modes."""
+    rows = conn.execute(
+        f"SELECT TRIM(m.film_mode) AS fm, COUNT(*) AS cnt "
+        f"FROM media m JOIN folders f ON f.id = m.folder_id "
+        f"WHERE COALESCE(m.is_missing, 0) = 0 AND m.live_companion_for_id IS NULL "
+        f"AND {priv_clause} AND TRIM(COALESCE(m.film_mode, '')) != '' "
+        f"GROUP BY LOWER(TRIM(m.film_mode)) ORDER BY fm COLLATE NOCASE ASC;"
+    ).fetchall()
+    return [(str(r[0]), int(r[1])) for r in rows if str(r[0] or "").strip()]
+
+
+def has_any_film_mode_db(conn: Any, priv_clause: str) -> bool:
+    """Fast EXISTS-style check for at least one non-empty film_mode row."""
+    row = conn.execute(
+        f"SELECT 1 FROM media m JOIN folders f ON f.id = m.folder_id "
+        f"WHERE m.film_mode IS NOT NULL AND m.film_mode != '' "
+        f"AND COALESCE(m.is_missing, 0) = 0 AND m.live_companion_for_id IS NULL "
+        f"AND {priv_clause} LIMIT 1;"
+    ).fetchone()
+    return row is not None
+
+
+def get_cached_has_any_film_mode(repo: Any) -> bool:
+    """Return cached `has_any_film_mode` boolean stored on `repo`."""
+    cached = getattr(repo, "_has_any_film_mode_cache", None)
+    if cached is not None:
+        return bool(cached)
+    res = has_any_film_mode_db(repo.engine.catalog_conn(), repo._private_folder_clause("f"))
+    repo._has_any_film_mode_cache = res
+    return res
