@@ -1,4 +1,5 @@
 @echo off
+REM Essentials Photo Gallery — local build/packaging script
 setlocal
 cd /d "%~dp0"
 

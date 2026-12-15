@@ -1,5 +1,5 @@
 """
-Build automation script for Essentials Photo Gallery.
+Build automation script for Essentials Photo Gallery (Windows x64).
 Executes PyInstaller build using photogallery.spec and verifies output integrity.
 """
 
