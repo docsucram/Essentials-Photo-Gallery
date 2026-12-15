@@ -165,3 +165,23 @@ After completing Passes 1–4 (icon extraction, XMP/metadata deduplication, `sca
 | **Inline `.setStyleSheet(` calls (`src/ui/`)** | 1,068 | **932** | **`-136` calls** |
 | **Raw theme `==` comparisons (`src/ui/` excl. `theme_tokens.py`)** | 55 | **12** | **`-43` checks** (remaining 12 are theme-picker UI buttons) |
 | **`tests/` Pytest suites / test cases** | 153 / 979 | **155 / 989** | **`+2` suites, `+10` tests** |
+
+---
+
+## 8. v0.32.0 Snapshot & Modularization Delta
+
+Read-only AST measurement across the `v0.32.0` working tree (reflecting `SingleMediaViewer` Save/Retouch extraction, `Year in Review`, `Best Shots`, `FolderBreadcrumbWidget`, expanded `Markup` assets, and `screenshot_detector.py` improvements):
+
+| Metric | v0.21.0 | v0.32.0 Current | Delta |
+| :--- | ---: | ---: | :--- |
+| **`src/` Python files** | 90 | **144** | `+54` focused modules (incl. `year_in_review`, `highlights_scorer`, `viewer_save_helper`, `viewer_retouch_controller`, `folder_breadcrumb`, `markup_assets`) |
+| **`src/` Total LOC** | 154,408 | **189,652** | `+35,244` LOC |
+| **`tests/` Pytest suites / total `.py`** | 155 / — | **206 / 212** | `+51` test suites |
+| **`tests/` Total LOC / `test_*` cases** | — / 989 | **64,198 / 1,275** | `+286` test cases (33.9% test-to-source LOC ratio) |
+| **`src/` files > 1,500 LOC** | 21 (v0.20.0: 22) | **28** | Includes 1 static table (`gazetteer_data.py`, 12,848 LOC) |
+| **`ribbon_toolbar.py` LOC** | 13,823 | **13,940** | `-2,788` LOC vs. v0.20.0 (`16,728`) |
+| **`main_window.py` LOC** | 14,850 | **15,229** | `+379` LOC vs. v0.21.0 |
+| **`media_viewer.py` LOC** | 12,759 (v0.20.0) | **11,294** | **`-1,465` LOC** via `viewer_save_helper.py` & `viewer_retouch_controller.py` |
+| **`right_tag_dock.py` LOC** | 8,747 (v0.20.0) | **8,829** | `+82` LOC |
+| **`repository.py` LOC** | 8,677 (v0.20.0) | **8,822** | `+145` LOC |
+| **`left_nav_dock.py` / `dialogs.py` / `grid_view.py` / `batch_people_view.py` LOC** | — | **5,433 / 5,348 / 4,882 / 4,040** | Current top-10 remaining > 1,500 LOC |

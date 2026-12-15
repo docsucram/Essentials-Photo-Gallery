@@ -2570,7 +2570,8 @@ class TagAndCaptionDock(QDockWidget):
     geotag_edited = Signal(str)             # location_name
     change_time_requested = Signal()        # user clicked Date Taken link
     filename_committed = Signal(str)        # renamed filename
-    folder_open_requested = Signal(str)     # user clicked Folder link to open in Explorer
+    folder_open_requested = Signal(str)     # user clicked Open in File Explorer
+    folder_gallery_requested = Signal(str)  # user clicked folder breadcrumb segment to open in Gallery
     camera_filter_requested = Signal(str)   # user clicked Camera link to filter gallery
     lens_filter_requested = Signal(str)     # user clicked Lens link to filter gallery
     film_mode_filter_requested = Signal(str)  # user clicked Film / Profile link to filter gallery
@@ -3392,13 +3393,15 @@ class TagAndCaptionDock(QDockWidget):
         self.stack_filename.view_label.customContextMenuRequested.connect(self._show_filename_context_menu)
         form.addRow(make_field_lbl("Filename:"), self.stack_filename)
 
+        from src.ui.folder_breadcrumb import FolderBreadcrumbWidget
+
         self._current_folder_path: str = ""
         self._folder_is_multiple: bool = False
-        self.lbl_folder = _ClickableFolderLabel("-", self.info_form_frame)
-        self.lbl_folder.setObjectName("InfoFolderLinkLabel")
-        self.lbl_folder.clicked.connect(self._on_folder_label_clicked)
-        form.addRow(make_field_lbl("Folder:"), self.lbl_folder)
-        self._update_folder_link_style()
+        self.folder_breadcrumb = FolderBreadcrumbWidget(self.info_form_frame)
+        self.folder_breadcrumb.setObjectName("InfoFolderBreadcrumb")
+        self.folder_breadcrumb.folder_gallery_requested.connect(self.folder_gallery_requested)
+        self.folder_breadcrumb.folder_explorer_requested.connect(self.folder_open_requested)
+        form.addRow(make_field_lbl("Folder:"), self.folder_breadcrumb)
 
         self.date_time_widget = QWidget(self.info_form_frame)
         dt_hbox = QHBoxLayout(self.date_time_widget)
@@ -7699,72 +7702,26 @@ class TagAndCaptionDock(QDockWidget):
             self.txt_geotag._copy_coordinates()
 
     def _set_folder_display(self, folder_path: str, folder_name: str = "", *, multiple: bool = False) -> None:
-        if not hasattr(self, "lbl_folder"):
+        if not hasattr(self, "folder_breadcrumb"):
             return
         clean_path = (folder_path or "").strip()
         if multiple:
             self._current_folder_path = ""
             self._folder_is_multiple = True
-            self.lbl_folder.setText("Multiple folders")
-            self.lbl_folder.setToolTip("Selected items are in multiple folders")
-            self.lbl_folder.set_clickable(False)
         elif clean_path:
-            display = self._format_compact_folder_path(clean_path)
             self._current_folder_path = clean_path
             self._folder_is_multiple = False
-            self.lbl_folder.setText(display)
-            self.lbl_folder.setToolTip(f"{clean_path}\nClick to open folder in Explorer")
-            self.lbl_folder.set_clickable(True)
         else:
             self._current_folder_path = ""
             self._folder_is_multiple = False
-            self.lbl_folder.setText("-")
-            self.lbl_folder.setToolTip("")
-            self.lbl_folder.set_clickable(False)
-        self._update_folder_link_style()
+        self.folder_breadcrumb.set_folder(clean_path, multiple=multiple)
 
     def _update_folder_link_style(self) -> None:
-        if not hasattr(self, "lbl_folder"):
-            return
-        is_dark = getattr(self, "_is_dark", False)
-        if self.lbl_folder.is_clickable():
-            col = "#60A5FA" if is_dark else "#0066CC"
-            hover_col = "#93C5FD" if is_dark else "#004C99"
-            self.lbl_folder.setStyleSheet(
-                f"""
-                QLabel#InfoFolderLinkLabel {{
-                    color: {col};
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    background: transparent;
-                    border: none;
-                }}
-                QLabel#InfoFolderLinkLabel:hover {{
-                    color: {hover_col};
-                    text-decoration: underline;
-                }}
-                """
-            )
-        else:
-            if getattr(self, "_folder_is_multiple", False):
-                col = "#94A3B8" if is_dark else "#64748B"
-            else:
-                col = "#E2E8F0" if is_dark else "#1E293B"
-            self.lbl_folder.setStyleSheet(
-                f"""
-                QLabel#InfoFolderLinkLabel {{
-                    color: {col};
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    background: transparent;
-                    border: none;
-                }}
-                """
-            )
+        if hasattr(self, "folder_breadcrumb"):
+            from src.ui.theme_tokens import get_theme_tokens
 
-    def _on_folder_label_clicked(self) -> None:
-        if getattr(self, "_current_folder_path", ""):
-            self.folder_open_requested.emit(self._current_folder_path)
+            theme_name = getattr(self, "_theme_name", "") or ("dark" if getattr(self, "_is_dark", False) else "wlpg_aero")
+            self.folder_breadcrumb.apply_theme_tokens(get_theme_tokens(theme_name))
 
     def _emit_pivot_filter(self, lbl: _ClickableFolderLabel, sig: Any) -> None:
         val = lbl.text().strip()
@@ -8137,7 +8094,7 @@ class TagAndCaptionDock(QDockWidget):
                     fld_widget.setStyleSheet(
                         f"color: {'#E2E8F0' if is_dark else '#1E293B'}; font-family: 'Segoe UI'; font-size: 9pt;"
                     )
-        if hasattr(self, "lbl_folder"):
+        if hasattr(self, "folder_breadcrumb"):
             self._update_folder_link_style()
         for _pl in (getattr(self, "lbl_camera", None), getattr(self, "lbl_lens", None), getattr(self, "lbl_film_mode", None)):
             if _pl is not None:

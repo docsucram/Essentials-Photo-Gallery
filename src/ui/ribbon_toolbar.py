@@ -7570,31 +7570,19 @@ class RibbonToolbar(QWidget):
         grp_tools = _RibbonGroupBox("Tools", page)
         self.grp_create_tools = grp_tools
 
-        btn_pano = self._make_btn("Panorama", "panoramic", grp_tools, large=True)
-        btn_pano.setToolTip("Stitch 2 or more overlapping photos into a wide-angle panorama (Microsoft ICE engine).")
-        btn_pano.clicked.connect(lambda: self.action_triggered.emit("panorama"))
-        self.btn_panorama = btn_pano
-        grp_tools.content_layout.addWidget(btn_pano)
-        btn_fuse = self._make_btn("Photo\nFuse", "photo_fuse", grp_tools, large=True)
-        btn_fuse.setToolTip("Combine the best expressions and faces from 2–6 burst group shots into a single perfect photo.")
-        btn_fuse.clicked.connect(lambda: self.action_triggered.emit("photo_fuse"))
-        self.btn_photo_fuse = btn_fuse
-        grp_tools.content_layout.addWidget(btn_fuse)
-        btn_collage = self._make_btn("Collage", "collage", grp_tools, large=True)
-        btn_collage.setToolTip("Generate an interactive grid, vintage Polaroid scatter, or 'Then & Now' comparison card from selected photos.")
-        btn_collage.clicked.connect(lambda: self.action_triggered.emit("collage"))
-        self.btn_collage = btn_collage
-        grp_tools.content_layout.addWidget(btn_collage)
-        btn_pop = self._make_btn("Colour\nPop", "color_spectrum", grp_tools, large=True)
-        btn_pop.setToolTip("Google Photos-Style Colour Pop: keep subject in vibrant colour while making background B&W.")
-        btn_pop.clicked.connect(lambda: self.action_triggered.emit("color_pop"))
-        self.btn_color_pop = btn_pop
-        grp_tools.content_layout.addWidget(btn_pop)
-        btn_cinematic = self._make_btn("3D\nCinematic", "slideshow", grp_tools, large=True)
-        btn_cinematic.setToolTip("Generate a 3D Cinematic Motion .mp4 virtual camera parallax video from a single photo.")
-        btn_cinematic.clicked.connect(lambda: self.action_triggered.emit("cinematic_motion"))
-        self.btn_cinematic_motion = btn_cinematic
-        grp_tools.content_layout.addWidget(btn_cinematic)
+        for attr, lbl, ico, act, tip in (
+            ("btn_panorama", "Panorama", "panoramic", "panorama", "Stitch 2 or more overlapping photos into a wide-angle panorama (Microsoft ICE engine)."),
+            ("btn_photo_fuse", "Photo\nFuse", "photo_fuse", "photo_fuse", "Combine the best expressions and faces from 2–6 burst group shots into a single perfect photo."),
+            ("btn_collage", "Collage", "collage", "collage", "Generate an interactive grid, vintage Polaroid scatter, or 'Then & Now' comparison card from selected photos."),
+            ("btn_color_pop", "Colour\nPop", "color_spectrum", "color_pop", "Google Photos-Style Colour Pop: keep subject in vibrant colour while making background B&W."),
+            ("btn_cinematic_motion", "3D\nCinematic", "slideshow", "cinematic_motion", "Generate a 3D Cinematic Motion .mp4 virtual camera parallax video from a single photo."),
+            ("btn_year_in_review", "Year in\nReview", "year_in_review", "create_year_in_review", "Explore your year's best moments, people, places, camera DNA, and highlights."),
+        ):
+            btn = self._make_btn(lbl, ico, grp_tools, large=True)
+            btn.setToolTip(tip)
+            btn.clicked.connect(lambda _c=False, a=act: self.action_triggered.emit(a))
+            setattr(self, attr, btn)
+            grp_tools.content_layout.addWidget(btn)
         hbox.addWidget(grp_tools)
         hbox.addStretch(1)
         return page
@@ -9402,7 +9390,9 @@ class RibbonToolbar(QWidget):
         self._create_studio_groups: list[QWidget] = []
         return page
 
-    def configure_create_studio_tab(self, title: str, actions: Sequence[Any]) -> None:
+    def configure_create_studio_tab(
+        self, title: str, actions: Sequence[Any], *, include_save: bool = True, cancel_label: str = "Cancel"
+    ) -> None:
         """Populate contextual Create Studio tab with Close (Save/Cancel) and tool action groups."""
         idx = self.tab_widget.indexOf(self.tab_create_studio)
         if idx >= 0:
@@ -9461,20 +9451,20 @@ class RibbonToolbar(QWidget):
 
         # 2. Save / Close group — always last on the right to match all other contextual tabs
         grp_close = _RibbonGroupBox("Close", self.tab_create_studio)
-        btn_save = self._make_btn("Save New...", "save", grp_close, large=True)
-        btn_save.setToolTip("Save the generated creation as a new file (Ctrl+S)")
-        btn_save.clicked.connect(lambda: self.action_triggered.emit("create_ws_save"))
-        btn_cancel = self._make_btn("Cancel", "cancel", grp_close, large=True)
-        btn_cancel.setToolTip("Exit workspace and return to gallery/viewer (Esc)")
-        btn_cancel.clicked.connect(lambda: self.action_triggered.emit("create_ws_cancel"))
-        grp_close.content_layout.addWidget(btn_save)
-        grp_close.content_layout.addWidget(btn_cancel)
+        close_specs: list[tuple[str, str, str, str]] = []
+        if include_save:
+            close_specs.append(("Save New...", "save", "Save the generated creation as a new file (Ctrl+S)", "create_ws_save"))
+        close_specs.append((cancel_label, "cancel", "Exit workspace and return to gallery/viewer (Esc)", "create_ws_cancel"))
+        for lbl, ico, tip, act_id in close_specs:
+            b = self._make_btn(lbl, ico, grp_close, large=True)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _c=False, aid=act_id: self.action_triggered.emit(aid))
+            grp_close.content_layout.addWidget(b)
+            self._create_studio_buttons.append(b)
+            self._create_studio_action_btns[act_id] = b
         grp_close.adjust_to_content()
         self._create_studio_hbox.addWidget(grp_close)
         self._create_studio_groups.append(grp_close)
-        self._create_studio_buttons.extend([btn_save, btn_cancel])
-        self._create_studio_action_btns["create_ws_save"] = btn_save
-        self._create_studio_action_btns["create_ws_cancel"] = btn_cancel
 
         self._create_studio_hbox.addStretch(1)
         self.refresh_icons()
@@ -9949,16 +9939,9 @@ class RibbonToolbar(QWidget):
         self.mk_shape_group = QButtonGroup(self)
         self.mk_shape_group.setExclusive(True)
         self.mk_shape_buttons: dict[str, QToolButton] = {}
-        shape_specs = [
-            ("rect", "rect", "Box (Rectangle) — hold Shift for square"),
-            ("ellipse", "ellipse", "Oval / Circle — hold Shift for circle"),
-            ("triangle", "triangle_shape", "Triangle"),
-            ("pentagon", "pentagon_shape", "Pentagon"),
-            ("hexagon", "hexagon_shape", "Hexagon"),
-            ("star", "star_shape", "5-Point Star"),
-            ("heart_shape", "heart_shape", "Heart"),
-            ("speech_bubble", "speech_bubble", "Speech Bubble"),
-        ]
+        from src.ui.markup_assets import RIBBON_SHAPE_SPECS, RIBBON_STICKER_SPECS
+
+        shape_specs = RIBBON_SHAPE_SPECS
         self._mk_shape_icon_map = {sid: sico for sid, sico, _ in shape_specs}
         shp_popup_w = QWidget(self._mk_shape_menu)
         shp_popup_grid = QGridLayout(shp_popup_w)
@@ -10050,28 +10033,22 @@ class RibbonToolbar(QWidget):
         self.mk_category_buttons["obscure"] = self.btn_mk_obscure
         self.grp_mk_tools.content_layout.addWidget(split_obs)
 
-        # Stickers Split Button (Visual 5-sticker popup gallery — works like Shapes, drag to draw)
+        # Stickers Split Button (Visual 4x4 popup gallery — works like Shapes, drag to draw)
         self._mk_sticker_menu = QMenu(self)
         self.mk_sticker_group = QButtonGroup(self)
         self.mk_sticker_group.setExclusive(True)
         self.mk_sticker_buttons: dict[str, QToolButton] = {}
-        sticker_specs = [
-            ("heart", "Heart", "sticker_heart"),
-            ("smiley", "Smiley", "sticker_smiley"),
-            ("star", "Star", "sticker_star"),
-            ("fire", "Fire", "sticker_fire"),
-            ("check", "Check", "sticker_check"),
-        ]
+        sticker_specs = RIBBON_STICKER_SPECS
         self._mk_sticker_icon_map = {sid: sico for sid, _lbl, sico in sticker_specs}
         stk_popup_w = QWidget(self._mk_sticker_menu)
-        stk_popup_h = QHBoxLayout(stk_popup_w)
-        stk_popup_h.setContentsMargins(6, 6, 6, 6)
-        stk_popup_h.setSpacing(4)
-        for st_id, st_lbl, st_ico in sticker_specs:
+        stk_popup_grid = QGridLayout(stk_popup_w)
+        stk_popup_grid.setContentsMargins(6, 6, 6, 6)
+        stk_popup_grid.setSpacing(4)
+        for idx, (st_id, st_lbl, st_ico) in enumerate(sticker_specs):
             stb = QToolButton(stk_popup_w)
-            stb.setIcon(make_wlpg_icon(st_ico, 26))
-            stb.setIconSize(QSize(26, 26))
-            stb.setFixedSize(36, 36)
+            stb.setIcon(make_wlpg_icon(st_ico, 24))
+            stb.setIconSize(QSize(24, 24))
+            stb.setFixedSize(34, 34)
             stb.setCheckable(True)
             stb.setChecked(st_id == self._mk_active_sticker)
             stb.setCursor(Qt.PointingHandCursor)
@@ -10084,7 +10061,7 @@ class RibbonToolbar(QWidget):
             )
             self.mk_sticker_group.addButton(stb)
             self.mk_sticker_buttons[st_id] = stb
-            stk_popup_h.addWidget(stb)
+            stk_popup_grid.addWidget(stb, idx // 4, idx % 4)
         stk_wa = QWidgetAction(self._mk_sticker_menu)
         stk_wa.setDefaultWidget(stk_popup_w)
         self._mk_sticker_menu.addAction(stk_wa)
@@ -10111,12 +10088,14 @@ class RibbonToolbar(QWidget):
             "location": "geotag",
             "date": "calendar",
             "camera": "camera",
+            "step_number": "stamp_step",
             "watermark": "stamp",
         }
         self._mk_stamp_placeholders: dict[str, str] = {
             "location": "Place (GPS)",
             "date": "Date taken",
             "camera": "Camera EXIF",
+            "step_number": "1, 2, 3… (auto)",
             "watermark": "Copyright",
         }
         self.act_mk_stamp_place = self._mk_stamp_menu.addAction(
@@ -10128,6 +10107,9 @@ class RibbonToolbar(QWidget):
         self.act_mk_stamp_cam = self._mk_stamp_menu.addAction(
             make_wlpg_icon("camera", 16), "Camera & Lens EXIF"
         )
+        self.act_mk_stamp_step = self._mk_stamp_menu.addAction(
+            make_wlpg_icon("stamp_step", 16), "Step Number (1, 2, 3…)"
+        )
         self._mk_stamp_menu.addSeparator()
         self.act_mk_stamp_wm = self._mk_stamp_menu.addAction(
             make_wlpg_icon("stamp", 16), "Watermark / Copyright"
@@ -10136,6 +10118,7 @@ class RibbonToolbar(QWidget):
             ("location", self.act_mk_stamp_place),
             ("date", self.act_mk_stamp_date),
             ("camera", self.act_mk_stamp_cam),
+            ("step_number", self.act_mk_stamp_step),
             ("watermark", self.act_mk_stamp_wm),
         ):
             sact.setCheckable(True)
@@ -10934,7 +10917,7 @@ class RibbonToolbar(QWidget):
 
     def _on_ribbon_mk_stamp_kind_chosen(self, stamp_kind: str) -> None:
         kind = (stamp_kind or "watermark").strip().lower()
-        if kind not in ("location", "date", "camera", "watermark"):
+        if kind not in ("location", "date", "camera", "step_number", "watermark"):
             kind = "watermark"
         self._mk_active_stamp_kind = kind
         act = getattr(self, "_mk_stamp_menu_actions", {}).get(kind)

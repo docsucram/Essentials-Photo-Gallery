@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
 
 from src.imaging.creative_effects import apply_pixelate, apply_blur_redact
 from src.ui.icon_provider import ARROW_DROPDOWN_PATH, make_symbol_icon, make_wlpg_icon
+from src.ui.markup_assets import EXTENDED_SHAPE_KINDS, EXTENDED_STICKER_IDS, draw_extended_shape
 from src.ui.wlpg_icons import (
     build_heart_path_in_rect,
     build_speech_bubble_path_in_rect,
@@ -223,9 +224,17 @@ ALL_SHAPE_KINDS: tuple[str, ...] = (
     "star",
     "heart_shape",
     "speech_bubble",
+    *EXTENDED_SHAPE_KINDS,
 )
 ALL_LINE_KINDS: tuple[str, ...] = ("line", "arrow", "double_arrow")
-ALL_STICKER_IDS: tuple[str, ...] = ("heart", "smiley", "star", "fire", "check")
+ALL_STICKER_IDS: tuple[str, ...] = (
+    "heart",
+    "smiley",
+    "star",
+    "fire",
+    "check",
+    *EXTENDED_STICKER_IDS,
+)
 
 
 @dataclass
@@ -441,6 +450,9 @@ def get_markup_element_unrotated_rect(el: MarkupElement | None) -> QRectF:
     if el.kind == "text" and el.rect is not None:
         if el.text:
             pill_w, pill_h, _, _, _ = _measure_text_pill_size(el)
+            if str(getattr(el, "text_style", "pill") or "pill").lower() == "step_badge":
+                side = max(pill_w, pill_h)
+                return QRectF(el.rect.x(), el.rect.y(), side, side)
             return QRectF(el.rect.x(), el.rect.y(), pill_w, pill_h)
         return el.rect.normalized()
     if el.kind in ALL_LINE_KINDS and el.start_pt is not None and el.end_pt is not None:
@@ -517,6 +529,34 @@ def _draw_text_element(painter: QPainter, el: MarkupElement) -> None:
         painter.translate(-c.x(), -c.y())
 
     painter.setFont(font)
+
+    if style == "step_badge":
+        side = max(pill_w, pill_h)
+        circle_rect = QRectF(rx, ry, side, side)
+        if abs(rot) >= 0.05:
+            painter.restore()
+            painter.save()
+            c = circle_rect.center()
+            painter.translate(c.x(), c.y())
+            painter.rotate(rot)
+            painter.translate(-c.x(), -c.y())
+            painter.setFont(font)
+        fill_col = (
+            QColor(sec_col.red(), sec_col.green(), sec_col.blue(), int(round(255 * max(0.2, bg_op))))
+            if (sec_col is not None and sec_col.isValid() and sec_col.alpha() > 0)
+            else QColor(el.color.red(), el.color.green(), el.color.blue(), 240)
+        )
+        fg_col = el.color if el.color.isValid() else QColor("#FFFFFF")
+        if fill_col.rgb() == fg_col.rgb():
+            fg_col = QColor("#FFFFFF") if fill_col.lightness() < 150 else QColor("#111827")
+        border_col = QColor("#FFFFFF") if fill_col.lightness() < 160 else QColor("#1E293B")
+        painter.setPen(QPen(border_col, max(1.8, side * 0.06)))
+        painter.setBrush(fill_col)
+        painter.drawEllipse(circle_rect)
+        painter.setPen(QPen(fg_col))
+        painter.drawText(circle_rect, Qt.AlignCenter, el.text)
+        painter.restore()
+        return
 
     if style == "pill":
         if (sec_col is not None and sec_col.alpha() == 0) or bg_op <= 0.01:
@@ -619,6 +659,8 @@ def _draw_vector_shape(painter: QPainter, el: MarkupElement) -> None:
                 painter.drawPath(build_heart_path_in_rect(r))
             elif el.kind == "speech_bubble":
                 painter.drawPath(build_speech_bubble_path_in_rect(r))
+            else:
+                draw_extended_shape(painter, el.kind, r)
             pen = QPen(el.color, max(1, el.stroke_width), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
         else:
             pen = QPen(el.color, max(1, el.stroke_width), _pen_style_from_dash(dash), Qt.RoundCap, Qt.RoundJoin)
@@ -653,6 +695,8 @@ def _draw_vector_shape(painter: QPainter, el: MarkupElement) -> None:
         painter.drawPath(build_heart_path_in_rect(r))
     elif el.kind == "speech_bubble":
         painter.drawPath(build_speech_bubble_path_in_rect(r))
+    else:
+        draw_extended_shape(painter, el.kind, r)
     painter.restore()
 
 

@@ -33,6 +33,9 @@ class HybridFilterSpecMixin:
     film_modes: tuple[str, ...] = ()
     exclude_film_modes: tuple[str, ...] = ()
     film_mode_or_groups: tuple[tuple[str, ...], ...] = ()
+    search_camera_models: tuple[str, ...] = ()
+    exclude_camera_models: tuple[str, ...] = ()
+    camera_or_groups: tuple[tuple[str, ...], ...] = ()
     lens_filter: str | None = None
     film_mode_filter: str | None = None
     month_day_ranges: tuple[tuple[str, str], ...] = ()
@@ -48,6 +51,7 @@ class HybridFilterSpecMixin:
     max_megapixels: float | None = None
     min_size_bytes: int | None = None
     max_size_bytes: int | None = None
+    best_shots: bool = False
 
 _UK_ALIASES_MAP: dict[str, tuple[str, str]] = {
     "England": ("ENG", "ENGLAND"),
@@ -111,16 +115,69 @@ def _media_type_clause(
     return None
 
 
+def _camera_match_clause(val: str, params: list[Any]) -> str:
+    """Match m.camera_model, m.camera_make, or formatted 'Make Model' case-insensitively."""
+    s = str(val).strip()
+    params.extend([s, s, s])
+    return (
+        "(LOWER(TRIM(COALESCE(m.camera_model, ''))) = LOWER(TRIM(?)) "
+        "OR LOWER(TRIM(COALESCE(m.camera_make, ''))) = LOWER(TRIM(?)) "
+        "OR INSTR(LOWER(TRIM(COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, ''))), LOWER(TRIM(?))) > 0)"
+    )
+
+
 def _phrase_match_clause(phrase: str, params: list[Any]) -> str:
     like_pat = f"%{phrase.lower()}%"
-    params.extend([like_pat, like_pat, like_pat, like_pat])
+    params.extend([like_pat] * 14)
     return (
         "(LOWER(COALESCE(m.filename, '')) LIKE ? "
         "OR LOWER(COALESCE(m.caption, '')) LIKE ? "
         "OR LOWER(COALESCE(m.ocr_text, '')) LIKE ? "
+        "OR LOWER(COALESCE(m.location_name, '')) LIKE ? "
+        "OR LOWER(COALESCE(m.location_city, '')) LIKE ? "
+        "OR LOWER(COALESCE(m.location_state, '')) LIKE ? "
+        "OR LOWER(COALESCE(m.location_country, '')) LIKE ? "
+        "OR LOWER(TRIM(COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, ''))) LIKE ? "
+        "OR LOWER(COALESCE(m.lens_model, '')) LIKE ? "
+        "OR LOWER(COALESCE(m.film_mode, '')) LIKE ? "
+        "OR LOWER(COALESCE(m.author, '')) LIKE ? "
+        "OR EXISTS (SELECT 1 FROM folders _f WHERE _f.id = m.folder_id AND LOWER(COALESCE(_f.name, '')) LIKE ?) "
         "OR EXISTS (SELECT 1 FROM media_tags mt JOIN tags t ON t.id = mt.tag_id "
-        "WHERE mt.media_id = m.id AND LOWER(t.name) LIKE ?))"
+        "WHERE mt.media_id = m.id AND LOWER(t.name) LIKE ?) "
+        "OR EXISTS (SELECT 1 FROM media_people mp JOIN people p ON mp.person_id = p.id "
+        "WHERE mp.media_id = m.id AND mp.state = 1 AND LOWER(p.name) LIKE ?))"
     )
+
+
+def build_literal_term_sql(term: str, *, fts_query: str | None = None) -> tuple[str, list[Any]]:
+    """Build SQL predicate for one literal search term across all indexed human-readable metadata."""
+    like_val = f"%{term}%"
+    if fts_query:
+        ocr_pred = "m.id IN (SELECT media_id FROM media_ocr_fts WHERE media_ocr_fts MATCH ?)"
+        ocr_param: Any = fts_query
+    else:
+        ocr_pred = "COALESCE(m.ocr_text, '') LIKE ? COLLATE NOCASE"
+        ocr_param = like_val
+    atom = (
+        "(m.filename LIKE ? COLLATE NOCASE "
+        "OR m.caption LIKE ? COLLATE NOCASE "
+        "OR m.location_name LIKE ? COLLATE NOCASE "
+        "OR COALESCE(m.location_city, '') LIKE ? COLLATE NOCASE "
+        "OR COALESCE(m.location_state, '') LIKE ? COLLATE NOCASE "
+        "OR COALESCE(m.location_country, '') LIKE ? COLLATE NOCASE "
+        "OR (COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, '')) LIKE ? COLLATE NOCASE "
+        "OR COALESCE(m.lens_model, '') LIKE ? COLLATE NOCASE "
+        "OR COALESCE(m.film_mode, '') LIKE ? COLLATE NOCASE "
+        "OR COALESCE(m.author, '') LIKE ? COLLATE NOCASE "
+        "OR EXISTS (SELECT 1 FROM folders _f WHERE _f.id = m.folder_id AND COALESCE(_f.name, '') LIKE ? COLLATE NOCASE) "
+        f"OR {ocr_pred} "
+        "OR EXISTS (SELECT 1 FROM media_tags mt JOIN tags t ON mt.tag_id = t.id "
+        "WHERE mt.media_id = m.id AND t.name LIKE ? COLLATE NOCASE) "
+        "OR EXISTS (SELECT 1 FROM media_people mp JOIN people p ON mp.person_id = p.id "
+        "WHERE mp.media_id = m.id AND mp.state = 1 AND p.name LIKE ? COLLATE NOCASE))"
+    )
+    p_list = [like_val] * 11 + [ocr_param, like_val, like_val]
+    return atom, p_list
 
 
 def append_hybrid_sql_filters(
@@ -290,6 +347,22 @@ def append_hybrid_sql_filters(
             ph = ",".join("LOWER(TRIM(?))" for _ in vals)
             where_clauses.append(f"LOWER(TRIM(COALESCE(m.film_mode, ''))) IN ({ph})")
             params.extend(vals)
+
+    for cm in getattr(spec, "search_camera_models", ()) or ():
+        s = str(cm).strip()
+        if s:
+            where_clauses.append(_camera_match_clause(s, params))
+
+    for cm in getattr(spec, "exclude_camera_models", ()) or ():
+        s = str(cm).strip()
+        if s:
+            where_clauses.append(f"NOT {_camera_match_clause(s, params)}")
+
+    for grp in getattr(spec, "camera_or_groups", ()) or ():
+        vals = [str(v).strip() for v in grp if str(v).strip()]
+        if vals:
+            sub = " OR ".join(_camera_match_clause(v, params) for v in vals)
+            where_clauses.append(f"({sub})")
 
     # Unit-anchored EXIF & Megapixel numeric bounds
     min_iso, max_iso = getattr(spec, "min_iso", None), getattr(spec, "max_iso", None)

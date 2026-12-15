@@ -159,7 +159,7 @@ def parsed_query_to_smart_album_rules(
     for eph in parsed.exclude_literal_phrases:
         rules.append({"field": "caption_filename", "op": "not_contains", "value": eph})
 
-    # 7b. Lens & Film / Profile
+    # 7b. Lens, Film / Profile & Camera
     for lm in parsed.lens_models:
         if lm.strip():
             rules.append({"field": "lens_model", "op": "equals", "value": lm.strip()})
@@ -172,6 +172,12 @@ def parsed_query_to_smart_album_rules(
     for efm in parsed.exclude_film_modes:
         if efm.strip():
             rules.append({"field": "film_mode", "op": "not_contains", "value": efm.strip()})
+    for cm in getattr(parsed, "camera_models", ()) or ():
+        if cm.strip():
+            rules.append({"field": "camera", "op": "contains", "value": cm.strip()})
+    for ecm in getattr(parsed, "exclude_camera_models", ()) or ():
+        if ecm.strip():
+            rules.append({"field": "camera", "op": "not_contains", "value": ecm.strip()})
 
     # 7c. EXIF & Megapixel numeric bounds
     for field_name, lo_v, hi_v in (

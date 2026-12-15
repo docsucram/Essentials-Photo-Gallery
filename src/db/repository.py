@@ -209,32 +209,11 @@ def _build_boolean_search_sql(search_text: str, use_ocr_fts: bool = False) -> tu
                 )"""
                 p_list = [like_val, like_val]
         else:
+            from src.db.hybrid_sql_filters import build_literal_term_sql
+
             term = val.strip('"')
-            like_val = f"%{term}%"
             fts_q = _build_fts5_prefix_query(term) if use_ocr_fts else None
-            if fts_q:
-                ocr_pred = "m.id IN (SELECT media_id FROM media_ocr_fts WHERE media_ocr_fts MATCH ?)"
-                ocr_param = fts_q
-            else:
-                ocr_pred = "COALESCE(m.ocr_text, '') LIKE ? COLLATE NOCASE"
-                ocr_param = like_val
-            atom = f"""(
-                m.filename LIKE ? COLLATE NOCASE
-                OR m.caption LIKE ? COLLATE NOCASE
-                OR m.location_name LIKE ? COLLATE NOCASE
-                OR {ocr_pred}
-                OR EXISTS (
-                    SELECT 1 FROM media_tags mt
-                    JOIN tags t ON mt.tag_id = t.id
-                    WHERE mt.media_id = m.id AND t.name LIKE ? COLLATE NOCASE
-                )
-                OR EXISTS (
-                    SELECT 1 FROM media_people mp
-                    JOIN people p ON mp.person_id = p.id
-                    WHERE mp.media_id = m.id AND mp.state = 1 AND p.name LIKE ? COLLATE NOCASE
-                )
-            )"""
-            p_list = [like_val, like_val, like_val, ocr_param, like_val, like_val]
+            atom, p_list = build_literal_term_sql(term, fts_query=fts_q)
 
         if is_negated:
             atom = f"NOT ({atom})"

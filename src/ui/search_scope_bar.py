@@ -301,6 +301,9 @@ class SearchScopeBar(QFrame):
     rating_clear_requested = Signal()
     flagged_clear_requested = Signal()
     favourites_clear_requested = Signal()
+    best_shots_clear_requested = Signal()
+    best_shots_density_changed = Signal(str)
+    best_shots_save_album_requested = Signal()
     stacks_clear_requested = Signal()
     date_clear_requested = Signal()
     location_clear_requested = Signal()
@@ -350,6 +353,7 @@ class SearchScopeBar(QFrame):
         self._has_scope_label: bool = False
         self._has_chips: bool = False
         self._has_sim_controls: bool = False
+        self._has_best_shots_controls: bool = False
         self._interp_bar: Any = None
         self._interp_divider: QFrame | None = None
 
@@ -680,6 +684,14 @@ class SearchScopeBar(QFrame):
         self.similar_controls_widget.setVisible(False)
         self.r2_layout.addWidget(self.similar_controls_widget)
 
+        from src.ui.best_shots_helper import BestShotsScopeControls
+
+        self.best_shots_controls_widget = BestShotsScopeControls(r2_container)
+        self.best_shots_controls_widget.density_changed.connect(self.best_shots_density_changed.emit)
+        self.best_shots_controls_widget.save_album_requested.connect(self.best_shots_save_album_requested.emit)
+        self.best_shots_controls_widget.setVisible(False)
+        self.r2_layout.addWidget(self.best_shots_controls_widget)
+
         self._row2_vsep = QFrame(r2_container)
         self._row2_vsep.setFrameShape(QFrame.VLine)
         self._row2_vsep.setFixedHeight(16)
@@ -711,6 +723,12 @@ class SearchScopeBar(QFrame):
         self._dark_mode = bool(is_dark)
         self._is_dark = self._dark_mode
         self._apply_quick_pills_theme(self._dark_mode)
+        if hasattr(self, "best_shots_controls_widget"):
+            from src.ui.theme_tokens import get_theme_tokens
+
+            self.best_shots_controls_widget.apply_theme_tokens(
+                get_theme_tokens("dark" if self._dark_mode else "wlpg_aero")
+            )
         if not self._dark_mode:
             self._apply_style()
             self.lbl_title.setStyleSheet(
@@ -941,7 +959,12 @@ class SearchScopeBar(QFrame):
         self._sync_row2_and_height()
 
     def _sync_row2_and_height(self) -> None:
-        has_persistent = bool(self._has_scope_label or self._has_chips or self._has_sim_controls)
+        has_persistent = bool(
+            self._has_scope_label
+            or self._has_chips
+            or self._has_sim_controls
+            or self._has_best_shots_controls
+        )
         has_interp = bool(self._interp_bar is not None and not self._interp_bar.isHidden())
         row2_vis = bool(has_persistent or has_interp)
         if hasattr(self, "_row2_vsep"):
@@ -1147,10 +1170,15 @@ class SearchScopeBar(QFrame):
             chip.remove_clicked.connect(self.rating_clear_requested.emit)
             self.chips_layout.addWidget(chip)
 
-        # 4. Active Favourites & Flagged Chips
+        # 4. Active Favourites, Best Shots & Flagged Chips
         if filter_state.get("favourites_only"):
             chip = FilterChip("♥ Favourites", self.chips_widget, dark_mode=self._dark_mode)
             chip.remove_clicked.connect(self.favourites_clear_requested.emit)
+            self.chips_layout.addWidget(chip)
+
+        if filter_state.get("best_shots_only"):
+            chip = FilterChip("✨ Best shots", self.chips_widget, dark_mode=self._dark_mode)
+            chip.remove_clicked.connect(self.best_shots_clear_requested.emit)
             self.chips_layout.addWidget(chip)
 
         if filter_state.get("stacks_only"):
@@ -1410,6 +1438,13 @@ class SearchScopeBar(QFrame):
         self.search_text_changed.emit(txt)
         self.search_return_pressed.emit(txt)
 
+    def set_best_shots_controls(self, visible: bool, *, limit_mode: str = "top_15") -> None:
+        self._has_best_shots_controls = bool(visible)
+        if hasattr(self, "best_shots_controls_widget"):
+            self.best_shots_controls_widget.setVisible(bool(visible))
+            self.best_shots_controls_widget.set_limit_mode(limit_mode)
+        self._sync_row2_and_height()
+
     def set_similarity_controls(self, visible: bool, threshold_pct: int = 81) -> None:
         self._has_sim_controls = bool(visible)
         if hasattr(self, "similar_controls_widget"):
@@ -1572,6 +1607,7 @@ class SearchScopeBar(QFrame):
 
         _add(menu, "All", "all", "layout_grid")
         _add(menu, "Favourites", "favourites", "favourite")
+        _add(menu, "Best shots (Highlights)", "best_shots", "favourite")
         flagged_sub = menu.addMenu(make_wlpg_icon("flag", 16), "Flagged")
         flagged_sub.setFont(QFont("Segoe UI", 9))
         _add(flagged_sub, "Picked", "flag_picked", "flag")
@@ -1692,6 +1728,7 @@ class SearchScopeBar(QFrame):
         labels = {
             "all": "All",
             "favourites": "Favourites",
+            "best_shots": "Best shots",
             "flag_picked": "Picked",
             "flag_rejected": "Rejected",
             "image": "Images",

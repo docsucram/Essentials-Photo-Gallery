@@ -1232,6 +1232,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.scope_bar = SearchScopeBar(self.grid_view)
         self.scope_bar.hide()
         self.grid_view.set_search_scope_bar(self.scope_bar)
+        from src.ui.best_shots_helper import BestShotsController
+        self._best_shots_ctrl = BestShotsController(self)
         from src.ui.query_interpretation_bar import HybridSearchController, QueryInterpretationBar
         self.query_interp_bar = QueryInterpretationBar(self.scope_bar)
         self.scope_bar.embed_query_interpretation_bar(self.query_interp_bar)
@@ -1996,6 +1998,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.right_tag_dock.change_time_requested.connect(self.open_change_time_taken_dialog)
         self.right_tag_dock.filename_committed.connect(self.on_selection_filename_committed)
         self.right_tag_dock.folder_open_requested.connect(self.open_folder_in_explorer)
+        self.right_tag_dock.folder_gallery_requested.connect(self._on_right_dock_folder_gallery_requested)
         self.right_tag_dock.date_taken_edited.connect(self.on_selection_date_taken_edited)
         self.right_tag_dock.author_committed.connect(self.on_selection_author_committed)
         self.left_nav_dock.visibilityChanged.connect(
@@ -3560,6 +3563,11 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.left_nav_dock.clear_tag_filters()
         self.left_nav_dock.set_tag_filter_state(tag_id, "include")
 
+    def _on_right_dock_folder_gallery_requested(self, folder_path: str) -> None:
+        from src.ui.folder_breadcrumb import navigate_to_catalog_folder
+
+        navigate_to_catalog_folder(self, folder_path)
+
     def _has_active_filter_facets(self) -> bool:
         state = self.left_nav_dock.current_filter_state()
         m_type = str(state.get("media_type") or "").lower().strip()
@@ -3685,6 +3693,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_find_favourites_checked"):
             self.ribbon.set_find_favourites_checked(state["favourites_only"])
         state["stacks_only"] = bool(getattr(self, "_stacks_only", False))
+        state["best_shots_only"] = bool(hasattr(self, "_best_shots_ctrl") and self._best_shots_ctrl.active)
         self.scope_bar.set_scope_label(self._active_scope_label(state))
 
         self.scope_bar.update_active_filter_chips(
@@ -3695,7 +3704,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             date_label=getattr(self, "_active_date_label", None),
         )
         qf_key = (
-            "favourites" if bool(getattr(self, "_favourites_only", False))
+            "best_shots" if bool(hasattr(self, "_best_shots_ctrl") and self._best_shots_ctrl.active)
+            else "favourites" if bool(getattr(self, "_favourites_only", False))
             else "flag_picked" if state.get("flag_filter") == 1
             else "flag_rejected" if state.get("flag_filter") == -1
             else str(state.get("media_type") or "all")
@@ -3716,6 +3726,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             or bool(state.get("camera_models") or state.get("camera_model"))
             or bool(state.get("iso_bucket") or state.get("focal_bucket") or state.get("aperture_bucket"))
             or bool(state.get("lens_model") or state.get("color_ids"))
+            or bool(hasattr(self, "_best_shots_ctrl") and self._best_shots_ctrl.is_active())
         ):
             self.scope_bar.show()
         else:
@@ -4186,6 +4197,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._active_subject_label = ""
         if not getattr(self, "_preserving_favourites_on_nav_change", False):
             self._favourites_only = False
+        if not getattr(self, "_preserving_best_shots_on_nav_change", False) and hasattr(self, "_best_shots_ctrl"):
+            self._best_shots_ctrl.deactivate(refresh=False)
         if not self._is_navigating_history:
             if not getattr(self, "_preserving_similar_on_nav_change", False):
                 self._active_map_media_ids = None
@@ -4995,6 +5008,11 @@ class PhotoGalleryMainWindow(QMainWindow):
         if key == "hide_screenshots":
             self._on_hide_docs_toggled(True)
             return
+        if key == "best_shots":
+            self._best_shots_ctrl.activate()
+            return
+        if hasattr(self, "_best_shots_ctrl"):
+            self._best_shots_ctrl.deactivate(refresh=False)
         # Swap cleanly between quick filters without leaving stale previous quick filter active
         self._favourites_only = (key == "favourites")
         if hasattr(self, "ribbon") and hasattr(self.ribbon, "btn_find_favourites"):
@@ -5180,6 +5198,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         subj_order: Any = None,
     ) -> list[MediaItemRecord]:
         headers_enabled = (self._group_by != "none")
+        if hasattr(self, "_best_shots_ctrl") and self._best_shots_ctrl.intercept_records(spec, records, preserve_selection=preserve_selection, prev_ids=prev_ids):
+            return []
         if spec.media_type == "motion" and "PYTEST_CURRENT_TEST" not in os.environ:
             self._maybe_start_motion_photo_backfill(folder_ids=spec.folder_ids)
 
@@ -8585,6 +8605,8 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def open_batch_people_view(self, person_id: int | None = None) -> None:
         """Toggles between standard grid view and BatchPeopleView."""
+        if hasattr(self, "_best_shots_ctrl"):
+            self._best_shots_ctrl.deactivate(refresh=False)
         if self.central_stack.currentWidget() == self.batch_people_view and person_id is None:
             self.close_batch_people_view()
             return
@@ -10882,6 +10904,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.open_portrait_bokeh_dialog()
         elif action_id == "cinematic_motion":
             self.open_cinematic_motion_dialog()
+        elif action_id == "create_year_in_review":
+            from src.ui.secondary_view_factory import open_year_in_review_workspace
+            open_year_in_review_workspace(self)
         elif action_id == "backup_catalog":
             self.backup_catalog_dialog()
         elif action_id == "open_settings":
@@ -11416,7 +11441,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         ):
             if btn is not None:
                 btn.setVisible(False)
-        has_canvas_zoom = getattr(workspace, "workspace_id", "") != "cinematic"
+        has_canvas_zoom = getattr(workspace, "workspace_id", "") not in ("cinematic", "year_in_review")
         if hasattr(self, "btn_status_fit") and self.btn_status_fit is not None:
             self.btn_status_fit.setVisible(has_canvas_zoom)
         if has_canvas_zoom and hasattr(workspace, "zoom_state_changed"):
@@ -11444,7 +11469,12 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.bottom_dock.clear_tray_widget()
                 self.bottom_dock.hide()
 
-        self.ribbon.configure_create_studio_tab(workspace.display_title, workspace.ribbon_actions())
+        self.ribbon.configure_create_studio_tab(
+            workspace.display_title,
+            workspace.ribbon_actions(),
+            include_save=bool(getattr(workspace, "include_default_save_button", True)),
+            cancel_label=str(getattr(workspace, "close_button_label", "Cancel")),
+        )
         self.ribbon.set_active_mode("create_studio")
         self._sync_create_ws_ribbon_states()
 

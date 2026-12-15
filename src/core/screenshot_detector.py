@@ -51,6 +51,38 @@ NO_EXIF_SCAN_FILENAME_TOKENS: tuple[str, ...] = (
     "scrn",
 )
 
+# Flatbed / sheetfed scanner Make/Model tokens (EXIF has Make/Model but no camera exposure fields)
+SCANNER_EXIF_TOKENS: tuple[str, ...] = (
+    "scanner",
+    "deskjet",
+    "officejet",
+    "envy",
+    "laserjet",
+    "photosmart",
+    "scanjet",
+    "canoscan",
+    "lide",
+    "pixma",
+    "perfection",
+    "workforce",
+    "ecotank",
+    "scansnap",
+    "twain",
+    "wia",
+    "sane",
+    "vuescan",
+    "naps2",
+    "epson",
+    "brother",
+    "xerox",
+    "plustek",
+    "mustek",
+)
+
+# Exact folder-name / path-segment markers (matched on segment boundaries to avoid "Tuscany"/"Landscape")
+SCREENSHOT_FOLDER_SEGMENTS: tuple[str, ...] = ("screenshot", "screenshots")
+DOCUMENT_FOLDER_SEGMENTS: tuple[str, ...] = ("scan", "scans", "document", "documents", "receipt", "receipts")
+
 SCREEN_IMAGE_EXTS: tuple[str, ...] = ("png", "bmp", "webp")
 
 # Common desktop, laptop, tablet, and smartphone viewport dimensions (W, H) in either orientation
@@ -61,14 +93,19 @@ SCREEN_DIMENSIONS: tuple[tuple[int, int], ...] = (
     (1920, 1080),
     (1080, 2340),
     (1080, 2400),
+    (1080, 2424),
     (1125, 2436),
     (1170, 2532),
     (1179, 2556),
+    (1206, 2622),
     (1280, 720),
     (1280, 800),
     (1280, 1024),
+    (1280, 2856),
     (1284, 2778),
     (1290, 2796),
+    (1320, 2868),
+    (1344, 2992),
     (1366, 768),
     (1440, 900),
     (1440, 2560),
@@ -301,6 +338,32 @@ def _format_chunked_id_union(alias: str, media_ids: Sequence[int] | None) -> str
     return " OR ".join(f"{alias}.id IN ({','.join(str(x) for x in ch)})" for ch in chunks)
 
 
+def _folder_segment_sql_clause(alias: str, segments: tuple[str, ...]) -> str:
+    """Match folder name or path segment boundaries without false positives like 'Tuscany'."""
+    norm_path = f"LOWER(REPLACE(COALESCE(_fd.path, ''), '\\', '/'))"
+    norm_name = f"LOWER(TRIM(COALESCE(_fd.name, '')))"
+    name_in = ",".join(f"'{s}'" for s in segments)
+    path_parts = " OR ".join(
+        f"{norm_path} LIKE '%/{s}' OR {norm_path} LIKE '%/{s}/%'"
+        for s in segments
+    )
+    return (
+        f"EXISTS (SELECT 1 FROM folders _fd WHERE _fd.id = {alias}.folder_id "
+        f"AND ({norm_name} IN ({name_in}) OR {path_parts}))"
+    )
+
+
+def _has_folder_segment(folder_name: str, folder_path: str, segments: tuple[str, ...]) -> bool:
+    name_l = str(folder_name or "").strip().lower()
+    if name_l in segments:
+        return True
+    path_l = str(folder_path or "").replace("\\", "/").strip().lower().rstrip("/")
+    if not path_l:
+        return False
+    parts = [p for p in path_l.split("/") if p]
+    return any(p in segments for p in parts)
+
+
 def screenshot_doc_sql_clause(
     alias: str = "m",
     *,
@@ -326,14 +389,22 @@ def screenshot_doc_sql_clause(
     else:
         m_norm = "all"
 
+    no_exposure_exif = (
+        f"(COALESCE(TRIM({a}.exposure_time), '') = '' "
+        f"AND ({a}.f_number IS NULL OR {a}.f_number = '' OR CAST({a}.f_number AS REAL) <= 0) "
+        f"AND ({a}.iso IS NULL OR {a}.iso = '' OR CAST({a}.iso AS REAL) <= 0) "
+        f"AND ({a}.focal_length IS NULL OR {a}.focal_length = '' OR CAST({a}.focal_length AS REAL) <= 0))"
+    )
+    make_model_expr = f"LOWER(COALESCE({a}.camera_make, '') || ' ' || COALESCE({a}.camera_model, ''))"
+    scanner_make_model = "(" + " OR ".join(f"INSTR({make_model_expr}, '{tok}') > 0" for tok in SCANNER_EXIF_TOKENS) + ")"
+    no_make_model = (
+        f"(COALESCE(TRIM({a}.camera_make), '') = '' "
+        f"AND COALESCE(TRIM({a}.camera_model), '') = '')"
+    )
     no_cam_exif = (
         f"({a}.width IS NOT NULL "
-        f"AND COALESCE(TRIM({a}.camera_make), '') = '' "
-        f"AND COALESCE(TRIM({a}.camera_model), '') = '' "
-        f"AND {a}.exposure_time IS NULL "
-        f"AND {a}.f_number IS NULL "
-        f"AND {a}.iso IS NULL "
-        f"AND {a}.focal_length IS NULL)"
+        f"AND {no_exposure_exif} "
+        f"AND ({no_make_model} OR {scanner_make_model}))"
     )
     no_gps = f"({a}.lat IS NULL AND {a}.lon IS NULL)"
     no_faces = (
@@ -343,9 +414,9 @@ def screenshot_doc_sql_clause(
     clean_non_photo = f"({no_cam_exif} AND {no_gps} AND {no_faces})"
 
     fn_col = f"LOWER(COALESCE({a}.filename, ''))"
-    scr_fn = " OR ".join(f"{fn_col} LIKE '%{tok}%'" for tok in SCREENSHOT_ONLY_FILENAME_TOKENS)
-    doc_strong_fn = " OR ".join(f"{fn_col} LIKE '%{tok}%'" for tok in DOCUMENT_STRONG_FILENAME_TOKENS)
-    doc_scan_fn = " OR ".join(f"{fn_col} LIKE '%{tok}%'" for tok in DOCUMENT_NO_EXIF_FILENAME_TOKENS)
+    scr_fn = " OR ".join(f"INSTR({fn_col}, '{tok}') > 0" for tok in SCREENSHOT_ONLY_FILENAME_TOKENS)
+    doc_strong_fn = " OR ".join(f"INSTR({fn_col}, '{tok}') > 0" for tok in DOCUMENT_STRONG_FILENAME_TOKENS)
+    doc_scan_fn = " OR ".join(f"INSTR({fn_col}, '{tok}') > 0" for tok in DOCUMENT_NO_EXIF_FILENAME_TOKENS)
 
     ext_col = f"LOWER(LTRIM(COALESCE({a}.ext, ''), '.'))"
     ext_list = ",".join(f"'{e}'" for e in SCREEN_IMAGE_EXTS)
@@ -357,9 +428,15 @@ def screenshot_doc_sql_clause(
         f"AND COALESCE({a}.height, 0) >= 640 "
         f"AND CAST({a}.height AS REAL) >= CAST({a}.width AS REAL) * 1.95)"
     )
-    screen_fmt = f"({clean_non_photo} AND {ext_col} IN ({ext_list}) AND (({dim_pairs}) OR {tall_scroll}))"
+    screen_fmt = (
+        f"({no_cam_exif} AND {no_gps} AND {ext_col} IN ({ext_list}) "
+        f"AND (({no_faces} AND ({dim_pairs})) OR {tall_scroll}))"
+    )
     ocr_len = f"LENGTH(TRIM(COALESCE({a}.ocr_text, '')))"
     ocr_heavy = f"({no_cam_exif} AND {ocr_len} >= 100 AND ({no_faces} OR {ocr_len} >= 180))"
+
+    scr_folder = f"({no_cam_exif} AND {no_gps} AND {_folder_segment_sql_clause(a, SCREENSHOT_FOLDER_SEGMENTS)})"
+    doc_folder = f"({no_cam_exif} AND {no_gps} AND {_folder_segment_sql_clause(a, DOCUMENT_FOLDER_SEGMENTS)})"
 
     pixel_id_union = _format_chunked_id_union(a, pixel_media_ids)
     doc_clip_union = _format_chunked_id_union(a, doc_boost_ids)
@@ -367,7 +444,7 @@ def screenshot_doc_sql_clause(
     extra_id_union = _format_chunked_id_union(a, extra_media_ids)
 
     doc_excl = f"({doc_strong_fn}) OR ({clean_non_photo} AND ({doc_scan_fn}))"
-    scr_parts = [f"({scr_fn})", screen_fmt]
+    scr_parts = [f"({scr_fn})", screen_fmt, scr_folder]
     if pixel_id_union:
         scr_parts.append(f"({clean_non_photo} AND ({pixel_id_union}) AND NOT ({doc_excl}))")
     if scr_clip_union:
@@ -382,6 +459,7 @@ def screenshot_doc_sql_clause(
         f"({doc_strong_fn})",
         f"({clean_non_photo} AND ({doc_scan_fn}))",
         ocr_heavy,
+        doc_folder,
     ]
     if pixel_id_union:
         doc_parts.append(f"({clean_non_photo} AND ({pixel_id_union}))")
@@ -413,6 +491,18 @@ def _read_field(obj: Any, name: str, default: Any = None) -> Any:
     return getattr(obj, name, default)
 
 
+def _has_pos_num(val: Any) -> bool:
+    if val is None:
+        return False
+    s = str(val).strip()
+    if not s:
+        return False
+    try:
+        return float(s) > 0.0
+    except (TypeError, ValueError):
+        return False
+
+
 def is_screenshot_or_document(rec: Any, *, mode: str = "all") -> bool:
     """Python-side counterpart to screenshot_doc_sql_clause() for a media dict or MediaRecord."""
     if int(_read_field(rec, "is_video", 0) or 0):
@@ -439,29 +529,40 @@ def is_screenshot_or_document(rec: Any, *, mode: str = "all") -> bool:
             pass
 
     fname = str(_read_field(rec, "filename", "") or "").lower()
+    cam_make = str(_read_field(rec, "camera_make", "") or "").strip()
+    cam_model = str(_read_field(rec, "camera_model", "") or "").strip()
+    make_model_l = f"{cam_make} {cam_model}".lower()
+    is_scanner_exif = bool((cam_make or cam_model) and any(tok in make_model_l for tok in SCANNER_EXIF_TOKENS))
+    has_exposure_exif = bool(
+        str(_read_field(rec, "exposure_time", "") or "").strip()
+        or _has_pos_num(_read_field(rec, "f_number", None))
+        or _has_pos_num(_read_field(rec, "iso", None))
+        or _has_pos_num(_read_field(rec, "focal_length", None))
+    )
     has_cam_exif = bool(
-        str(_read_field(rec, "camera_make", "") or "").strip()
-        or str(_read_field(rec, "camera_model", "") or "").strip()
-        or _read_field(rec, "exposure_time", None) is not None
-        or _read_field(rec, "f_number", None) is not None
-        or _read_field(rec, "iso", None) is not None
-        or _read_field(rec, "focal_length", None) is not None
+        has_exposure_exif
+        or ((cam_make or cam_model) and not is_scanner_exif)
     )
     is_enriched = _read_field(rec, "width", None) is not None
     has_gps = _read_field(rec, "lat", None) is not None or _read_field(rec, "lon", None) is not None
     has_faces = bool(_read_field(rec, "has_faces", False)) or int(_read_field(rec, "face_count", 0) or 0) > 0
-    clean_non_photo = is_enriched and (not has_cam_exif) and (not has_gps) and (not has_faces)
+    no_cam_and_gps = is_enriched and (not has_cam_exif) and (not has_gps)
+    clean_non_photo = no_cam_and_gps and (not has_faces)
 
+    folder_name = str(_read_field(rec, "folder_name", "") or "")
+    folder_path = str(_read_field(rec, "folder_path", "") or "")
     is_scr = any(tok in fname for tok in SCREENSHOT_ONLY_FILENAME_TOKENS)
-    if not is_scr and clean_non_photo:
+    if not is_scr and no_cam_and_gps:
         ext = str(_read_field(rec, "ext", "") or "").lower().lstrip(".")
         width = int(_read_field(rec, "width", 0) or 0)
         height = int(_read_field(rec, "height", 0) or 0)
         if ext in SCREEN_IMAGE_EXTS:
-            if (width, height) in SCREEN_DIMENSIONS:
+            if (not has_faces) and (width, height) in SCREEN_DIMENSIONS:
                 is_scr = True
             elif 320 <= width <= 1600 and height >= 640 and float(height) >= float(width) * 1.95:
                 is_scr = True
+        if not is_scr and _has_folder_segment(folder_name, folder_path, SCREENSHOT_FOLDER_SEGMENTS):
+            is_scr = True
 
     if m_norm == "screenshots":
         return is_scr
@@ -472,6 +573,7 @@ def is_screenshot_or_document(rec: Any, *, mode: str = "all") -> bool:
         any(tok in fname for tok in DOCUMENT_STRONG_FILENAME_TOKENS)
         or (clean_non_photo and any(tok in fname for tok in DOCUMENT_NO_EXIF_FILENAME_TOKENS))
         or (is_enriched and (not has_cam_exif) and len(ocr_text) >= min_ocr_len)
+        or (no_cam_and_gps and _has_folder_segment(folder_name, folder_path, DOCUMENT_FOLDER_SEGMENTS))
     )
     if m_norm == "documents":
         return is_doc and not is_scr

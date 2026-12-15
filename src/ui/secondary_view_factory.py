@@ -365,3 +365,14 @@ def ensure_compare_view(mw: Any) -> Any:
     mw._compare_view = v
     _sync_view_theme(mw, v)
     return v
+
+
+def open_year_in_review_workspace(mw: Any) -> Any:
+    """Lazy-construct and open Create -> Year in Review inside MainWindow."""
+    from src.ui.create_studio.year_in_review_workspace import YearInReviewWorkspace
+
+    include_private = bool(getattr(getattr(mw, "catalog_repo", None), "include_private", False))
+    ws = YearInReviewWorkspace(mw.catalog_repo, include_private=include_private, parent=mw)
+    ws.albums_modified.connect(lambda: mw._mark_nav_dirty("albums") if hasattr(mw, "_mark_nav_dirty") else None)
+    mw.open_create_workspace(ws)
+    return ws

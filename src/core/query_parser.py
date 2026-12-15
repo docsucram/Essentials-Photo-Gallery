@@ -85,10 +85,22 @@ class CatalogEntityIndex:
     tag_word_matches: dict[str, tuple[tuple[int, str], ...]] = field(default_factory=dict)
     lens_models: dict[str, str] = field(default_factory=dict)
     film_modes: dict[str, str] = field(default_factory=dict)
+    camera_models: dict[str, str] = field(default_factory=dict)
+    camera_makes: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def empty(cls) -> CatalogEntityIndex:
-        return cls(people={}, places={}, tags={}, first_name_people={}, tag_word_matches={}, lens_models={}, film_modes={})
+        return cls(
+            people={},
+            places={},
+            tags={},
+            first_name_people={},
+            tag_word_matches={},
+            lens_models={},
+            film_modes={},
+            camera_models={},
+            camera_makes={},
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +166,9 @@ class ParsedSearchQuery:
     film_modes: tuple[str, ...] = ()
     exclude_film_modes: tuple[str, ...] = ()
     film_mode_or_groups: tuple[tuple[str, ...], ...] = ()
+    camera_models: tuple[str, ...] = ()
+    exclude_camera_models: tuple[str, ...] = ()
+    camera_or_groups: tuple[tuple[str, ...], ...] = ()
     min_iso: int | None = None
     max_iso: int | None = None
     min_aperture: float | None = None
@@ -165,6 +180,7 @@ class ParsedSearchQuery:
     min_size_bytes: int | None = None
     max_size_bytes: int | None = None
     or_after_keys: tuple[str, ...] = ()
+    best_shots: bool = False
 
     @property
     def has_structured_tokens(self) -> bool:
@@ -248,6 +264,27 @@ def build_catalog_entity_index(repo: CatalogRepository | None) -> CatalogEntityI
             if fm:
                 film_modes.setdefault(fm.lower(), fm)
 
+        from src.utils.media_metadata import format_camera_display_name
+
+        camera_models: dict[str, str] = {}
+        camera_makes: dict[str, str] = {}
+        for row in conn.execute(
+            f"SELECT DISTINCT TRIM(COALESCE(m.camera_make, '')), TRIM(COALESCE(m.camera_model, '')) "
+            f"FROM media m JOIN folders f ON f.id = m.folder_id "
+            f"WHERE COALESCE(m.is_missing, 0) = 0 AND m.live_companion_for_id IS NULL AND {priv_clause} "
+            f"AND (TRIM(COALESCE(m.camera_make, '')) != '' OR TRIM(COALESCE(m.camera_model, '')) != '');"
+        ).fetchall():
+            mk = str(row[0] or "").strip()
+            md = str(row[1] or "").strip()
+            disp = format_camera_display_name(mk, md)
+            if disp:
+                camera_models.setdefault(disp.lower(), disp)
+            if md:
+                camera_models.setdefault(md.lower(), md)
+            if mk:
+                camera_makes.setdefault(mk.lower(), mk)
+                camera_models.setdefault(mk.lower(), mk)
+
         return CatalogEntityIndex(
             people=people,
             places=places,
@@ -256,6 +293,8 @@ def build_catalog_entity_index(repo: CatalogRepository | None) -> CatalogEntityI
             tag_word_matches={},
             lens_models=lens_models,
             film_modes=film_modes,
+            camera_models=camera_models,
+            camera_makes=camera_makes,
         )
     except Exception:
         return CatalogEntityIndex.empty()
@@ -397,6 +436,8 @@ def parse_hybrid_query(
             tag_word_matches={},
             lens_models=idx.lens_models,
             film_modes=idx.film_modes,
+            camera_models=idx.camera_models,
+            camera_makes=idx.camera_makes,
         )
     ov_map = {str(k).lower().strip(): str(v).lower().strip() for k, v in (overrides or {}).items()}
     ref_day = today or date.today()
@@ -1186,6 +1227,25 @@ def parse_hybrid_query(
             continue
         _emit_rating_token(s, e, (1, 2, 3, 4, 5), "★ Rated")
 
+    # 1g-pre. Best Shots / Highlights
+    for m in re.finditer(r"\b(?:best\s+shots?|best\s+photos?|highlights?)\b", raw, re.IGNORECASE):
+        s, e = m.span()
+        if _span_overlaps(s, e, consumed_spans):
+            continue
+        span_txt = raw[s:e]
+        key = span_txt.lower()
+        ov = _match_override(key, ov_map)
+        alts_bs: tuple[tuple[str, str], ...] = (
+            ("best_shots", "Best shots"),
+            ("literal", span_txt),
+        )
+        if ov == "dismissed":
+            _add_token(ParsedToken(key, span_txt, "dismissed", None, "✨ Best shots", s, e, alts_bs, True), consume=True)
+        elif ov == "literal":
+            _add_token(ParsedToken(key, span_txt, "literal", span_txt, span_txt, s, e, alts_bs, True), consume=False)
+        else:
+            _add_token(ParsedToken(key, span_txt, "best_shots", True, "✨ Best shots", s, e, alts_bs, True))
+
     # 1g. Flags & Favourites
     flag_rules: tuple[tuple[str, str, Any, str], ...] = (
         (r"\bfavou?rites?\b", "favourites", True, "♥ Favourites"),
@@ -1263,6 +1323,7 @@ def parse_hybrid_query(
         | set(idx.tags.keys())
         | set(idx.film_modes.keys())
         | set(idx.lens_models.keys())
+        | set(idx.camera_models.keys())
         | {k for k in _MONTH_NAME_MAP if k in ov_map},
         key=lambda k: (-len(k), k),
     )
@@ -1284,6 +1345,8 @@ def parse_hybrid_query(
                 alts_cands.append(("film_mode", idx.film_modes[dict_key]))
             if dict_key in idx.lens_models:
                 alts_cands.append(("lens_model", idx.lens_models[dict_key]))
+            if dict_key in idx.camera_models:
+                alts_cands.append(("camera_model", idx.camera_models[dict_key]))
             if dict_key in idx.tags:
                 alts_cands.append(("tag", idx.tags[dict_key][1]))
             if dict_key in _MONTH_NAME_MAP:
@@ -1300,7 +1363,7 @@ def parse_hybrid_query(
             ov = _match_override(tok_key, ov_map)
             # Never auto-peel bare Months OR Descriptive Tags unless explicitly requested via override;
             # unambiguous People, Places, Film Modes, and Lens Models still auto-peel cleanly.
-            has_auto_entity = any(k in ("person", "place", "film_mode", "lens_model") for k, _ in alts_cands)
+            has_auto_entity = any(k in ("person", "place", "film_mode", "lens_model", "camera_model") for k, _ in alts_cands)
             if ov == "smart":
                 continue
             if not has_auto_entity and ov not in ("month", "tag"):
@@ -1335,6 +1398,9 @@ def parse_hybrid_query(
             elif chosen_kind == "lens_model":
                 val_l = idx.lens_models[dict_key]
                 _add_token(ParsedToken(tok_key, span_txt, "lens_model", val_l, val_l, s, e, full_alts, is_ambig, negated=is_neg))
+            elif chosen_kind == "camera_model":
+                val_c = idx.camera_models[dict_key]
+                _add_token(ParsedToken(tok_key, span_txt, "camera_model", val_c, val_c, s, e, full_alts, is_ambig, negated=is_neg))
             elif chosen_kind == "tag":
                 val = idx.tags[dict_key]
                 _add_token(ParsedToken(tok_key, span_txt, "tag", val, val[1], s, e, full_alts, is_ambig, negated=is_neg))
@@ -1377,6 +1443,52 @@ def parse_hybrid_query(
                     _add_token(ParsedToken(tok_key, span_txt, "literal", span_txt, span_txt, s, e, full_alts, False), consume=False)
                 else:
                     _add_token(ParsedToken(tok_key, span_txt, "lens_model", full_lens, full_lens, s, e, full_alts, False, negated=is_neg))
+
+    # --- Pass 2a-camera: Distinctive Camera Model Tokens / Sub-phrases (e.g. "Z Flip7", "PowerShot", "A7IV") ---
+    if idx.camera_models:
+        cam_subtokens: dict[str, list[str]] = {}
+        for _ck, full_cam in idx.camera_models.items():
+            parts = [w.strip() for w in re.split(r"\s+", full_cam) if w.strip()]
+            for w in parts:
+                wl = w.lower()
+                if wl in idx.camera_models:
+                    continue
+                has_alpha_digit = any(c.isalpha() for c in w) and any(c.isdigit() for c in w)
+                if has_alpha_digit or len(w) >= 5:
+                    lst = cam_subtokens.setdefault(wl, [])
+                    if w not in lst:
+                        lst.append(w)
+            for idx_p in range(len(parts) - 1):
+                sub = f"{parts[idx_p]} {parts[idx_p + 1]}"
+                sub_l = sub.lower()
+                if sub_l in idx.camera_models:
+                    continue
+                has_ad = any(any(c.isalpha() for c in t) and any(c.isdigit() for t_c in [t] for c in t_c) for t in (parts[idx_p], parts[idx_p + 1]))
+                if has_ad or len(sub) >= 7:
+                    lst = cam_subtokens.setdefault(sub_l, [])
+                    if sub not in lst:
+                        lst.append(sub)
+        for tok_low in sorted(cam_subtokens.keys(), key=lambda x: (-len(x), x)):
+            canon_val = cam_subtokens[tok_low][0]
+            pat = re.compile(rf"(?<!\w){re.escape(tok_low)}(?!\w)", re.IGNORECASE)
+            for m in pat.finditer(raw):
+                s, e = m.span()
+                if _span_overlaps(s, e, consumed_spans):
+                    continue
+                neg_s = _find_negation_prefix(raw, s, consumed_spans)
+                is_neg = neg_s is not None
+                if neg_s is not None:
+                    s = neg_s
+                span_txt = raw[s:e]
+                tok_key = f"not:{tok_low}" if is_neg else tok_low
+                ov = _match_override(tok_key, ov_map)
+                full_alts = (("camera_model", canon_val), ("literal", span_txt))
+                if ov == "dismissed":
+                    _add_token(ParsedToken(tok_key, span_txt, "dismissed", None, span_txt, s, e, full_alts, False, negated=is_neg), consume=True)
+                elif ov == "literal":
+                    _add_token(ParsedToken(tok_key, span_txt, "literal", span_txt, span_txt, s, e, full_alts, False), consume=False)
+                else:
+                    _add_token(ParsedToken(tok_key, span_txt, "camera_model", canon_val, canon_val, s, e, full_alts, False, negated=is_neg))
 
     # --- Pass 2a: Multi-word Person Name Prefix Matching (prevents "Tu May" splitting into "Tu" + "May Sie") ---
     multi_prefix_people: dict[str, list[tuple[int, str]]] = {}
@@ -1616,7 +1728,7 @@ def parse_hybrid_query(
             gap = raw[t1.end:t2.start]
             if (
                 t1.kind == t2.kind
-                and t1.kind in ("person", "place", "media_type", "lens_model", "film_mode")
+                and t1.kind in ("person", "place", "media_type", "lens_model", "film_mode", "camera_model")
                 and re.fullmatch(r"\s+or\s+", gap, re.IGNORECASE)
             ):
                 or_connector_spans.append((t1.end, t2.start))
@@ -1734,6 +1846,7 @@ def parse_hybrid_query(
     ex_flags_acc: set[int] = set()
     fav_only = False
     ex_fav = False
+    best_shots_flag = False
     media_tp: str | None = None
     ex_media_tps: list[str] = []
     orient_flt: str | None = None
@@ -1753,6 +1866,8 @@ def parse_hybrid_query(
     ex_lenses_acc: list[str] = []
     films_acc: list[str] = []
     ex_films_acc: list[str] = []
+    cameras_acc: list[str] = []
+    ex_cameras_acc: list[str] = []
     min_iso: int | None = None
     max_iso: int | None = None
     min_aperture: float | None = None
@@ -1769,6 +1884,7 @@ def parse_hybrid_query(
     media_or_grps: list[tuple[str, ...]] = []
     lens_or_grps: list[tuple[str, ...]] = []
     film_or_grps: list[tuple[str, ...]] = []
+    camera_or_grps: list[tuple[str, ...]] = []
     for grp in or_groups_idx:
         gk = grp[0].kind
         if gk == "person":
@@ -1781,6 +1897,8 @@ def parse_hybrid_query(
             lens_or_grps.append(tuple(str(t.value) for t in grp))
         elif gk == "film_mode":
             film_or_grps.append(tuple(str(t.value) for t in grp))
+        elif gk == "camera_model":
+            camera_or_grps.append(tuple(str(t.value) for t in grp))
 
     for tok in tokens:
         if tok.kind == "quoted_phrase":
@@ -1837,6 +1955,8 @@ def parse_hybrid_query(
                 ex_fav = True
             else:
                 fav_only = True
+        elif tok.kind == "best_shots":
+            best_shots_flag = True
         elif tok.kind == "media_type":
             mt_v = str(tok.value)
             if tok.negated:
@@ -1890,6 +2010,13 @@ def parse_hybrid_query(
                     ex_films_acc.append(fm_v)
             elif id(tok) not in or_member_ids and fm_v not in films_acc:
                 films_acc.append(fm_v)
+        elif tok.kind == "camera_model":
+            cm_v = str(tok.value)
+            if tok.negated:
+                if cm_v not in ex_cameras_acc:
+                    ex_cameras_acc.append(cm_v)
+            elif id(tok) not in or_member_ids and cm_v not in cameras_acc:
+                cameras_acc.append(cm_v)
         elif tok.kind == "iso":
             lo_v, hi_v = tok.value
             if lo_v is not None:
@@ -1959,6 +2086,9 @@ def parse_hybrid_query(
         film_modes=tuple(films_acc),
         exclude_film_modes=tuple(ex_films_acc),
         film_mode_or_groups=tuple(film_or_grps),
+        camera_models=tuple(cameras_acc),
+        exclude_camera_models=tuple(ex_cameras_acc),
+        camera_or_groups=tuple(camera_or_grps),
         min_iso=min_iso,
         max_iso=max_iso,
         min_aperture=min_aperture,
@@ -1970,6 +2100,7 @@ def parse_hybrid_query(
         min_size_bytes=min_sz,
         max_size_bytes=max_sz,
         or_after_keys=tuple(or_after_keys),
+        best_shots=best_shots_flag,
     )
 
 
@@ -2026,6 +2157,9 @@ def merge_parsed_query_into_spec(
 
     if parsed.favourites_only:
         changes["favourites_only"] = True
+
+    if parsed.best_shots:
+        changes["best_shots"] = True
 
     if parsed.media_type is not None:
         changes["media_type"] = parsed.media_type
@@ -2088,6 +2222,12 @@ def merge_parsed_query_into_spec(
         changes["exclude_film_modes"] = parsed.exclude_film_modes
     if parsed.film_mode_or_groups:
         changes["film_mode_or_groups"] = parsed.film_mode_or_groups
+    if parsed.camera_models:
+        changes["search_camera_models"] = parsed.camera_models
+    if parsed.exclude_camera_models:
+        changes["exclude_camera_models"] = parsed.exclude_camera_models
+    if parsed.camera_or_groups:
+        changes["camera_or_groups"] = parsed.camera_or_groups
     for _k in ("month_day_ranges", "exclude_month_day_ranges", "exclude_date_ranges", "min_iso", "max_iso", "min_aperture", "max_aperture", "min_focal_mm", "max_focal_mm", "min_megapixels", "max_megapixels"):
         _v = getattr(parsed, _k, None)
         if _v is not None:

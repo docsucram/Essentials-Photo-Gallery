@@ -217,6 +217,10 @@ from src.imaging.opencv_engine import (
     render_adjusted_image,
 )
 
+from src.ui import viewer_retouch_controller as _retouch_ctrl
+from src.ui import viewer_save_helper as _save_helper
+from src.ui.viewer_retouch_controller import PixelArrayUndoCommand
+from src.ui.viewer_save_helper import RevertToOriginalUndoCommand
 
 def pil_to_qimage(pil_img: Image.Image) -> QImage:
     """Converts a PIL Image (RGB/RGBA) to a standalone QImage copy."""
@@ -1478,120 +1482,6 @@ class RecipeUndoCommand(QUndoCommand):
         self.viewer.recipe_changed.emit(self.viewer.current_recipe)
 
 
-class PixelArrayUndoCommand(QUndoCommand):
-    """
-    High-efficiency undo/redo command for destructive raster operations.
-    Stores only the modified bounding box slice (patch) when dimensions match,
-    reducing memory consumption by >95% compared to full-frame copying.
-    """
-
-    def __init__(
-        self,
-        viewer: SingleMediaViewer,
-        before_np: np.ndarray,
-        after_np: np.ndarray,
-        description: str,
-        parent=None,
-    ) -> None:
-        super().__init__(description, parent)
-        self.viewer = viewer
-
-        # If array shapes and dtypes match, compute the minimal bounding box of modified pixels
-        if before_np.shape == after_np.shape and before_np.dtype == after_np.dtype and before_np.size > 0:
-            diff = np.any(before_np != after_np, axis=-1) if before_np.ndim == 3 else (before_np != after_np)
-            if np.any(diff):
-                rows = np.any(diff, axis=1)
-                cols = np.any(diff, axis=0)
-                rmin, rmax = np.where(rows)[0][[0, -1]]
-                cmin, cmax = np.where(cols)[0][[0, -1]]
-                # 1-pixel margin bounded by image extent
-                y1 = max(0, int(rmin))
-                y2 = min(before_np.shape[0], int(rmax) + 1)
-                x1 = max(0, int(cmin))
-                x2 = min(before_np.shape[1], int(cmax) + 1)
-
-                self.bbox = (y1, y2, x1, x2)
-                self.before_patch = before_np[y1:y2, x1:x2].copy()
-                self.after_patch = after_np[y1:y2, x1:x2].copy()
-                self.full_frame = False
-            else:
-                self.bbox = (0, 0, 0, 0)
-                self.before_patch = np.empty((0, 0, before_np.shape[2] if before_np.ndim == 3 else 1), dtype=before_np.dtype)
-                self.after_patch = self.before_patch.copy()
-                self.full_frame = False
-        else:
-            self.full_frame = True
-            self.before_patch = before_np.copy()
-            self.after_patch = after_np.copy()
-            self.bbox = None
-        self._first_redo = True
-
-    @classmethod
-    def from_roi_patch(
-        cls,
-        viewer: SingleMediaViewer,
-        bbox: tuple[int, int, int, int],
-        before_patch: np.ndarray,
-        after_patch: np.ndarray,
-        description: str,
-        parent=None,
-    ) -> PixelArrayUndoCommand:
-        """Fast constructor using a pre-computed ROI patch without scanning full-frame arrays."""
-        obj = cls.__new__(cls)
-        QUndoCommand.__init__(obj, description, parent)
-        obj.viewer = viewer
-        obj.bbox = bbox
-        obj.before_patch = before_patch.copy()
-        obj.after_patch = after_patch.copy()
-        obj.full_frame = False
-        obj._first_redo = True
-        return obj
-
-    def undo(self) -> None:
-        self._first_redo = False
-        if getattr(self, "_before_markup_elements", None) is not None:
-            self.viewer._markup_elements = [
-                self.viewer._clone_markup_element(e) for e in self._before_markup_elements
-            ]
-        if self.full_frame:
-            self.viewer.master_np_rgb = self.before_patch.copy()
-            self.viewer._update_display_proxy()
-            self.viewer._render_current_recipe()
-            self.viewer.set_zoom_mode("fit")
-            return
-        if self.bbox and self.viewer.master_np_rgb is not None:
-            y1, y2, x1, x2 = self.bbox
-            if y2 > y1 and x2 > x1:
-                self.viewer.master_np_rgb[y1:y2, x1:x2] = self.before_patch
-                self.viewer._refresh_viewport_after_master_roi(self.bbox)
-                return
-        self.viewer._update_display_proxy()
-        self.viewer._render_current_recipe()
-
-    def redo(self) -> None:
-        if self._first_redo:
-            self._first_redo = False
-            return
-        if getattr(self, "_after_markup_elements", None) is not None:
-            self.viewer._markup_elements = [
-                self.viewer._clone_markup_element(e) for e in self._after_markup_elements
-            ]
-        if self.full_frame:
-            self.viewer.master_np_rgb = self.after_patch.copy()
-            self.viewer._update_display_proxy()
-            self.viewer._render_current_recipe()
-            self.viewer.set_zoom_mode("fit")
-            return
-        if self.bbox and self.viewer.master_np_rgb is not None:
-            y1, y2, x1, x2 = self.bbox
-            if y2 > y1 and x2 > x1:
-                self.viewer.master_np_rgb[y1:y2, x1:x2] = self.after_patch
-                self.viewer._refresh_viewport_after_master_roi(self.bbox)
-                return
-        self.viewer._update_display_proxy()
-        self.viewer._render_current_recipe()
-
-
 class _AlphaCutoutUndoCommand(QUndoCommand):
     """Undo/Redo command for 1-click Background Removal (updates both master_np_rgb and master_alpha)."""
 
@@ -1628,91 +1518,6 @@ class _AlphaCutoutUndoCommand(QUndoCommand):
         self.viewer.master_alpha = self.after_alpha.copy() if self.after_alpha is not None else None
         self.viewer._update_display_proxy()
         self.viewer._render_current_recipe()
-
-
-class RevertToOriginalUndoCommand(QUndoCommand):
-    """Undoable/Redoable command for Reverting a photo to its original state."""
-
-    def __init__(
-        self,
-        viewer: SingleMediaViewer,
-        before_rgb: np.ndarray | None,
-        before_alpha: np.ndarray | None,
-        before_recipe: PhotoAdjustmentRecipe,
-        before_orientation: int,
-        before_crop_committed: bool,
-        backup_path: Path | None = None,
-        edited_file_bytes: bytes | None = None,
-        original_file_bytes: bytes | None = None,
-        description: str = "Revert to Original",
-        parent=None,
-    ) -> None:
-        super().__init__(description, parent)
-        self.viewer = viewer
-        self.before_rgb = before_rgb.copy() if before_rgb is not None else None
-        self.before_alpha = before_alpha.copy() if before_alpha is not None else None
-        self.before_recipe = before_recipe.copy()
-        self.before_orientation = int(before_orientation or 1)
-        self.before_crop_committed = bool(before_crop_committed)
-        self.backup_path = backup_path
-        self.edited_file_bytes = edited_file_bytes
-        self.original_file_bytes = original_file_bytes
-
-    def undo(self) -> None:
-        v = self.viewer
-        if (
-            self.edited_file_bytes is not None
-            and self.original_file_bytes is not None
-            and self.backup_path is not None
-            and v.current_file_path is not None
-        ):
-            try:
-                self.backup_path.parent.mkdir(parents=True, exist_ok=True)
-                self.backup_path.write_bytes(self.original_file_bytes)
-                v.current_file_path.write_bytes(self.edited_file_bytes)
-            except OSError:
-                pass
-            if hasattr(v, "catalog_repo") and v.catalog_repo and v.current_media_id is not None:
-                try:
-                    st = v.current_file_path.stat()
-                    dims = (
-                        (int(self.before_rgb.shape[1]), int(self.before_rgb.shape[0]))
-                        if self.before_rgb is not None
-                        else (None, None)
-                    )
-                    v.catalog_repo.update_media_metadata(
-                        int(v.current_media_id),
-                        orientation=self.before_orientation,
-                        width=dims[0],
-                        height=dims[1],
-                        mtime=int(st.st_mtime),
-                        size=int(st.st_size),
-                    )
-                except Exception:
-                    pass
-            if v.current_media_id is not None:
-                v.pixel_edit_saved.emit(int(v.current_media_id), str(self.backup_path))
-
-        if self.before_rgb is not None:
-            v.master_np_rgb = self.before_rgb.copy()
-            v.master_alpha = self.before_alpha.copy() if self.before_alpha is not None else None
-            v.master_pil_image = Image.fromarray(v.master_np_rgb)
-        v.current_orientation = self.before_orientation
-        v._crop_committed = self.before_crop_committed
-        v.current_recipe = self.before_recipe.copy()
-        v._original_pixmap = None
-        v._update_display_proxy()
-        v._render_current_recipe()
-        v.set_zoom_mode("fit")
-        v.recipe_changed.emit(v.current_recipe)
-        v.update_revert_state()
-
-    def redo(self) -> None:
-        self.viewer._execute_revert_to_original(
-            backup_path=self.backup_path,
-            original_file_bytes=self.original_file_bytes,
-        )
-
 
 
 class _DraggableFloatingToolbar(QFrame):
@@ -5351,707 +5156,59 @@ class SingleMediaViewer(QWidget):
     # Spot Fix: Retouch (Blemish Healing) & Red Eye Removal
     # -------------------------------------------------------------------------
     def _close_spot_fix_toolbar(self) -> None:
-        self.set_retouch_mode(False)
-        self.set_red_eye_mode(False)
-        self._show_status("Spot Fix closed", 2000)
+        _retouch_ctrl.close_spot_fix_toolbar(self)
 
     def _get_effective_brush_radius(self) -> tuple[float, int]:
-        """Calculates (scene_radius, master_radius) matching the screen cursor radius exactly."""
-        tr = self.graphics_view.transform()
-        scale = max(0.001, float(tr.m11()))
-        r_screen = float(max(4, getattr(self, "retouch_radius", 20)))
-        r_scene = max(1.0, r_screen / scale)
-        r_master = max(2, int(round(r_scene)))
-        return r_scene, r_master
+        return _retouch_ctrl.get_effective_brush_radius(self)
 
     def set_spot_fix_sub_mode(self, mode: Literal["retouch", "erase", "red_eye"]) -> None:
-        """Switches between Blemish healing, Object eraser (LaMa), and Red Eye removal under the shared spot fix toolbar."""
-        self.spot_fix_sub_mode = mode
-        if hasattr(self, "btn_spot_retouch"):
-            self.btn_spot_retouch.blockSignals(True)
-            self.btn_spot_retouch.setChecked(mode == "retouch")
-            self.btn_spot_retouch.blockSignals(False)
-        if hasattr(self, "btn_spot_erase"):
-            self.btn_spot_erase.blockSignals(True)
-            self.btn_spot_erase.setChecked(mode == "erase")
-            self.btn_spot_erase.blockSignals(False)
-        if hasattr(self, "btn_spot_red_eye"):
-            self.btn_spot_red_eye.blockSignals(True)
-            self.btn_spot_red_eye.setChecked(mode == "red_eye")
-            self.btn_spot_red_eye.blockSignals(False)
-
-        if mode == "retouch":
-            self.is_retouch_mode = True
-            self.is_red_eye_mode = False
-            self._show_status("Spot Fix (Blemish): Click or brush blemishes to heal • Shift+Drag for straight line • [ / ] to resize", 5000)
-        elif mode == "erase":
-            from src.ui.dialogs import prompt_and_download_lama_addon
-            if not prompt_and_download_lama_addon(self, "Object Eraser"):
-                self.set_spot_fix_sub_mode("retouch")
-                return
-            self.is_retouch_mode = True
-            self.is_red_eye_mode = False
-            self._show_status("Spot Fix (Object Eraser): Paint over objects to erase • Shift+Drag for straight line • [ / ] to resize", 5000)
-        else:
-            self.is_retouch_mode = False
-            self.is_red_eye_mode = True
-            self._show_status("Spot Fix (Red Eye): Click pupil or drag over eyes to neutralize flash glare • [ / ] to resize", 5000)
-
-        if hasattr(self, "btn_lama_model"):
-            self.btn_lama_model.setVisible(mode == "erase")
-            if mode == "erase":
-                from src.imaging.creative_effects import get_lama_model_status, is_lama_enabled
-
-                status = get_lama_model_status()
-                if not status["installed"] or not is_lama_enabled():
-                    self._refresh_lama_model_button()
-                elif getattr(self, "_lama_warmup_in_progress", False):
-                    self.btn_lama_model.setText("AI Loading...")
-                    self.btn_lama_model.setEnabled(False)
-                elif getattr(self, "_lama_warmup_done", False):
-                    self._refresh_lama_model_button()
-                else:
-                    self.btn_lama_model.setText("AI Loading...")
-                    self.btn_lama_model.setEnabled(False)
-                    self._warmup_lama_async()
-            if hasattr(self, "retouch_toolbar"):
-                self.retouch_toolbar.adjustSize()
-                self._position_floating_toolbars()
-
-        self._update_retouch_cursor()
+        _retouch_ctrl.set_spot_fix_sub_mode(self, mode)
 
     def _warmup_lama_async(self) -> None:
-        """Pre-load LaMa ONNX session on a daemon thread so Object Eraser never stalls the UI."""
-        if getattr(self, "_lama_warmup_started", False):
-            return
-        self._lama_warmup_started = True
-        self._lama_warmup_in_progress = True
-        import threading
-
-        def _worker() -> None:
-            try:
-                from src.imaging.creative_effects import get_lama_inpaint_engine, get_lama_model_status, is_lama_enabled
-
-                if get_lama_model_status().get("installed") and is_lama_enabled():
-                    get_lama_inpaint_engine()
-            except Exception:
-                pass
-            finally:
-                self._lama_warmup_in_progress = False
-                self._lama_warmup_done = True
-                # Marshal back onto the GUI thread (QTimer.singleShot from a raw Python thread has no Qt event loop)
-                if not getattr(self, "_is_shutting_down", False):
-                    QMetaObject.invokeMethod(self, "_on_lama_warmup_finished", Qt.QueuedConnection)
-
-        t = threading.Thread(target=_worker, daemon=True, name="LaMaWarmup")
-        self._lama_warmup_thread = t
-        t.start()
+        _retouch_ctrl.warmup_lama_async(self)
 
     @Slot()
     def _on_lama_warmup_finished(self) -> None:
-        if hasattr(self, "btn_lama_model") and getattr(self, "spot_fix_sub_mode", "retouch") == "erase":
-            self._refresh_lama_model_button()
-            if hasattr(self, "retouch_toolbar"):
-                self.retouch_toolbar.adjustSize()
-                self._position_floating_toolbars()
+        _retouch_ctrl.on_lama_warmup_finished(self)
 
     def _refresh_lama_model_button(self) -> None:
-        if not hasattr(self, "btn_lama_model"):
-            return
-        if self._lama_dl_thread is not None and self._lama_dl_thread.isRunning():
-            return
-        owner = self.window()
-        if owner is not None and hasattr(owner, "get_active_addon_download"):
-            active_dl = owner.get_active_addon_download("lama")
-            if active_dl is not None:
-                self._attach_lama_dl_thread(active_dl)
-                return
-        from src.imaging.creative_effects import get_lama_model_status, is_lama_enabled
-
-        status = get_lama_model_status()
-        if status["installed"]:
-            if is_lama_enabled():
-                self.btn_lama_model.setText("AI Model ✓")
-                self.btn_lama_model.setToolTip(
-                    "Neural LaMa AI model is active. Click to disable and use basic inpainting (uninstall in Options → Add-ons)."
-                )
-            else:
-                self.btn_lama_model.setText("AI Model (Off)")
-                self.btn_lama_model.setToolTip(
-                    "Neural LaMa AI model is disabled (using basic inpainting). Click to re-enable."
-                )
-            self.btn_lama_model.setEnabled(True)
-        else:
-            self.btn_lama_model.setText(f"Enable AI ({status['size_mb']} MB)")
-            self.btn_lama_model.setToolTip(
-                f"Download optional LaMa neural model (~{status['size_mb']} MB) to AppData for higher-quality object removal"
-            )
-            self.btn_lama_model.setEnabled(True)
+        _retouch_ctrl.refresh_lama_model_button(self)
 
     def _attach_lama_dl_thread(self, worker: Any) -> None:
-        self._lama_dl_thread = worker
-        self.btn_lama_model.setEnabled(True)
-        self.btn_lama_model.setText("Downloading 0% (Cancel)")
-        self.btn_lama_model.setToolTip("Downloading LaMa neural model — click to cancel")
-
-        def _on_prog(done: int, total: int) -> None:
-            pct = f"{int(min(99, (done * 100) // total))}%" if total > 0 else f"{done // (1024 * 1024)} MB"
-            self.btn_lama_model.setText(f"Downloading {pct} (Cancel)")
-
-        def _on_done(ok: bool, cancelled: bool, _err_msg: str) -> None:
-            self._lama_dl_thread = None
-            self._refresh_lama_model_button()
-            if ok:
-                self._show_status("AI Object Eraser (LaMa) downloaded and enabled.", 5000)
-            elif cancelled:
-                self._show_status("AI model download paused (partial file kept to resume later).", 4500)
-            else:
-                self._show_status("AI model download failed. Using built-in synthesizer.", 5000)
-
-        worker.progress.connect(_on_prog)
-        worker.finished_result.connect(_on_done)
+        _retouch_ctrl.attach_lama_dl_thread(self, worker)
 
     def _on_lama_model_clicked(self) -> None:
-        from src.imaging.creative_effects import (
-            get_lama_model_status,
-            is_lama_enabled,
-            set_lama_enabled,
-        )
-        from src.workers.addon_download_worker import AddonDownloadThread
-
-        if self._lama_dl_thread is not None and self._lama_dl_thread.isRunning():
-            self._lama_dl_thread.cancel()
-            return
-
-        status = get_lama_model_status()
-        if status["installed"]:
-            new_state = not is_lama_enabled()
-            set_lama_enabled(new_state)
-            self._refresh_lama_model_button()
-            if hasattr(self, "retouch_toolbar"):
-                self.retouch_toolbar.adjustSize()
-                self._position_floating_toolbars()
-            if new_state:
-                self._show_status("AI Object Eraser (LaMa) enabled.", 4000)
-            else:
-                self._show_status("AI Object Eraser (LaMa) disabled. Using basic inpainting.", 4000)
-            return
-
-        reply = QMessageBox.question(
-            self,
-            "Enable AI Object Eraser",
-            f"Download the optional LaMa neural inpainting model (~{status['size_mb']} MB) "
-            "to your local AppData folder?\n\n"
-            "This also upgrades 3D Cinematic Motion background fill and Panorama corner gap filling. "
-            "You can uninstall it anytime from this button.",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.Yes,
-        )
-        if reply != QMessageBox.Yes:
-            return
-
-        owner = self.window()
-        if owner is not None and hasattr(owner, "start_background_addon_download"):
-            worker = owner.start_background_addon_download("lama")
-        else:
-            worker = AddonDownloadThread("lama", self)
-            worker.start()
-        self._attach_lama_dl_thread(worker)
+        _retouch_ctrl.on_lama_model_clicked(self)
 
     def set_retouch_mode(self, enabled: bool) -> None:
-        self.is_retouch_mode = bool(enabled)
-        if self.is_retouch_mode:
-            self.set_split_compare_mode(False)
-            self._dismiss_depth_light_pane_if_active()
-            self.stop_face_tagging_mode()
-            self.set_crop_mode(False)
-            self.set_markup_mode(False)
-            self.is_red_eye_mode = False
-            self.set_spot_fix_sub_mode("retouch")
-            self._update_face_overlays_visibility()
-            self.graphics_view.setDragMode(ImageGraphicsView.NoDrag)
-            self.graphics_view.viewport().setMouseTracking(True)
-            self._update_retouch_cursor()
-            self.retouch_toolbar.show()
-            self._position_floating_toolbars()
-            self.retouch_toolbar.raise_()
-        else:
-            if not getattr(self, "is_red_eye_mode", False):
-                self.retouch_toolbar.hide()
-                self._show_status("", 0)
-            self._clear_retouch_overlay()
-            self._update_face_overlays_visibility()
-            if not self.is_crop_mode and not getattr(self, "is_red_eye_mode", False):
-                self.graphics_view.viewport().unsetCursor()
-                self.graphics_view.setDragMode(ImageGraphicsView.ScrollHandDrag)
+        _retouch_ctrl.set_retouch_mode(self, enabled)
 
     def _update_retouch_cursor(self, scene_pos: QPointF | None = None) -> None:
-        """Constructs a high-visibility dual-ring circular cursor showing exact brush radius."""
-        rad = max(4, int(getattr(self, "retouch_radius", 20)))
-        sub_mode = getattr(self, "spot_fix_sub_mode", "retouch")
-        cache_key = (sub_mode, rad)
-        cursor = getattr(self, "_cached_retouch_cursor", None)
-        if getattr(self, "_cached_retouch_cursor_key", None) != cache_key or cursor is None:
-            d = rad * 2
-            size = d + 6
-            pm = QPixmap(size, size)
-            pm.fill(Qt.transparent)
-
-            p = QPainter(pm)
-            p.setRenderHint(QPainter.Antialiasing, True)
-            center = size / 2.0
-            r = d / 2.0
-
-            is_red_eye = sub_mode == "red_eye"
-            is_erase = sub_mode == "erase"
-
-            # Outer dark shadow ring for high contrast over highlights and skin
-            p.setPen(QPen(QColor(0, 0, 0, 210), 2.5))
-            p.setBrush(Qt.NoBrush)
-            p.drawEllipse(center - r, center - r, d, d)
-
-            # Inner ring: amber/gold for blemish, magenta/violet for object eraser, soft cyan for red eye
-            if is_red_eye:
-                ring_color = QColor(100, 220, 255, 240)
-                dot_color = QColor(255, 70, 70, 240)
-            elif is_erase:
-                ring_color = QColor(225, 110, 255, 240)
-                dot_color = QColor(240, 160, 255, 240)
-            else:
-                ring_color = QColor(255, 200, 100, 240)
-                dot_color = QColor(255, 255, 255, 240)
-
-            p.setPen(QPen(ring_color, 1.2))
-            p.drawEllipse(center - r, center - r, d, d)
-
-            # Precise center targeting dot
-            p.setPen(Qt.NoPen)
-            p.setBrush(dot_color)
-            p.drawEllipse(center - 1.5, center - 1.5, 3.0, 3.0)
-            p.end()
-
-            cursor = QCursor(pm, int(center), int(center))
-            self._cached_retouch_cursor_key = cache_key
-            self._cached_retouch_cursor = cursor
-
-        if scene_pos is not None:
-            if not self._is_scene_pos_on_canvas(scene_pos):
-                self.graphics_view.viewport().setCursor(Qt.ArrowCursor)
-                return
-        else:
-            pos_vp = self.graphics_view.viewport().mapFromGlobal(QCursor.pos())
-            if self.graphics_view.viewport().rect().contains(pos_vp):
-                sp = self.graphics_view.mapToScene(pos_vp)
-                if not self._is_scene_pos_on_canvas(sp):
-                    self.graphics_view.viewport().setCursor(Qt.ArrowCursor)
-                    return
-
-        self.graphics_view.viewport().setCursor(cursor)
+        _retouch_ctrl.update_retouch_cursor(self, scene_pos)
 
     def _on_retouch_size_changed(self, val: int) -> None:
-        self.retouch_radius = max(6, int(val))
-        if hasattr(self, "slider_retouch_size") and self.slider_retouch_size.value() != self.retouch_radius:
-            self.slider_retouch_size.blockSignals(True)
-            self.slider_retouch_size.setValue(self.retouch_radius)
-            self.slider_retouch_size.blockSignals(False)
-        if getattr(self, "is_retouch_mode", False) or getattr(self, "is_red_eye_mode", False):
-            self._update_retouch_cursor()
+        _retouch_ctrl.on_retouch_size_changed(self, val)
 
     def _clear_retouch_overlay(self) -> None:
-        for it in self._retouch_preview_items:
-            try:
-                self.scene.removeItem(it)
-            except Exception:
-                pass
-        self._retouch_preview_items.clear()
-        self._retouch_mask = None
-        self._retouch_active = False
-        self._retouch_straight_line = False
-        self._retouch_line_item = None
-        self._retouch_guide_item = None
-        self._retouch_line_start_scene = None
-        self._retouch_line_start_master = None
-        self._retouch_line_end_master = None
+        _retouch_ctrl.clear_retouch_overlay(self)
 
     def _is_scene_pos_on_canvas(self, scene_pos: QPointF) -> bool:
-        """Returns True only when scene_pos falls within the displayed photo canvas."""
-        if self.master_np_rgb is None:
-            return False
-        if self.pixmap_item is not None:
-            rect = self.pixmap_item.sceneBoundingRect()
-            if not rect.isEmpty():
-                return rect.contains(scene_pos)
-        mh, mw = self.master_np_rgb.shape[:2]
-        return 0.0 <= scene_pos.x() < float(mw) and 0.0 <= scene_pos.y() < float(mh)
+        return _retouch_ctrl.is_scene_pos_on_canvas(self, scene_pos)
 
     def _start_retouch(self, scene_pos: QPointF, straight_line: bool = False) -> None:
-        if not self._is_scene_pos_on_canvas(scene_pos):
-            return
-        mx, my = self._scene_to_master(scene_pos.x(), scene_pos.y())
-        self._retouch_mask = np.zeros(self.master_np_rgb.shape[:2], dtype=np.uint8)
-        r_scene, r_master = self._get_effective_brush_radius()
-        self._retouch_straight_line = bool(straight_line)
-        self._retouch_line_start_scene = QPointF(scene_pos)
-        self._retouch_line_start_master = (mx, my)
-        self._retouch_line_end_master = (mx, my)
-        self._retouch_line_radius_master = r_master
-        is_erase = getattr(self, "spot_fix_sub_mode", "retouch") == "erase"
-        pen_col = QColor("#C040FF") if is_erase else QColor("#FF9900")
-        brush_col = QColor(192, 64, 255, 110) if is_erase else QColor(255, 153, 0, 110)
-
-        if self._retouch_straight_line:
-            stroke_pen = QPen(brush_col, max(2.0, r_scene * 2.0), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-            line_item = self.scene.addLine(
-                scene_pos.x(), scene_pos.y(), scene_pos.x(), scene_pos.y(), stroke_pen
-            )
-            guide_pen = QPen(QColor(255, 255, 255, 230), 1.5, Qt.DashLine)
-            guide_pen.setCosmetic(True)
-            guide_item = self.scene.addLine(
-                scene_pos.x(), scene_pos.y(), scene_pos.x(), scene_pos.y(), guide_pen
-            )
-            self._retouch_line_item = line_item
-            self._retouch_guide_item = guide_item
-            self._retouch_preview_items.extend([line_item, guide_item])
-        else:
-            cv2.circle(self._retouch_mask, (mx, my), r_master, 255, -1)
-            c_item = self.scene.addEllipse(
-                scene_pos.x() - r_scene,
-                scene_pos.y() - r_scene,
-                r_scene * 2,
-                r_scene * 2,
-                QPen(pen_col, 1),
-                QBrush(brush_col),
-            )
-            self._retouch_preview_items.append(c_item)
-        self._retouch_last_master_pt = (mx, my)
-        self._retouch_active = True
+        _retouch_ctrl.start_retouch(self, scene_pos, straight_line)
 
     def _drag_retouch(self, scene_pos: QPointF) -> None:
-        if not self._retouch_active or self._retouch_mask is None or self.master_np_rgb is None:
-            return
-        if getattr(self, "_retouch_straight_line", False):
-            # Clamp endpoint cleanly to the displayed canvas bounds so edge-to-edge scratches work smoothly
-            if self.pixmap_item is not None and not self.pixmap_item.sceneBoundingRect().isEmpty():
-                rect = self.pixmap_item.sceneBoundingRect()
-                cx = max(rect.left(), min(rect.right(), scene_pos.x()))
-                cy = max(rect.top(), min(rect.bottom(), scene_pos.y()))
-            else:
-                mh, mw = self.master_np_rgb.shape[:2]
-                cx = max(0.0, min(float(mw - 1), scene_pos.x()))
-                cy = max(0.0, min(float(mh - 1), scene_pos.y()))
-            clamped = QPointF(cx, cy)
-            start_s = self._retouch_line_start_scene or clamped
-            if getattr(self, "_retouch_line_item", None) is not None:
-                self._retouch_line_item.setLine(start_s.x(), start_s.y(), clamped.x(), clamped.y())
-            if getattr(self, "_retouch_guide_item", None) is not None:
-                self._retouch_guide_item.setLine(start_s.x(), start_s.y(), clamped.x(), clamped.y())
-            self._retouch_line_end_master = self._scene_to_master(clamped.x(), clamped.y())
-            return
-
-        if not self._is_scene_pos_on_canvas(scene_pos):
-            self._retouch_last_master_pt = None
-            return
-        mx, my = self._scene_to_master(scene_pos.x(), scene_pos.y())
-        r_scene, r_master = self._get_effective_brush_radius()
-        if self._retouch_last_master_pt is not None:
-            cv2.line(self._retouch_mask, self._retouch_last_master_pt, (mx, my), 255, thickness=r_master * 2)
-        cv2.circle(self._retouch_mask, (mx, my), r_master, 255, -1)
-        is_erase = getattr(self, "spot_fix_sub_mode", "retouch") == "erase"
-        brush_col = QColor(192, 64, 255, 110) if is_erase else QColor(255, 153, 0, 110)
-        c_item = self.scene.addEllipse(
-            scene_pos.x() - r_scene,
-            scene_pos.y() - r_scene,
-            r_scene * 2,
-            r_scene * 2,
-            QPen(Qt.NoPen),
-            QBrush(brush_col),
-        )
-        self._retouch_preview_items.append(c_item)
-        self._retouch_last_master_pt = (mx, my)
+        _retouch_ctrl.drag_retouch(self, scene_pos)
 
     def _finish_retouch(self) -> None:
-        if not self._retouch_active or self._retouch_mask is None or self.master_np_rgb is None:
-            self._clear_retouch_overlay()
-            return
-        if getattr(self, "_retouch_straight_line", False):
-            start_m = getattr(self, "_retouch_line_start_master", None)
-            end_m = getattr(self, "_retouch_line_end_master", None)
-            r_m = max(1, int(getattr(self, "_retouch_line_radius_master", 8)))
-            if start_m is not None and end_m is not None:
-                cv2.line(self._retouch_mask, start_m, end_m, 255, thickness=max(2, r_m * 2))
-                cv2.circle(self._retouch_mask, start_m, r_m, 255, -1)
-                cv2.circle(self._retouch_mask, end_m, r_m, 255, -1)
-        self._retouch_active = False
-
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-        mask_dilated = cv2.dilate(self._retouch_mask, kernel, iterations=1)
-        if not np.any(mask_dilated > 0):
-            self._clear_retouch_overlay()
-            return
-
-        import os
-
-        before = self.master_np_rgb.copy()
-
-        # If in Object Eraser mode, use LaMa ONNX / Multi-Scale Structure-Texture Inpainting
-        if getattr(self, "spot_fix_sub_mode", "retouch") == "erase":
-            from src.imaging.creative_effects import inpaint_object_lama
-
-            def _apply_erased_result(result_rgb: np.ndarray | None, err: Exception | None) -> None:
-                self._lama_erase_in_progress = False
-                self._clear_retouch_overlay()
-                if err is not None or result_rgb is None:
-                    self._show_status("Object Eraser failed — please try again", 3000)
-                    if getattr(self, "is_retouch_mode", False):
-                        self._update_retouch_cursor()
-                    return
-                self.master_np_rgb = result_rgb
-                self._update_display_proxy()
-                cmd = PixelArrayUndoCommand(self, before, self.master_np_rgb.copy(), "Erase Object")
-                self.undo_stack.push(cmd)
-                self._render_current_recipe()
-                self._show_status("✓ Object erased", 3000)
-                if self.current_media_id is not None:
-                    self.pixel_edit_saved.emit(self.current_media_id, "")
-                if getattr(self, "is_retouch_mode", False):
-                    self._update_retouch_cursor()
-
-            if "PYTEST_CURRENT_TEST" in os.environ:
-                try:
-                    out_rgb = inpaint_object_lama(before, mask_dilated)
-                    _apply_erased_result(out_rgb, None)
-                except Exception as exc:
-                    _apply_erased_result(None, exc)
-                return
-
-            if getattr(self, "_lama_erase_in_progress", False):
-                self._clear_retouch_overlay()
-                return
-            self._lama_erase_in_progress = True
-            self._show_status("Applying AI Object Eraser...", 0)
-            req_media_id = self.current_media_id
-            req_gen = self._master_render_gen
-            mask_copy = mask_dilated.copy()
-
-            pool = getattr(self, "_lama_erase_pool", None)
-            if pool is None:
-                from PySide6.QtCore import QThreadPool
-                pool = QThreadPool(self)
-                pool.setMaxThreadCount(1)
-                self._lama_erase_pool = pool
-                self._lama_erase_workers: set[Any] = set()
-
-            class _EraseSig(QObject):
-                done = Signal(object, object)
-
-            class _EraseWorker(QRunnable):
-                def __init__(self, img_arr: np.ndarray, m_arr: np.ndarray, sig: _EraseSig) -> None:
-                    super().__init__()
-                    self.setAutoDelete(False)
-                    self._img = img_arr
-                    self._mask = m_arr
-                    self._sig = sig
-
-                def run(self) -> None:
-                    try:
-                        res = inpaint_object_lama(self._img, self._mask)
-                        self._sig.done.emit(res, None)
-                    except Exception as exc:
-                        self._sig.done.emit(None, exc)
-
-            sig = _EraseSig(self)
-            worker = _EraseWorker(before, mask_copy, sig)
-            self._lama_erase_workers.add(worker)
-
-            def _on_done(res_rgb: Any, err: Any, w: Any = worker, s: Any = sig) -> None:
-                self._lama_erase_workers.discard(w)
-                try:
-                    s.deleteLater()
-                except RuntimeError:
-                    pass
-                if self.current_media_id != req_media_id or self._master_render_gen != req_gen:
-                    self._lama_erase_in_progress = False
-                    self._clear_retouch_overlay()
-                    return
-                _apply_erased_result(res_rgb, err)
-
-            sig.done.connect(_on_done)
-            pool.start(worker)
-            return
-
-        h_full, w_full = self.master_np_rgb.shape[:2]
-        _, r_master = self._get_effective_brush_radius()
-
-        # Localize bounding box for high-performance sub-millisecond execution
-        pts_y, pts_x = np.where(mask_dilated > 0)
-        bw = int(np.max(pts_x) - np.min(pts_x)) + 1
-        bh = int(np.max(pts_y) - np.min(pts_y)) + 1
-
-        pad = max(32, int(max(bw, bh) * 1.5))
-        y1 = max(0, int(np.min(pts_y)) - pad)
-        y2 = min(h_full, int(np.max(pts_y)) + pad)
-        x1 = max(0, int(np.min(pts_x)) - pad)
-        x2 = min(w_full, int(np.max(pts_x)) + pad)
-
-        roi_img = self.master_np_rgb[y1:y2, x1:x2].copy()
-        roi_mask = mask_dilated[y1:y2, x1:x2].copy()
-        inpaint_r = max(3, min(25, r_master // 2))
-
-        def _compute_blemish_roi(
-            r_img: np.ndarray,
-            r_msk: np.ndarray,
-            r_m: int,
-            inp_r: int,
-            box_w: int,
-            box_h: int,
-        ) -> np.ndarray:
-            # 1. Frequency Separation: Decompose local ROI into Low and High frequencies
-            sigma = max(2.0, min(8.0, float(r_m) / 3.0))
-            k = int(2 * round(2 * sigma) + 1)
-            roi_low = cv2.GaussianBlur(r_img, (k, k), sigma)
-            roi_high = r_img.astype(np.float32) - roi_low.astype(np.float32)
-
-            # 2. Inpaint low frequencies across the blemish to seamlessly interpolate color & lighting
-            roi_low_inpainted = cv2.inpaint(
-                roi_low,
-                r_msk,
-                inpaintRadius=inp_r,
-                flags=cv2.INPAINT_TELEA,
-            )
-
-            # 3. Donor ring for sampling authentic surrounding skin texture
-            outer_k = cv2.getStructuringElement(
-                cv2.MORPH_ELLIPSE,
-                (max(7, inp_r * 2 + 1), max(7, inp_r * 2 + 1)),
-            )
-            donor_ring = cv2.dilate(r_msk, outer_k, iterations=1) - r_msk
-
-            # 4. Best-match directional donor texture transfer from the unblemished perimeter
-            from src.imaging.creative_effects import transfer_best_donor_texture
-
-            transferred_high, _ = transfer_best_donor_texture(
-                r_img, roi_high, r_msk, donor_ring, box_w, box_h
-            )
-
-            # 5. Frequency Recombination: Base Low + Transferred High
-            restored_roi = np.clip(
-                roi_low_inpainted.astype(np.float32) + transferred_high, 0, 255
-            ).astype(np.uint8)
-
-            # 6. Feathered alpha blending along mask boundary for invisible edges
-            soft_mask = cv2.GaussianBlur(
-                r_msk.astype(np.float32) / 255.0, (5, 5), 1.2
-            )[:, :, None]
-            return np.clip(
-                r_img.astype(np.float32) * (1.0 - soft_mask) + restored_roi.astype(np.float32) * soft_mask,
-                0,
-                255,
-            ).astype(np.uint8)
-
-        def _commit_blemish_roi(blended_roi: np.ndarray) -> None:
-            self._retouch_in_progress = False
-            self.master_np_rgb[y1:y2, x1:x2] = blended_roi
-            self._update_display_proxy()
-            self._clear_retouch_overlay()
-            cmd = PixelArrayUndoCommand(self, before, self.master_np_rgb.copy(), "Retouch Blemish")
-            self.undo_stack.push(cmd)
-            self._render_current_recipe()
-            if self.current_media_id is not None:
-                self.pixel_edit_saved.emit(self.current_media_id, "")
-
-        # Fast-path tiny blemish strokes (<400x400 ROI, ~10ms); offload larger strokes to avoid GUI stalls
-        if (y2 - y1) * (x2 - x1) <= 160_000 or "PYTEST_CURRENT_TEST" in os.environ:
-            _commit_blemish_roi(_compute_blemish_roi(roi_img, roi_mask, r_master, inpaint_r, bw, bh))
-            return
-
-        if getattr(self, "_retouch_in_progress", False):
-            self._clear_retouch_overlay()
-            return
-        self._retouch_in_progress = True
-        self._show_status("Applying Retouch...", 0)
-        req_media_id = self.current_media_id
-        req_gen = self._master_render_gen
-
-        pool = getattr(self, "_retouch_pool", None)
-        if pool is None:
-            from PySide6.QtCore import QThreadPool
-
-            pool = QThreadPool(self)
-            pool.setMaxThreadCount(1)
-            self._retouch_pool = pool
-            self._retouch_workers: set[Any] = set()
-
-        class _RetouchSig(QObject):
-            done = Signal(object, object)
-
-        class _RetouchWorker(QRunnable):
-            def __init__(self, sig_obj: _RetouchSig) -> None:
-                super().__init__()
-                self.setAutoDelete(False)
-                self._sig = sig_obj
-
-            def run(self) -> None:
-                try:
-                    res = _compute_blemish_roi(roi_img, roi_mask, r_master, inpaint_r, bw, bh)
-                    self._sig.done.emit(res, None)
-                except Exception as exc:
-                    self._sig.done.emit(None, exc)
-
-        rsig = _RetouchSig(self)
-        rworker = _RetouchWorker(rsig)
-        self._retouch_workers.add(rworker)
-
-        def _on_retouch_done(res_roi: Any, err: Any, w: Any = rworker, s: Any = rsig) -> None:
-            self._retouch_workers.discard(w)
-            try:
-                s.deleteLater()
-            except RuntimeError:
-                pass
-            if err is not None or res_roi is None or self.current_media_id != req_media_id or self._master_render_gen != req_gen:
-                self._retouch_in_progress = False
-                self._clear_retouch_overlay()
-                self._show_status("", 0)
-                return
-            self._show_status("", 0)
-            _commit_blemish_roi(res_roi)
-
-        rsig.done.connect(_on_retouch_done)
-        pool.start(rworker)
+        _retouch_ctrl.finish_retouch(self)
 
     # -------------------------------------------------------------------------
     # Red Eye Removal
     # -------------------------------------------------------------------------
     def set_red_eye_mode(self, enabled: bool) -> None:
-        self.is_red_eye_mode = bool(enabled)
-        if self.is_red_eye_mode:
-            self.set_split_compare_mode(False)
-            self._dismiss_depth_light_pane_if_active()
-            self.stop_face_tagging_mode()
-            self.set_crop_mode(False)
-            self.set_markup_mode(False)
-            self.is_retouch_mode = False
-            self.set_spot_fix_sub_mode("red_eye")
-            self._update_face_overlays_visibility()
-            self.graphics_view.setDragMode(ImageGraphicsView.NoDrag)
-            self.graphics_view.viewport().setMouseTracking(True)
-            self._update_retouch_cursor()
-            self.retouch_toolbar.show()
-            self._position_floating_toolbars()
-            self.retouch_toolbar.raise_()
-        else:
-            if not getattr(self, "is_retouch_mode", False):
-                self.retouch_toolbar.hide()
-                self._show_status("", 0)
-            if self._red_eye_item is not None:
-                try:
-                    self.scene.removeItem(self._red_eye_item)
-                except Exception:
-                    pass
-                self._red_eye_item = None
-            self._update_face_overlays_visibility()
-            if not self.is_crop_mode and not getattr(self, "is_retouch_mode", False):
-                self.graphics_view.viewport().unsetCursor()
-                self.graphics_view.setDragMode(ImageGraphicsView.ScrollHandDrag)
+        _retouch_ctrl.set_red_eye_mode(self, enabled)
 
     @staticmethod
     def _neutralize_red_eye_patch(
@@ -6059,185 +5216,19 @@ class SingleMediaViewer(QWidget):
         in_region: np.ndarray,
         center_yx: tuple[float, float],
     ) -> np.ndarray | None:
-        """
-        Detects and neutralizes flash red-eye inside patch (float32 HxWx3 RGB):
-        1. Isolates the connected red pupil core closest to center_yx.
-        2. Dilates the pupil mask by 3px into the anti-aliased pupil-iris transition zone and weights by
-           continuous redness excess so no maroon/brownish outer fringe remains.
-        3. Preserves bright corneal specular catchlights (where min(G, B) > 110) while neutralizing excess red.
-        4. Smoothly shades the pupil interior with radial darkening from center to edge.
-        """
-        r = patch[:, :, 0]
-        g = patch[:, :, 1]
-        b = patch[:, :, 2]
-
-        gb_sum = g + b + 1.0
-        max_gb = np.maximum(g, b)
-        min_gb = np.minimum(g, b)
-        r_ratio = r / gb_sum
-        r_diff = r - max_gb
-
-        # Detect strong red core pixels inside the brush/selection region
-        is_red = (r > 55.0) & (r_ratio >= 1.05) & (r_diff >= 18.0) & in_region
-        if not np.any(is_red):
-            is_red = (r > 45.0) & (r_ratio >= 0.90) & (r_diff >= 14.0) & in_region
-        if not np.any(is_red):
-            return None
-
-        num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(
-            is_red.astype(np.uint8) * 255, connectivity=8
-        )
-        if num_labels <= 1:
-            return None
-
-        best_label = 1
-        best_dist = float("inf")
-        for lbl in range(1, num_labels):
-            area = stats[lbl, cv2.CC_STAT_AREA]
-            if area < 2:
-                continue
-            cy, cx = centroids[lbl][1], centroids[lbl][0]
-            dist = math.hypot(cy - center_yx[0], cx - center_yx[1])
-            if dist < best_dist:
-                best_dist = dist
-                best_label = lbl
-
-        pupil_core = (labels == best_label).astype(np.uint8) * 255
-        p_cy, p_cx = float(centroids[best_label][1]), float(centroids[best_label][0])
-        p_area = float(max(4, stats[best_label, cv2.CC_STAT_AREA]))
-        p_radius = max(2.0, math.sqrt(p_area / math.pi))
-
-        # Close internal specular catchlight holes so geometry covers the full pupil disc
-        k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-        pupil_closed = cv2.morphologyEx(pupil_core, cv2.MORPH_CLOSE, k_close)
-
-        # Precise 1px dilation into the iris transition zone to capture the maroon fringe without swallowing the iris
-        k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-        pupil_dilated = cv2.dilate(pupil_closed, k_dil, iterations=1)
-
-        # Continuous redness weight: 1.0 in vivid red core, smooth roll-off across maroon fringe, 0.0 on blue/green/skin
-        w_diff = np.clip((r_diff - 4.0) / 16.0, 0.0, 1.0)
-        w_ratio = np.clip((r_ratio - 0.52) / 0.35, 0.0, 1.0)
-        w_red = np.clip(w_diff * w_ratio * 1.35, 0.0, 1.0)
-
-        core_f = cv2.GaussianBlur(pupil_closed.astype(np.float32) / 255.0, (3, 3), 0.7)
-        fringe_f = cv2.GaussianBlur(pupil_dilated.astype(np.float32) / 255.0, (3, 3), 1.0) * w_red
-        alpha_2d = np.clip(np.maximum(core_f * np.maximum(w_red, 0.75), fringe_f), 0.0, 1.0)
-
-        if float(np.max(alpha_2d)) < 0.05:
-            return None
-
-        # Radial pupil shading: authentic photographic pupil depth, avoiding pitch-black void
-        ph, pw = patch.shape[:2]
-        yy, xx = np.ogrid[0:ph, 0:pw]
-        norm_r = np.sqrt((yy - p_cy) ** 2 + (xx - p_cx) ** 2) / max(1.5, p_radius * 1.25)
-        radial_t = np.clip(norm_r, 0.0, 1.0)
-        gb_mean = (g + b) * 0.5
-        shade_factor = 0.40 * (1.0 - radial_t) + 0.60 * radial_t
-        pupil_luma = np.clip(gb_mean * shade_factor, 20.0, 58.0)
-        dark_pupil = np.stack([pupil_luma, pupil_luma, pupil_luma * 1.02], axis=-1)
-
-        # Preserve corneal specular catchlight (glint) where G and B channels are bright
-        glint_w = np.clip((gb_mean - 75.0) / 45.0, 0.0, 1.0)[..., None]
-        glint_r = np.minimum(r, gb_mean)
-        glint_rgb = np.stack([glint_r, g, b], axis=-1)
-
-        target_rgb = dark_pupil * (1.0 - glint_w) + glint_rgb * glint_w
-        alpha = alpha_2d[..., None]
-        new_patch = patch * (1.0 - alpha) + target_rgb * alpha
-        return np.clip(new_patch, 0.0, 255.0).astype(np.uint8)
+        return _retouch_ctrl.neutralize_red_eye_patch(patch, in_region, center_yx)
 
     def _apply_brush_red_eye(self, scene_pos: QPointF) -> None:
-        """Applies pupil detection and neutral dark replacement using the circular brush area."""
-        if not self._is_scene_pos_on_canvas(scene_pos):
-            return
-        _, r_master = self._get_effective_brush_radius()
-        mx, my = self._scene_to_master(scene_pos.x(), scene_pos.y())
-        mh, mw = self.master_np_rgb.shape[:2]
-
-        pad_r = r_master + 4
-        x1 = max(0, mx - pad_r)
-        x2 = min(mw, mx + pad_r + 1)
-        y1 = max(0, my - pad_r)
-        y2 = min(mh, my + pad_r + 1)
-        if x2 <= x1 or y2 <= y1:
-            return
-
-        patch = self.master_np_rgb[y1:y2, x1:x2].astype(np.float32)
-        grid_y, grid_x = np.ogrid[y1:y2, x1:x2]
-        dist_sq = (grid_x - mx) ** 2 + (grid_y - my) ** 2
-        in_circle = dist_sq <= (r_master ** 2)
-
-        updated_patch = self._neutralize_red_eye_patch(
-            patch, in_circle, (float(my - y1), float(mx - x1))
-        )
-        if updated_patch is None:
-            return
-
-        before = self.master_np_rgb.copy()
-        self.master_np_rgb[y1:y2, x1:x2] = updated_patch
-
-        self._update_display_proxy()
-        cmd = PixelArrayUndoCommand(self, before, self.master_np_rgb.copy(), "Fix Red Eye")
-        self.undo_stack.push(cmd)
-        self._render_current_recipe()
-        if self.current_media_id is not None:
-            self.pixel_edit_saved.emit(self.current_media_id, "")
+        _retouch_ctrl.apply_brush_red_eye(self, scene_pos)
 
     def _start_red_eye(self, scene_pos: QPointF) -> None:
-        self._red_eye_start_pos = scene_pos
-        self._red_eye_active = True
-        self._red_eye_item = self.scene.addRect(
-            QRectF(scene_pos, scene_pos),
-            QPen(QColor("#00FFCC"), 2, Qt.DashLine),
-            QBrush(QColor(0, 255, 204, 30)),
-        )
+        _retouch_ctrl.start_red_eye(self, scene_pos)
 
     def _drag_red_eye(self, scene_pos: QPointF) -> None:
-        if not self._red_eye_active or self._red_eye_item is None or self._red_eye_start_pos is None:
-            return
-        rect = QRectF(self._red_eye_start_pos, scene_pos).normalized()
-        self._red_eye_item.setRect(rect)
+        _retouch_ctrl.drag_red_eye(self, scene_pos)
 
     def _finish_red_eye(self) -> None:
-        if not self._red_eye_active or self._red_eye_item is None or self.master_np_rgb is None:
-            self._red_eye_active = False
-            return
-        self._red_eye_active = False
-        rect = self._red_eye_item.rect()
-        try:
-            self.scene.removeItem(self._red_eye_item)
-        except Exception:
-            pass
-        self._red_eye_item = None
-
-        if rect.width() < 3 or rect.height() < 3:
-            return
-
-        mx1, my1 = self._scene_to_master(rect.left(), rect.top())
-        mx2, my2 = self._scene_to_master(rect.right(), rect.bottom())
-        x1, x2 = min(mx1, mx2), max(mx1, mx2)
-        y1, y2 = min(my1, my2), max(my1, my2)
-        if x2 <= x1 or y2 <= y1:
-            return
-
-        patch = self.master_np_rgb[y1:y2, x1:x2].astype(np.float32)
-        in_box = np.ones(patch.shape[:2], dtype=bool)
-        updated_patch = self._neutralize_red_eye_patch(
-            patch, in_box, (patch.shape[0] / 2.0, patch.shape[1] / 2.0)
-        )
-        if updated_patch is None:
-            return
-
-        before = self.master_np_rgb.copy()
-        self.master_np_rgb[y1:y2, x1:x2] = updated_patch
-
-        self._update_display_proxy()
-        cmd = PixelArrayUndoCommand(self, before, self.master_np_rgb.copy(), "Fix Red Eye")
-        self.undo_stack.push(cmd)
-        self._render_current_recipe()
-        if self.current_media_id is not None:
-            self.pixel_edit_saved.emit(self.current_media_id, "")
+        _retouch_ctrl.finish_red_eye(self)
 
     # -------------------------------------------------------------------------
     # Quick Markup, Callouts & Privacy Redaction Tool
@@ -6254,6 +5245,8 @@ class SingleMediaViewer(QWidget):
                 app_inst.installEventFilter(self)
                 self._markup_app_alt_filter_installed = True
             self._session_markup_command_count = 0
+            if not getattr(self, "_markup_elements", None):
+                self._markup_step_counter = 1
             self._markup_session_start_master = self.master_np_rgb.copy() if self.master_np_rgb is not None else None
             self._markup_session_start_undo_idx = self.undo_stack.index() if hasattr(self, "undo_stack") else 0
             if self.master_np_rgb is not None and hasattr(self, "markup_toolbar"):
@@ -6294,6 +5287,7 @@ class SingleMediaViewer(QWidget):
             self._finalize_movable_markup()
             self.markup_toolbar.hide()
             self._cleanup_markup_temp_items()
+            self._markup_step_counter = 1
             self._update_face_overlays_visibility()
             if not self.is_crop_mode and not self.is_retouch_mode and not self.is_red_eye_mode:
                 self.graphics_view.viewport().unsetCursor()
@@ -7831,6 +6825,8 @@ class SingleMediaViewer(QWidget):
                 except Exception:
                     pass
             return " • ".join(parts) if parts else "Camera EXIF"
+        if kind == "step_number":
+            return str(max(1, int(getattr(self, "_markup_step_counter", 1) or 1)))
         if kind == "watermark":
             from PySide6.QtCore import QSettings
 
@@ -7863,8 +6859,18 @@ class SingleMediaViewer(QWidget):
         pos = QPointF(max(16.0, w * 0.05), max(16.0, h * 0.06))
 
         kind = (stamp_kind or "watermark").strip().lower()
+        prev_step_counter = max(1, int(getattr(self, "_markup_step_counter", 1) or 1))
         stamp_text = self.resolve_markup_stamp_text(kind, custom_text)
-        if kind == "watermark":
+        if kind == "step_number":
+            style = "step_badge"
+            if tb is not None:
+                fg_c = getattr(tb, "current_color", None)
+                bg_c = getattr(tb, "secondary_color", None)
+                if fg_c is not None and fg_c.isValid():
+                    col = QColor(fg_c)
+                if bg_c is not None and bg_c.isValid():
+                    bg_col = QColor(bg_c)
+        elif kind == "watermark":
             if style == "pill":
                 style = "shadow"
             if abs(opacity - 1.0) < 1e-3:
@@ -7874,7 +6880,8 @@ class SingleMediaViewer(QWidget):
 
         if hasattr(self, "markup_toolbar"):
             self.markup_toolbar.set_tool("text")
-            self.markup_toolbar.set_text_style(style)
+            if style != "step_badge":
+                self.markup_toolbar.set_text_style(style)
             self.markup_toolbar.set_opacity(opacity)
 
         el = MarkupElement(
@@ -7889,7 +6896,7 @@ class SingleMediaViewer(QWidget):
             font_italic=False,
             rotation_deg=0.0,
             text_style=style,
-            text_align="left",
+            text_align="center" if style == "step_badge" else "left",
             opacity=opacity,
             bg_opacity=float(getattr(self.markup_toolbar, "bg_opacity", 0.85) if hasattr(self, "markup_toolbar") else 0.85),
         )
@@ -7901,6 +6908,17 @@ class SingleMediaViewer(QWidget):
             el.rect.moveTop(max(8.0, float(h) - bounds.height() - 12.0))
 
         self._commit_single_markup_element(el, f"Markup Stamp ({kind.title()})")
+        if kind == "step_number":
+            next_counter = (int(stamp_text) + 1) if stamp_text.isdigit() else (prev_step_counter + 1)
+            self._markup_step_counter = next_counter
+            if hasattr(self, "undo_stack") and self.undo_stack.index() > 0:
+                top_cmd = self.undo_stack.command(self.undo_stack.index() - 1)
+                if top_cmd is not None:
+                    top_cmd._before_step_counter = prev_step_counter
+                    top_cmd._after_step_counter = next_counter
+            mw = getattr(self, "main_window", None)
+            if mw is not None and hasattr(mw, "ribbon") and getattr(mw.ribbon, "_mk_active_stamp_kind", "") == "step_number":
+                mw.ribbon.set_markup_stamp_preview_text(str(next_counter))
         return el
 
     def _open_inline_text_editor(
@@ -8504,6 +7522,11 @@ class SingleMediaViewer(QWidget):
         if hasattr(self, "undo_stack") and self.undo_stack.canUndo():
             undone_cmd = self.undo_stack.command(self.undo_stack.index() - 1)
             self.undo_stack.undo()
+            if getattr(undone_cmd, "_before_step_counter", None) is not None:
+                self._markup_step_counter = int(undone_cmd._before_step_counter)
+                mw = getattr(self, "main_window", None)
+                if mw is not None and hasattr(mw, "ribbon") and getattr(mw.ribbon, "_mk_active_stamp_kind", "") == "step_number":
+                    mw.ribbon.set_markup_stamp_preview_text(str(self._markup_step_counter))
             if getattr(undone_cmd, "_before_markup_elements", None) is None and self._markup_elements:
                 self._markup_elements.pop()
             if self._markup_preview_items:
@@ -8518,7 +7541,13 @@ class SingleMediaViewer(QWidget):
             return
         self._finalize_movable_markup()
         if hasattr(self, "undo_stack") and self.undo_stack.canRedo():
+            redone_cmd = self.undo_stack.command(self.undo_stack.index())
             self.undo_stack.redo()
+            if getattr(redone_cmd, "_after_step_counter", None) is not None:
+                self._markup_step_counter = int(redone_cmd._after_step_counter)
+                mw = getattr(self, "main_window", None)
+                if mw is not None and hasattr(mw, "ribbon") and getattr(mw.ribbon, "_mk_active_stamp_kind", "") == "step_number":
+                    mw.ribbon.set_markup_stamp_preview_text(str(self._markup_step_counter))
             if hasattr(self.markup_toolbar, "btn_undo"):
                 self.markup_toolbar.btn_undo.setEnabled(self.undo_stack.canUndo())
             self.update_revert_state()
@@ -8531,6 +7560,7 @@ class SingleMediaViewer(QWidget):
                 self._remove_scene_item(it)
             self._markup_preview_items.clear()
             self._markup_elements.clear()
+            self._markup_step_counter = 1
         if self._markup_current_item:
             self._remove_scene_item(self._markup_current_item)
             self._markup_current_item = None
@@ -8553,6 +7583,7 @@ class SingleMediaViewer(QWidget):
     def _purge_all_transient_scene_items(self) -> None:
         """Purges any loose, orphaned, or abandoned graphics items from the scene."""
         self._cleanup_markup_temp_items()
+        self._markup_step_counter = 1
         self._clear_virtual_light_gizmos()
         protected = {
             getattr(self, "pixmap_item", None),
@@ -8577,6 +7608,7 @@ class SingleMediaViewer(QWidget):
         self._cancel_inline_text()
         self._finalize_movable_markup()
         self._cleanup_markup_temp_items()
+        self._markup_step_counter = 1
 
         # Revert all markup operations performed on this photo
         start_idx = getattr(self, "_markup_session_start_undo_idx", 0)
@@ -9855,498 +8887,22 @@ class SingleMediaViewer(QWidget):
     # -------------------------------------------------------------------------
     def has_unsaved_adjustments(self) -> bool:
         """Returns True if the current photo has uncommitted recipe adjustments or undoable edits."""
-        recipe_dirty = self.current_recipe is not None and not self.current_recipe.is_default()
-        try:
-            idx = self.undo_stack.index() if hasattr(self, "undo_stack") and self.undo_stack is not None else 0
-            top_is_revert = idx > 0 and isinstance(
-                self.undo_stack.command(idx - 1), RevertToOriginalUndoCommand
-            )
-            undo_dirty = idx > 0 and not top_is_revert
-        except RuntimeError:
-            undo_dirty = False
-        return recipe_dirty or undo_dirty
+        return _save_helper.has_unsaved_adjustments(self)
 
     def save_current_image_with_backup(self) -> str | None:
-        """
-        Stashes the pristine original file into '<folder>/.OriginalFiles/<filename>'
-        (if not already backed up) before saving the rendered recipe image to disk.
-        Returns the backup file path.
-        """
-        if (
-            self.master_np_rgb is None
-            or self.current_file_path is None
-            or self.current_media_id is None
-            or self.current_is_video
-        ):
-            return None
-
-        # Flush any active inline text or movable markup element before rendering the copy
-        if getattr(self, "_inline_text_input", None) is not None:
-            self._commit_inline_text()
-        if getattr(self, "_active_movable_element", None) is not None or getattr(self, "_pending_markup_element", None) is not None:
-            self._finalize_movable_markup()
-
-        self.ensure_master_rendered()
-
-        # Never overwrite proprietary Camera RAW sensor files in-place; route safely to Save as Copy (.jpg)
-        if self.current_file_path.suffix.lower() in RAW_DOT_EXT_SET:
-            return self.save_as_copy()
-
-        self.ensure_master_rendered()
-        self._stop_animated_image()
-        backup_dir = self.current_file_path.parent / ".OriginalFiles"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        backup_path = backup_dir / self.current_file_path.name
-
-        if not backup_path.exists() and self.current_file_path.exists():
-            shutil.copy2(self.current_file_path, backup_path)
-
-        crop_box = self.current_recipe.crop_rect
-        norm_crop = None
-        if crop_box is not None and self.master_np_rgb is not None:
-            l, t, r, b = crop_box
-            master_h, master_w = self.master_np_rgb.shape[:2]
-            if master_w > 0 and master_h > 0:
-                norm_crop = (
-                    float(l) / master_w,
-                    float(t) / master_h,
-                    float(r - l) / master_w,
-                    float(b - t) / master_h,
-                )
-
-        final_rendered = render_adjusted_image(
-            self.master_np_rgb, self.current_recipe, media_id=self.current_media_id
-        )
-        final_alpha = (
-            transform_alpha_for_recipe(
-                self.master_alpha, self.current_recipe, target_hw=final_rendered.shape[:2]
-            )
-            if self.master_alpha is not None
-            else None
-        )
-        target_sfx = self.current_file_path.suffix.lower()
-        save_img = build_save_pil_image(final_rendered, final_alpha, target_sfx)
-
-        save_kwargs = {}
-        if target_sfx in (".jpg", ".jpeg"):
-            save_kwargs["quality"] = 95
-        elif target_sfx in (".webp", ".jxl", ".avif", ".heic", ".heif"):
-            save_kwargs["quality"] = 90
-        try:
-            with Image.open(backup_path if backup_path.exists() else self.current_file_path) as orig_pil:
-                orig_exif = orig_pil.getexif()
-                if orig_exif:
-                    orig_exif[0x0112] = 1
-                    if target_sfx == ".jxl":
-                        save_kwargs["exif"] = orig_exif.tobytes()
-                    elif target_sfx not in (".png", ".tif", ".tiff"):
-                        save_kwargs["exif"] = orig_exif
-        except Exception:
-            pass
-        save_img.save(self.current_file_path, **save_kwargs)
-        self.current_orientation = 1
-        if hasattr(self, "catalog_repo") and self.catalog_repo and self.current_media_id is not None:
-            try:
-                st = self.current_file_path.stat()
-                self.catalog_repo.update_media_metadata(
-                    int(self.current_media_id),
-                    orientation=1,
-                    width=int(save_img.width),
-                    height=int(save_img.height),
-                    mtime=int(st.st_mtime),
-                    size=int(st.st_size),
-                )
-            except Exception:
-                pass
-
-        if norm_crop is not None and self.current_media_id is not None:
-            if hasattr(self, "catalog_repo") and self.catalog_repo:
-                try:
-                    self.catalog_repo.transform_face_regions_for_crop(
-                        int(self.current_media_id), *norm_crop
-                    )
-                except Exception:
-                    pass
-
-        self.master_alpha = final_alpha if target_sfx in ALPHA_SAVE_DOT_EXT_SET else None
-        self.master_np_rgb = (
-            final_rendered
-            if self.master_alpha is not None
-            else np.ascontiguousarray(np.array(save_img.convert("RGB"), dtype=np.uint8))
-        )
-        self.master_pil_image = Image.fromarray(self.master_np_rgb)
-        self._update_display_proxy()
-        self.current_recipe = PhotoAdjustmentRecipe()
-        self.undo_stack.clear()
-        self._render_current_recipe()
-
-        if self.current_media_id is not None: self.pixel_edit_saved.emit(int(self.current_media_id), str(backup_path))
-        self._prefetch_cache.invalidate(self.current_file_path)
-        self._purge_all_transient_scene_items()
-        self.update_revert_state()
-        return str(backup_path)
+        return _save_helper.save_current_image_with_backup(self)
 
     def save_as_resized_copy(self) -> list[Path]:
-        """Bakes active non-destructive edits/crop and opens ResizePhotoDialog for a single photo."""
-        if (
-            self.master_np_rgb is None
-            or self.current_file_path is None
-            or self.current_is_video
-        ):
-            return []
-
-        self.ensure_master_rendered()
-        final_rendered = render_adjusted_image(
-            self.master_np_rgb, self.current_recipe, media_id=self.current_media_id
-        )
-        final_alpha = (
-            transform_alpha_for_recipe(
-                self.master_alpha, self.current_recipe, target_hw=final_rendered.shape[:2]
-            )
-            if self.master_alpha is not None
-            else None
-        )
-        target_sfx = self.current_file_path.suffix.lower()
-        baked_img = build_save_pil_image(final_rendered, final_alpha, target_sfx)
-
-        from src.ui.dialogs import ResizePhotoDialog
-
-        dlg = ResizePhotoDialog([self.current_file_path], parent=self, in_memory_image=baked_img)
-        if dlg.exec() == ResizePhotoDialog.Accepted:
-            return list(dlg.generated_files)
-        return []
+        return _save_helper.save_as_resized_copy(self)
 
     def save_as_copy(self, forced_target: str | None = None) -> str | None:
-        """
-        Saves the edited version as a separate new file without touching the original:
-        - forced_target: None (reads settings), "original" (forces original folder), or "choose" (prompts save dialog).
-        - If loc_mode == "ask" or forced_target == "choose": prompts standard system save dialog.
-        - Synchronously registers new file in catalog_repo so new media_id is valid immediately.
-        - Automatically switches viewer to display the newly saved copy if enabled in Options.
-        - Emits pixel_edit_saved_as_copy(original_media_id, new_path)
-        """
-        if (
-            self.master_np_rgb is None
-            or self.current_file_path is None
-            or self.current_media_id is None
-            or self.current_is_video
-        ):
-            return None
-
-        # Flush any active inline text or movable markup element before rendering the copy
-        if getattr(self, "_inline_text_input", None) is not None:
-            self._commit_inline_text()
-        if getattr(self, "_active_movable_element", None) is not None or getattr(self, "_pending_markup_element", None) is not None:
-            self._finalize_movable_markup()
-
-        self.ensure_master_rendered()
-
-        from PySide6.QtCore import QSettings
-        from PySide6.QtWidgets import QFileDialog
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
-        loc_mode = str(settings.value("save_copy_location", "original"))
-        custom_folder = str(settings.value("save_copy_custom_folder", "") or "").strip()
-        naming_pattern = str(settings.value("save_copy_naming_pattern", "{stem}_edited"))
-        switch_view = settings.value("save_copy_switch_view", True, type=bool)
-
-        stem = self.current_file_path.stem
-        orig_suffix = self.current_file_path.suffix
-        is_raw_source = orig_suffix.lower() in RAW_DOT_EXT_SET
-        if self.master_alpha is not None and orig_suffix.lower() not in ALPHA_SAVE_DOT_EXT_SET:
-            suffix = ".png"
-        elif is_raw_source:
-            suffix = ".jpg"
-        else:
-            suffix = orig_suffix
-
-        if "{stem}" in naming_pattern:
-            base_pattern = naming_pattern.replace("{stem}", stem)
-        else:
-            base_pattern = f"{stem}_edited"
-
-        if forced_target == "choose" or (forced_target is None and loc_mode in ("ask", "prompt")):
-            initial_path = str(self.current_file_path.parent / f"{base_pattern}{suffix}")
-            if is_raw_source:
-                filter_str = (
-                    "JPEG (*.jpg *.jpeg);;PNG (*.png);;WebP (*.webp);;JPEG XL (*.jxl);;"
-                    "AVIF (*.avif);;HEIF (*.heic *.heif);;TIFF (*.tif *.tiff);;All Files (*.*)"
-                )
-            else:
-                filter_str = (
-                    f"Images (*{suffix});;JPEG (*.jpg *.jpeg);;PNG (*.png);;"
-                    "WebP (*.webp);;JPEG XL (*.jxl);;AVIF (*.avif);;HEIF (*.heic *.heif);;"
-                    "TIFF (*.tif *.tiff);;All Files (*.*)"
-                )
-            chosen, _ = QFileDialog.getSaveFileName(
-                self,
-                "Save as Copy",
-                initial_path,
-                filter_str,
-            )
-            if not chosen:
-                return None
-            candidate = Path(chosen)
-            if not candidate.suffix or candidate.suffix.lower() in RAW_DOT_EXT_SET:
-                candidate = candidate.with_suffix(".jpg")
-        else:
-            if forced_target == "original" or loc_mode == "original":
-                parent_dir = self.current_file_path.parent
-            elif loc_mode == "custom" and custom_folder and Path(custom_folder).is_dir():
-                parent_dir = Path(custom_folder)
-            else:
-                parent_dir = self.current_file_path.parent
-
-            candidate = parent_dir / f"{base_pattern}{suffix}"
-            if candidate.exists():
-                counter = 2
-                while True:
-                    candidate = parent_dir / f"{base_pattern}_{counter}{suffix}"
-                    if not candidate.exists():
-                        break
-                    counter += 1
-
-        final_rendered = render_adjusted_image(
-            self.master_np_rgb, self.current_recipe, media_id=self.current_media_id
-        )
-        final_alpha = (
-            transform_alpha_for_recipe(
-                self.master_alpha, self.current_recipe, target_hw=final_rendered.shape[:2]
-            )
-            if self.master_alpha is not None
-            else None
-        )
-        cand_sfx = candidate.suffix.lower()
-        save_img = build_save_pil_image(final_rendered, final_alpha, cand_sfx)
-        save_kwargs = {}
-        if cand_sfx in (".jpg", ".jpeg"):
-            save_kwargs["quality"] = 95
-        elif cand_sfx in (".webp", ".jxl", ".avif", ".heic", ".heif"):
-            save_kwargs["quality"] = 90
-        if not is_raw_source:
-            try:
-                with Image.open(self.current_file_path) as orig_pil:
-                    orig_exif = orig_pil.getexif()
-                    if orig_exif:
-                        orig_exif[0x0112] = 1
-                        if cand_sfx == ".jxl":
-                            save_kwargs["exif"] = orig_exif.tobytes()
-                        elif cand_sfx not in (".png", ".tif", ".tiff"):
-                            save_kwargs["exif"] = orig_exif
-            except Exception:
-                pass
-        save_img.save(candidate, **save_kwargs)
-
-        mid = int(self.current_media_id)
-
-        # Synchronously register folder & media in database so new_mid is valid immediately (0ms)
-        new_mid: int | None = None
-        if getattr(self, "catalog_repo", None) is not None:
-            try:
-                p_dir = candidate.parent
-                orig_detail = self.catalog_repo.get_media_detail(mid) if mid else {}
-                same_folder = False
-                try:
-                    same_folder = (
-                        self.current_file_path is not None
-                        and p_dir.resolve() == self.current_file_path.parent.resolve()
-                    )
-                except OSError:
-                    same_folder = str(p_dir).lower() == str(self.current_file_path.parent).lower()
-                if same_folder and orig_detail.get("folder_id") is not None:
-                    folder_id = int(orig_detail["folder_id"])
-                else:
-                    import os as _os
-                    folder_id = self.catalog_repo.upsert_folder(
-                        path=_os.path.normpath(str(p_dir)),
-                        name=p_dir.name or str(p_dir),
-                        parent_id=None,
-                        mtime=int(p_dir.stat().st_mtime) if p_dir.exists() else 0,
-                    )
-                date_taken = orig_detail.get("date_taken")
-                # New file has rendered raster pixels upright and normalized EXIF orientation=1
-                orientation = 1
-                m_rows = self.catalog_repo.bulk_upsert_media([{
-                    "folder_id": folder_id,
-                    "filename": candidate.name,
-                    "file_size": candidate.stat().st_size,
-                    "mtime": int(candidate.stat().st_mtime),
-                    "width": final_rendered.shape[1],
-                    "height": final_rendered.shape[0],
-                    "is_video": False,
-                    "orientation": orientation,
-                    "date_taken": date_taken,
-                }])
-                new_mid = m_rows[0] if m_rows else None
-
-                if new_mid is not None and getattr(self, "_current_people_regions", None):
-                    # Remap and copy surviving face regions to new copy
-                    mw = float(self.master_np_rgb.shape[1])
-                    mh = float(self.master_np_rgb.shape[0])
-                    crop_box = self.current_recipe.crop_rect
-                    cl, ct = (float(crop_box[0]), float(crop_box[1])) if crop_box else (0.0, 0.0)
-                    cw = float(final_rendered.shape[1])
-                    ch = float(final_rendered.shape[0])
-                    surviving_copy_faces = []
-                    for reg in self._current_people_regions:
-                        rx = float(reg.get("rect_x") or 0.0)
-                        ry = float(reg.get("rect_y") or 0.0)
-                        rw = float(reg.get("rect_w") or 0.0)
-                        rh = float(reg.get("rect_h") or 0.0)
-                        pid = reg.get("person_id")
-                        if rw <= 0.0 or rh <= 0.0 or pid is None:
-                            continue
-                        fx, fy = rx * mw, ry * mh
-                        fw, fh = rw * mw, rh * mh
-                        orig_area = fw * fh
-                        sx, sy = fx - cl, fy - ct
-                        ix1, iy1 = max(0.0, sx), max(0.0, sy)
-                        ix2, iy2 = min(cw, sx + fw), min(ch, sy + fh)
-                        if ix2 <= ix1 or iy2 <= iy1:
-                            continue
-                        vis_area = (ix2 - ix1) * (iy2 - iy1)
-                        if orig_area > 0 and (vis_area / orig_area) >= 0.25:
-                            new_rx = max(0.0, min(1.0, ix1 / cw))
-                            new_ry = max(0.0, min(1.0, iy1 / ch))
-                            new_rw = max(0.0, min(1.0 - new_rx, (ix2 - ix1) / cw))
-                            new_rh = max(0.0, min(1.0 - new_ry, (iy2 - iy1) / ch))
-                            try:
-                                self.catalog_repo.assign_person(new_mid, pid, rect=(new_rx, new_ry, new_rw, new_rh))
-                                copy_reg = dict(reg)
-                                copy_reg["rect_x"] = new_rx
-                                copy_reg["rect_y"] = new_ry
-                                copy_reg["rect_w"] = new_rw
-                                copy_reg["rect_h"] = new_rh
-                                surviving_copy_faces.append(copy_reg)
-                            except Exception:
-                                pass
-                    if switch_view:
-                        self._current_people_regions = surviving_copy_faces
-            except Exception as e:
-                logger.debug("Synchronous upsert for copy failed: %s", e)
-
-        # Insert new copy into navigation sequence immediately
-        if new_mid is not None:
-            if hasattr(self, "media_ids") and self.media_ids:
-                if mid in self.media_ids:
-                    idx = self.media_ids.index(mid)
-                    if new_mid not in self.media_ids:
-                        self.media_ids.insert(idx + 1, new_mid)
-                else:
-                    if new_mid not in self.media_ids:
-                        self.media_ids.append(new_mid)
-
-        if switch_view:
-            # Switch viewer to immediately display the newly saved copy
-            self._stop_animated_image()
-            self.current_file_path = candidate
-            self.current_orientation = 1
-            if new_mid is not None:
-                self.current_media_id = new_mid
-                if hasattr(self, "media_ids") and new_mid in self.media_ids:
-                    self.current_index = self.media_ids.index(new_mid)
-            self.master_alpha = final_alpha if cand_sfx in ALPHA_SAVE_DOT_EXT_SET else None
-            self.master_np_rgb = (
-                final_rendered
-                if self.master_alpha is not None
-                else np.ascontiguousarray(np.array(save_img.convert("RGB"), dtype=np.uint8))
-            )
-            self.master_pil_image = Image.fromarray(self.master_np_rgb)
-            self.current_recipe = PhotoAdjustmentRecipe()
-            self.undo_stack.clear()
-            self._markup_elements = []
-            self._active_movable_element = None
-            self._pending_markup_element = None
-            self._session_markup_command_count = 0
-            self._markup_session_base_master = self.master_np_rgb.copy()
-            if getattr(self, "is_markup_mode", False):
-                self.set_markup_mode(False)
-            self._update_display_proxy()
-            self._original_pixmap = None
-            self._render_current_recipe()
-            self._purge_all_transient_scene_items()
-            self.update_revert_state()
-            self._show_status(f"Saved copy and switched to {candidate.name}", 3500)
-        else:
-            # User chose not to switch: leave viewer and recipe on original image
-            self._show_status(f"Saved copy as {candidate.name}", 3500)
-
-        self.pixel_edit_saved_as_copy.emit(mid, str(candidate))
-        return str(candidate)
+        return _save_helper.save_as_copy(self, forced_target=forced_target)
 
     def _discard_unsaved_edits(self) -> None:
-        """Clears uncommitted recipe, markup, and undo state and restores pre-session pixels."""
-        self.undo_stack.clear()
-        self.current_recipe = PhotoAdjustmentRecipe()
-        self._markup_elements = []
-        self._active_movable_element = None
-        self._session_markup_command_count = 0
-        start_master = getattr(self, "_markup_session_start_master", None)
-        if start_master is not None and self.master_np_rgb is not None:
-            self.master_np_rgb = start_master.copy()
-            self._update_display_proxy()
-        self._cleanup_markup_temp_items()
-        self._purge_all_transient_scene_items()
-        self._render_current_recipe()
-        self.update_revert_state()
+        _save_helper.discard_unsaved_edits(self)
 
     def prompt_save_changes_if_needed(self, action_name: str = "navigate") -> bool:
-        """
-        Smart Unsaved-Edits Guard:
-        If there are uncommitted recipe/markup adjustments, checks user preference in Options or prompts:
-        - [Save (Enter)]
-        - [Save as Copy]
-        - [Don't Save] (discards edits and proceeds)
-        - [Keep Editing (Esc)] (cancels closing/navigation and preserves edits)
-        Includes 'Remember my choice' checkbox linked to Options > Edit preferences.
-        Returns True if okay to proceed with navigation/closing, False if cancelled.
-        """
-        if not self.has_unsaved_adjustments():
-            return True
-
-        from PySide6.QtCore import QSettings
-        from src.ui.dialogs import UnsavedChangesDialog
-
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
-        action_pref = str(settings.value("unsaved_edits_action", "prompt")).lower()
-
-        if action_pref == "overwrite":
-            res = self.save_current_image_with_backup()
-            return res is not None
-        elif action_pref == "copy":
-            res = self.save_as_copy()
-            return res is not None
-        elif action_pref == "discard":
-            self._discard_unsaved_edits()
-            return True
-
-        filename = self.current_file_path.name if self.current_file_path else "this photo"
-        is_dark = bool(getattr(self, "_is_dark", False))
-        dlg = UnsavedChangesDialog(
-            filename=filename,
-            action_name=action_name,
-            is_dark=is_dark,
-            parent=self,
-        )
-        dlg.exec()
-
-        choice = dlg.choice
-        remember = dlg.remember_choice
-
-        if choice == "save":
-            if remember:
-                settings.setValue("unsaved_edits_action", "overwrite")
-            res = self.save_current_image_with_backup()
-            return res is not None
-        elif choice == "copy":
-            if remember:
-                settings.setValue("unsaved_edits_action", "copy")
-            res = self.save_as_copy()
-            return res is not None
-        elif choice == "discard":
-            self._discard_unsaved_edits()
-            return True
-        else:
-            return False
+        return _save_helper.prompt_save_changes_if_needed(self, action_name=action_name)
 
     def handle_escape_key(self) -> bool:
         """Handles Escape in Single Image View: cancels active sub-modes/tools first, then returns to gallery."""
@@ -10376,6 +8932,7 @@ class SingleMediaViewer(QWidget):
             return True
         if getattr(self, "_markup_active", False):
             self._cleanup_markup_temp_items()
+            self._markup_step_counter = 1
             self._markup_active = False
             self._last_esc_consumed_time = now
             return True
@@ -10425,190 +8982,19 @@ class SingleMediaViewer(QWidget):
             self.navigate_requested.emit(delta)
 
     def update_revert_state(self) -> None:
-        """Updates enabled state of the Revert button based on disk backup or in-memory changes."""
-        has_backup = False
-        if self.current_file_path is not None:
-            bpath = self.current_file_path.parent / ".OriginalFiles" / self.current_file_path.name
-            if bpath.exists():
-                has_backup = True
-        try:
-            idx = self.undo_stack.index() if hasattr(self, "undo_stack") and self.undo_stack is not None else 0
-            can_undo = idx > 0
-            top_is_revert = can_undo and isinstance(
-                self.undo_stack.command(idx - 1), RevertToOriginalUndoCommand
-            )
-        except RuntimeError:
-            can_undo = False
-            top_is_revert = False
-        has_recipe_edits = (
-            self.current_recipe is not None and not self.current_recipe.is_default()
-        ) or (can_undo and not top_is_revert)
-        can_revert = has_backup or has_recipe_edits
-        if hasattr(self, "btn_revert"):
-            self.btn_revert.setEnabled(can_revert)
-        try:
-            mw = getattr(self, "main_window", None) or self.window()
-            if hasattr(mw, "_update_revert_button_state"):
-                mw._update_revert_button_state()
-        except RuntimeError:
-            pass
+        _save_helper.update_revert_state(self)
 
     def _execute_revert_to_original(
         self,
         backup_path: Path | None = None,
         original_file_bytes: bytes | None = None,
     ) -> bool:
-        """Performs the actual revert to original (called by RevertToOriginalUndoCommand.redo())."""
-        bpath = backup_path
-        has_backup = bpath is not None and (bpath.exists() or original_file_bytes is not None)
-        target_fpath = bpath if (bpath is not None and bpath.exists()) else self.current_file_path
-        fallback_orient = 1 if has_backup else int(getattr(self, "current_orientation", 1) or 1)
-        disk_orient = fallback_orient
-        restored_dims: tuple[int, int] | None = None
-        if target_fpath is not None and target_fpath.exists():
-            try:
-                with Image.open(target_fpath) as f_img:
-                    exif_val = f_img.getexif().get(0x0112)
-                    disk_orient = int(exif_val) if exif_val is not None else fallback_orient
-                    restored_dims = (int(f_img.width), int(f_img.height))
-            except Exception:
-                pass
-
-        if has_backup and self.current_file_path is not None:
-            if original_file_bytes is not None:
-                self.current_file_path.write_bytes(original_file_bytes)
-            elif bpath is not None and bpath.exists():
-                shutil.copy2(bpath, self.current_file_path)
-            if bpath is not None and bpath.exists():
-                try:
-                    bpath.unlink()
-                except OSError:
-                    pass
-            try:
-                with Image.open(self.current_file_path) as f_img:
-                    exif_val = f_img.getexif().get(0x0112)
-                    disk_orient = int(exif_val) if exif_val is not None else fallback_orient
-                    restored_dims = (int(f_img.width), int(f_img.height))
-            except Exception:
-                pass
-            if hasattr(self, "catalog_repo") and self.catalog_repo and self.current_media_id is not None:
-                try:
-                    st = self.current_file_path.stat()
-                    self.catalog_repo.update_media_metadata(
-                        int(self.current_media_id),
-                        orientation=disk_orient,
-                        width=restored_dims[0] if restored_dims else None,
-                        height=restored_dims[1] if restored_dims else None,
-                        mtime=int(st.st_mtime),
-                        size=int(st.st_size),
-                    )
-                except Exception:
-                    pass
-            self._preserve_undo_on_load = True
-            try:
-                self.load_media(
-                    self.current_media_id, self.current_file_path, is_video=False, orientation=disk_orient
-                )
-            finally:
-                self._preserve_undo_on_load = False
-        elif self.current_file_path is not None and self.current_file_path.exists():
-            if hasattr(self, "catalog_repo") and self.catalog_repo and self.current_media_id is not None:
-                try:
-                    st = self.current_file_path.stat()
-                    self.catalog_repo.update_media_metadata(
-                        int(self.current_media_id),
-                        orientation=disk_orient,
-                        width=restored_dims[0] if restored_dims else None,
-                        height=restored_dims[1] if restored_dims else None,
-                        mtime=int(st.st_mtime),
-                        size=int(st.st_size),
-                    )
-                except Exception:
-                    pass
-            self._preserve_undo_on_load = True
-            try:
-                self.load_media(
-                    self.current_media_id, self.current_file_path, is_video=False, orientation=disk_orient
-                )
-            finally:
-                self._preserve_undo_on_load = False
-        else:
-            start_master = getattr(self, "_markup_session_start_master", None)
-            if start_master is not None:
-                self.master_np_rgb = start_master.copy()
-                self._update_display_proxy()
-            self.current_recipe = PhotoAdjustmentRecipe()
-            self._render_current_recipe()
-            self.recipe_changed.emit(self.current_recipe)
-
-        self._purge_all_transient_scene_items()
-        self.set_zoom_mode("fit")
-        self.update_revert_state()
-        if self.current_media_id is not None:
-            self.pixel_edit_reverted.emit(int(self.current_media_id))
-        return True
+        return _save_helper.execute_revert_to_original(
+            self, backup_path=backup_path, original_file_bytes=original_file_bytes
+        )
 
     def revert_to_original(self, backup_path: str | Path | None = None) -> bool:
-        """
-        Restores the unedited photo and pushes the operation onto the Undo/Redo stack:
-        1. If a disk backup in '.OriginalFiles' exists, restores the original file (undoable via Ctrl+Z).
-        2. If uncommitted in-memory pixel edits or adjustments exist, reloads the pristine photo from disk.
-        """
-        if self.current_file_path is None and not hasattr(self, "_markup_session_start_master"):
-            return False
-
-        if getattr(self, "is_markup_mode", False):
-            self._cancel_inline_text()
-            self.set_markup_mode(False)
-
-        if backup_path is None and self.current_file_path is not None:
-            bpath = self.current_file_path.parent / ".OriginalFiles" / self.current_file_path.name
-        elif backup_path is not None:
-            bpath = Path(backup_path)
-        else:
-            bpath = None
-
-        has_backup = bpath is not None and bpath.exists()
-        idx = self.undo_stack.index() if hasattr(self, "undo_stack") and self.undo_stack is not None else 0
-        top_is_revert = idx > 0 and isinstance(
-            self.undo_stack.command(idx - 1), RevertToOriginalUndoCommand
-        )
-        has_recipe = self.current_recipe is not None and not self.current_recipe.is_default()
-        if top_is_revert and not has_backup and not has_recipe:
-            return False
-
-        before_rgb = self.master_np_rgb.copy() if self.master_np_rgb is not None else None
-        before_alpha = self.master_alpha.copy() if self.master_alpha is not None else None
-        before_recipe = (
-            self.current_recipe.copy() if self.current_recipe is not None else PhotoAdjustmentRecipe()
-        )
-        before_orient = int(getattr(self, "current_orientation", 1) or 1)
-        before_crop_committed = bool(getattr(self, "_crop_committed", False))
-
-        edited_bytes: bytes | None = None
-        original_bytes: bytes | None = None
-        if has_backup and self.current_file_path is not None and self.current_file_path.exists():
-            try:
-                edited_bytes = self.current_file_path.read_bytes()
-                original_bytes = bpath.read_bytes()
-            except OSError:
-                edited_bytes = None
-                original_bytes = None
-
-        cmd = RevertToOriginalUndoCommand(
-            self,
-            before_rgb=before_rgb,
-            before_alpha=before_alpha,
-            before_recipe=before_recipe,
-            before_orientation=before_orient,
-            before_crop_committed=before_crop_committed,
-            backup_path=bpath if has_backup else None,
-            edited_file_bytes=edited_bytes,
-            original_file_bytes=original_bytes,
-        )
-        self.undo_stack.push(cmd)
-        self._prefetch_cache.invalidate(self.current_file_path)
-        return True
+        return _save_helper.revert_to_original(self, backup_path=backup_path)
 
     # -------------------------------------------------------------------------
     # Static-Image Face Region Overlay & Interactive WLPG Face Tagging

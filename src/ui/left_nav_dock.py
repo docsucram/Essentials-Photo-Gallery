@@ -960,6 +960,7 @@ class LeftNavigationDock(QDockWidget):
     delete_smart_albums_requested = Signal(list)  # list[(smart_album_id, name)]
     save_filter_as_smart_album_requested = Signal()
     folder_options_requested = Signal(int)  # folder_id
+    folder_best_shots_requested = Signal(int)  # folder_id
     private_mode_toggled = Signal(bool)  # include_private
     flag_filter_requested = Signal(object)  # int | None (1=picked, -1=rejected, 0=unflagged, None=all)
     builtin_smart_albums_changed = Signal()
@@ -3721,6 +3722,10 @@ class LeftNavigationDock(QDockWidget):
             act_folder_opts = QAction("Folder Options...", menu)
             act_folder_opts.triggered.connect(lambda _c=False, folder_id=fid: self.folder_options_requested.emit(folder_id))
             menu.addAction(act_folder_opts)
+
+            act_best_shots = QAction(make_wlpg_icon("favourite", 16), "Show Best Shots", menu)
+            act_best_shots.triggered.connect(lambda _c=False, folder_id=fid: self.folder_best_shots_requested.emit(folder_id))
+            menu.addAction(act_best_shots)
 
             menu.addSeparator()
 

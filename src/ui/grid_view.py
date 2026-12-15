@@ -4439,6 +4439,18 @@ class ThumbnailGridView(QListView):
                         else [],
                     )
                 )
+            if hasattr(mw_ref, "_best_shots_ctrl"):
+                act_best = menu.addAction(make_wlpg_icon("favourite", 16), "Show Best Shots")
+                act_best.triggered.connect(
+                    lambda _c=False, gk=group_key: mw_ref._best_shots_ctrl.activate(
+                        group_ids=(
+                            list(self.catalog_model.media_ids_for_group(gk) or [])
+                            if self.catalog_model is not None
+                            else []
+                        ),
+                        group_label=str(gk),
+                    )
+                )
 
             menu.addSeparator()
 

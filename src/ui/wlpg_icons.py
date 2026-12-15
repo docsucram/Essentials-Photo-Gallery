@@ -116,6 +116,8 @@ def draw_vector_sticker(
     from PySide6.QtGui import QLinearGradient, QRadialGradient
 
     sid = (sticker_id or "heart").strip().lower()
+    if sid == "smile":
+        sid = "smiley"
     painter.save()
     painter.setOpacity(max(0.15, min(1.0, float(opacity))))
     if abs(float(rotation_deg)) >= 0.05:
@@ -123,6 +125,12 @@ def draw_vector_sticker(
         painter.translate(c.x(), c.y())
         painter.rotate(float(rotation_deg))
         painter.translate(-c.x(), -c.y())
+
+    from src.ui.markup_assets import draw_extended_vector_sticker
+
+    if draw_extended_vector_sticker(painter, rect, sid):
+        painter.restore()
+        return
 
     x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
     edge_w = max(1.4, min(w, h) * 0.032)
@@ -1837,10 +1845,15 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
                 p.setBrush(QColor(c2))
                 p.drawRect(QRectF(gx, gy, cell, cell))
 
+    elif kind in ("block_arrow", "thought_bubble", "diamond", "octagon", "octagon_shape"):
+        from src.ui.markup_assets import draw_extended_shape_icon
+
+        draw_extended_shape_icon(p, kind, s)
+
     elif kind == "sticker":
         draw_vector_sticker(p, QRectF(s * 0.12, s * 0.12, s * 0.76, s * 0.76), "smiley")
 
-    elif kind in ("sticker_heart", "sticker_smiley", "sticker_star", "sticker_fire", "sticker_check"):
+    elif kind.startswith("sticker_"):
         draw_vector_sticker(p, QRectF(s * 0.10, s * 0.10, s * 0.80, s * 0.80), kind.split("_", 1)[1])
 
     elif kind == "blur":
@@ -1957,6 +1970,17 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawRoundedRect(QRectF(s * 0.18, s * 0.56, s * 0.64, s * 0.20), 2.5, 2.5)
         p.setPen(QPen(QColor("#10B981"), max(1.8, s * 0.075), Qt.SolidLine, Qt.RoundCap))
         p.drawLine(QPointF(s * 0.16, s * 0.84), QPointF(s * 0.84, s * 0.84))
+
+    elif kind == "stamp_step":
+        p.setPen(QPen(QColor("#1D4ED8"), max(1.2, s * 0.06)))
+        p.setBrush(QColor("#2563EB"))
+        p.drawEllipse(QRectF(s * 0.14, s * 0.14, s * 0.72, s * 0.72))
+        p.setPen(QPen(QColor("#FFFFFF")))
+        f = p.font()
+        f.setBold(True)
+        f.setPixelSize(max(9, int(round(s * 0.44))))
+        p.setFont(f)
+        p.drawText(QRectF(s * 0.14, s * 0.14, s * 0.72, s * 0.72), Qt.AlignCenter, "1")
 
     elif kind == "swap":
         p.setPen(QPen(QColor("#2563EB"), 1.4, Qt.SolidLine, Qt.RoundCap))
@@ -2269,6 +2293,60 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.setBrush(QColor("#FFFFFF"))
         p.drawRoundedRect(QRectF(s * 0.28, s * 0.12, s * 0.56, s * 0.60), 1.5, 1.5)
         p.drawRoundedRect(QRectF(s * 0.16, s * 0.28, s * 0.56, s * 0.60), 1.5, 1.5)
+
+    elif kind == "export_all_slides":
+        # Stacked photo slides with clean export arrow badge
+        p.setPen(QPen(QColor("#6B8EAD"), 1.0))
+        p.setBrush(QColor("#EBF4FD"))
+        p.drawRoundedRect(QRectF(s * 0.10, s * 0.12, s * 0.62, s * 0.48), 2.0, 2.0)
+        p.setPen(QPen(QColor("#35618C"), 1.0))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(QRectF(s * 0.20, s * 0.22, s * 0.64, s * 0.50), 2.0, 2.0)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#5BA4F2"))
+        p.drawRoundedRect(QRectF(s * 0.26, s * 0.28, s * 0.52, s * 0.22), 1.0, 1.0)
+        p.setBrush(QColor("#107C41"))
+        p.drawPolygon(QPolygonF([
+            QPointF(s * 0.30, s * 0.66),
+            QPointF(s * 0.42, s * 0.48),
+            QPointF(s * 0.56, s * 0.66),
+        ]))
+        # Export arrow pill at bottom-right
+        p.setPen(QPen(QColor("#1D64B8"), 1.1))
+        p.setBrush(QColor("#0078D4"))
+        p.drawEllipse(QPointF(s * 0.78, s * 0.76), s * 0.17, s * 0.17)
+        p.setPen(QPen(QColor("#FFFFFF"), max(1.3, s * 0.08), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawLine(QPointF(s * 0.70, s * 0.76), QPointF(s * 0.85, s * 0.76))
+        p.drawLine(QPointF(s * 0.79, s * 0.69), QPointF(s * 0.86, s * 0.76))
+        p.drawLine(QPointF(s * 0.79, s * 0.83), QPointF(s * 0.86, s * 0.76))
+
+    elif kind in ("save_highlights_album", "albums"):
+        # Photo album cover with spine and golden highlight star
+        p.setPen(QPen(QColor("#2F5A84"), 1.0))
+        alb_grad = QLinearGradient(0, s * 0.14, 0, s * 0.86)
+        alb_grad.setColorAt(0.0, QColor("#67ADF5"))
+        alb_grad.setColorAt(1.0, QColor("#256EC2"))
+        p.setBrush(alb_grad)
+        p.drawRoundedRect(QRectF(s * 0.14, s * 0.14, s * 0.68, s * 0.72), 2.5, 2.5)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#1B4978"))
+        p.drawRoundedRect(QRectF(s * 0.14, s * 0.14, s * 0.13, s * 0.72), 1.5, 1.5)
+        # Inner photo frame
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(QRectF(s * 0.34, s * 0.24, s * 0.38, s * 0.30), 1.2, 1.2)
+        p.setBrush(QColor("#93C5FD"))
+        p.drawRect(QRectF(s * 0.37, s * 0.27, s * 0.32, s * 0.24))
+        # Golden star badge at bottom-right
+        cx, cy, r_out, r_in = s * 0.75, s * 0.73, s * 0.19, s * 0.085
+        star_pts = []
+        import math as _math
+        for k in range(10):
+            ang = -_math.pi / 2 + k * (_math.pi / 5)
+            rad = r_out if k % 2 == 0 else r_in
+            star_pts.append(QPointF(cx + rad * _math.cos(ang), cy + rad * _math.sin(ang)))
+        p.setPen(QPen(QColor("#B45309"), 0.9))
+        p.setBrush(QColor("#FBBF24"))
+        p.drawPolygon(QPolygonF(star_pts))
 
     elif kind == "paste":
         p.setPen(QPen(QColor("#8A6828"), 1.0))
@@ -2583,6 +2661,34 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.setPen(QPen(QColor("#FF9900"), 1.5))
         p.drawLine(QPointF(s * 0.28, s * 0.10), QPointF(s * 0.28, s * 0.26))
         p.drawLine(QPointF(s * 0.20, s * 0.18), QPointF(s * 0.36, s * 0.18))
+
+    elif kind == "year_in_review":
+        # Calendar / story card with blue Aero header and golden sparkle star
+        card_rect = QRectF(s * 0.10, s * 0.16, s * 0.72, s * 0.72)
+        p.setPen(QPen(QColor("#35618C"), 1.0))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(card_rect, 2.2, 2.2)
+        hdr_grad = QLinearGradient(0, s * 0.16, 0, s * 0.36)
+        hdr_grad.setColorAt(0.0, QColor("#5BA4F2"))
+        hdr_grad.setColorAt(1.0, QColor("#1D64B8"))
+        p.setPen(Qt.NoPen)
+        p.setBrush(hdr_grad)
+        p.drawRoundedRect(QRectF(s * 0.11, s * 0.17, s * 0.70, s * 0.20), 1.8, 1.8)
+        # Mini story photo blocks inside card
+        p.setBrush(QColor("#DBEAFE"))
+        p.drawRoundedRect(QRectF(s * 0.18, s * 0.44, s * 0.28, s * 0.32), 1.2, 1.2)
+        p.setBrush(QColor("#BFDBFE"))
+        p.drawRoundedRect(QRectF(s * 0.50, s * 0.44, s * 0.24, s * 0.14), 1.0, 1.0)
+        p.setBrush(QColor("#93C5FD"))
+        p.drawRoundedRect(QRectF(s * 0.50, s * 0.62, s * 0.24, s * 0.14), 1.0, 1.0)
+        # Golden sparkle accent at top-right
+        cx, cy = s * 0.80, s * 0.24
+        p.setPen(QPen(QColor("#D97706"), 1.3, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(cx, cy - s * 0.14), QPointF(cx, cy + s * 0.14))
+        p.drawLine(QPointF(cx - s * 0.14, cy), QPointF(cx + s * 0.14, cy))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#FBBF24"))
+        p.drawEllipse(QPointF(cx, cy), s * 0.055, s * 0.055)
 
     elif kind == "play":
         p.setPen(Qt.NoPen)

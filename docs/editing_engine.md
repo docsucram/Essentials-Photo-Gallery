@@ -11,9 +11,10 @@ The **Edit & Create Engine** pairs deterministic floating-point / LUT-accelerate
 ```text
 +-------------------------------------------------------------------------+
 |                            UI & Viewer Layer                            |
-|  (src/ui/media_viewer.py, src/ui/right_tag_dock.py, src/ui/crop_tool.py,|
-|   src/ui/markup_overlay.py, src/ui/create_studio/,                      |
-|   src/ui/ribbon_toolbar.py, src/ui/dialogs.py)                          |
+|  (src/ui/media_viewer.py, src/ui/viewer_save_helper.py,                    |
+|   src/ui/viewer_retouch_controller.py, src/ui/right_tag_dock.py,        |
+|   src/ui/crop_tool.py, src/ui/markup_overlay.py,                        |
+|   src/ui/create_studio/, src/ui/ribbon_toolbar.py, src/ui/dialogs.py)   |
 |  - SingleMediaViewer with hardware-accelerated zoom/pan & proxy preview |
 |  - Right dock Fine Tune + Depth & Light controls (16ms timer coalesce)  |
 |  - Save to Original (.OriginalFiles backup) vs Save as Copy split flows |
@@ -24,7 +25,8 @@ The **Edit & Create Engine** pairs deterministic floating-point / LUT-accelerate
 |                         Imaging Pipeline Layer                          |
 |  (src/imaging/opencv_engine.py, src/imaging/creative_effects.py,        |
 |   src/imaging/create_tools.py, src/imaging/image_loader.py,             |
-|   src/imaging/video_frame_capture.py)                                   |
+|   src/imaging/video_frame_capture.py,                                   |
+|   src/imaging/year_in_review_renderer.py)                               |
 |  - Non-destructive PhotoAdjustmentRecipe parametric stack & .cube LUTs  |
 |  - Precomputed sRGB <-> Linear LUTs & unified 256-entry cv2.LUT tonal   |
 |  - Monocular 3D depth maps & portrait alpha matte proxy caching         |
@@ -185,22 +187,22 @@ All presets blend continuously from $0\%$ to $100\%$ intensity.
 
 ## 5. Interactive Spot Fix (Retouch & Red Eye) and WYSIWYG Markup
 
-### 5.1 Unified Spot Fix & Neural LaMa Inpainting (`src/ui/media_viewer.py`, `src/imaging/creative_effects.py`)
+### 5.1 Unified Spot Fix & Neural LaMa Inpainting (`src/ui/viewer_retouch_controller.py`, `src/ui/media_viewer.py`, `src/imaging/creative_effects.py`)
 - **Mutual-Exclusion Modes:** Compact floating toolbar toggles **Blemish** healing, **Object eraser** (powered by `LaMaInpaintEngine` with automatic frequency-separation + Telea fallback when the add-on is not installed), and **Red eye** reduction sharing a continuous $6\text{px}..80\text{px}$ slider, `[` / `]` keyboard sizing, unified **`B`** Hold-to-Compare (also shared by **Fine Tune** and **Depth & Light**, preserving `_original_pixmap` before the first bake), and **`Shift+Drag` Straight Line Mode** (live brush-width + dashed center-guide preview healing film scratches or power lines in a single stroke).
 - **Unified LaMa ONNX Inpainting (`LaMaInpaintEngine`):** Runs `lama_fp32.onnx` (Fast Fourier Convolutions with image-wide receptive field) inside padded $512 \times 512$ local bounding-box crops with $21\text{px}$ feathered Gaussian alpha blending into surrounding pixels. Reused across **Spot Fix Object Eraser**, **Crop & Straighten Generative Corner Fill** (`chk_gen_fill`), **Panorama Stitcher Boundary Fill**, **3D Cinematic Motion Disocclusion Fill**, and **Depth & Light Background Removal Fill**. Managed via *File → Options → Add-ons*, where `get_lama_model_status()` inspects disk state without eagerly loading ONNX Runtime into memory.
 - **Exact 1:1 View-Scale Geometry:** Brush radius maps dynamically through graphics transform scale $M_{11}$ ($r_{\text{scene}} = r_{\text{screen}} / \text{scale}$, $r_{\text{master}} = \max(2, \text{round}(r_{\text{scene}}))$) paired with a dual-ring high-contrast cursor.
 - **Frequency-Separation Texture Transfer (Blemish):** Splits local illumination via Gaussian blur ($L_{\text{low}}$ inpainted via Telea), extracts high-frequency pores/grain ($I_{\text{high}} = I - I_{\text{low}}$), evaluates surrounding candidate patches and blends the **top-2 best-match directional donor** patches via `cv2.warpAffine`, variance-normalizes ($\sigma_{\text{donor}} / \sigma_{\text{transferred}}$), and recombines cleanly without smudging.
 - **Dual-Mode Red Eye:** Connected-component pupil detection (`r_ratio >= 1.25`, morphological closing to protect white corneal glints, neutral dark replacement) triggered either by brush click/stroke or legacy box drag.
 
-### 5.2 Contextual Markup Studio Ribbon & WYSIWYG Engine (`src/ui/markup_overlay.py`, `src/ui/ribbon_toolbar.py`, `src/ui/media_viewer.py`)
+### 5.2 Contextual Markup Studio Ribbon & WYSIWYG Engine (`src/ui/markup_overlay.py`, `src/ui/markup_assets.py`, `src/ui/ribbon_toolbar.py`, `src/ui/media_viewer.py`)
 - **Contextual `Markup` Ribbon Tab & 9 Tools:** Entering Markup opens a dedicated `Markup` tab (`Edit | Create | View | Markup`) with 9 WLPG tools:
   - **Select (`V` / Hold `Alt` temporary Select):** Reselects any session markup item for interactive move, 4-corner resize, on-canvas rotation (round top handle + corner outer-zone rotate), `Edit Text`, `Duplicate` (`Ctrl+D`), undoable `Delete` (`Del`), and global `Ctrl+C` / `Ctrl+V` copy/paste from any active tool. Uses an app-level `Key_Alt` event filter so holding `Alt` temporarily switches to Select without Windows menu-bar focus stealing.
   - **Pen:** Freehand strokes with non-cumulative live opacity (`item.setOpacity`) so overlapping strokes never darken mid-stroke.
   - **Text:** True WYSIWYG inline editor (transparent canvas, live `QTextCharFormat` outline stroke and `QGraphicsDropShadowEffect` shadow preview while typing, first click-away commits/deselects, `Enter` commits, `Shift+Enter` newline) with Font, Bold/Italic, Alignment, an editable Canva/Fluent-style `[ − | pt | + ]` **Text Size** stepper + popup preset list (`12–440 pt`), and icon-equipped `Pill / Outline / Shadow / Plain` style dropdown.
-  - **Shapes ▾ (4×2 Visual Gallery):** Rectangle, Rounded Rectangle, Ellipse, Triangle, Star, Speech Bubble, Heart, Callout; `Outline / Solid / Both` fill style (filled shapes use the Secondary/Background colour) and `Solid / Outlined / Dashed / Dotted` border line styles.
+  - **Shapes ▾ (4×3 Visual Gallery):** Rectangle, Ellipse, Triangle, Diamond, Pentagon, Hexagon, Octagon, Star, Heart, Block Arrow, Speech Bubble, and Thought Bubble; `Outline / Solid / Both` fill style (filled shapes use the Secondary/Background colour) and `Solid / Outlined / Dashed / Dotted` border line styles.
   - **Line ▾:** Straight Line, Single Arrow, and Double Arrow with `Solid / Outlined / Dashed / Dotted` styles, live post-draw style switching, 4-corner resize, and on-canvas rotation.
   - **Obscure ▾:** Privacy Blur ($\sigma$ scaled by Level) and Mosaic Pixelation in either Brush or Box mode (Brush Size slider hidden in Box mode; neutral frosted preview with no blue selection box).
-  - **Stickers ▾ & Stamp ▾:** Drag-to-draw 5-sticker gallery and live-editable metadata/watermark stamps (Place GPS, Date, Camera, Custom Watermark), both dynamically updating their Ribbon button icon to reflect the active selection.
+  - **Stickers ▾ & Stamp ▾:** Drag-to-draw 16-sticker (`4×4`) pure-vector gallery (expressions, callouts, and symbols) and live-editable metadata/watermark/step stamps (Place GPS, Date, Camera, auto-incrementing **Step Number (1, 2, 3…)** circular badge with Undo/Clear counter tracking, and Custom Watermark), both dynamically updating their Ribbon button icon to reflect the active selection.
   - **Magnify:** Antialiased `QBrush` glass loupe (`1.5x..4.0x` zoom + configurable initial circle Size).
 - **Resolution-Aware Defaults & Paint-Style Colours:** Automatically scales initial stroke/text width to the photo's short edge (`12..48px` on photos `>= 600px`, `16px` fallback) so annotations are immediately legible on 12MP–45MP photos. Defaults to Black (`#111111`) foreground / White (`#FFFFFF`) background with a 3×6 swatch grid (`18×18`), enlarged `48×46` overlapping foreground/background chip (`⇄` / `X` swap), and a `36×36` Paint-style rainbow colour wheel (`make_rainbow_color_wheel_icon()`).
 - **Zero-Jump Full-Res ROI Baking & Safe Undo:** `flatten_markup_element_roi()` renders only the element's padded bounding box (with explicit `.copy()` to avoid NumPy view aliasing) and paints the dirty ROI directly onto the full-resolution `QPixmap` in place (`scale=1.0`), eliminating viewport jumps and proxy flashes. `PixelArrayUndoCommand` stores only modified bounding-box slices (`<15 KB` vs full 24MP frames) plus `_markup_elements` snapshots so Undo/Redo and Delete/Reselect remain strictly consistent.
@@ -220,7 +222,7 @@ All presets blend continuously from $0\%$ to $100\%$ intensity.
 
 ---
 
-## 7. Multi-Photo Creation Studio (`src/imaging/create_tools.py`, `src/ui/create_studio/`)
+## 7. Multi-Photo Creation Studio (`src/imaging/create_tools.py`, `src/imaging/year_in_review_renderer.py`, `src/ui/create_studio/`)
 
 Hosted as integrated full-window workspaces (`CreateWorkspaceBase` inside `MainWindow`'s central stack with dedicated contextual Create Studio chrome, superseding the legacy modal dialogs):
 
@@ -229,10 +231,11 @@ Hosted as integrated full-window workspaces (`CreateWorkspaceBase` inside `MainW
 3. **Photo Fuse (`PhotoFuseWorkspace` — `photo_fuse_workspace.py`):** Background `_PhotoFuseWorker` loads frames, aligns burst shots via `estimate_homography_with_fallback` (SIFT/ORB + `USAC_MAGSAC` homography with OpenCV 5.0 ALIKED/DISK + LightGlue and CLAHE fallbacks, $\ge 6$ inliers, determinant sanity gate, and warning banner for unalignable shots), and detects faces with a CPU-only InsightFace detection session (`allowed_modules=["detection"]`, `det_score >= 0.55`, 5-point landmark gate, strict Haar fallback). Features a visual Base Shot thumbnail picker with per-base caching (`_base_cache`), per-face local alignment (`_align_face_patch_local` via 5-point landmark `estimateAffinePartial2D` or Euclidean ECC fallback), mask-aware CIE LAB color matching, multi-band Laplacian pyramid blending (up to 5 levels), a **Show face boxes** toggle, and a **View Original Base** comparison banner.
 4. **Colour Pop (`ColourPopWorkspace` — `colour_pop_workspace.py`):** Subject mask seeded from face detections or center saliency + Photoshop-style multi-color eyedropper (`Click` set, `Shift+Click` add, `Right/Alt+Click` remove) refined with He et al. Joint Guided Filter edge snapping.
 5. **3D Cinematic Motion (`CinematicWorkspace` — `cinematic_workspace.py`):** Telea/`LaMa` disocclusion background inpainting behind foreground masks + `cv2.remap` bicubic camera parallax profiles (*Dolly Zoom*, *Drift*, *Orbit*, *Pan*) exported to 1080p 30 FPS MP4.
+6. **Year in Review (`YearInReviewWorkspace` — `year_in_review_workspace.py`):** Integrated 12-slide annual and All Time story studio powered by `src/core/year_in_review.py` and `src/imaging/year_in_review_renderer.py`, featuring 4 palettes, 3 aspect ratios, safe-sharing `privacy_mode`, checkable slide deck + bottom thumbnail strip, module-level `QRunnable` off-thread stats/render/export workers, frameless `YearInReviewSlideshowDialog` playback, atomic PNG/JPEG export, and collision-safe **Save Highlights Album**.
 
 ---
 
-## 8. Viewer Workflow, Save Controls & Grid Polish
+## 8. Viewer Workflow, Save Controls & Grid Polish (`src/ui/viewer_save_helper.py`)
 
 - **Save to Original, Save as Copy & `UnsavedChangesDialog`:** Edit ribbon houses `SaveCopySplitContainer` (*Save in original location*, *Choose Location...*, *Options...*). `Options -> Edit` configures destination (original folder, custom path, or `"Ask each time"`), naming tokens (`{stem}_edited`, `{stem} (edited)`, `{stem}_copy`, `{stem}-edit`), collision suffixing (`_2`, `_3`), and `save_copy_switch_view` auto-switching. Navigating away or closing the app with uncommitted edits presents the themed **`UnsavedChangesDialog`** (`src/ui/dialogs.py`), cleanly separating **Don't Save** (left) from **Keep Editing (`Esc`)**, **Save as Copy**, and **Save (`Enter`)** (right) with a `"Use Save / Save as Copy as default"` checkbox.
 - **Copy / Paste Edit Adjustments (`Ctrl+Shift+C` / `Ctrl+Shift+V`):** `describe_recipe_changed_groups()` and `merge_recipe_groups()` copy non-destructive Fine Tune & geometry adjustments (Exposure & Tone, Colour & Look, Detail & Clarity, Straighten/Perspective/Flip) from an edited photo and paste them via single-step Undo in `SingleMediaViewer.apply_pasted_recipe()` or via `PasteAdjustmentsDialog` across multi-photo Grid View selections with `.OriginalFiles/` backups.
@@ -252,5 +255,5 @@ Hosted as integrated full-window workspaces (`CreateWorkspaceBase` inside `MainW
 | **Markup & Callouts** | [`tests/test_markup_ribbon_and_video_immersive.py`](../tests/test_markup_ribbon_and_video_immersive.py), [`tests/test_markup_wysiwyg_and_tools.py`](../tests/test_markup_wysiwyg_and_tools.py), [`tests/test_markup_interactive_move_and_crop.py`](../tests/test_markup_interactive_move_and_crop.py) | Contextual Markup Ribbon, Select/Alt-hold, 9 tools, WYSIWYG inline text, shapes/lines/obscure/stickers/stamp, ROI full-res baking, `PixelArrayUndoCommand`, `.OriginalFiles` save & clear |
 | **Spot Fix & Brush** | [`tests/test_spot_fix_consolidation_and_brush_scale.py`](../tests/test_spot_fix_consolidation_and_brush_scale.py) | Frequency separation transfer, 1:1 cursor view scale, `[`/`]` shortcuts, dual-mode red eye, `Esc` cascade |
 | **Depth & Light** | [`tests/test_depth_light_and_save_workflow.py`](../tests/test_depth_light_and_save_workflow.py) | `DepthAndMatteEngine` proxy/master cache, bokeh, relight, haze, Save vs Save as Copy, dock bindings |
-| **Create Studio** | [`tests/test_create_tools.py`](../tests/test_create_tools.py), [`tests/test_create_tools_overhaul.py`](../tests/test_create_tools_overhaul.py), [`tests/test_photo_fuse_and_ribbon_effects_fixes.py`](../tests/test_photo_fuse_and_ribbon_effects_fixes.py), [`tests/test_creative_and_markup.py`](../tests/test_creative_and_markup.py) | Panorama inscribed crop, Photo Fuse landmark alignment & Laplacian blending, Base Shot caching & UI, Collage face safety, Colour Pop, 3D Motion remap |
+| **Create Studio** | [`tests/test_create_tools.py`](../tests/test_create_tools.py), [`tests/test_create_tools_overhaul.py`](../tests/test_create_tools_overhaul.py), [`tests/test_photo_fuse_and_ribbon_effects_fixes.py`](../tests/test_photo_fuse_and_ribbon_effects_fixes.py), [`tests/test_creative_and_markup.py`](../tests/test_creative_and_markup.py), [`tests/test_v032_year_in_review_engine.py`](../tests/test_v032_year_in_review_engine.py), [`tests/test_v032_year_in_review_workspace.py`](../tests/test_v032_year_in_review_workspace.py) | Panorama inscribed crop, Photo Fuse landmark alignment & Laplacian blending, Base Shot caching & UI, Collage face safety, Colour Pop, 3D Motion remap, Year in Review analytics, 12-slide renderer, workspace, slideshow, export & Highlights album |
 | **Orientation, Codecs & Ribbon** | [`tests/test_nextgen_codecs.py`](../tests/test_nextgen_codecs.py), [`tests/test_thumbnail_orientation_and_markup_fit.py`](../tests/test_thumbnail_orientation_and_markup_fit.py), [`tests/test_wp07_drag_openwith_ribbon.py`](../tests/test_wp07_drag_openwith_ribbon.py), [`tests/test_perspective_and_crop_ribbon.py`](../tests/test_perspective_and_crop_ribbon.py) | HEIC/AVIF/JXL + Display P3 ICC + magic-byte sniffing, post-edit orientation preservation, Windows `Open with`, contextual Crop Ribbon & keystone perspective, configurable Auto Adjust |
