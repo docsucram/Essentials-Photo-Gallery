@@ -79,6 +79,8 @@ CREATE TABLE IF NOT EXISTS media (
     film_mode       TEXT,
     shutter_count   INTEGER,
     exiftool_enriched INTEGER DEFAULT 0,
+    recipe_json     TEXT,
+    recipe_file_sig TEXT,
     UNIQUE(folder_id, filename)
 );
 

@@ -19,15 +19,32 @@ from PySide6.QtCore import QSettings
 from PySide6.QtGui import QUndoCommand
 from PySide6.QtWidgets import QFileDialog
 
+from src.core.originals_vault import (
+    ORIGINALS_STORAGE_MODE_KEY,
+    STORAGE_MODE_CENTRAL,
+    delete_original_backup,
+    normalize_storage_mode,
+    resolve_db_dir_from_repo,
+    resolve_original_backup_path,
+    stash_original_before_edit,
+)
 from src.imaging.image_loader import (
     ALPHA_SAVE_DOT_EXT_SET,
     RAW_DOT_EXT_SET,
     build_save_pil_image,
+    decode_pil_to_srgb_and_alpha,
     transform_alpha_for_recipe,
 )
 from src.imaging.opencv_engine import (
     PhotoAdjustmentRecipe,
     render_adjusted_image,
+)
+from src.imaging.recipe_persistence import (
+    compute_file_sig,
+    deserialize_recipe_envelope,
+    file_sig_matches,
+    is_recipe_default,
+    serialize_recipe_envelope,
 )
 
 logger = logging.getLogger(__name__)
@@ -47,6 +64,7 @@ class RevertToOriginalUndoCommand(QUndoCommand):
         backup_path: Path | None = None,
         edited_file_bytes: bytes | None = None,
         original_file_bytes: bytes | None = None,
+        stored_backup_path: str | None = None,
         description: str = "Revert to Original",
         parent=None,
     ) -> None:
@@ -60,6 +78,7 @@ class RevertToOriginalUndoCommand(QUndoCommand):
         self.backup_path = backup_path
         self.edited_file_bytes = edited_file_bytes
         self.original_file_bytes = original_file_bytes
+        self.stored_backup_path = stored_backup_path
 
     def undo(self) -> None:
         v = self.viewer
@@ -94,7 +113,10 @@ class RevertToOriginalUndoCommand(QUndoCommand):
                 except Exception:
                     pass
             if v.current_media_id is not None:
-                v.pixel_edit_saved.emit(int(v.current_media_id), str(self.backup_path))
+                v.pixel_edit_saved.emit(
+                    int(v.current_media_id),
+                    self.stored_backup_path or str(self.backup_path),
+                )
 
         if self.before_rgb is not None:
             v.master_np_rgb = self.before_rgb.copy()
@@ -119,7 +141,11 @@ class RevertToOriginalUndoCommand(QUndoCommand):
 
 def has_unsaved_adjustments(viewer: Any) -> bool:
     """Returns True if the current photo has uncommitted recipe adjustments or undoable edits."""
-    recipe_dirty = viewer.current_recipe is not None and not viewer.current_recipe.is_default()
+    baseline = getattr(viewer, "_hydrated_recipe_baseline", None)
+    if getattr(viewer, "_recipe_hydrated", False) and baseline is not None:
+        recipe_dirty = viewer.current_recipe is not None and viewer.current_recipe != baseline
+    else:
+        recipe_dirty = viewer.current_recipe is not None and not viewer.current_recipe.is_default()
     try:
         idx = viewer.undo_stack.index() if hasattr(viewer, "undo_stack") and viewer.undo_stack is not None else 0
         top_is_revert = idx > 0 and isinstance(
@@ -131,11 +157,214 @@ def has_unsaved_adjustments(viewer: Any) -> bool:
     return recipe_dirty or undo_dirty
 
 
+def _get_viewer_storage_mode() -> str:
+    try:
+        raw = QSettings("PhotoGallery64", "PhotoGallery64").value(
+            ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL
+        )
+        return normalize_storage_mode(str(raw) if raw is not None else STORAGE_MODE_CENTRAL)
+    except Exception:
+        return STORAGE_MODE_CENTRAL
+
+
+def _get_viewer_stored_backup_ref(viewer: Any) -> str | None:
+    repo = getattr(viewer, "catalog_repo", None)
+    mid = getattr(viewer, "current_media_id", None)
+    if repo is not None and mid is not None:
+        try:
+            detail = repo.get_media_detail(int(mid))
+            if detail and detail.get("original_backup_path"):
+                return str(detail["original_backup_path"])
+        except Exception:
+            pass
+    return None
+
+
+def _resolve_viewer_backup(
+    viewer: Any, explicit_backup_path: str | Path | None = None
+) -> tuple[Path | None, str | None]:
+    repo = getattr(viewer, "catalog_repo", None)
+    db_dir = resolve_db_dir_from_repo(repo)
+    media_str = str(viewer.current_file_path) if viewer.current_file_path is not None else None
+    if explicit_backup_path is not None:
+        raw = str(explicit_backup_path)
+        resolved = resolve_original_backup_path(raw, media_path=media_str, db_dir=db_dir)
+        return (resolved if resolved is not None else Path(raw)), raw
+    stored_ref = _get_viewer_stored_backup_ref(viewer)
+    resolved = resolve_original_backup_path(stored_ref, media_path=media_str, db_dir=db_dir)
+    return resolved, stored_ref
+
+
+def _snapshot_orig_face_rects(repo: Any, media_id: int) -> list[dict[str, Any]]:
+    """Snapshot current normalized face rects for `media_id` prior to crop projection."""
+    try:
+        rows = repo.engine.catalog_conn().execute(
+            "SELECT id, rect_x, rect_y, rect_w, rect_h FROM media_people WHERE media_id = ?;",
+            (int(media_id),),
+        ).fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "rect_x": float(r["rect_x"]),
+                "rect_y": float(r["rect_y"]),
+                "rect_w": float(r["rect_w"]),
+                "rect_h": float(r["rect_h"]),
+            }
+            for r in rows
+            if r["rect_x"] is not None
+        ]
+    except Exception:
+        return []
+
+
+def _restore_orig_face_rects(repo: Any, media_id: int, orig_rects: list[dict[str, Any]]) -> None:
+    """Restore original pre-crop face rects before re-projecting a new crop_rect."""
+    if not orig_rects:
+        return
+    try:
+        with repo.engine.write_lock:
+            conn = repo.engine.catalog_conn()
+            for r in orig_rects:
+                conn.execute(
+                    "UPDATE media_people SET rect_x = ?, rect_y = ?, rect_w = ?, rect_h = ? "
+                    "WHERE id = ? AND media_id = ?;",
+                    (
+                        float(r["rect_x"]),
+                        float(r["rect_y"]),
+                        float(r["rect_w"]),
+                        float(r["rect_h"]),
+                        int(r["id"]),
+                        int(media_id),
+                    ),
+                )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def hydrate_saved_recipe_if_needed(viewer: Any) -> bool:
+    """
+    Lazily loads the untouched vault original and restores the saved PhotoAdjustmentRecipe
+    when entering an edit or compare mode. Keeps normal browsing (load_media) fast.
+    """
+    if (
+        getattr(viewer, "_recipe_hydrated", False)
+        or not getattr(viewer, "_saved_recipe_available", False)
+        or getattr(viewer, "current_is_video", False)
+        or viewer.current_file_path is None
+        or viewer.current_media_id is None
+        or getattr(viewer, "catalog_repo", None) is None
+    ):
+        return False
+
+    repo = viewer.catalog_repo
+    mid = int(viewer.current_media_id)
+    try:
+        raw_json, saved_sig = repo.get_media_recipe(mid)
+    except Exception:
+        return False
+    if not raw_json:
+        viewer._saved_recipe_available = False
+        return False
+
+    bpath, _stored_ref = _resolve_viewer_backup(viewer)
+    if bpath is None or not bpath.is_file():
+        return False
+    try:
+        from src.utils.paths import is_cloud_only_file
+
+        if is_cloud_only_file(bpath):
+            return False
+    except Exception:
+        pass
+
+    if not file_sig_matches(viewer.current_file_path, saved_sig):
+        return False
+
+    recipe, meta = deserialize_recipe_envelope(raw_json)
+    if recipe is None:
+        return False
+
+    try:
+        with Image.open(bpath) as orig_im:
+            orig_rgb, orig_alpha = decode_pil_to_srgb_and_alpha(orig_im)
+    except Exception:
+        return False
+
+    viewer.master_np_rgb = orig_rgb
+    viewer.master_alpha = orig_alpha
+    viewer.master_pil_image = Image.fromarray(orig_rgb)
+    try:
+        from PySide6.QtGui import QImage, QPixmap
+
+        h, w = orig_rgb.shape[:2]
+        qimg = QImage(orig_rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+        viewer._original_pixmap = QPixmap.fromImage(qimg)
+    except Exception:
+        viewer._original_pixmap = None
+
+    viewer._update_display_proxy()
+    viewer.current_recipe = recipe
+    viewer._hydrated_recipe_baseline = recipe.copy()
+    viewer._recipe_hydrated = True
+    viewer._is_dirty = False
+    viewer._saved_recipe_orig_face_rects = meta.get("orig_face_rects")
+    viewer._render_current_recipe()
+    viewer.recipe_changed.emit(viewer.current_recipe)
+    viewer.update_revert_state()
+    if hasattr(viewer, "_show_status"):
+        hint = (
+            "Saved LUT file missing; reset Look to None"
+            if meta.get("missing_lut")
+            else "Restored saved sliders from original"
+        )
+        viewer._show_status(hint, 3500)
+    return True
+
+
+def load_saved_recipe_for_copy(
+    repo: Any, media_id: int | None, file_path: str | Path | None
+) -> PhotoAdjustmentRecipe | None:
+    """Load a persisted PhotoAdjustmentRecipe for Copy Edits if its file signature still matches."""
+    if repo is None or media_id is None or file_path is None:
+        return None
+    try:
+        raw_json, saved_sig = repo.get_media_recipe(int(media_id))
+    except Exception:
+        return None
+    if not raw_json or not file_sig_matches(file_path, saved_sig):
+        return None
+    recipe, _meta = deserialize_recipe_envelope(raw_json)
+    return recipe
+
+
+def resolve_copy_edit_recipe(main_win: Any) -> PhotoAdjustmentRecipe | None:
+    """Resolve the active or persisted PhotoAdjustmentRecipe for Copy Edits (Ctrl+Shift+C)."""
+    if main_win.central_stack.currentWidget() == main_win.media_viewer:
+        rec = getattr(main_win.media_viewer, "current_recipe", None)
+        if rec is None or rec.is_default():
+            return (
+                load_saved_recipe_for_copy(
+                    main_win.catalog_repo,
+                    getattr(main_win.media_viewer, "current_media_id", None),
+                    getattr(main_win.media_viewer, "current_file_path", None),
+                )
+                or rec
+            )
+        return rec
+    sel = main_win.grid_view.selected_media_ids() or list(main_win._selected_ids)
+    if len(sel) == 1:
+        det = main_win.catalog_repo.get_media_detail(sel[0])
+        fpath = Path(det["folder_path"]) / det["filename"] if det else None
+        return load_saved_recipe_for_copy(main_win.catalog_repo, sel[0], fpath)
+    return None
+
+
 def save_current_image_with_backup(viewer: Any) -> str | None:
     """
-    Stashes the pristine original file into '<folder>/.OriginalFiles/<filename>'
-    (if not already backed up) before saving the rendered recipe image to disk.
-    Returns the backup file path.
+    Stashes the pristine original file into the centralized Original Images vault
+    (or per-folder '.OriginalFiles' if opted in) before saving the rendered recipe image.
+    Returns the stored backup reference ('vault:...' or path).
     """
     if (
         viewer.master_np_rgb is None
@@ -162,12 +391,21 @@ def save_current_image_with_backup(viewer: Any) -> str | None:
 
     viewer.ensure_master_rendered()
     viewer._stop_animated_image()
-    backup_dir = viewer.current_file_path.parent / ".OriginalFiles"
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    backup_path = backup_dir / viewer.current_file_path.name
-
-    if not backup_path.exists() and viewer.current_file_path.exists():
-        shutil.copy2(viewer.current_file_path, backup_path)
+    db_dir = resolve_db_dir_from_repo(getattr(viewer, "catalog_repo", None))
+    existing_ref = _get_viewer_stored_backup_ref(viewer)
+    stored_ref = stash_original_before_edit(
+        viewer.current_file_path,
+        media_id=int(viewer.current_media_id),
+        existing_backup_path=existing_ref,
+        storage_mode=_get_viewer_storage_mode(),
+        db_dir=db_dir,
+    )
+    backup_path = (
+        resolve_original_backup_path(
+            stored_ref, media_path=str(viewer.current_file_path), db_dir=db_dir
+        )
+        or viewer.current_file_path
+    )
 
     crop_box = viewer.current_recipe.crop_rect
     norm_crop = None
@@ -230,27 +468,83 @@ def save_current_image_with_backup(viewer: Any) -> str | None:
     if norm_crop is not None and viewer.current_media_id is not None:
         if hasattr(viewer, "catalog_repo") and viewer.catalog_repo:
             try:
+                existing_orig = getattr(viewer, "_saved_recipe_orig_face_rects", None)
+                if existing_orig is not None:
+                    _restore_orig_face_rects(
+                        viewer.catalog_repo, int(viewer.current_media_id), existing_orig
+                    )
+                else:
+                    viewer._saved_recipe_orig_face_rects = _snapshot_orig_face_rects(
+                        viewer.catalog_repo, int(viewer.current_media_id)
+                    )
                 viewer.catalog_repo.transform_face_regions_for_crop(
                     int(viewer.current_media_id), *norm_crop
                 )
             except Exception:
                 pass
 
-    viewer.master_alpha = final_alpha if target_sfx in ALPHA_SAVE_DOT_EXT_SET else None
-    viewer.master_np_rgb = (
-        final_rendered
-        if viewer.master_alpha is not None
-        else np.ascontiguousarray(np.array(save_img.convert("RGB"), dtype=np.uint8))
+    is_destructive = bool(getattr(viewer, "_has_destructive_pixel_edits", False)) or bool(
+        getattr(viewer.current_recipe, "straighten_ai_fill", False)
     )
-    viewer.master_pil_image = Image.fromarray(viewer.master_np_rgb)
-    viewer._update_display_proxy()
-    viewer.current_recipe = PhotoAdjustmentRecipe()
-    viewer.undo_stack.clear()
-    viewer._render_current_recipe()
+    saved_recipe_copy = viewer.current_recipe.copy()
+    is_parametric = (
+        (not is_destructive)
+        and (not is_recipe_default(saved_recipe_copy))
+        and (backup_path is not None and backup_path.exists())
+    )
 
+    viewer.undo_stack.clear()
     if viewer.current_media_id is not None:
-        viewer.pixel_edit_saved.emit(int(viewer.current_media_id), str(backup_path))
+        viewer.pixel_edit_saved.emit(int(viewer.current_media_id), stored_ref)
     viewer._prefetch_cache.invalidate(viewer.current_file_path)
+
+    if is_parametric:
+        if viewer.current_media_id is not None and hasattr(viewer, "catalog_repo") and viewer.catalog_repo:
+            try:
+                mid = int(viewer.current_media_id)
+                orig_rects = getattr(viewer, "_saved_recipe_orig_face_rects", None)
+                if orig_rects is None:
+                    orig_rects = _snapshot_orig_face_rects(viewer.catalog_repo, mid)
+                r_json = serialize_recipe_envelope(
+                    saved_recipe_copy, orig_face_rects=orig_rects or None
+                )
+                r_sig = compute_file_sig(viewer.current_file_path)
+                viewer.catalog_repo.set_media_recipe(mid, r_json, r_sig)
+                viewer._saved_recipe_available = True
+                viewer._saved_recipe_orig_face_rects = orig_rects or None
+            except Exception:
+                pass
+        viewer.current_recipe = saved_recipe_copy
+        viewer._hydrated_recipe_baseline = saved_recipe_copy.copy()
+        viewer._recipe_hydrated = True
+        viewer._is_dirty = False
+        viewer._has_destructive_pixel_edits = False
+        viewer._render_current_recipe()
+        viewer.recipe_changed.emit(viewer.current_recipe)
+    else:
+        if viewer.current_media_id is not None and hasattr(viewer, "catalog_repo") and viewer.catalog_repo:
+            try:
+                viewer.catalog_repo.set_media_recipe(int(viewer.current_media_id), None, None)
+            except Exception:
+                pass
+        viewer.master_alpha = final_alpha if target_sfx in ALPHA_SAVE_DOT_EXT_SET else None
+        viewer.master_np_rgb = (
+            final_rendered
+            if viewer.master_alpha is not None
+            else np.ascontiguousarray(np.array(save_img.convert("RGB"), dtype=np.uint8))
+        )
+        viewer.master_pil_image = Image.fromarray(viewer.master_np_rgb)
+        viewer._update_display_proxy()
+        viewer.current_recipe = PhotoAdjustmentRecipe()
+        viewer._recipe_hydrated = False
+        viewer._hydrated_recipe_baseline = None
+        viewer._saved_recipe_available = False
+        viewer._saved_recipe_orig_face_rects = None
+        viewer._is_dirty = False
+        viewer._has_destructive_pixel_edits = False
+        viewer._render_current_recipe()
+        viewer.recipe_changed.emit(viewer.current_recipe)
+
     viewer._purge_all_transient_scene_items()
     viewer.update_revert_state()
     return str(backup_path)
@@ -623,11 +917,8 @@ def prompt_save_changes_if_needed(viewer: Any, action_name: str = "navigate") ->
 
 def update_revert_state(viewer: Any) -> None:
     """Updates enabled state of the Revert button based on disk backup or in-memory changes."""
-    has_backup = False
-    if viewer.current_file_path is not None:
-        bpath = viewer.current_file_path.parent / ".OriginalFiles" / viewer.current_file_path.name
-        if bpath.exists():
-            has_backup = True
+    bpath, _stored_ref = _resolve_viewer_backup(viewer)
+    has_backup = bpath is not None and bpath.exists()
     try:
         idx = viewer.undo_stack.index() if hasattr(viewer, "undo_stack") and viewer.undo_stack is not None else 0
         can_undo = idx > 0
@@ -678,10 +969,11 @@ def execute_revert_to_original(
         elif bpath is not None and bpath.exists():
             shutil.copy2(bpath, viewer.current_file_path)
         if bpath is not None and bpath.exists():
-            try:
-                bpath.unlink()
-            except OSError:
-                pass
+            delete_original_backup(
+                str(bpath),
+                media_path=str(viewer.current_file_path),
+                db_dir=resolve_db_dir_from_repo(getattr(viewer, "catalog_repo", None)),
+            )
         try:
             with Image.open(viewer.current_file_path) as f_img:
                 exif_val = f_img.getexif().get(0x0112)
@@ -739,6 +1031,12 @@ def execute_revert_to_original(
         viewer._render_current_recipe()
         viewer.recipe_changed.emit(viewer.current_recipe)
 
+    viewer._has_destructive_pixel_edits = False
+    viewer._recipe_hydrated = False
+    viewer._hydrated_recipe_baseline = None
+    viewer._saved_recipe_available = False
+    viewer._saved_recipe_orig_face_rects = None
+    viewer._is_dirty = False
     viewer._purge_all_transient_scene_items()
     viewer.set_zoom_mode("fit")
     viewer.update_revert_state()
@@ -760,12 +1058,7 @@ def revert_to_original(viewer: Any, backup_path: str | Path | None = None) -> bo
         viewer._cancel_inline_text()
         viewer.set_markup_mode(False)
 
-    if backup_path is None and viewer.current_file_path is not None:
-        bpath = viewer.current_file_path.parent / ".OriginalFiles" / viewer.current_file_path.name
-    elif backup_path is not None:
-        bpath = Path(backup_path)
-    else:
-        bpath = None
+    bpath, stored_ref = _resolve_viewer_backup(viewer, backup_path)
 
     has_backup = bpath is not None and bpath.exists()
     idx = viewer.undo_stack.index() if hasattr(viewer, "undo_stack") and viewer.undo_stack is not None else 0
@@ -804,6 +1097,7 @@ def revert_to_original(viewer: Any, backup_path: str | Path | None = None) -> bo
         backup_path=bpath if has_backup else None,
         edited_file_bytes=edited_bytes,
         original_file_bytes=original_bytes,
+        stored_backup_path=stored_ref if has_backup else None,
     )
     viewer.undo_stack.push(cmd)
     viewer._prefetch_cache.invalidate(viewer.current_file_path)

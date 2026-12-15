@@ -1147,6 +1147,10 @@ class DualDatabaseEngine:
                 cur.execute("ALTER TABLE media ADD COLUMN shutter_count INTEGER;")
             if "exiftool_enriched" not in media_cols:
                 cur.execute("ALTER TABLE media ADD COLUMN exiftool_enriched INTEGER DEFAULT 0;")
+            if "recipe_json" not in media_cols:
+                cur.execute("ALTER TABLE media ADD COLUMN recipe_json TEXT;")
+            if "recipe_file_sig" not in media_cols:
+                cur.execute("ALTER TABLE media ADD COLUMN recipe_file_sig TEXT;")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_ocr_pending ON media(is_video, ocr_scanned);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_stack_parent ON media(stack_parent_id);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_media_live_companion ON media(live_companion_for_id);")
@@ -1442,7 +1446,8 @@ class DualDatabaseEngine:
             self.close_all()
 
     def reset_all_databases(self) -> None:
-        """Closes all connections, deletes catalog, thumbnails, semantic, and stray DB files, and recreates fresh schemas."""
+        """Closes all connections, deletes catalog, thumbnails, semantic, and stray DB files, and recreates fresh schemas.
+        Intentionally preserves the ``Original Images/`` backup vault so Fresh Start never deletes untouched photo originals."""
         with self.write_lock, self.thumb_write_lock:
             self.close_all()
             targets: list[Path] = []
@@ -1517,16 +1522,30 @@ def migrate_database_directory(
     dst.mkdir(parents=True, exist_ok=True)
 
     db_names = ("catalog.db", "thumbnails.db", "semantic_vectors.db")
-    to_move: list[tuple[Path, Path, int]] = []
+    to_move: list[tuple[Path, Path, int, str]] = []
     total_bytes = 0
     for name in db_names:
         sp = src / name
         if sp.is_file():
             sz = sp.stat().st_size
-            to_move.append((sp, dst / name, sz))
+            to_move.append((sp, dst / name, sz, name))
             total_bytes += sz
 
+    src_vault = src / "Original Images"
+    dst_vault = dst / "Original Images"
+    if src_vault.is_dir():
+        for sp in sorted(src_vault.rglob("*")):
+            if sp.is_file():
+                rel = sp.relative_to(src_vault)
+                sz = sp.stat().st_size
+                to_move.append((sp, dst_vault / rel, sz, f"Original Images/{rel.as_posix()}"))
+                total_bytes += sz
+
     if not to_move:
+        if src_vault.is_dir():
+            dst_vault.mkdir(parents=True, exist_ok=True)
+            shutil.rmtree(src_vault, ignore_errors=True)
+            return ["Original Images"]
         return []
 
     usage = shutil.disk_usage(dst)
@@ -1538,11 +1557,12 @@ def migrate_database_directory(
             f"Not enough free disk space in '{dst}' (need {need_mb:.1f} MB with safety margin, only {free_mb:.1f} MB available)."
         )
 
-    staged: list[tuple[Path, Path, Path, int]] = []
+    staged: list[tuple[Path, Path, Path, int, str]] = []
     bytes_done = 0
     chunk_size = 1024 * 1024  # 1 MB
     try:
-        for sp, dp, expected_sz in to_move:
+        for sp, dp, expected_sz, label in to_move:
+            dp.parent.mkdir(parents=True, exist_ok=True)
             part = dp.with_name(f"{dp.name}.migrating")
             with open(sp, "rb") as rf, open(part, "wb") as wf:
                 while True:
@@ -1554,37 +1574,43 @@ def migrate_database_directory(
                     wf.write(buf)
                     bytes_done += len(buf)
                     if progress_cb is not None:
-                        progress_cb(bytes_done, total_bytes, sp.name)
+                        progress_cb(bytes_done, total_bytes, label)
             actual_sz = part.stat().st_size
             if actual_sz != expected_sz:
-                raise IOError(f"Size mismatch copying {sp.name}: expected {expected_sz}, got {actual_sz}")
-            staged.append((sp, part, dp, expected_sz))
+                raise IOError(f"Size mismatch copying {label}: expected {expected_sz}, got {actual_sz}")
+            staged.append((sp, part, dp, expected_sz, label))
 
         # Commit all staged files atomically
         migrated_names: list[str] = []
-        for sp, part, dp, _sz in staged:
+        for sp, part, dp, _sz, label in staged:
             os.replace(part, dp)
-            migrated_names.append(sp.name)
+            if "/" not in label:
+                migrated_names.append(sp.name)
+        if src_vault.is_dir():
+            migrated_names.append("Original Images")
 
         # Delete source files and stale WAL/SHM only after every destination file is committed
-        for sp, _part, _dp, _sz in staged:
-            for suffix in ("", "-wal", "-shm"):
+        for sp, _part, _dp, _sz, label in staged:
+            suffixes = ("", "-wal", "-shm") if "/" not in label else ("",)
+            for suffix in suffixes:
                 cand = sp if not suffix else sp.with_name(sp.name + suffix)
                 try:
                     if cand.exists():
                         cand.unlink()
                 except OSError:
                     pass
+        if src_vault.is_dir():
+            shutil.rmtree(src_vault, ignore_errors=True)
         return migrated_names
     except Exception:
-        for _sp, part, _dp, _sz in staged:
+        for _sp, part, _dp, _sz, _label in staged:
             try:
                 if part.exists():
                     part.unlink()
             except OSError:
                 pass
         # Also clean up the active file being copied if it failed mid-copy
-        for _sp, dp, _sz in to_move:
+        for _sp, dp, _sz, _label in to_move:
             p_rem = dp.with_name(f"{dp.name}.migrating")
             try:
                 if p_rem.exists():

@@ -1226,6 +1226,8 @@ class SearchScopeBar(QFrame):
                     parts.append(calendar.month_name[int(dm)])
                 if dy is not None:
                     parts.append(str(dy))
+                elif dm is not None and dd is None:
+                    parts.append("(any year)")
                 return " ".join(parts) or "Date"
 
             if date_label:

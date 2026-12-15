@@ -5320,29 +5320,29 @@ class RibbonToolbar(QWidget):
         for btn in getattr(self, "edit_grid_properties", []):
             self._set_button_compact(btn, width < 880)
 
-        # --- 4. Find Tab Priority Collapse ---
+        # --- 4. Find Tab Priority Collapse (reclaimed ~110px from consolidated Date taken) ---
         if hasattr(self, "find_face_carousel"):
-            if width >= 1450:
+            if width >= 1340:
                 self.find_face_carousel.set_visible_faces(9)
-            elif width >= 1370:
+            elif width >= 1260:
                 self.find_face_carousel.set_visible_faces(8)
-            elif width >= 1290:
+            elif width >= 1180:
                 self.find_face_carousel.set_visible_faces(7)
-            elif width >= 1220:
+            elif width >= 1110:
                 self.find_face_carousel.set_visible_faces(6)
-            elif width >= 1150:
+            elif width >= 1040:
                 self.find_face_carousel.set_visible_faces(5)
-            elif width >= 1070:
+            elif width >= 960:
                 self.find_face_carousel.set_visible_faces(4)
-            elif width >= 990:
+            elif width >= 880:
                 self.find_face_carousel.set_visible_faces(3)
-            elif width >= 900:
+            elif width >= 790:
                 self.find_face_carousel.set_visible_faces(2)
             else:
                 self.find_face_carousel.set_visible_faces(1)
 
         for btn in getattr(self, "find_file_edited_media", []):
-            self._set_button_compact(btn, width < 1180)
+            self._set_button_compact(btn, width < 1080)
 
         # --- 5. View Tab Priority Collapse (zero-overlap cascade) ---
         is_viewer_zoom = hasattr(self, "btn_zoom_actual") and self.btn_zoom_actual.isVisible()
@@ -6984,7 +6984,7 @@ class RibbonToolbar(QWidget):
     def _build_find_tab(self) -> QWidget:
         """
         'Find' tab matching Windows Live Photo Gallery reference screenshots:
-        1. Date taken: Dates, Months, Years dropdown buttons
+        1. Date taken: Consolidated Date taken heatmap popover button
         2. People: Face carousel + stacked (+ and / / or) toggle buttons
         3. Rated: Rated dropdown button + stacked (↑ and higher / ↓ and lower / = only) mode buttons
         4. Tags: Tags dropdown button + stacked (+ and / / or) toggle buttons
@@ -6996,26 +6996,17 @@ class RibbonToolbar(QWidget):
         hbox.setContentsMargins(4, 2, 4, 2)
         hbox.setSpacing(4)
 
-        # 1. Date taken Group (Dates, Months, Years)
+        # 1. Date taken Group (Consolidated Calendar Density Heatmap Popover)
         grp_dates = _RibbonGroupBox("Date taken", page)
         d_hbox = QHBoxLayout()
         d_hbox.setContentsMargins(0, 0, 0, 0)
         d_hbox.setSpacing(2)
 
-        self.btn_find_dates = self._make_tool_btn("Dates", "dates_grid", grp_dates, large=True)
-        self.btn_find_dates.setToolTip("Filter by relative date range")
-        self._build_dates_menu(self.btn_find_dates)
-        d_hbox.addWidget(self.btn_find_dates)
-
-        self.btn_find_months = self._make_tool_btn("Months", "months_grid", grp_dates, large=True)
-        self.btn_find_months.setToolTip("Filter by month")
-        self._build_months_menu(self.btn_find_months)
-        d_hbox.addWidget(self.btn_find_months)
-
-        self.btn_find_years = self._make_tool_btn("Years", "years_stack", grp_dates, large=True)
-        self.btn_find_years.setToolTip("Filter by year")
-        self._build_years_menu(self.btn_find_years)
-        d_hbox.addWidget(self.btn_find_years)
+        self.btn_find_date_taken = self._make_tool_btn("Date taken", "dates_grid", grp_dates, large=True)
+        self.btn_find_date_taken.setToolTip("Filter by date taken, presets, or calendar heatmap")
+        self.btn_find_date_taken.clicked.connect(lambda: self.action_triggered.emit("open_date_heatmap_popover"))
+        self.btn_find_dates = self.btn_find_date_taken
+        d_hbox.addWidget(self.btn_find_date_taken)
         grp_dates.content_layout.addLayout(d_hbox)
         hbox.addWidget(grp_dates)
 
@@ -7209,51 +7200,6 @@ class RibbonToolbar(QWidget):
     # -------------------------------------------------------------------------
     # Find Tab Menu Builders & Signal Dispatchers
     # -------------------------------------------------------------------------
-    def _build_dates_menu(self, btn: QToolButton) -> None:
-        menu = QMenu(btn)
-        dates_items = [
-            ("Today", "today"),
-            ("Yesterday", "yesterday"),
-            ("This week", "this_week"),
-            ("Last week", "last_week"),
-            ("This month", "this_month"),
-            ("Last month", "last_month"),
-            ("This year", "this_year"),
-            ("Last year", "last_year"),
-        ]
-        for label, code in dates_items:
-            act = menu.addAction(label)
-            act.triggered.connect(lambda _c=False, cd=code: self._on_date_code_selected(cd))
-        menu.addSeparator()
-        act_clear = menu.addAction("Clear date filter")
-        act_clear.triggered.connect(lambda: self.date_filter_selected.emit(None, None, None))
-        btn.setMenu(menu)
-
-    def _on_date_code_selected(self, code: str) -> None:
-        self.date_preset_selected.emit(str(code))
-
-    def _build_months_menu(self, btn: QToolButton) -> None:
-        menu = QMenu(btn)
-        for m in range(1, 13):
-            month_name = calendar.month_name[m]
-            act = menu.addAction(month_name)
-            act.triggered.connect(lambda _c=False, mn=m: self.date_filter_selected.emit(None, mn, None))
-        menu.addSeparator()
-        act_clear = menu.addAction("Clear month filter")
-        act_clear.triggered.connect(lambda: self.date_filter_selected.emit(None, None, None))
-        btn.setMenu(menu)
-
-    def _build_years_menu(self, btn: QToolButton) -> None:
-        menu = QMenu(btn)
-        current_year = datetime.datetime.now().year
-        for yr in range(current_year, current_year - 12, -1):
-            act = menu.addAction(str(yr))
-            act.triggered.connect(lambda _c=False, y=yr: self.date_filter_selected.emit(y, None, None))
-        menu.addSeparator()
-        act_clear = menu.addAction("Clear year filter")
-        act_clear.triggered.connect(lambda: self.date_filter_selected.emit(None, None, None))
-        btn.setMenu(menu)
-
     def _build_rated_menu(self, btn: QToolButton) -> None:
         menu = create_wlpg_rating_menu(
             btn,

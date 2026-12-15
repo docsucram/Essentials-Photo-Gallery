@@ -791,6 +791,7 @@ class YearInReviewWorkspace(CreateWorkspaceBase):
         repo: Any,
         *,
         include_private: bool = False,
+        initial_year: int | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -798,7 +799,7 @@ class YearInReviewWorkspace(CreateWorkspaceBase):
         self.repo = repo
         self.include_private = bool(include_private)
 
-        self._selected_year: int | None = None
+        self._selected_year: int | None = int(initial_year) if initial_year is not None else None
         self._available_years: list[int] = []
         self._aspect_id: str = "widescreen"
         self._palette_id: str = "editorial_light"

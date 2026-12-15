@@ -1306,6 +1306,12 @@ class CatalogRepository:
                     params.extend([start_ts, end_ts])
                 if date_subclauses:
                     where_clauses.append(f"({' OR '.join(date_subclauses)})")
+            elif spec.date_year is None and spec.date_month is not None:
+                from src.db.timeline_queries import build_any_year_month_clause
+
+                sub_sql, sub_params = build_any_year_month_clause(spec.date_month, spec.date_day)
+                where_clauses.append(sub_sql)
+                params.extend(sub_params)
 
         dows = [str(int(d)) for d in (getattr(spec, "days_of_week", ()) or ()) if 0 <= int(d) <= 6 or int(d) == -1]
         if dows:
@@ -6606,11 +6612,33 @@ class CatalogRepository:
                 return None
             backup_path = str(row["original_backup_path"])
             conn.execute(
-                "UPDATE media SET original_backup_path = NULL, edited_at = NULL WHERE id = ?;",
+                "UPDATE media SET original_backup_path = NULL, edited_at = NULL, "
+                "recipe_json = NULL, recipe_file_sig = NULL WHERE id = ?;",
                 (media_id,),
             )
             conn.commit()
             return backup_path
+
+    def get_media_recipe(self, media_id: int) -> tuple[str | None, str | None]:
+        """Returns `(recipe_json, recipe_file_sig)` for a media row."""
+        row = self.engine.catalog_conn().execute(
+            "SELECT recipe_json, recipe_file_sig FROM media WHERE id = ?;", (int(media_id),)
+        ).fetchone()
+        if row is None:
+            return None, None
+        return row["recipe_json"], row["recipe_file_sig"]
+
+    def set_media_recipe(
+        self, media_id: int, recipe_json: str | None, recipe_file_sig: str | None
+    ) -> None:
+        """Persists or clears `recipe_json` and `recipe_file_sig` for a media row."""
+        with self.engine.write_lock:
+            conn = self.engine.catalog_conn()
+            conn.execute(
+                "UPDATE media SET recipe_json = ?, recipe_file_sig = ? WHERE id = ?;",
+                (recipe_json, recipe_file_sig, int(media_id)),
+            )
+            conn.commit()
 
     def prune_expired_backups(
         self, retention_days: int = 30, now_epoch: int | None = None
@@ -6639,7 +6667,8 @@ class CatalogRepository:
             expired_paths = [str(r["original_backup_path"]) for r in rows]
             placeholders = ",".join("?" for _ in expired_ids)
             conn.execute(
-                f"UPDATE media SET original_backup_path = NULL, edited_at = NULL WHERE id IN ({placeholders});",
+                f"UPDATE media SET original_backup_path = NULL, edited_at = NULL, "
+                f"recipe_json = NULL, recipe_file_sig = NULL WHERE id IN ({placeholders});",
                 expired_ids,
             )
             conn.commit()

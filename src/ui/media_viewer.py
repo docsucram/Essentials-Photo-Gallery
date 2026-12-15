@@ -3312,6 +3312,7 @@ class SingleMediaViewer(QWidget):
         """Immediately rotates current master image in memory (0ms lag, no disk reload)."""
         if self.master_np_rgb is None or self.current_is_video:
             return
+        self._has_destructive_pixel_edits = True
         self._stop_animated_image()
         k = -1 if clockwise else 1
         self.master_np_rgb = np.ascontiguousarray(np.rot90(self.master_np_rgb, k))
@@ -3451,8 +3452,22 @@ class SingleMediaViewer(QWidget):
 
         self._original_pixmap = None
         self._adjusted_pixmap = None
+        self._is_comparing = False
+        self._pre_compare_pixmap = None
         self._using_display_proxy_pixmap = False
         self._is_thumbnail_preview_only = False
+        self._has_destructive_pixel_edits = False
+        self._recipe_hydrated = False
+        self._hydrated_recipe_baseline = None
+        self._saved_recipe_orig_face_rects = None
+        self._is_dirty = False
+        self._saved_recipe_available = False
+        if self.current_media_id is not None and getattr(self, "catalog_repo", None) is not None:
+            try:
+                r_json, _r_sig = self.catalog_repo.get_media_recipe(int(self.current_media_id))
+                self._saved_recipe_available = bool(r_json)
+            except Exception:
+                pass
         self.current_recipe = PhotoAdjustmentRecipe()
         if not getattr(self, "_preserve_undo_on_load", False):
             self.undo_stack.clear()
@@ -3464,6 +3479,18 @@ class SingleMediaViewer(QWidget):
         if not apply_locked_zoom_state(self, _locked_zoom):
             self.set_zoom_mode("fit")
         self.recipe_changed.emit(self.current_recipe)
+        if self._saved_recipe_available:
+            try:
+                mw = self.window()
+                dock = getattr(mw, "right_tag_dock", None)
+                if (
+                    dock is not None
+                    and not dock.isHidden()
+                    and dock.current_mode() in ("fine_tune", "depth_light")
+                ):
+                    self.hydrate_saved_recipe_if_needed()
+            except Exception:
+                pass
 
         # Draw face regions strictly for static images (is_video == 0)
         if not self.current_is_video:
@@ -4103,6 +4130,7 @@ class SingleMediaViewer(QWidget):
         self.btn_crop_apply.setEnabled(self.is_crop_mode)
 
         if self.is_crop_mode:
+            self.hydrate_saved_recipe_if_needed()
             self._dismiss_depth_light_pane_if_active(keep_fine_tune=focus_straighten)
             self._crop_pre_existing_rect = self.current_recipe.crop_rect
             self._crop_pre_existing_straighten_deg = float(getattr(self.current_recipe, "straighten_deg", 0.0))
@@ -8405,6 +8433,7 @@ class SingleMediaViewer(QWidget):
 
         self.master_np_rgb = clean_rgb
         self.master_alpha = combined_alpha
+        self._has_destructive_pixel_edits = True
         cmd = _AlphaCutoutUndoCommand(
             self, before_rgb, before_alpha, clean_rgb, combined_alpha, "Remove Background"
         )
@@ -8430,18 +8459,38 @@ class SingleMediaViewer(QWidget):
     def is_split_compare_enabled(self) -> bool: return bool(hasattr(self, "_split_curtain_overlay") and self._split_curtain_overlay.is_active())
     def set_edit_pane_mode(self, mode: str) -> None: self._split_curtain_overlay.set_viewer_edit_pane_mode(self, mode) if hasattr(self, "_split_curtain_overlay") else None
     def is_split_compare_allowed(self) -> bool: return hasattr(self, "_split_curtain_overlay") and self._split_curtain_overlay.is_viewer_split_allowed(self)
+    def hydrate_saved_recipe_if_needed(self) -> bool:
+        from src.ui.viewer_save_helper import hydrate_saved_recipe_if_needed
+        return hydrate_saved_recipe_if_needed(self)
+
     def set_split_compare_mode(self, active: bool) -> None:
+        if active:
+            self.hydrate_saved_recipe_if_needed()
         if hasattr(self, "_split_curtain_overlay"):
             self.split_compare_changed.emit(self._split_curtain_overlay.apply_viewer_mode(self, active))
     set_split_compare_enabled = set_split_compare_mode
     def toggle_split_compare_mode(self) -> None:
+        if not self.is_split_compare_enabled():
+            self.hydrate_saved_recipe_if_needed()
         if hasattr(self, "_split_curtain_overlay"): self._split_curtain_overlay.toggle_viewer_mode(self)
 
     def set_compare_mode(self, active: bool) -> None:
         """Temporarily toggles between adjusted view and unedited original view."""
-        if active and hasattr(self, "_split_curtain_overlay") and self._split_curtain_overlay.is_active(): self.set_split_compare_mode(False)
-        self._is_comparing = active
+        if active and getattr(self, "_is_comparing", False):
+            return
+        if not active and not getattr(self, "_is_comparing", False):
+            return
         if active:
+            if getattr(self, "_adjusted_pixmap", None) is not None:
+                self._pre_compare_pixmap = self._adjusted_pixmap
+            elif hasattr(self, "pixmap_item") and self.pixmap_item is not None:
+                self._pre_compare_pixmap = self.pixmap_item.pixmap()
+            else:
+                self._pre_compare_pixmap = None
+            self.hydrate_saved_recipe_if_needed()
+            if hasattr(self, "_split_curtain_overlay") and self._split_curtain_overlay.is_active():
+                self.set_split_compare_mode(False)
+            self._is_comparing = True
             if getattr(self, "_original_pixmap", None) is not None:
                 self.pixmap_item.setPixmap(self._original_pixmap)
             else:
@@ -8449,11 +8498,15 @@ class SingleMediaViewer(QWidget):
                 if target_np is not None:
                     h, w = target_np.shape[:2]
                     qimg = QImage(target_np.data, w, h, 3 * w, QImage.Format_RGB888).copy()
-                    pix = QPixmap.fromImage(qimg)
-                    self.pixmap_item.setPixmap(pix)
+                    self.pixmap_item.setPixmap(QPixmap.fromImage(qimg))
         else:
-            if getattr(self, "_adjusted_pixmap", None) is not None:
-                self.pixmap_item.setPixmap(self._adjusted_pixmap)
+            self._is_comparing = False
+            restored_pm = getattr(self, "_adjusted_pixmap", None)
+            if restored_pm is None or restored_pm.isNull():
+                restored_pm = getattr(self, "_pre_compare_pixmap", None)
+            self._pre_compare_pixmap = None
+            if restored_pm is not None and not restored_pm.isNull():
+                self.pixmap_item.setPixmap(restored_pm)
             else:
                 self._render_current_recipe()
         self._sync_virtual_light_gizmos()
@@ -8694,6 +8747,7 @@ class SingleMediaViewer(QWidget):
         """Analyzes scene dynamic range, color cast, and selected auto options, applying balanced parameters."""
         if self.master_np_rgb is None:
             return
+        self.hydrate_saved_recipe_if_needed()
         eff_opts = options if options is not None else getattr(self, "_auto_adjust_options", None)
         auto_rec = analyze_auto_adjust(self.master_np_rgb, options=eff_opts)
         auto_rec.crop_rect = self.current_recipe.crop_rect
@@ -8722,6 +8776,7 @@ class SingleMediaViewer(QWidget):
         """Applies selected adjustment groups from a copied recipe as a single undoable step."""
         if self.master_np_rgb is None or source is None:
             return False
+        self.hydrate_saved_recipe_if_needed()
         from src.imaging.opencv_engine import merge_recipe_groups
 
         before = self.current_recipe.copy()
@@ -8787,6 +8842,7 @@ class SingleMediaViewer(QWidget):
     def apply_preset_effect(
         self, effect: str
     ) -> None:
+        self.hydrate_saved_recipe_if_needed()
         before = self.current_recipe.copy()
         self.current_recipe.effect = effect
         label = "Original" if effect == "none" else effect.replace("_", " ").capitalize()
@@ -8834,6 +8890,7 @@ class SingleMediaViewer(QWidget):
         """Commits a new recipe to the undo stack and updates the display."""
         if self.master_np_rgb is None:
             return
+        self.hydrate_saved_recipe_if_needed()
         cmd = RecipeUndoCommand(self, self.current_recipe.copy(), new_recipe.copy(), action_name)
         self.current_recipe = new_recipe.copy()
         self.undo_stack.push(cmd)
@@ -8843,6 +8900,7 @@ class SingleMediaViewer(QWidget):
         """Analyzes and applies balanced exposure parameters without changing color or effects."""
         if self.master_np_rgb is None:
             return
+        self.hydrate_saved_recipe_if_needed()
         auto_rec = analyze_auto_adjust(self.master_np_rgb)
         new_rec = self.current_recipe.copy()
         new_rec.brightness = auto_rec.brightness
@@ -8855,6 +8913,7 @@ class SingleMediaViewer(QWidget):
         """Analyzes and applies balanced color parameters without changing exposure or effects."""
         if self.master_np_rgb is None:
             return
+        self.hydrate_saved_recipe_if_needed()
         auto_rec = analyze_auto_adjust(self.master_np_rgb)
         new_rec = self.current_recipe.copy()
         new_rec.temperature = auto_rec.temperature
@@ -10666,10 +10725,13 @@ class SingleMediaViewer(QWidget):
                     self._cleanup_markup_temp_items(clear_committed=False)
                     return True
 
-        if event.type() == QEvent.WindowDeactivate and getattr(self, "_markup_alt_select_active", False):
-            self._markup_alt_select_active = False
-            if getattr(self, "is_markup_mode", False):
-                self._update_markup_cursor()
+        if event.type() in (QEvent.WindowDeactivate, QEvent.FocusOut):
+            if getattr(self, "_markup_alt_select_active", False):
+                self._markup_alt_select_active = False
+                if getattr(self, "is_markup_mode", False):
+                    self._update_markup_cursor()
+            if getattr(self, "_is_comparing", False):
+                self.set_compare_mode(False)
 
         if event.type() == QEvent.KeyRelease and isinstance(event, QKeyEvent):
             if event.key() == Qt.Key_Alt and getattr(self, "_markup_alt_select_active", False):
@@ -10678,8 +10740,12 @@ class SingleMediaViewer(QWidget):
                     self._update_markup_cursor()
                 event.accept()
                 return True
-            if event.key() in (Qt.Key_B, Qt.Key_Backslash) and not event.isAutoRepeat() and getattr(self, "_is_comparing", False):
-                self.set_compare_mode(False)
+            if event.key() in (Qt.Key_B, Qt.Key_Backslash):
+                if event.isAutoRepeat():
+                    event.accept()
+                    return True
+                if getattr(self, "_is_comparing", False):
+                    self.set_compare_mode(False)
                 event.accept()
                 return True
 
@@ -10704,6 +10770,10 @@ class SingleMediaViewer(QWidget):
         if event.type() == QEvent.KeyPress and isinstance(event, QKeyEvent):
             focus_w_pre = QApplication.focusWidget()
             is_text_entry_pre = isinstance(focus_w_pre, (QLineEdit, QTextEdit, QPlainTextEdit))
+            if event.key() == Qt.Key_Escape and getattr(self, "_is_comparing", False):
+                self.set_compare_mode(False)
+                event.accept()
+                return True
             if (
                 event.key() in (Qt.Key_B, Qt.Key_Backslash)
                 and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier))

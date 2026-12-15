@@ -941,6 +941,7 @@ class LeftNavigationDock(QDockWidget):
     folder_paste_requested = Signal(int, str)
     people_directory_requested = Signal()
     albums_view_requested = Signal()
+    timeline_view_requested = Signal()
     albums_section_requested = Signal(str)  # "all" | "my" | "smart"
     dates_section_requested = Signal()
     section_order_changed = Signal(list)
@@ -3278,19 +3279,9 @@ class LeftNavigationDock(QDockWidget):
             self.filter_changed.emit()
             return
         if ntype == "section_dates":
-            self._updating_tree = True
-            try:
-                self._clear_album_fields()
-                self._reset_non_album_facets()
-                self._dates_section_active = True
-                if item.childCount() > 0:
-                    item.setExpanded(True)
-                self._sync_tree_selection()
-            finally:
-                self._updating_tree = False
-            self._update_summary_label()
-            self.filter_changed.emit()
-            self.dates_section_requested.emit()
+            if item.childCount() > 0:
+                item.setExpanded(True)
+            self.timeline_view_requested.emit()
             return
         if ntype == "section_tags":
             self._updating_tree = True

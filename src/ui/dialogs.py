@@ -481,7 +481,11 @@ class AppSettingsDialog(QDialog):
         self.purge_rescan_requested: bool = False
         self.fast_rematch_requested: bool = False
         self.rescan_ocr_requested: bool = False
-        self.originals_dir: str = originals_dir or str(Path.home() / "Pictures" / ".OriginalFiles")
+        from src.core.originals_vault import get_originals_vault_dir, resolve_db_dir_from_repo
+
+        self.originals_dir: str = originals_dir or str(
+            get_originals_vault_dir(resolve_db_dir_from_repo(engine))
+        )
 
         # Load Save as copy settings from QSettings if not explicitly passed
         settings = QSettings("PhotoGallery64", "PhotoGallery64")
@@ -1113,66 +1117,9 @@ class AppSettingsDialog(QDialog):
 
         v_edit.addWidget(self.grp_unsaved)
 
-        orig_group = QGroupBox("Original photos", tab_edit)
-        orig_layout = QVBoxLayout(orig_group)
-        orig_layout.setContentsMargins(12, 10, 12, 10)
-        orig_layout.setSpacing(8)
-        lbl_orig_desc = QLabel(
-            "Edited photos keep untouched pre-edit copies inside .OriginalFiles so you can revert later. Clean up expired copies below to free disk space.",
-            orig_group,
-        )
-        lbl_orig_desc.setWordWrap(True)
-        orig_layout.addWidget(lbl_orig_desc)
+        from src.ui.options_dialog import build_originals_options_group
 
-        self.lbl_go_orig = QLabel(
-            f"<a href='open_originals' style='color: {'#60A5FA' if self._is_dark else '#0066CC'}; text-decoration: underline;'>Go to original photos folder</a>",
-            orig_group,
-        )
-        self.lbl_go_orig.setOpenExternalLinks(False)
-        self.lbl_go_orig.setToolTip(
-            "Opens the hidden backup folder where untouched pre-edit copies of your photos are kept (.OriginalFiles)."
-        )
-        self.lbl_go_orig.linkActivated.connect(self._on_open_originals_link)
-        orig_layout.addWidget(self.lbl_go_orig)
-
-        h_ret_row = QHBoxLayout()
-        h_ret_row.setSpacing(10)
-        h_ret_row.addWidget(QLabel("Move originals to Recycle Bin after:", orig_group))
-        self.cmb_retention = QComboBox(orig_group)
-        self.cmb_retention.setMinimumWidth(160)
-        for _rlbl, _rdays in (("Never", 99999), ("One day", 1), ("One week", 7), ("One month", 30), ("Six months", 180), ("One year", 365)):
-            self.cmb_retention.addItem(_rlbl, _rdays)
-        self.cmb_retention.setToolTip(
-            "Automatically cleans up old pre-edit backups after this time to save drive space; choose 'Never' to keep revert originals indefinitely."
-        )
-        best_idx = 4
-        for i in range(self.cmb_retention.count()):
-            if self.cmb_retention.itemData(i) == retention_days:
-                best_idx = i
-                break
-        self.cmb_retention.setCurrentIndex(best_idx)
-        self.cmb_retention.currentIndexChanged.connect(self._on_retention_cmb_changed)
-        h_ret_row.addWidget(self.cmb_retention)
-        h_ret_row.addStretch(1)
-        orig_layout.addLayout(h_ret_row)
-
-        h_prune_row = QHBoxLayout()
-        h_prune_row.setSpacing(10)
-        self.btn_prune_backups = QPushButton("Clean Up Edit Originals", orig_group)
-        self.btn_prune_backups.setToolTip(
-            "Immediately removes expired pre-edit copies inside .OriginalFiles past your retention period (does not affect catalog backups)."
-        )
-        self.btn_prune_backups.clicked.connect(self._on_prune_clicked)
-        h_prune_row.addWidget(self.btn_prune_backups)
-        h_prune_row.addStretch(1)
-        orig_layout.addLayout(h_prune_row)
-
-        self.lbl_orig_status = QLabel("", orig_group)
-        self.lbl_orig_status.setWordWrap(True)
-        self.lbl_orig_status.setStyleSheet("color: #3B82F6; font-weight: 600;")
-        self.lbl_orig_status.setVisible(False)
-        orig_layout.addWidget(self.lbl_orig_status)
-        v_edit.addWidget(orig_group)
+        v_edit.addWidget(build_originals_options_group(self, tab_edit, retention_days))
 
         self.spin_retention = QSpinBox(tab_edit)
         self.spin_retention.setRange(1, 99999)
@@ -2344,6 +2291,17 @@ class AppSettingsDialog(QDialog):
         settings.setValue("save_copy_naming_pattern", self.save_copy_naming_pattern())
         settings.setValue("save_copy_switch_view", self.save_copy_switch_view())
         settings.setValue("unsaved_edits_action", self.unsaved_edits_action())
+        if hasattr(self, "rad_orig_per_folder"):
+            from src.core.originals_vault import (
+                ORIGINALS_STORAGE_MODE_KEY,
+                STORAGE_MODE_CENTRAL,
+                STORAGE_MODE_PER_FOLDER,
+            )
+
+            settings.setValue(
+                ORIGINALS_STORAGE_MODE_KEY,
+                STORAGE_MODE_PER_FOLDER if self.rad_orig_per_folder.isChecked() else STORAGE_MODE_CENTRAL,
+            )
         if hasattr(self, "chk_auto_check_updates"):
             settings.setValue(AUTO_UPDATE_CHECK_KEY, self.chk_auto_check_updates.isChecked())
         if hasattr(self, "cmb_update_frequency"):

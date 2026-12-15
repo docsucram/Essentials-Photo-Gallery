@@ -83,6 +83,17 @@ from PySide6.QtWidgets import (
 )
 
 from legacy_reference.imgBrowserv13 import CancellationFlag, LruCache
+from src.core.originals_vault import (
+    ORIGINALS_STORAGE_MODE_KEY,
+    STORAGE_MODE_CENTRAL,
+    delete_original_backup,
+    get_originals_vault_dir,
+    prune_expired_originals,
+    resolve_db_dir_from_repo,
+    resolve_original_backup_path,
+    stash_original_before_edit,
+    sync_backup_after_move_or_rename,
+)
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import (
     ArrangeMode,
@@ -534,22 +545,13 @@ class _MoveFilesUndoCommand(QUndoCommand):
                 self._safe_move(src, dst)
 
             backup_path = backup_map.get(mid)
-            if not backup_path or not os.path.exists(backup_path):
-                disk_b = Path(src).parent / ".OriginalFiles" / Path(src).name
-                if disk_b.exists():
-                    backup_path = str(disk_b)
-
-            new_backup_str: str | None = None
-            if backup_path and os.path.exists(backup_path):
-                dst_backup_dir = Path(os.path.dirname(dst)) / ".OriginalFiles"
-                dst_backup = dst_backup_dir / Path(backup_path).name
-                try:
-                    self._safe_move(backup_path, str(dst_backup))
-                    m["prev_backup_path"] = backup_path
-                    m["curr_backup_path"] = str(dst_backup)
-                    new_backup_str = str(dst_backup)
-                except OSError:
-                    pass
+            db_dir = resolve_db_dir_from_repo(self.main_win.catalog_repo)
+            new_backup_str = sync_backup_after_move_or_rename(
+                backup_path, src, dst, db_dir=db_dir
+            )
+            if new_backup_str and new_backup_str != backup_path:
+                m["prev_backup_path"] = backup_path
+                m["curr_backup_path"] = new_backup_str
 
             # Move .xmp sidecar if present
             src_p = Path(src)
@@ -1764,6 +1766,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.left_nav_dock.flag_filter_requested.connect(self._on_nav_smart_flag_selected)
         self.left_nav_dock.builtin_smart_albums_changed.connect(self._save_builtin_smart_albums_prefs)
         self.left_nav_dock.people_directory_requested.connect(self.open_people_directory_view)
+        self.left_nav_dock.timeline_view_requested.connect(self._on_open_visual_timeline_requested)
         self.left_nav_dock.albums_section_requested.connect(self.open_albums_view)
         self.left_nav_dock.dates_section_requested.connect(self._on_dates_section_requested)
         self.left_nav_dock.section_order_changed.connect(self._on_nav_section_order_changed)
@@ -2468,6 +2471,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         if pdv is not None:
             pdv.repo.set_include_private(enabled)
             pdv.mark_dirty()
+        if getattr(self, "_timeline_view", None) is not None: self._timeline_view.mark_dirty()
         if hasattr(self, "left_nav_dock"):
             self.left_nav_dock.set_private_mode_state(enabled)
         if hasattr(self.ribbon, "act_show_private_folders"):
@@ -3988,6 +3992,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         """Pushes a view/filter navigation state onto the history stack."""
         if self._is_navigating_history:
             return
+        if state.get("view") == "timeline": state = {"view": "timeline", "timeline_year": state.get("timeline_year", state.get("year"))}
         if 0 <= self._nav_index < len(self._nav_history):
             if self._nav_history[self._nav_index] == state:
                 return
@@ -4044,6 +4049,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                     self.people_directory_view.refresh_directory()
                     self.scope_bar.set_scope_label("People directory")
                     self.ribbon.set_scope_label("People")
+            elif view == "timeline":
+                from src.ui.main_window_nav_helpers import apply_timeline_nav_state; from src.ui.secondary_view_factory import ensure_timeline_view
+                apply_timeline_nav_state(self, state, ensure_timeline_view)
             elif view == "albums_view":
                 if hasattr(self, "media_viewer") and self.central_stack.currentWidget() == self.media_viewer:
                     self.show_grid_view()
@@ -4255,9 +4263,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.show_grid_view()
         elif hasattr(self, "media_viewer") and self.central_stack.currentWidget() == self.media_viewer:
             self.show_grid_view()
-        elif hasattr(self, "people_directory_view") and self.central_stack.currentWidget() == self.people_directory_view:
-            self.show_grid_view()
-        elif hasattr(self, "albums_view") and self.central_stack.currentWidget() == self.albums_view:
+        elif self.central_stack.currentWidget() in (getattr(self, "_people_directory_view", None), getattr(self, "_albums_view", None), getattr(self, "_timeline_view", None)):
             self.show_grid_view()
         elif hasattr(self, "batch_people_view") and self.central_stack.currentWidget() == self.batch_people_view:
             self.close_batch_people_view()
@@ -4301,12 +4307,11 @@ class PhotoGalleryMainWindow(QMainWindow):
     def copy_edit_adjustments(self) -> bool:
         """Copies the current photo's non-destructive PhotoAdjustmentRecipe to the session clipboard."""
         from src.imaging.opencv_engine import describe_recipe_changed_groups
+        from src.ui.viewer_save_helper import resolve_copy_edit_recipe
 
-        if self.central_stack.currentWidget() != self.media_viewer:
-            self.show_status_message("Open an edited photo to copy its adjustments.", 3000)
-            return False
-        rec = getattr(self.media_viewer, "current_recipe", None)
+        rec = resolve_copy_edit_recipe(self)
         if rec is None:
+            self.show_status_message("Open or select a photo to copy its adjustments.", 3000)
             return False
         groups = describe_recipe_changed_groups(rec)
         if not any(groups.values()):
@@ -4390,11 +4395,13 @@ class PhotoGalleryMainWindow(QMainWindow):
             if not fpath.exists():
                 continue
             try:
-                backup_dir = fpath.parent / ".OriginalFiles"
-                backup_dir.mkdir(exist_ok=True)
-                bpath = backup_dir / fpath.name
-                if not bpath.exists():
-                    shutil.copy2(fpath, bpath)
+                stored_ref = stash_original_before_edit(
+                    fpath,
+                    media_id=mid,
+                    existing_backup_path=detail.get("original_backup_path"),
+                    storage_mode=str(QSettings("PhotoGallery64", "PhotoGallery64").value(ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL) or STORAGE_MODE_CENTRAL),
+                    db_dir=resolve_db_dir_from_repo(self.catalog_repo),
+                )
                 with Image.open(fpath) as im:
                     rgb_np, alpha_np = decode_pil_to_srgb_and_alpha(im)
                 rendered = render_adjusted_image(rgb_np, pasted_recipe, media_id=mid)
@@ -4403,6 +4410,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                     out_pil.save(fpath, quality=int(getattr(self, "jpeg_quality", 90)))
                 else:
                     out_pil.save(fpath)
+                self._on_pixel_edit_saved(mid, stored_ref)
                 self.thumb_repo.delete_thumbnail(mid)
                 updated += 1
             except Exception:
@@ -4834,7 +4842,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._update_scope_bar_visibility()
         self.rebuild_and_run_query()
 
-    def _on_date_filter_selected(self, y: int | None, m: int | None, d: int | None) -> None:
+    def _on_date_filter_selected(
+        self, y: int | None, m: int | None, d: int | None, *, label: str | None = None
+    ) -> None:
         """Filters media by date taken, ensuring grid view is shown and clearing special filters."""
         if self.central_stack.currentWidget() != self.grid_view:
             self.show_grid_view()
@@ -4842,7 +4852,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._active_special_people_label = None
         self._active_map_media_ids = None
         self._active_date_range = None
-        self._active_date_label = None
+        self._active_date_label = label
         self.left_nav_dock.select_date(y, m, d)
 
     def _clear_date_filter(self) -> None:
@@ -4852,68 +4862,63 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._update_scope_bar_visibility()
         self.rebuild_and_run_query()
 
-    def _on_date_preset_selected(self, code: str) -> None:
-        """Filters media by a relative date preset ('today', 'yesterday', 'this_week', etc.) with a clear chip label."""
-        import calendar
-        import datetime
-
+    def _apply_date_range_filter(self, start_ts: int, end_ts: int, label: str) -> None:
         if self.central_stack.currentWidget() != self.grid_view:
             self.show_grid_view()
-
-        now = datetime.datetime.now()
-        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-
-        if code == "today":
-            start_dt = today_start
-            end_dt = today_start + datetime.timedelta(days=1) - datetime.timedelta(seconds=1)
-            label = "Today"
-        elif code == "yesterday":
-            start_dt = today_start - datetime.timedelta(days=1)
-            end_dt = today_start - datetime.timedelta(seconds=1)
-            label = "Yesterday"
-        elif code == "this_week":
-            start_dt = today_start - datetime.timedelta(days=today_start.weekday())
-            end_dt = start_dt + datetime.timedelta(days=7) - datetime.timedelta(seconds=1)
-            label = "This week"
-        elif code == "last_week":
-            start_dt = today_start - datetime.timedelta(days=today_start.weekday() + 7)
-            end_dt = start_dt + datetime.timedelta(days=7) - datetime.timedelta(seconds=1)
-            label = "Last week"
-        elif code == "this_month":
-            last_day = calendar.monthrange(now.year, now.month)[1]
-            start_dt = today_start.replace(day=1)
-            end_dt = today_start.replace(day=last_day, hour=23, minute=59, second=59)
-            label = "This month"
-        elif code == "last_month":
-            month = now.month - 1 if now.month > 1 else 12
-            year = now.year if now.month > 1 else now.year - 1
-            last_day = calendar.monthrange(year, month)[1]
-            start_dt = datetime.datetime(year, month, 1, 0, 0, 0)
-            end_dt = datetime.datetime(year, month, last_day, 23, 59, 59)
-            label = "Last month"
-        elif code == "this_year":
-            start_dt = datetime.datetime(now.year, 1, 1, 0, 0, 0)
-            end_dt = datetime.datetime(now.year, 12, 31, 23, 59, 59)
-            label = "This year"
-        elif code == "last_year":
-            start_dt = datetime.datetime(now.year - 1, 1, 1, 0, 0, 0)
-            end_dt = datetime.datetime(now.year - 1, 12, 31, 23, 59, 59)
-            label = "Last year"
-        else:
-            return
-
         self._active_special_people_filter = None
         self._active_special_people_label = None
         self._active_map_media_ids = None
         self._setting_date_preset = True
         try:
             self.left_nav_dock.select_date(None, None, None)
-            self._active_date_range = (int(start_dt.timestamp()), int(end_dt.timestamp()))
+            self._active_date_range = (start_ts, end_ts)
             self._active_date_label = label
         finally:
             self._setting_date_preset = False
         self._update_scope_bar_visibility()
         self.rebuild_and_run_query()
+
+    def _on_date_range_selected(self, start_iso: str, end_iso: str, label: str) -> None:
+        from src.db.timeline_queries import iso_range_bounds_utc
+        s_ts, e_ts = iso_range_bounds_utc(start_iso, end_iso)
+        self._apply_date_range_filter(s_ts, e_ts, label)
+
+    def _on_date_preset_selected(self, code: str) -> None:
+        import calendar
+        import datetime
+        from src.ui.date_heatmap_popover import compute_preset_date_range
+
+        if code == "on_this_day":
+            today = datetime.date.today()
+            self._on_date_filter_selected(None, today.month, today.day, label=f"On This Day ({today.day} {calendar.month_abbr[today.month]})")
+            return
+        res = compute_preset_date_range(code)
+        if res is not None:
+            self._apply_date_range_filter(*res)
+
+    def _open_date_heatmap_popover(self) -> None:
+        import calendar
+        from src.ui.date_heatmap_popover import DateHeatmapPopover
+
+        theme_name = getattr(QApplication.instance(), "_active_theme_name", "wlpg_aero")
+        pop = getattr(self, "_date_heatmap_popover", None)
+        if pop is None:
+            pop = DateHeatmapPopover(self, repo=self.catalog_repo, theme_name=theme_name)
+            pop.preset_selected.connect(self._on_date_preset_selected)
+            pop.date_range_selected.connect(self._on_date_range_selected)
+            pop.any_year_month_selected.connect(lambda m: self._on_date_filter_selected(None, m, None, label=f"{calendar.month_name[m]} (any year)"))
+            pop.year_month_selected.connect(lambda y, m: self._on_date_filter_selected(y, m, None))
+            pop.year_selected.connect(lambda y: self._on_date_filter_selected(y, None, None))
+            pop.clear_date_requested.connect(self._clear_date_filter)
+            pop.open_timeline_requested.connect(self._on_open_visual_timeline_requested)
+            self._date_heatmap_popover = pop
+        else:
+            pop.apply_theme(theme_name)
+        pop.refresh_and_show(anchor_widget=getattr(self.ribbon, "btn_find_date_taken", None))
+
+    def _on_open_visual_timeline_requested(self) -> None:
+        from src.ui.main_window_nav_helpers import open_timeline_view_with_history; from src.ui.secondary_view_factory import open_timeline_view
+        open_timeline_view_with_history(self, open_timeline_view)
 
     def _on_rating_filter_selected(self, ratings: Sequence[int]) -> None:
         """Filters media by star rating, ensuring grid view is shown and clearing special filters."""
@@ -7875,7 +7880,6 @@ class PhotoGalleryMainWindow(QMainWindow):
             for s_old, s_new in (
                 (src_p.with_name(src_p.name + ".xmp"), dst_p.with_name(dst_p.name + ".xmp")),
                 (src_p.with_suffix(".xmp"), dst_p.with_suffix(".xmp")),
-                (src_p.parent / ".OriginalFiles" / src_p.name, dst_p.parent / ".OriginalFiles" / dst_p.name),
             ):
                 if s_old.exists() and s_old != src_p and not s_new.exists():
                     try:
@@ -7887,6 +7891,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         if old_path.exists():
             safe_filesystem_op_with_retry(lambda: old_path.rename(new_path))
             _rename_sidecars(old_path, new_path)
+            sync_backup_after_move_or_rename(
+                detail.get("original_backup_path"),
+                old_path,
+                new_path,
+                db_dir=resolve_db_dir_from_repo(self.catalog_repo),
+            )
         self.catalog_repo.rename_media(mid, new_fname)
         self._media_meta_lookup.pop(mid, None)
 
@@ -8145,6 +8155,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._lead_selected_id = media_id
             summary = self.catalog_repo.get_selection_summary([media_id])
             self.right_tag_dock.bind_selection([media_id], summary)
+            if not self.right_tag_dock.isHidden() and self.right_tag_dock.current_mode() in ("fine_tune", "depth_light"):
+                self.media_viewer.hydrate_saved_recipe_if_needed()
             from src.ui.exiftool_enrichment_helper import schedule_exiftool_enrichment
             schedule_exiftool_enrichment(self, media_id, summary)
 
@@ -9009,12 +9021,13 @@ class PhotoGalleryMainWindow(QMainWindow):
             if not fpath.exists():
                 continue
 
-            # Ensure .OriginalFiles backup exists
-            orig_dir = fpath.parent / ".OriginalFiles"
-            orig_dir.mkdir(parents=True, exist_ok=True)
-            backup_path = orig_dir / fpath.name
-            if not backup_path.exists():
-                shutil.copy2(fpath, backup_path)
+            backup_path = stash_original_before_edit(
+                fpath,
+                media_id=mid,
+                existing_backup_path=detail.get("original_backup_path"),
+                storage_mode=str(QSettings("PhotoGallery64", "PhotoGallery64").value(ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL) or STORAGE_MODE_CENTRAL),
+                db_dir=resolve_db_dir_from_repo(self.catalog_repo),
+            )
 
             try:
                 with Image.open(fpath) as pil_img:
@@ -9462,21 +9475,12 @@ class PhotoGalleryMainWindow(QMainWindow):
                         lambda p=fpath: send2trash(str(p)) if send2trash is not None else p.unlink()
                     )
 
-                # 2. Delete .OriginalFiles backup if present
-                backup_path = detail.get("original_backup_path")
-                b_cands = []
-                if backup_path:
-                    b_cands.append(Path(backup_path))
-                b_cands.append(fpath.parent / ".OriginalFiles" / fpath.name)
-                for b_cand in b_cands:
-                    if b_cand.exists():
-                        try:
-                            if send2trash is not None:
-                                send2trash(str(b_cand))
-                            else:
-                                b_cand.unlink()
-                        except OSError:
-                            pass
+                delete_original_backup(
+                    detail.get("original_backup_path"),
+                    media_path=str(fpath),
+                    db_dir=resolve_db_dir_from_repo(self.catalog_repo),
+                    use_trash=True,
+                )
 
                 # 3. Delete .xmp sidecar if present
                 for xmp_cand in (fpath.with_name(fpath.name + ".xmp"), fpath.with_suffix(".xmp")):
@@ -10032,6 +10036,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.right_tag_dock.hide()
         else:
             self.right_tag_dock.set_mode(mode)
+            if mode in ("fine_tune", "depth_light") and self.central_stack.currentWidget() == self.media_viewer:
+                self.media_viewer.hydrate_saved_recipe_if_needed()
             self.right_tag_dock.show()
             self.right_tag_dock.raise_()
             try:
@@ -10177,6 +10183,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._prompt_and_add_folder()
         elif action_id == "open_folder_manager":
             self.open_folder_manager()
+        elif action_id == "open_date_heatmap_popover":
+            self._open_date_heatmap_popover()
         elif action_id == "find_similar":
             target_id: int | None = None
             if self.central_stack.currentWidget() == self.media_viewer:
@@ -10665,17 +10673,14 @@ class PhotoGalleryMainWindow(QMainWindow):
                         if not fpath_str:
                             continue
                         fpath = Path(fpath_str)
-                        bpath = detail.get("original_backup_path") or detail.get("edit_backup_path")
-                        if not bpath or not Path(bpath).exists():
-                            cand = fpath.parent / ".OriginalFiles" / fpath.name
-                            if cand.exists():
-                                bpath = str(cand)
-                        if bpath and Path(bpath).exists():
-                            shutil.copy2(bpath, fpath)
-                            try:
-                                Path(bpath).unlink()
-                            except OSError:
-                                pass
+                        db_dir = resolve_db_dir_from_repo(self.catalog_repo)
+                        b_raw = detail.get("original_backup_path") or detail.get("edit_backup_path")
+                        b_resolved = resolve_original_backup_path(
+                            b_raw, media_path=str(fpath), db_dir=db_dir
+                        )
+                        if b_resolved and b_resolved.exists():
+                            shutil.copy2(b_resolved, fpath)
+                            delete_original_backup(b_raw, media_path=str(fpath), db_dir=db_dir)
                             self._on_pixel_edit_reverted(mid)
                     self.rebuild_and_run_query()
                     self._update_revert_button_state()
@@ -11927,7 +11932,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             find_people_enabled=getattr(self, "find_people_enabled", True),
             tooltip_previews=getattr(self, "tooltip_previews", True),
             jpeg_quality=getattr(self, "jpeg_quality", 90),
-            originals_dir=str(Path.home() / "Pictures" / ".OriginalFiles"),
+            originals_dir=str(get_originals_vault_dir(resolve_db_dir_from_repo(self.catalog_repo))),
             pause_write_back=self.write_back_paused,
             icon_theme=getattr(self, "current_icon_theme", icon_provider.get_icon_theme()),
             engine=self.engine,
@@ -13158,12 +13163,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                 return
             can_revert = False
             if self.media_viewer.current_file_path is not None:
-                bpath = (
-                    self.media_viewer.current_file_path.parent
-                    / ".OriginalFiles"
-                    / self.media_viewer.current_file_path.name
-                )
-                if bpath.exists():
+                from src.ui.viewer_save_helper import _resolve_viewer_backup
+                bpath, _ = _resolve_viewer_backup(self.media_viewer)
+                if bpath is not None and bpath.exists():
                     can_revert = True
             rec = getattr(self.media_viewer, "current_recipe", None)
             has_recipe_edits = (rec is not None and not rec.is_default())
@@ -13175,7 +13177,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             if hasattr(self.ribbon, "set_copy_edits_enabled"):
                 from src.imaging.opencv_engine import describe_recipe_changed_groups
 
-                has_copyable = bool(rec is not None and any(describe_recipe_changed_groups(rec).values()))
+                has_copyable = bool(
+                    (rec is not None and any(describe_recipe_changed_groups(rec).values()))
+                    or getattr(self.media_viewer, "_saved_recipe_available", False)
+                )
                 self.ribbon.set_copy_edits_enabled(has_copyable)
             self.ribbon.set_save_copy_enabled(self.media_viewer.current_file_path is not None)
         else:
@@ -13187,16 +13192,14 @@ class PhotoGalleryMainWindow(QMainWindow):
                 for mid in sel[:25]:
                     detail = self.catalog_repo.get_media_detail(mid)
                     if detail:
-                        bpath = detail.get("original_backup_path") or detail.get("edit_backup_path")
-                        if bpath and Path(bpath).exists():
+                        db_dir = resolve_db_dir_from_repo(self.catalog_repo)
+                        b_raw = detail.get("original_backup_path") or detail.get("edit_backup_path")
+                        b_resolved = resolve_original_backup_path(
+                            b_raw, media_path=detail.get("file_path"), db_dir=db_dir
+                        )
+                        if b_resolved and b_resolved.exists():
                             can_revert = True
                             break
-                        fpath_str = detail.get("file_path")
-                        if fpath_str:
-                            p = Path(fpath_str)
-                            if (p.parent / ".OriginalFiles" / p.name).exists():
-                                can_revert = True
-                                break
             self.ribbon.set_revert_enabled(can_revert)
             if hasattr(self.ribbon, "set_edit_grid_selection_enabled"):
                 self.ribbon.set_edit_grid_selection_enabled(
@@ -13844,6 +13847,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                 getattr(self, "query_interp_bar", None),
                 getattr(self, "_people_directory_view", None),
                 getattr(self, "_albums_view", None),
+                getattr(self, "_timeline_view", None),
+                getattr(self, "_date_heatmap_popover", None),
                 getattr(self, "_batch_people_view", None),
                 getattr(self, "_duplicate_finder_view", None),
                 getattr(self, "_compare_view", None),
@@ -13899,15 +13904,14 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def keyReleaseEvent(self, event: QKeyEvent) -> None:
         mv = getattr(self, "_media_viewer", None)
-        if (
-            event.key() in (Qt.Key_B, Qt.Key_Backslash)
-            and not event.isAutoRepeat()
-            and mv is not None
-            and getattr(mv, "_is_comparing", False)
-        ):
-            mv.set_compare_mode(False)
-            event.accept()
-            return
+        if event.key() in (Qt.Key_B, Qt.Key_Backslash):
+            if event.isAutoRepeat():
+                event.accept()
+                return
+            if mv is not None and getattr(mv, "_is_comparing", False):
+                mv.set_compare_mode(False)
+                event.accept()
+                return
         super().keyReleaseEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
@@ -14571,16 +14575,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             except Exception:
                 pass
 
-        # Prune expired '.OriginalFiles' backups older than self.retention_days
+        # Prune expired backups older than self.retention_days
         try:
-            expired_paths = self.catalog_repo.prune_expired_backups(
-                retention_days=self.retention_days
-            )
-            for p in expired_paths:
-                try:
-                    Path(p).unlink(missing_ok=True)
-                except OSError:
-                    pass
+            prune_expired_originals(self.catalog_repo, self.retention_days)
         except Exception:
             pass
 
@@ -14650,6 +14647,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                     & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier | Qt.MetaModifier)
                 )
                 if is_target:
+                    tv = getattr(self, "_timeline_view", None)
+                    if tv is not None and self.central_stack.currentWidget() == tv and event.key() == Qt.Key_Escape and no_ctrl_alt_shift:
+                        tv.handle_escape_key(); event.accept(); return True
                     mv = getattr(self, "_media_viewer", None)
                     if mv is not None and self.central_stack.currentWidget() == mv:
                         if event.key() == Qt.Key_Escape and no_ctrl_alt_shift:
@@ -15222,6 +15222,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                     event.ignore()
                     return
         if getattr(self, "_single_instance_server", None) is not None: self._single_instance_server.close()
+        if getattr(self, "_timeline_view", None) is not None: self._timeline_view.shutdown_workers()
         if mv_v is not None and hasattr(mv_v, "_prefetch_cache"): mv_v._prefetch_cache.shutdown()
         self._save_app_state()
         self.hide()

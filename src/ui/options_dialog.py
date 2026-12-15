@@ -8,9 +8,10 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
-from PySide6.QtCore import QSettings, Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QSlider,
     QTabWidget,
     QVBoxLayout,
@@ -1507,9 +1509,219 @@ def run_optimize_databases(dialog: QWidget) -> None:
         dialog._refresh_db_stats()
 
 
+class _ConsolidateSignals(QObject):
+    finished = Signal(dict)
+    failed = Signal(str)
+
+
+class _ConsolidateOriginalsRunnable(QRunnable):
+    """Module-level QRunnable for off-thread .OriginalFiles -> Original Images consolidation."""
+
+    def __init__(self, engine: DualDatabaseEngine) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self.engine = engine
+        self.signals = _ConsolidateSignals()
+
+    def run(self) -> None:
+        try:
+            from src.core.originals_vault import consolidate_legacy_originals
+
+            repo = CatalogRepository(self.engine)
+            res = consolidate_legacy_originals(repo)
+            self.signals.finished.emit(res)
+        except Exception as exc:
+            self.signals.failed.emit(str(exc))
+
+
+def build_originals_options_group(dialog: QWidget, parent: QWidget, retention_days: int) -> QGroupBox:
+    """Build the 'Original photos' group box for Options -> Save & Originals."""
+    from src.core.originals_vault import (
+        ORIGINALS_STORAGE_MODE_KEY,
+        STORAGE_MODE_PER_FOLDER,
+        get_originals_vault_dir,
+        normalize_storage_mode,
+        resolve_db_dir_from_repo,
+    )
+    from src.ui.theme_tokens import get_theme_tokens
+
+    tok = get_theme_tokens(
+        getattr(dialog, "_theme_name", None)
+        or ("dark" if getattr(dialog, "_is_dark", False) else "wlpg_aero")
+    )
+    vault_dir = get_originals_vault_dir(resolve_db_dir_from_repo(getattr(dialog, "engine", None)))
+    cur_mode = normalize_storage_mode(
+        str(QSettings("PhotoGallery64", "PhotoGallery64").value(ORIGINALS_STORAGE_MODE_KEY, "") or "")
+    )
+
+    orig_group = QGroupBox("Original photos", parent)
+    orig_layout = QVBoxLayout(orig_group)
+    orig_layout.setContentsMargins(12, 10, 12, 10)
+    orig_layout.setSpacing(8)
+
+    lbl_orig_desc = QLabel(
+        "Edited photos keep untouched pre-edit copies so you can revert later.",
+        orig_group,
+    )
+    lbl_orig_desc.setWordWrap(True)
+    orig_layout.addWidget(lbl_orig_desc)
+
+    lbl_loc_hdr = QLabel("Original Backup Location:", orig_group)
+    lbl_loc_hdr.setStyleSheet("font-weight: 600;")
+    orig_layout.addWidget(lbl_loc_hdr)
+
+    dialog.rad_orig_central = QRadioButton(
+        "Central folder alongside database (Recommended — keeps photo folders clean)",
+        orig_group,
+    )
+    dialog.rad_orig_per_folder = QRadioButton(
+        "Inside each photo folder (.OriginalFiles — portable with folders)",
+        orig_group,
+    )
+    dialog.rad_orig_central.setChecked(cur_mode != STORAGE_MODE_PER_FOLDER)
+    dialog.rad_orig_per_folder.setChecked(cur_mode == STORAGE_MODE_PER_FOLDER)
+    orig_layout.addWidget(dialog.rad_orig_central)
+
+    vault_row = QHBoxLayout()
+    vault_row.setContentsMargins(22, 0, 0, 0)
+    vault_row.setSpacing(8)
+    dialog.lbl_vault_path = QLabel(str(vault_dir), orig_group)
+    dialog.lbl_vault_path.setWordWrap(True)
+    dialog.lbl_vault_path.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
+    vault_row.addWidget(dialog.lbl_vault_path, 1)
+    dialog.btn_open_originals = QPushButton("Open Originals Folder", orig_group)
+    dialog.btn_open_originals.setToolTip(
+        "Opens the centralized Original Images folder where untouched pre-edit copies are kept."
+    )
+    dialog.btn_open_originals.clicked.connect(
+        lambda: (
+            vault_dir.mkdir(parents=True, exist_ok=True),
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(vault_dir))),
+        )
+    )
+    vault_row.addWidget(dialog.btn_open_originals)
+    orig_layout.addLayout(vault_row)
+    orig_layout.addWidget(dialog.rad_orig_per_folder)
+
+    h_ret_row = QHBoxLayout()
+    h_ret_row.setSpacing(10)
+    h_ret_row.addWidget(QLabel("Move originals to Recycle Bin after:", orig_group))
+    dialog.cmb_retention = QComboBox(orig_group)
+    dialog.cmb_retention.setMinimumWidth(160)
+    for _rlbl, _rdays in (
+        ("Never", 99999),
+        ("One day", 1),
+        ("One week", 7),
+        ("One month", 30),
+        ("Six months", 180),
+        ("One year", 365),
+    ):
+        dialog.cmb_retention.addItem(_rlbl, _rdays)
+    dialog.cmb_retention.setToolTip(
+        "Automatically cleans up old pre-edit backups after this time to save drive space; choose 'Never' to keep revert originals indefinitely."
+    )
+    best_idx = 4
+    for i in range(dialog.cmb_retention.count()):
+        if dialog.cmb_retention.itemData(i) == retention_days:
+            best_idx = i
+            break
+    dialog.cmb_retention.setCurrentIndex(best_idx)
+    dialog.cmb_retention.currentIndexChanged.connect(dialog._on_retention_cmb_changed)
+    h_ret_row.addWidget(dialog.cmb_retention)
+    h_ret_row.addStretch(1)
+    orig_layout.addLayout(h_ret_row)
+
+    h_prune_row = QHBoxLayout()
+    h_prune_row.setSpacing(10)
+    dialog.btn_prune_backups = QPushButton("Clean Up Edit Originals", orig_group)
+    dialog.btn_prune_backups.setToolTip(
+        "Immediately removes expired pre-edit copies past your retention period (does not affect catalog backups)."
+    )
+    dialog.btn_prune_backups.clicked.connect(dialog._on_prune_clicked)
+    h_prune_row.addWidget(dialog.btn_prune_backups)
+
+    dialog.btn_consolidate_originals = QPushButton(
+        "Consolidate .OriginalFiles into Central Folder...", orig_group
+    )
+    dialog.btn_consolidate_originals.setToolTip(
+        "Moves older hidden .OriginalFiles backups from your photo folders into the central Original Images folder."
+    )
+    dialog.btn_consolidate_originals.setEnabled(getattr(dialog, "engine", None) is not None)
+    dialog.btn_consolidate_originals.clicked.connect(lambda: run_consolidate_originals(dialog))
+    h_prune_row.addWidget(dialog.btn_consolidate_originals)
+    h_prune_row.addStretch(1)
+    orig_layout.addLayout(h_prune_row)
+
+    dialog.lbl_orig_status = QLabel("", orig_group)
+    dialog.lbl_orig_status.setWordWrap(True)
+    dialog.lbl_orig_status.setStyleSheet(f"color: {tok.accent}; font-weight: 600;")
+    dialog.lbl_orig_status.setVisible(False)
+    orig_layout.addWidget(dialog.lbl_orig_status)
+    return orig_group
+
+
+def run_consolidate_originals(dialog: QWidget) -> None:
+    """Confirm and run off-thread consolidation of legacy .OriginalFiles into the central vault."""
+    engine = getattr(dialog, "engine", None)
+    if engine is None:
+        return
+    ans = QMessageBox.question(
+        dialog,
+        "Consolidate .OriginalFiles into Central Folder",
+        "Move existing hidden .OriginalFiles backups from your cataloged photo folders into "
+        "the central Original Images folder alongside your database?\n\n"
+        "Empty .OriginalFiles folders will be removed automatically; any unrecognized files "
+        "will be left untouched.",
+        QMessageBox.Yes | QMessageBox.No,
+        QMessageBox.Yes,
+    )
+    if ans != QMessageBox.Yes:
+        return
+
+    btn = getattr(dialog, "btn_consolidate_originals", None)
+    lbl = getattr(dialog, "lbl_orig_status", None)
+    if btn is not None:
+        btn.setEnabled(False)
+    if lbl is not None:
+        lbl.setVisible(True)
+        lbl.setText("Consolidating legacy .OriginalFiles backups...")
+
+    worker = _ConsolidateOriginalsRunnable(engine)
+    dialog._consolidate_worker = worker
+
+    def _on_done(res: dict) -> None:
+        if btn is not None:
+            btn.setEnabled(True)
+        moved = int(res.get("moved", 0))
+        dirs_removed = int(res.get("dirs_removed", 0))
+        already = int(res.get("already_central", 0))
+        summary = (
+            f"Moved {moved:,} backup(s) into Original Images and removed {dirs_removed:,} "
+            f"empty .OriginalFiles folder(s)."
+        )
+        if already > 0 and moved == 0:
+            summary = f"All {already:,} backup(s) are already in Original Images (removed {dirs_removed:,} empty folder(s))."
+        if lbl is not None:
+            lbl.setVisible(True)
+            lbl.setText(f"✓ {summary}")
+        QMessageBox.information(dialog, "Consolidation Complete", summary)
+
+    def _on_fail(err: str) -> None:
+        if btn is not None:
+            btn.setEnabled(True)
+        if lbl is not None:
+            lbl.setVisible(True)
+            lbl.setText(f"Consolidation failed: {err}")
+        QMessageBox.warning(dialog, "Consolidation Failed", err)
+
+    worker.signals.finished.connect(_on_done, Qt.ConnectionType.QueuedConnection)
+    worker.signals.failed.connect(_on_fail, Qt.ConnectionType.QueuedConnection)
+    QThreadPool.globalInstance().start(worker)
+
+
 def run_prune_edit_originals(dialog: QWidget) -> None:
-    """Clean expired pre-edit copies inside `.OriginalFiles` immediately when engine is present."""
-    from pathlib import Path
+    """Clean expired pre-edit copies immediately across central and legacy backups."""
+    from src.core.originals_vault import prune_expired_originals
 
     engine = getattr(dialog, "engine", None)
     lbl_status = getattr(dialog, "lbl_orig_status", None) or getattr(dialog, "lbl_maint_status", None)
@@ -1517,7 +1729,7 @@ def run_prune_edit_originals(dialog: QWidget) -> None:
         dialog.prune_backups_requested = True
         if lbl_status is not None:
             lbl_status.setVisible(True)
-            lbl_status.setText("✓ Expired edit-original cleanup (.OriginalFiles) queued on close.")
+            lbl_status.setText("✓ Expired edit-original cleanup queued on close.")
         return
 
     days = int(dialog.retention_days()) if hasattr(dialog, "retention_days") else 180
@@ -1532,7 +1744,7 @@ def run_prune_edit_originals(dialog: QWidget) -> None:
     ans = QMessageBox.question(
         dialog,
         "Clean Up Edit Originals",
-        f"Delete pre-edit image copies in .OriginalFiles older than {days} day(s)?\n\n"
+        f"Delete pre-edit image copies older than {days} day(s)?\n\n"
         "This does not affect your edited photos or SQLite catalog backups.",
         QMessageBox.Yes | QMessageBox.No,
         QMessageBox.Yes,
@@ -1540,19 +1752,13 @@ def run_prune_edit_originals(dialog: QWidget) -> None:
     if ans != QMessageBox.Yes:
         return
 
-    expired = CatalogRepository(engine).prune_expired_backups(days)
-    removed = 0
-    for p in expired:
-        try:
-            Path(p).unlink(missing_ok=True)
-            removed += 1
-        except OSError:
-            pass
+    res = prune_expired_originals(CatalogRepository(engine), days)
+    removed = int(res.get("pruned", 0))
     dialog.prune_backups_requested = False
     if lbl_status is not None:
         lbl_status.setVisible(True)
         if removed > 0:
-            lbl_status.setText(f"✓ Removed {removed:,} expired edit original(s) from .OriginalFiles.")
+            lbl_status.setText(f"✓ Removed {removed:,} expired edit original(s).")
         else:
             lbl_status.setText("✓ No expired edit originals found past your retention period.")
 
@@ -1630,7 +1836,8 @@ def run_rebuild_thumbnails_now(dialog: QWidget) -> None:
 def run_fresh_start_extra_cleanup(main_win: Any) -> None:
     """
     Perform complete Fresh Start wipe on MainWindow:
-    close semantic_repo before deleting semantic_vectors.db / catalog.db / thumbnails.db,
+    close semantic_repo before deleting semantic_vectors.db / catalog.db / thumbnails.db
+    (while explicitly preserving the Original Images backup vault),
     clear QSettings (preserving db/custom_dir), remove settings/breadcrumb JSON files,
     and clear secondary view & delegate caches.
     """

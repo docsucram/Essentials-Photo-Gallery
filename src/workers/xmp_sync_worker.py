@@ -1162,6 +1162,8 @@ class _AsyncFlushWorker(QRunnable):
             updated_mtimes: dict[int, int] = {}
             updated_sizes: dict[int, int] = {}
 
+            from src.imaging.recipe_persistence import compute_file_sig, file_sig_matches
+
             for item in dirty_items:
                 if self.stop_requested and self.stop_requested.is_set():
                     has_more = False
@@ -1169,6 +1171,18 @@ class _AsyncFlushWorker(QRunnable):
                 mid = int(item["id"])
                 if int(item.get("is_video") or 0) == 0 and item.get("width") is None:
                     continue
+                fp = item.get("folder_path")
+                fn = item.get("filename")
+                fpath = (Path(fp) / fn) if (fp and fn) else None
+                pre_recipe: str | None = None
+                pre_sig_matched = False
+                if fpath is not None:
+                    try:
+                        pre_recipe, pre_sig = repo.get_media_recipe(mid)
+                        if pre_recipe and file_sig_matches(fpath, pre_sig):
+                            pre_sig_matched = True
+                    except Exception:
+                        pass
                 try:
                     new_mtime = write_metadata_lossless(
                         item, write_raw_sidecars=self.write_raw_sidecars
@@ -1176,13 +1190,15 @@ class _AsyncFlushWorker(QRunnable):
                     synced_ids.append(mid)
                     if new_mtime is not None:
                         updated_mtimes[mid] = new_mtime
-                        fp = item.get("folder_path")
-                        fn = item.get("filename")
-                        if fp and fn:
+                        if fpath is not None:
                             try:
                                 updated_sizes[mid] = int(
-                                    (Path(fp) / fn).stat(follow_symlinks=False).st_size
+                                    fpath.stat(follow_symlinks=False).st_size
                                 )
+                                if pre_sig_matched and pre_recipe is not None:
+                                    new_sig = compute_file_sig(fpath)
+                                    if new_sig is not None:
+                                        repo.set_media_recipe(mid, pre_recipe, new_sig)
                             except OSError:
                                 pass
                 except Exception as exc:

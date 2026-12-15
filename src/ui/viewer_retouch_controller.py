@@ -39,6 +39,8 @@ class PixelArrayUndoCommand(QUndoCommand):
     ) -> None:
         super().__init__(description, parent)
         self.viewer = viewer
+        if viewer is not None:
+            viewer._has_destructive_pixel_edits = True
 
         # If array shapes and dtypes match, compute the minimal bounding box of modified pixels
         if before_np.shape == after_np.shape and before_np.dtype == after_np.dtype and before_np.size > 0:

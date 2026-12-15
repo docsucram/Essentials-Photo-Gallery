@@ -62,6 +62,10 @@ def mark_nav_dirty(win: Any, sections: set[str] | None = None) -> None:
         win._deferred_nav_refresh_pending = True
     else:
         dirty.update(sections)
+    if sections is None or "dates" in sections:
+        tv = getattr(win, "_timeline_view", None)
+        if tv is not None:
+            tv.mark_dirty()
 
 
 def flush_nav_dirty_if_needed(win: Any) -> bool:
@@ -330,5 +334,47 @@ def handle_hierarchical_escape(win: Any) -> bool:
         return True
 
     return False
+
+
+def ensure_timeline_history_wired(win: Any, tv: Any) -> None:
+    """Connects TimelineView.timeline_state_changed to MainWindow history once."""
+    if tv is None or getattr(tv, "_timeline_history_wired", False):
+        return
+    tv._timeline_history_wired = True
+    tv.timeline_state_changed.connect(lambda yr: on_timeline_state_changed(win, yr))
+
+
+def on_timeline_state_changed(win: Any, year: int | None) -> None:
+    """Records Years <-> Months transitions onto MainWindow's Back/Forward history."""
+    if getattr(win, "_is_navigating_history", False):
+        return
+    win._push_nav_state({"view": "timeline", "timeline_year": int(year) if year is not None else None})
+
+
+def open_timeline_view_with_history(win: Any, open_fn: Any = None) -> Any:
+    """Opens TimelineView via open_fn and ensures history signals are wired."""
+    v = open_fn(win) if open_fn is not None else getattr(win, "_timeline_view", None)
+    ensure_timeline_history_wired(win, v)
+    return v
+
+
+def apply_timeline_nav_state(win: Any, state: dict[str, Any], ensure_fn: Any = None) -> Any:
+    """Restores a Timeline Years or Year-Months entry during Back/Forward navigation."""
+    v = ensure_fn(win) if ensure_fn is not None else getattr(win, "_timeline_view", None)
+    if v is None:
+        return None
+    ensure_timeline_history_wired(win, v)
+    win._restore_docks_after_batch_people()
+    win._active_map_media_ids = None
+    win.grid_view.set_person_header(None)
+    win.card_delegate.set_face_crop_person_id(None)
+    win.central_stack.setCurrentWidget(v)
+    yr = state.get("timeline_year", state.get("year"))
+    v.set_timeline_state(int(yr) if yr is not None else None, emit_state=False)
+    win.scope_bar.set_scope_label("Timeline")
+    win.ribbon.set_scope_label("Timeline")
+    win._update_status_counts()
+    win._update_nav_buttons()
+    return v
 
 

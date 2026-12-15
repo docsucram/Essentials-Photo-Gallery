@@ -367,12 +367,94 @@ def ensure_compare_view(mw: Any) -> Any:
     return v
 
 
-def open_year_in_review_workspace(mw: Any) -> Any:
+def ensure_timeline_view(mw: Any) -> Any:
+    """Lazy-construct TimelineView and connect signals once."""
+    v = getattr(mw, "_timeline_view", None)
+    if v is not None:
+        return v
+
+    from src.ui.timeline_view import TimelineView
+
+    v = TimelineView(mw.engine, mw.catalog_repo, mw.thumb_repo, mw.central_stack)
+    v.open_year_in_gallery_requested.connect(lambda y: _open_year_from_timeline(mw, int(y)))
+    v.open_month_in_gallery_requested.connect(lambda y, m: _open_month_from_timeline(mw, int(y), int(m)))
+    v.open_day_in_gallery_requested.connect(lambda iso: _open_day_from_timeline(mw, iso))
+    v.open_year_in_review_requested.connect(lambda y: open_year_in_review_workspace(mw, initial_year=int(y)))
+    v.back_to_gallery_requested.connect(mw.show_grid_view)
+    mw.central_stack.addWidget(v)
+    mw._timeline_view = v
+    _sync_view_theme(mw, v)
+    return v
+
+
+def _clear_scope_for_timeline_drill(mw: Any) -> None:
+    """Clears prior Album/Smart Album/Folder/Person/Search filters so Timeline counts match Gallery."""
+    if hasattr(mw, "left_nav_dock"):
+        mw.left_nav_dock.clear_all_filters(emit_signal=False, select_all_default=False)
+    mw._favourites_only = False
+    mw._stacks_only = False
+    mw._search_text = ""
+    if hasattr(mw, "scope_bar") and hasattr(mw.scope_bar, "set_search_text"):
+        mw.scope_bar.set_search_text("")
+
+
+def _open_year_from_timeline(mw: Any, year: int) -> None:
+    if not getattr(mw, "_is_navigating_history", False):
+        mw._push_nav_state({"view": "timeline", "timeline_year": None})
+    _clear_scope_for_timeline_drill(mw)
+    mw._on_date_filter_selected(year, None, None)
+
+
+def _open_month_from_timeline(mw: Any, year: int, month: int) -> None:
+    if not getattr(mw, "_is_navigating_history", False):
+        mw._push_nav_state({"view": "timeline", "timeline_year": year})
+    _clear_scope_for_timeline_drill(mw)
+    mw._on_date_filter_selected(year, month, None)
+
+
+def _open_day_from_timeline(mw: Any, iso: str) -> None:
+    from src.ui.date_heatmap_popover import format_date_range_label
+
+    yr = int(iso.split("-")[0])
+    if not getattr(mw, "_is_navigating_history", False):
+        mw._push_nav_state({"view": "timeline", "timeline_year": yr})
+    _clear_scope_for_timeline_drill(mw)
+    mw._on_date_range_selected(iso, iso, format_date_range_label(iso, iso))
+
+
+def open_timeline_view(mw: Any, *, year: int | None = None, push_history: bool = True) -> Any:
+    """Opens the Mylio-style Visual Timeline View (Years or specific Year's Months)."""
+    v = ensure_timeline_view(mw)
+    mw._restore_docks_after_batch_people()
+    mw._active_map_media_ids = None
+    mw.grid_view.set_person_header(None)
+    mw.card_delegate.set_face_crop_person_id(None)
+    mw.central_stack.setCurrentWidget(v)
+    if year is not None:
+        v.open_year_months(int(year))
+    elif v.current_level() == "months":
+        v.show_years_grid(emit_state=True)
+    else:
+        v.refresh_if_needed()
+    mw.scope_bar.set_scope_label("Timeline")
+    mw.ribbon.set_scope_label("Timeline")
+    mw._update_status_counts()
+    if push_history and not getattr(mw, "_is_navigating_history", False):
+        mw._push_nav_state({"view": "timeline", "year": year})
+    return v
+
+
+def open_year_in_review_workspace(mw: Any, *, initial_year: int | None = None) -> Any:
     """Lazy-construct and open Create -> Year in Review inside MainWindow."""
     from src.ui.create_studio.year_in_review_workspace import YearInReviewWorkspace
 
     include_private = bool(getattr(getattr(mw, "catalog_repo", None), "include_private", False))
-    ws = YearInReviewWorkspace(mw.catalog_repo, include_private=include_private, parent=mw)
+    ws = YearInReviewWorkspace(
+        mw.catalog_repo,
+        include_private=include_private,
+        initial_year=initial_year,
+        parent=mw,
+    )
     ws.albums_modified.connect(lambda: mw._mark_nav_dirty("albums") if hasattr(mw, "_mark_nav_dirty") else None)
     mw.open_create_workspace(ws)
     return ws
