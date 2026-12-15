@@ -27,16 +27,20 @@
 Inspired by Microsoft's classic **Windows Live Photo Gallery (WLPG)**, it brings that familiar folder-first workflow to Windows 10 and 11—updated for large archives, modern camera and phone formats, optional offline AI search and face recognition, re-editable photo adjustments, and built-in creation tools.
 
 <p align="center">
-  <img src="docs/images/033_timeline.jpg" alt="Visual Timeline view in Dark Modern theme" width="900">
+  <img src="docs/images/gallery_dark_masonry.jpg" alt="Main Gallery view in Dark Modern theme with Masonry layout" width="900">
 </p>
 
-| Smart &amp; Visual AI Search | Single Image View, Filmstrip &amp; Editor |
+| Visual Timeline View | Smart &amp; Visual AI Search |
 | :---: | :---: |
-| ![Smart natural-language and visual search](docs/images/semantic_v2.jpg) | ![Single image viewer with filmstrip and zoom minimap](docs/images/016_filmstrip_and_zoom_map.jpg) |
+| ![Visual Timeline view by decade and year](docs/images/033_timeline.jpg) | ![Smart natural-language and visual search](docs/images/semantic_v2.jpg) |
 
-| Interactive World Map | Multi-Photo Compare Light Table |
+| Single Image View, Filmstrip &amp; Editor | Multi-Photo Compare Light Table |
 | :---: | :---: |
-| ![Interactive World Map with photo clusters](docs/images/release-0.10.0/world-map-clusters.jpg) | ![Multi-Photo Compare Mode](docs/images/release-0.12.0/compare-mode.jpg) |
+| ![Single image viewer with filmstrip and zoom minimap](docs/images/016_filmstrip_and_zoom_map.jpg) | ![Multi-Photo Compare Mode](docs/images/release-0.12.0/compare-mode.jpg) |
+
+| Interactive World Map | Light Aero Theme &amp; Mosaic Layout |
+| :---: | :---: |
+| ![Interactive World Map with photo clusters](docs/images/release-0.10.0/world-map-clusters.jpg) | ![Gallery view in Light Aero theme with Mosaic layout](docs/images/gallery_light_mosaic.jpg) |
 
 ---
 
