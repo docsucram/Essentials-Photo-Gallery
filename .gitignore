@@ -55,3 +55,11 @@ dist_installer/
 models/
 /models
 *.onnx
+
+# Static website build & synced assets
+site/node_modules/
+site/dist/
+site/.astro/
+site/public/images/
+site/public/app-icon.png
+

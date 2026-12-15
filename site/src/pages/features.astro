@@ -1,0 +1,330 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { withBase } from '../utils/paths';
+
+const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest';
+---
+
+<BaseLayout
+  title="Features & Supported Formats — Essentials Photo Gallery"
+  description="Full feature overview, supported photo/RAW/video formats, and open-source acknowledgements for Essentials Photo Gallery."
+  currentPath="/features/"
+>
+  <section class="page-header">
+    <div class="container">
+      <h1>Features &amp; Supported Formats</h1>
+      <p>
+        Essentials Photo Gallery combines a familiar folder-first desktop interface with modern
+        search, non-destructive editing, culling tools, and broad format support—all running
+        locally on Windows 10 &amp; 11.
+      </p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <div class="feature-group" id="organise-browse">
+        <h2>Organise &amp; Browse</h2>
+        <div class="feature-grid">
+          <div class="feature-card">
+            <h3>Folders, Albums &amp; Smart Albums</h3>
+            <p>
+              Browse your folder tree with subfolder support, drag-and-drop move/copy, static
+              <strong>Albums</strong>, and live rule-based <strong>Smart Albums</strong> across 23+
+              criteria (people, places, dates, tags, camera/lens/EXIF, file type, colour, and
+              optional AI subjects).
+            </p>
+          </div>
+          <div class="feature-card">
+            <h3>Visual Timeline &amp; Trips</h3>
+            <p>
+              Click <strong>Date taken</strong> to browse your archive visually by decade, year, and
+              month with clickable 365-day activity heatmaps, or group your library automatically
+              into <strong>Trips &amp; Events</strong> and save any trip as an album in one click.
+            </p>
+          </div>
+          <div class="feature-card">
+            <h3>Tags, Ratings, Stacks &amp; Best Shots</h3>
+            <p>
+              Organise with nested hierarchical tags, stars, Pick/Reject flags, favourites,
+              automatic burst and RAW+JPEG stacks, or one-click <strong>Best Shots (Highlights)</strong>
+              to surface your sharpest, highest-rated keepers in any folder or search.
+            </p>
+          </div>
+          <div class="feature-card">
+            <h3>Folder Manager &amp; Private Folders</h3>
+            <p>
+              Control per-folder scanning (<em>Scan Always</em>, <em>Scan Once</em>, <em>Exclude</em>)
+              and per-folder AI indexing (<em>Faces</em>, <em>OCR</em>, <em>AI</em>), and hide
+              sensitive folders behind a PIN or Windows Hello lock.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="feature-group" id="search-discover">
+        <h2>Search &amp; Discover</h2>
+        <div class="feature-grid">
+          <div class="feature-card">
+            <h3>Search Everything</h3>
+            <p>
+              Type plain-English queries like <code>monkey or butterfly in thailand &lt;2010</code>,
+              <code>best shots 2025</code>, <code>Fujifilm X-S20</code>, or <code>Alex NOT Ava</code>.
+              Searches across captions, filenames, nested tags, people, cameras, lenses, film
+              profiles, dates, locations, text inside photos (OCR), and optional visual AI—and saves
+              any search as a Smart Album.
+            </p>
+          </div>
+          <div class="feature-card">
+            <h3>Calendar Density Heatmap</h3>
+            <p>
+              Filter by date from a single <strong>Find → Date taken</strong> popover featuring
+              quick presets (<em>Today</em>, <em>Last 30 days</em>, <em>On This Day</em>), a shaded
+              <strong>Days</strong> calendar (<code>Shift+Click</code> for custom ranges),
+              <em>Any year</em> month filters (such as all Julys), and year grids.
+            </p>
+          </div>
+          <div class="feature-card">
+            <h3>Facial Recognition &amp; People</h3>
+            <p>
+              Detect and group faces offline, browse a smooth <strong>People Directory</strong>,
+              review matches quickly in <strong>Batch People Tag</strong>, and clean up
+              double-tagged outliers.
+            </p>
+          </div>
+          <div class="feature-card">
+            <h3>Interactive World Map &amp; Places</h3>
+            <p>
+              Explore geotagged photos on a clustered map with offline tile caching, browse by
+              <strong>Country → State → City</strong> via a built-in offline gazetteer (275,000+
+              places and 48,000+ landmarks), or auto-geotag camera photos from phone shots or GPX
+              tracks.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="feature-group" id="edit-create">
+        <h2>Edit &amp; Create</h2>
+        <div class="feature-grid">
+          <div class="feature-card">
+            <h3>Re-Editable Non-Destructive Adjustments</h3>
+            <p>
+              Quick Auto Adjust, <strong>Fine Tune</strong> (exposure, colour, tone curve, HSL, film
+              looks, <code>.cube</code> 3D LUTs, and automatic Subject/Background/Sky masks),
+              <strong>Crop, Straighten &amp; Guided Upright</strong> perspective correction,
+              <strong>Hold-to-Compare (<code>B</code>)</strong> &amp; <strong>Split View (<code>Y</code>)</strong>,
+              and cross-session <strong>Copy / Paste Edits</strong>. Parametric edits reload from
+              your untouched original when you return to edit, avoiding repeat JPEG recompression.
+            </p>
+          </div>
+          <div class="feature-card">
+            <h3>Retouching, Depth &amp; Markup</h3>
+            <p>
+              <strong>Spot Fix</strong> (blemish heal, <code>Shift+Drag</code> line healing, Red
+              Eye, optional AI Object Eraser), <strong>Depth &amp; Light</strong> (portrait bokeh,
+              interactive 3D relighting, one-click subject cutout / background removal), and vector
+              <strong>Markup</strong> (16 stickers, 12 shapes, text, numbered step badges,
+              EXIF/watermark stamps, and privacy blur).
+            </p>
+          </div>
+          <div class="feature-card">
+            <h3>Create Studio</h3>
+            <p>
+              Build <strong>Photo Collages</strong>, stitch <strong>Panoramas</strong>, swap
+              expressions in group shots with <strong>Photo Fuse</strong>, create <strong>Colour Pop</strong>
+              still edits and <strong>3D Cinematic</strong> motion clips, print contact sheets, or turn any year
+              into a 12-slide <strong>Year in Review</strong> visual story.
+            </p>
+          </div>
+          <div class="feature-card">
+            <h3>Customizable Desktop Interface</h3>
+            <p>
+              Classic Ribbon, Navigation, and Info panes updated with <strong>4 themes</strong>
+              (<em>Light Aero</em>, <em>Light Modern</em>, <em>Dark Studio</em>, <em>Dark Modern</em>),
+              <strong>3 icon packs</strong>, and <strong>4 gallery layouts</strong> (<em>Grid</em>,
+              <em>Tiles</em>, <em>Mosaic</em>, <em>Masonry</em>).
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="feature-group" id="cull-import">
+        <h2>Cull, Clean Up &amp; Import</h2>
+        <div class="feature-grid">
+          <div class="feature-card">
+            <h3>Fast Culling &amp; Multi-Photo Compare</h3>
+            <p>
+              Flick through photos with borderless <strong>Spacebar Quick Preview</strong>,
+              <code>Z</code>/<code>X</code>/<code>F</code> Pick/Reject/Favourite shortcuts, a
+              resizable viewer filmstrip, zoom minimap, camera autofocus-point overlay (<code>A</code>),
+              and 2-to-4-pane <strong>Compare Mode</strong> with synchronized pan/zoom and wipe
+              slider.
+            </p>
+          </div>
+          <div class="feature-card">
+            <h3>Duplicate Finder &amp; Clutter Filtering</h3>
+            <p>
+              Reclaim disk space with the <strong>Duplicate &amp; Burst Finder</strong>, locate
+              matching shots with <strong>Find Similar Photos</strong>, and filter or hide
+              <strong>Docs &amp; Screenshots</strong>.
+            </p>
+          </div>
+          <div class="feature-card">
+            <h3>"Open with" &amp; USB Import</h3>
+            <p>
+              Open external files via Windows <strong>"Open with"</strong> in your running window
+              without cluttering your catalog, or import straight from USB cameras, phones, and SD
+              cards.
+            </p>
+          </div>
+          <div class="feature-card">
+            <h3>Cross-App XMP &amp; Picasa Compatibility</h3>
+            <p>
+              Reads and (when write-back is enabled) writes standard EXIF, XMP, and MWG face-region
+              metadata compatible with Windows Live Photo Gallery, Lightroom Classic / Bridge,
+              digiKam, XnView MP, ACDSee, and Windows File Explorer—preserving third-party develop
+              settings and distinct titles, reading both <code>photo.xmp</code> and
+              <code>photo.ext.xmp</code> sidecars, and auto-importing Google Picasa
+              <code>.picasa.ini</code> albums, stars, captions, and faces. See the
+              <a href={withBase('/blog/moving-from-wlpg-and-picasa/')}>migration guide</a>.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-subtle" id="supported-formats">
+    <div class="container">
+      <h2>Supported Formats</h2>
+      <p class="section-subtitle">
+        Handles everyday photos, modern HEIC/AVIF/JXL, major Camera RAW formats (with fast embedded
+        preview browsing and automatic full-detail zoom), Live &amp; Motion Photos, and video
+        playback with frame capture.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Category</th>
+              <th>Formats</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Photos &amp; Motion</strong></td>
+              <td>
+                <code>JPG</code>/<code>JPEG</code>, <code>PNG</code>, <code>BMP</code>, <code>TIFF</code>,
+                <code>WebP</code> (static &amp; animated), <code>GIF</code>, <code>ICO</code>,
+                <strong>Apple Live Photos</strong>, <strong>Android Motion Photos</strong>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Next-Gen &amp; Wide-Gamut</strong></td>
+              <td>
+                <code>HEIC</code>, <code>HEIF</code>, <code>HIF</code>, <code>AVIF</code>,
+                <code>JPEG XL (.jxl)</code> with colour profile management
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Camera RAW</strong></td>
+              <td>
+                <code>CR2</code>, <code>CR3</code>, <code>NEF</code>, <code>ARW</code>, <code>RAF</code>,
+                <code>DNG</code>, <code>ORF</code>, <code>RW2</code>, <code>PEF</code>, <code>SRW</code>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>Videos</strong></td>
+              <td>
+                <code>MP4</code>, <code>MOV</code>, <code>M4V</code>, <code>MKV</code>, <code>AVI</code>,
+                <code>WMV</code>, <code>FLV</code>, <code>WebM</code>, <code>3GP</code>, <code>TS</code>,
+                <code>MTS</code>, <code>M2TS</code>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="built-with">
+    <div class="container">
+      <h2>Built With &amp; Acknowledgements</h2>
+      <p class="section-subtitle">
+        Essentials Photo Gallery builds on open-source libraries and research:
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Project</th>
+              <th>Role</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><a href="https://doc.qt.io/qtforpython-6/" target="_blank" rel="noopener noreferrer">PySide6 / Qt 6</a></td>
+              <td>Native 64-bit desktop interface and graphics views</td>
+            </tr>
+            <tr>
+              <td><a href="https://www.sqlite.org/" target="_blank" rel="noopener noreferrer">SQLite</a></td>
+              <td>Local catalog, full-text search (FTS5), and spatial map index (R*Tree)</td>
+            </tr>
+            <tr>
+              <td>
+                <a href="https://opencv.org/" target="_blank" rel="noopener noreferrer">OpenCV</a> &amp;
+                <a href="https://numpy.org/" target="_blank" rel="noopener noreferrer">NumPy</a>
+              </td>
+              <td>32-bit image adjustments, panorama stitching, and similarity scoring</td>
+            </tr>
+            <tr>
+              <td>
+                <a href="https://python-pillow.org/" target="_blank" rel="noopener noreferrer">Pillow</a>,
+                <a href="https://github.com/bigcat88/pillow_heif" target="_blank" rel="noopener noreferrer">pillow-heif</a>,
+                <a href="https://github.com/Isotr0py/pillow-jxl-plugin" target="_blank" rel="noopener noreferrer">pillow-jxl-plugin</a> &amp;
+                <a href="https://www.libraw.org/" target="_blank" rel="noopener noreferrer">rawpy / LibRaw</a>
+              </td>
+              <td>Image, next-gen codec, and Camera RAW decoding</td>
+            </tr>
+            <tr>
+              <td><a href="https://onnxruntime.ai/" target="_blank" rel="noopener noreferrer">ONNX Runtime</a></td>
+              <td>Local offline inference for optional AI add-ons</td>
+            </tr>
+            <tr>
+              <td><a href="https://github.com/deepinsight/insightface" target="_blank" rel="noopener noreferrer">InsightFace</a></td>
+              <td>Optional local face detection and recognition</td>
+            </tr>
+            <tr>
+              <td><a href="https://github.com/apple/ml-mobileclip" target="_blank" rel="noopener noreferrer">Apple MobileCLIP2</a></td>
+              <td>Optional local visual semantic search</td>
+            </tr>
+            <tr>
+              <td>
+                <a href="https://github.com/advimman/lama" target="_blank" rel="noopener noreferrer">LaMa</a> &amp;
+                <a href="https://github.com/RapidAI/RapidOCR" target="_blank" rel="noopener noreferrer">RapidOCR</a>
+              </td>
+              <td>Optional local object removal and text-in-photo OCR</td>
+            </tr>
+            <tr>
+              <td><a href="https://exiftool.org/" target="_blank" rel="noopener noreferrer">ExifTool</a></td>
+              <td>Optional enthusiast camera metadata and expanded in-file write-back</td>
+            </tr>
+            <tr>
+              <td>
+                <a href="https://leafletjs.com/" target="_blank" rel="noopener noreferrer">Leaflet</a> &amp;
+                <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">GeoNames</a>
+              </td>
+              <td>Interactive world map and offline places gazetteer</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="hero-actions" style="margin-top: 1.5rem; margin-bottom: 0;">
+        <a class="btn btn-primary" href={DOWNLOAD_URL}>Download Windows Installer (.exe)</a>
+        <a class="btn btn-secondary" href={withBase('/releases/')}>View Release Notes</a>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

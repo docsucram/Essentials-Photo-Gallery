@@ -1,0 +1,149 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { withBase } from '../utils/paths';
+
+const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest';
+---
+
+<BaseLayout
+  title="Privacy, Data Ownership & Uninstall — Essentials Photo Gallery"
+  description="How Essentials Photo Gallery stores its local catalog, protects OneDrive files, handles backups, and uninstalls cleanly."
+  currentPath="/privacy/"
+>
+  <section class="page-header">
+    <div class="container">
+      <h1>Privacy, Data Ownership &amp; Uninstall</h1>
+      <p>
+        Essentials Photo Gallery runs 100% locally on your Windows PC. There are no accounts, no
+        cloud uploads, and no usage telemetry.
+      </p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <div class="summary-card-grid">
+        <div class="summary-card">
+          <h2>Catalog-Only Safe Mode</h2>
+          <p>
+            Writing tags, ratings, or faces back into your photo files is off by default. Everything
+            stays in the local catalog until you explicitly opt into file write-back.
+          </p>
+        </div>
+        <div class="summary-card">
+          <h2>Local &amp; Relocatable Storage</h2>
+          <p>
+            Your photos remain in their existing folders. The SQLite catalog, thumbnail cache, and
+            <code>Original Images</code> backups live in local AppData and can be moved to another
+            drive anytime.
+          </p>
+        </div>
+        <div class="summary-card">
+          <h2>OneDrive Files On-Demand Safe</h2>
+          <p>
+            Cloud-only placeholder files are detected before opening and are never downloaded by
+            background scanners, thumbnailers, OCR, face detection, or duplicate hashing.
+          </p>
+        </div>
+        <div class="summary-card">
+          <h2>Clean Non-Destructive Uninstall</h2>
+          <p>
+            Uninstalling the app or deleting its local catalog never touches or deletes your photos
+            and videos. Optional cleanup takes a single PowerShell command.
+          </p>
+        </div>
+      </div>
+
+      <div class="prose">
+        <h2>Local Catalog &amp; Relocatable Storage</h2>
+        <p>
+          Your photos and videos remain in their original folders on your PC. Essentials Photo
+          Gallery stores its index and caches separately in your local Windows AppData folder:
+        </p>
+        <ul>
+          <li><code>%LOCALAPPDATA%\PhotoGallery\db\catalog.db</code> — SQLite catalog storing folder paths, metadata, tags, albums, faces, and search indexes.</li>
+          <li><code>%LOCALAPPDATA%\PhotoGallery\db\thumbnails.db</code> — cached WebP thumbnails so large galleries scroll smoothly.</li>
+          <li><code>%LOCALAPPDATA%\PhotoGallery\db\Original Images\</code> — untouched original copies backed up automatically before image edits are saved.</li>
+        </ul>
+        <p>
+          You can relocate the database directory (including <code>Original Images</code>) to another
+          drive or enable scheduled automatic database backups in <strong>Options → Database</strong>.
+        </p>
+
+        <h2>Zero Telemetry &amp; Optional Update Check</h2>
+        <p>
+          Essentials Photo Gallery does not collect analytics, crash telemetry, or usage metrics, and
+          it never sends your photos, metadata, or search queries to external servers.
+        </p>
+        <p>
+          The only optional network requests are:
+        </p>
+        <ul>
+          <li><strong>GitHub Releases update check:</strong> checks the public GitHub Releases API to notify you when a newer version is available. This can be turned off in <strong>Options → General</strong>.</li>
+          <li><strong>Optional Add-on downloads:</strong> if you choose to install Face Recognition, Visual Semantic Search, AI Object Eraser, RapidOCR, or ExifTool in <strong>File → Options → Add-ons</strong>, the app downloads those models once to your local machine and runs them offline afterward.</li>
+          <li><strong>World Map tiles:</strong> when you open the interactive World Map, map tiles are loaded and cached locally for offline reuse.</li>
+          <li><strong>Online geotag search &amp; Refine Location (Online):</strong> queries Komoot Photon / OpenStreetMap Nominatim only when you search for a place or click Refine Location, caching results locally.</li>
+        </ul>
+
+        <h2>Safe Mode, XMP Write-Back &amp; Original Backups</h2>
+        <p>
+          By default, Essentials Photo Gallery runs in <strong>catalog-only Safe Mode</strong>:
+          changes to tags, ratings, captions, and face names are stored in <code>catalog.db</code>
+          and never modify your photo files.
+        </p>
+        <p>
+          If you opt into <strong>Write metadata to files</strong> (under <strong>File → Options → General</strong>), ratings,
+          captions, nested keywords, GPS, capture dates, and confirmed MWG face regions embed
+          losslessly in-file for JPEG, PNG, and WebP (plus HEIC/AVIF/JXL, TIFF, DNG, and MP4/MOV
+          when ExifTool is installed)—compatible with Windows Live Photo Gallery, Lightroom
+          Classic / Bridge, digiKam, XnView MP, ACDSee, and Windows File Explorer. Third-party
+          Lightroom <code>crs:*</code> settings, darktable history, and distinct
+          <code>dc:title</code> values are preserved untouched. Both <code>photo.xmp</code> and
+          <code>photo.ext.xmp</code> sidecars are read on scan; opt-in Camera RAW sidecars update
+          existing sidecars in place and default new sidecars to standard <code>photo.xmp</code>.
+          Static Albums, Smart Albums, Pick/Reject flags, AI search indexes, and re-editable edit
+          sliders remain in the local catalog database.
+        </p>
+        <p>
+          Before saving any photo edit, Essentials Photo Gallery automatically copies the untouched
+          original into the centralized <strong>Original Images</strong> folder alongside your
+          database—keeping your photo folders clean for OneDrive or NAS sync while letting you
+          <strong>Revert to original</strong> anytime. An opt-in per-folder <code>.OriginalFiles</code>
+          mode is also available in <strong>Options → Save &amp; Originals</strong>. For details, see
+          <a href={withBase('/blog/wlpg-metadata-safe-mode-and-backups/')}>Safe Mode, XMP Metadata &amp; Original Backups Explained</a>.
+        </p>
+
+        <h2>OneDrive Files On-Demand Safety</h2>
+        <p>
+          Cloud-only OneDrive placeholder files are detected before reading and are never opened by
+          background scanners, thumbnailers, OCR, face detection, or duplicate hashing. Your cloud
+          storage stays untouched unless you explicitly open a file yourself.
+        </p>
+
+        <h2>Clean Windows Uninstall</h2>
+        <p>
+          Uninstalling Essentials Photo Gallery (or deleting its catalog) <strong>never deletes your
+          photos or videos</strong>.
+        </p>
+        <ol>
+          <li>Open <strong>Windows Settings → Apps → Installed apps</strong>, find <strong>Essentials Photo Gallery</strong>, and select <strong>Uninstall</strong>.</li>
+          <li>
+            <em>(Optional)</em> To also remove the local catalog, thumbnail cache, logs, and any
+            optional downloaded add-ons, run in PowerShell:
+            <pre><code>Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\PhotoGallery"</code></pre>
+          </li>
+        </ol>
+        <p>
+          Note: If you edited photos and want to keep your untouched backups in
+          <code>Original Images</code>, move or copy that folder before removing
+          <code>%LOCALAPPDATA%\PhotoGallery</code>.
+        </p>
+
+        <div class="article-footer-callout">
+          Essentials Photo Gallery is free, open-source (GPLv3), and runs locally on Windows 10 &amp; 11.
+          <a href={DOWNLOAD_URL}>Download from GitHub Releases</a>.
+        </div>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

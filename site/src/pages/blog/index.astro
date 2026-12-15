@@ -1,0 +1,44 @@
+---
+import { getCollection } from 'astro:content';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { withBase } from '../../utils/paths';
+
+const posts = (
+  await getCollection('blog', ({ data }) => data.published && !data.draft)
+).sort((a, b) => a.data.order - b.data.order);
+---
+
+<BaseLayout
+  title="Blog — Guides & Explainers — Essentials Photo Gallery"
+  description="Practical guides and explainers on migrating from WLPG or Picasa, XMP metadata and Safe Mode, Smart Search, and optional offline AI add-ons."
+  currentPath="/blog/"
+>
+  <section class="page-header">
+    <div class="container">
+      <h1>Blog &amp; Guides</h1>
+      <p>
+        Plain-English guides and technical explainers covering migration from classic Windows photo
+        managers, metadata safety, search syntax, and optional local add-ons.
+      </p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <div class="card-grid-2">
+        {posts.map((post) => (
+          <article class="blog-card blog-card-subtle">
+            <span class="category-pill">{post.data.category}</span>
+            <h2 class="blog-card-title">
+              <a href={withBase(`/blog/${post.id}/`)}>{post.data.title}</a>
+            </h2>
+            <p class="blog-card-desc">{post.data.description}</p>
+            <a class="blog-card-link" href={withBase(`/blog/${post.id}/`)}>
+              Read article →
+            </a>
+          </article>
+        ))}
+      </div>
+    </div>
+  </section>
+</BaseLayout>

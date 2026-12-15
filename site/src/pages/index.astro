@@ -1,0 +1,310 @@
+---
+import { getCollection } from 'astro:content';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { withBase } from '../utils/paths';
+import { getLatestRelease } from '../utils/releases';
+
+const latestRelease = getLatestRelease();
+const posts = (await getCollection('blog', ({ data }) => data.published && !data.draft))
+  .sort((a, b) => a.data.order - b.data.order)
+  .slice(0, 4);
+
+const REPO_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery';
+const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
+---
+
+<BaseLayout
+  title="Essentials Photo Gallery — Local Photo Manager for Windows"
+  description="A fast, 100% local photo manager and editor for Windows 10 & 11 — inspired by Windows Live Photo Gallery."
+  currentPath="/"
+>
+  <section class="hero">
+    <div class="container">
+      <div class="hero-centered">
+        <a class="hero-release-link" href={withBase(`/releases/#${latestRelease.id}`)}>
+          {latestRelease.version} — Read release notes
+        </a>
+        <h1>A fast, local photo manager for Windows.</h1>
+        <p class="hero-lead">
+          Essentials Photo Gallery is a free, open-source, 64-bit desktop photo manager for people
+          who keep their photos in ordinary folders on their own PC. Inspired by Microsoft's classic
+          Windows Live Photo Gallery, it brings that familiar folder-first workflow to Windows 10
+          and 11 with modern format support, optional offline AI, and re-editable adjustments.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href={DOWNLOAD_URL}>
+            Download Windows Installer (.exe)
+          </a>
+          <a class="btn btn-secondary" href={REPO_URL} target="_blank" rel="noopener noreferrer">
+            View on GitHub
+          </a>
+        </div>
+        <p class="hero-specs">
+          Windows 10 &amp; 11 (64-bit) · Free &amp; GPLv3 · Uses your existing folders · No cloud required
+        </p>
+      </div>
+
+      <figure class="hero-shot">
+        <div class="screenshot-frame">
+          <img
+            src={withBase('images/gallery_dark_masonry.jpg')}
+            alt="Main Gallery view in Dark Modern theme with Masonry layout, Navigation Pane, and Information Pane"
+            data-lightbox="true"
+          />
+        </div>
+        <figcaption class="screenshot-caption">
+          Main Gallery view in Dark Modern theme with Masonry layout, Navigation Pane, and Information Pane. Click any screenshot to inspect full size.
+        </figcaption>
+      </figure>
+
+      <div class="glance-strip" aria-label="At a glance">
+        <div class="glance-item">
+          <h2>100% Local &amp; Folder-First</h2>
+          <p>Works directly with your existing folders; no cloud account or copying.</p>
+        </div>
+        <div class="glance-item">
+          <h2>Built for 500,000+ Photos</h2>
+          <p>64-bit native performance with virtualised scrolling and fast local search.</p>
+        </div>
+        <div class="glance-item">
+          <h2>Optional On-Device AI</h2>
+          <p>Face recognition, semantic search, OCR, and object removal run locally only if you install them.</p>
+        </div>
+        <div class="glance-item">
+          <h2>Open XMP &amp; Picasa Compatible</h2>
+          <p>Reads &amp; writes standard EXIF/XMP/MWG metadata for WLPG, Lightroom, digiKam, XnView MP, ACDSee, and Explorer, plus Picasa import.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-subtle">
+    <div class="container">
+      <div class="highlights-list">
+        <div class="highlight-row">
+          <div class="highlight-copy">
+            <h2>Your Folders, Organized Your Way</h2>
+            <p>
+              Point Essentials Photo Gallery at your existing folders and your files stay right
+              where they are—with familiar desktop panes and flexible ways to slice a large archive.
+            </p>
+            <ul class="highlight-points">
+              <li>Organise with static <strong>Albums</strong>, live rule-based <strong>Smart Albums</strong> across 23+ criteria, nested descriptive tags, stars, and Pick/Reject flags.</li>
+              <li>Built-in OneDrive Files On-Demand protection ensures cloud-only placeholders are never downloaded automatically.</li>
+              <li>Switch between 4 gallery layouts (<em>Grid</em>, <em>Tiles</em>, <em>Mosaic</em>, <em>Masonry</em>), 4 themes, <strong>Trips &amp; Events</strong>, and the <strong>Visual Timeline</strong>.</li>
+            </ul>
+          </div>
+          <div class="highlight-media">
+            <div class="screenshot-frame">
+              <img
+                src={withBase('images/gallery_light_mosaic.jpg')}
+                alt="Folder-first gallery view in Light Aero theme with Mosaic layout, Albums, Tags, and Information Pane"
+                loading="lazy"
+                data-lightbox="true"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="highlight-row is-reversed">
+          <div class="highlight-copy">
+            <h2>Search Everything Locally</h2>
+            <p>
+              Find specific shots in plain English without uploading your library to a cloud
+              service. Combine people, places, cameras, lenses, film profiles, dates, and tags in
+              one search bar.
+            </p>
+            <ul class="highlight-points">
+              <li>Supports queries like <code>monkey or butterfly in thailand &lt;2010</code>, <code>best shots 2025</code>, <code>Fujifilm X-S20</code>, or <code>Alex NOT Ava</code>.</li>
+              <li>Filter by date with the consolidated <strong>Find → Date taken</strong> calendar density heatmap and save any search as a live Smart Album.</li>
+              <li>Optional on-device add-ons add Visual Semantic Search, Face Recognition, and Text-in-Photo OCR—all running offline.</li>
+            </ul>
+          </div>
+          <div class="highlight-media">
+            <div class="screenshot-frame">
+              <img
+                src={withBase('images/smart_search_cropped.jpg')}
+                alt="Smart Search query for monkey or butterfly in Thailand with parsed filter chips and Save as Smart Album"
+                loading="lazy"
+                data-lightbox="true"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="highlight-row">
+          <div class="highlight-copy">
+            <h2>Offline Face Recognition &amp; People Directory</h2>
+            <p>
+              Organise family and friends privately on your own PC. Browse a smooth
+              <strong>People Directory</strong> with <em>Named People</em> and <em>People to Name</em>
+              sections, or click anyone in the Ribbon's <strong>Quick find</strong> strip to filter
+              straight to their photos.
+            </p>
+            <ul class="highlight-points">
+              <li>Review new face matches quickly with <strong>Review Suggestions</strong> and <strong>Batch People Tag</strong> (<em>Confirm Selected</em> / <em>Not This Person</em>).</li>
+              <li>Reads existing Windows Live Photo Gallery, Google Picasa, Lightroom, and digiKam face regions out of the box—no cloud upload required.</li>
+              <li>Control face indexing per folder in <strong>Folder Manager</strong> while skipping cloud-only OneDrive placeholders automatically.</li>
+            </ul>
+          </div>
+          <div class="highlight-media">
+            <div class="screenshot-frame">
+              <img
+                src={withBase('images/people_directory.jpg')}
+                alt="People Directory showing Named People, People to Name, Review Suggestions, and Quick Find strip"
+                loading="lazy"
+                data-lightbox="true"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="highlight-row is-reversed">
+          <div class="highlight-copy">
+            <h2>World Map &amp; Fast Culling</h2>
+            <p>
+              Explore geotagged memories on a clustered map and cull large shoots quickly with
+              keyboard-driven review tools.
+            </p>
+            <ul class="highlight-points">
+              <li>Offline gazetteer with 275,000+ places and 48,000+ landmarks, plus GPX and phone-shot geotag matching.</li>
+              <li>Borderless Spacebar Quick Preview, <code>Z</code>/<code>X</code>/<code>F</code> Pick/Reject/Favourite shortcuts, and camera autofocus-point overlay (<code>A</code>).</li>
+              <li>Built-in <strong>Duplicate &amp; Burst Finder</strong>, Find Similar Photos, and Docs &amp; Screenshots filtering.</li>
+            </ul>
+          </div>
+          <div class="highlight-media">
+            <div class="screenshot-frame">
+              <img
+                src={withBase('images/release-0.10.0/world-map-clusters.jpg')}
+                alt="Interactive World Map with clustered photo pins"
+                loading="lazy"
+                data-lightbox="true"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="highlight-row">
+          <div class="highlight-copy">
+            <h2>Re-Editable Adjustments &amp; Create Studio</h2>
+            <p>
+              Fine-tune photos with exposure, tone curves, HSL, <code>.cube</code> 3D LUTs,
+              automatic Subject/Background/Sky masks, Guided Upright perspective correction, Depth
+              &amp; Light, and vector Markup.
+            </p>
+            <ul class="highlight-points">
+              <li>Untouched originals are backed up automatically into a centralized <strong>Original Images</strong> folder so your photo folders stay clean and you can revert anytime.</li>
+              <li>Reopening an edited photo reloads your saved sliders and crop frame from the untouched original, avoiding repeat JPEG recompression.</li>
+              <li>Create Photo Collages, Panoramas, Photo Fuse group composites, Colour Pop still edits, 3D Cinematic motion clips, and 12-slide Year in Review stories.</li>
+            </ul>
+          </div>
+          <div class="highlight-media">
+            <div class="screenshot-frame">
+              <img
+                src={withBase('images/016_filmstrip_and_zoom_map.jpg')}
+                alt="Single Image View with draggable filmstrip, zoom minimap, and adjustment tools"
+                loading="lazy"
+                data-lightbox="true"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="showcase-block">
+        <h2>More Ways to Review Your Archive</h2>
+        <div class="showcase-grid">
+          <figure class="showcase-figure">
+            <div class="screenshot-frame">
+              <img
+                src={withBase('images/release-0.12.0/compare-mode.jpg')}
+                alt="Multi-Photo Compare Mode side-by-side light table"
+                loading="lazy"
+                data-lightbox="true"
+              />
+            </div>
+            <figcaption>
+              <strong>Multi-Photo Compare Light Table</strong> — Compare 2 to 4 shots side by side with synchronized pan, zoom, and wipe slider.
+            </figcaption>
+          </figure>
+          <figure class="showcase-figure">
+            <div class="screenshot-frame">
+              <img
+                src={withBase('images/033_timeline.jpg')}
+                alt="Visual Timeline view organized by decade, year, and month"
+                loading="lazy"
+                data-lightbox="true"
+              />
+            </div>
+            <figcaption>
+              <strong>Visual Timeline View</strong> — Browse your archive by decade, year, and month with clickable 365-day activity heatmaps.
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <div class="section-header">
+        <h2>Latest from the Blog</h2>
+        <a href={withBase('/blog/')}>All guides &amp; explainers →</a>
+      </div>
+      <p class="section-subtitle">
+        Practical guides on migrating from WLPG or Picasa, how Safe Mode and XMP metadata work,
+        searching your archive, and choosing optional local AI add-ons.
+      </p>
+      <div class="card-grid-2">
+        {posts.map((post) => (
+          <article class="blog-card blog-card-subtle">
+            <span class="category-pill">{post.data.category}</span>
+            <h3 class="blog-card-title">
+              <a href={withBase(`/blog/${post.id}/`)}>{post.data.title}</a>
+            </h3>
+            <p class="blog-card-desc blog-card-desc-clamp">{post.data.description}</p>
+            <a class="blog-card-link" href={withBase(`/blog/${post.id}/`)}>
+              Read article →
+            </a>
+          </article>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-subtle">
+    <div class="container">
+      <h2>Download &amp; Safety Notes</h2>
+      <p class="section-subtitle">
+        Download the standalone 64-bit Windows installer (<code>EssentialsPhotoGallery_Setup_x64.exe</code>)
+        from GitHub Releases—no Python or extra runtime required.
+      </p>
+      <div class="safety-grid">
+        <div class="note-box">
+          <h3>Safe to try on an existing library</h3>
+          <p>
+            Writing tags, ratings, or faces back into your photo files is <strong>off by default</strong>
+            (catalog-only Safe Mode). Everything stays in the local SQLite catalog until you choose
+            to enable file write-back, and image edits automatically back up the untouched original.
+          </p>
+        </div>
+        <div class="note-box">
+          <h3>Windows SmartScreen note</h3>
+          <p>
+            Because this is an independent open-source project without a paid code-signing
+            certificate, Windows SmartScreen may show an <em>"Unknown publisher"</em> warning on
+            first run. Click <strong>More info → Run anyway</strong> to install.
+          </p>
+        </div>
+      </div>
+      <div class="hero-actions" style="margin-top: 1.5rem; margin-bottom: 0;">
+        <a class="btn btn-primary" href={DOWNLOAD_URL}>
+          Download Windows Installer (.exe)
+        </a>
+        <a class="btn btn-secondary" href={withBase('/privacy/')}>
+          Read Privacy &amp; Data Ownership
+        </a>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

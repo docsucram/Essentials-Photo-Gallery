@@ -1,0 +1,102 @@
+---
+import { getCollection, render, type CollectionEntry } from 'astro:content';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { withBase } from '../../utils/paths';
+import { getLatestRelease } from '../../utils/releases';
+
+export async function getStaticPaths() {
+  const posts = (
+    await getCollection('blog', ({ data }) => data.published && !data.draft)
+  ).sort((a, b) => a.data.order - b.data.order);
+
+  return posts.map((post) => ({
+    params: { slug: post.id },
+    props: {
+      post,
+      relatedPosts: posts.filter((other) => other.id !== post.id),
+    },
+  }));
+}
+
+interface Props {
+  post: CollectionEntry<'blog'>;
+  relatedPosts: CollectionEntry<'blog'>[];
+}
+
+const { post, relatedPosts } = Astro.props;
+const { Content, headings } = await render(post);
+const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3);
+const latestRelease = getLatestRelease();
+
+const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest';
+---
+
+<BaseLayout
+  title={`${post.data.title} — Essentials Photo Gallery`}
+  description={post.data.description}
+  currentPath="/blog/"
+>
+  <div class="container article-layout">
+    <div>
+      <header style="margin-bottom: 2rem; padding-bottom: 1.4rem; border-bottom: 1px solid var(--border-light);">
+        <nav class="breadcrumb" aria-label="Breadcrumb">
+          <a href={withBase('/blog/')}>Blog</a>
+          <span aria-hidden="true">/</span>
+          <span>{post.data.title}</span>
+        </nav>
+        <div class="post-category-label">{post.data.category}</div>
+        <h1>{post.data.title}</h1>
+        <p style="color: var(--ink-secondary); max-width: var(--prose-max); margin-bottom: 0;">
+          {post.data.description}
+        </p>
+      </header>
+
+      <article class="prose">
+        <Content />
+
+        <div class="article-footer-callout">
+          Essentials Photo Gallery is free, open-source, and runs locally on Windows 10 &amp; 11.
+          <a href={DOWNLOAD_URL}>Download from GitHub Releases</a>.
+        </div>
+      </article>
+    </div>
+
+    <aside class="article-sidebar" aria-label="Article navigation">
+      {tocHeadings.length > 0 && (
+        <div class="sidebar-box-plain">
+          <div class="sidebar-title">On this page</div>
+          <ul class="sidebar-list">
+            {tocHeadings.map((heading) => (
+              <li class={heading.depth === 3 ? 'toc-depth-3' : undefined}>
+                <a href={`#${heading.slug}`}>{heading.text}</a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {relatedPosts.length > 0 && (
+        <div class="sidebar-box">
+          <div class="sidebar-title">Related articles</div>
+          <ul class="sidebar-list">
+            {relatedPosts.map((other) => (
+              <li>
+                <a href={withBase(`/blog/${other.id}/`)}>{other.data.title}</a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div class="sidebar-box">
+        <div class="sidebar-title">Download {latestRelease.version}</div>
+        <p class="sidebar-download-copy">
+          Free, open-source 64-bit Windows installer. Runs 100% locally with Safe Mode enabled by default.
+        </p>
+        <a class="btn btn-primary btn-sm" href={DOWNLOAD_URL} style="width: 100%;">
+          Download Installer (.exe)
+        </a>
+      </div>
+    </aside>
+  </div>
+</BaseLayout>

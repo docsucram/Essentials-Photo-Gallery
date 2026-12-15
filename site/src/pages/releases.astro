@@ -1,0 +1,46 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { getReleases } from '../utils/releases';
+
+const releases = getReleases();
+const RELEASES_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/releases';
+---
+
+<BaseLayout
+  title="Release Notes — Essentials Photo Gallery"
+  description="Complete release history for Essentials Photo Gallery on Windows 10 & 11."
+  currentPath="/releases/"
+>
+  <section class="page-header">
+    <div class="container">
+      <h1>Release Notes</h1>
+      <p>
+        Release history synced directly from <code>RELEASES.md</code>, matching the published
+        installers (<code>EssentialsPhotoGallery_Setup_x64.exe</code>) on
+        <a href={RELEASES_URL} target="_blank" rel="noopener noreferrer">GitHub Releases</a>.
+      </p>
+    </div>
+  </section>
+
+  <div class="container releases-layout">
+    <aside class="version-jump" aria-label="Jump to version">
+      <div class="version-jump-title">Versions</div>
+      <ul>
+        {releases.map((rel) => (
+          <li>
+            <a href={`#${rel.id}`}>{rel.version}</a>
+          </li>
+        ))}
+      </ul>
+    </aside>
+
+    <div class="releases-content prose" style="max-width: none;">
+      {releases.map((rel) => (
+        <article class="release-entry" id={rel.id}>
+          <h2>{rel.heading}</h2>
+          <Fragment set:html={rel.html} />
+        </article>
+      ))}
+    </div>
+  </div>
+</BaseLayout>

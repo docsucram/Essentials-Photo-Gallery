@@ -1,0 +1,156 @@
+---
+import '../styles/global.css';
+import { withBase } from '../utils/paths';
+
+interface Props {
+  title: string;
+  description?: string;
+  currentPath?: string;
+}
+
+const {
+  title,
+  description = 'A fast, 100% local photo manager and editor for Windows 10 & 11 — inspired by Windows Live Photo Gallery.',
+  currentPath = '/',
+} = Astro.props;
+
+const REPO_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery';
+const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
+const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;
+const ISSUES_URL = `${REPO_URL}/issues`;
+
+const siteBase = Astro.site ?? new URL('https://docsucram.github.io');
+const canonicalUrl = new URL(Astro.url.pathname, siteBase).href;
+const ogImageUrl = new URL(withBase('images/gallery_dark_masonry.jpg'), siteBase).href;
+
+const navItems = [
+  { label: 'Features', href: '/features/' },
+  { label: 'Blog', href: '/blog/' },
+  { label: 'Releases', href: '/releases/' },
+  { label: 'Privacy', href: '/privacy/' },
+];
+
+function isCurrent(href: string): boolean {
+  if (href === '/') {
+    return currentPath === '/' || currentPath === '';
+  }
+  return currentPath.startsWith(href);
+}
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonicalUrl} />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Essentials Photo Gallery" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:image" content={ogImageUrl} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImageUrl} />
+    <link rel="icon" type="image/png" href={withBase('app-icon.png')} />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container nav-bar">
+        <a class="brand" href={withBase('/')}>
+          <img
+            class="brand-icon"
+            src={withBase('app-icon.png')}
+            alt=""
+            width="28"
+            height="28"
+          />
+          <span>Essentials Photo Gallery</span>
+        </a>
+        <nav class="nav-links" aria-label="Main navigation">
+          {navItems.map((item) => (
+            <a
+              class="nav-link"
+              href={withBase(item.href)}
+              aria-current={isCurrent(item.href) ? 'page' : undefined}
+            >
+              {item.label}
+            </a>
+          ))}
+          <a class="nav-link" href={REPO_URL} target="_blank" rel="noopener noreferrer">
+            GitHub
+          </a>
+          <a class="btn btn-primary btn-sm" href={DOWNLOAD_URL}>
+            Download
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <slot />
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-links">
+          <a href={REPO_URL} target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href={DOWNLOAD_URL} target="_blank" rel="noopener noreferrer">Releases</a>
+          <a href={ISSUES_URL} target="_blank" rel="noopener noreferrer">Issues</a>
+          <a href={LICENSE_URL} target="_blank" rel="noopener noreferrer">GPLv3 License</a>
+        </div>
+        <div>100% local · No account · No telemetry</div>
+      </div>
+    </footer>
+
+    <dialog id="screenshot-lightbox" class="lightbox-dialog" aria-label="Full-size screenshot">
+      <div class="lightbox-bar">
+        <p id="lightbox-caption" class="lightbox-caption"></p>
+        <button id="lightbox-close" type="button" class="lightbox-close">Close</button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-img" alt="" />
+      </div>
+    </dialog>
+
+    <script is:inline>
+      (function () {
+        const dialog = document.getElementById('screenshot-lightbox');
+        const dialogImg = document.getElementById('lightbox-img');
+        const dialogCaption = document.getElementById('lightbox-caption');
+        const closeBtn = document.getElementById('lightbox-close');
+        if (!dialog || !dialogImg || !dialogCaption || !closeBtn) return;
+
+        document.addEventListener('click', function (event) {
+          const target = event.target;
+          if (!(target instanceof HTMLImageElement)) return;
+          if (target.dataset.lightbox !== 'true' && !target.closest('.prose')) return;
+          dialogImg.src = target.currentSrc || target.src;
+          dialogImg.alt = target.alt || '';
+          dialogCaption.textContent = target.alt || '';
+          dialog.showModal();
+        });
+
+        closeBtn.addEventListener('click', function () {
+          dialog.close();
+        });
+
+        dialog.addEventListener('click', function (event) {
+          if (event.target === dialog) {
+            dialog.close();
+          }
+        });
+
+        dialog.addEventListener('close', function () {
+          dialogImg.removeAttribute('src');
+          dialogImg.alt = '';
+          dialogCaption.textContent = '';
+        });
+      })();
+    </script>
+  </body>
+</html>
