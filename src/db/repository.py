@@ -231,9 +231,8 @@ def _build_boolean_search_sql(search_text: str, use_ocr_fts: bool = False) -> tu
 
 
 RAW_EXTENSIONS: tuple[str, ...] = (
-    "raf", "cr2", "cr3", "nef", "nrw", "arw", "dng", "orf", "ori",
-    "rw2", "rwl", "raw", "pef", "srw", "3fr", "mrw", "sr2", "srf",
-    "x3f", "erf", "kdc", "dcr", "mos", "mef", "iiq"
+    "raf", "cr2", "cr3", "crw", "nef", "nrw", "arw", "dng", "orf", "ori", "rw2", "rwl", "raw",
+    "pef", "srw", "3fr", "mrw", "sr2", "srf", "x3f", "erf", "kdc", "dcr", "mos", "mef", "iiq", "gpr"
 )
 
 
@@ -2082,11 +2081,11 @@ class CatalogRepository:
                     gkey = "Unknown Orientation"
             elif group_mode in ("file_type", "file type"):
                 e = (ext or "").lower().strip()
-                if e in (".jpg", ".jpeg"):
-                    gkey = "JPEG Image (*.jpg, *.jpeg)"
+                if e in (".jpg", ".jpeg", ".jfif"):
+                    gkey = "JPEG Image (*.jpg, *.jpeg, *.jfif)"
                 elif e == ".png":
                     gkey = "PNG Image (*.png)"
-                elif e in (".dng", ".cr2", ".nef", ".arw", ".raf", ".rw2", ".orf"):
+                elif e.lstrip(".") in RAW_EXTENSIONS:
                     gkey = "RAW Digital Negative (*.raw, *.dng)"
                 elif e == ".mp4":
                     gkey = "MP4 Video (*.mp4)"
@@ -2100,6 +2099,8 @@ class CatalogRepository:
                     gkey = "AVIF Image (*.avif)"
                 elif e == ".jxl":
                     gkey = "JPEG XL Image (*.jxl)"
+                elif e in (".jxr", ".wdp", ".hdp"):
+                    gkey = "JPEG XR Image (*.jxr, *.wdp, *.hdp)"
                 elif e in (".tif", ".tiff"):
                     gkey = "TIFF Image (*.tif, *.tiff)"
                 elif e == ".gif":
@@ -2584,8 +2585,7 @@ class CatalogRepository:
                 )
             return
 
-        raw_exts = {".nef", ".cr2", ".cr3", ".arw", ".dng", ".raf", ".orf", ".rw2", ".pef", ".srw",
-                    "nef", "cr2", "cr3", "arw", "dng", "raf", "orf", "rw2", "pef", "srw"}
+        raw_exts = {f".{e}" for e in RAW_EXTENSIONS} | set(RAW_EXTENSIONS)
         best_row = max(
             rows,
             key=lambda r: (

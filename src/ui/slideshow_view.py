@@ -26,7 +26,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 from PIL import Image, ImageOps
 from PySide6.QtCore import (
@@ -465,6 +464,8 @@ class _SlidePreloadWorker(QRunnable):
 
             # 2. Try OpenCV (handles formats PIL might choke on, or video poster frames)
             try:
+                import cv2
+
                 bgr = cv2.imread(str(p), cv2.IMREAD_COLOR)
                 if bgr is None:
                     cap = cv2.VideoCapture(str(p))
@@ -1039,6 +1040,8 @@ class FullscreenSlideshowDialog(QDialog):
 
             # 2. Try OpenCV (handles formats PIL might choke on, or video poster frames)
             try:
+                import cv2
+
                 bgr = cv2.imread(str(p), cv2.IMREAD_COLOR)
                 if bgr is None:
                     cap = cv2.VideoCapture(str(p))
@@ -1099,6 +1102,9 @@ class FullscreenSlideshowDialog(QDialog):
                 [0.349, 0.686, 0.168],
                 [0.272, 0.534, 0.131],
             ])
+            sepia_arr = None
+            import cv2
+
             sepia_arr = cv2.transform(arr, kernel)
             sepia_arr = np.clip(sepia_arr, 0, 255).astype(np.uint8)
             out_img = QImage(sepia_arr.tobytes(), w, h, w * 3, QImage.Format_RGB888).copy()
@@ -1119,6 +1125,8 @@ class FullscreenSlideshowDialog(QDialog):
             bpl = qimg.bytesPerLine()
             b = qimg.constBits()
             arr = np.frombuffer(b, dtype=np.uint8).reshape((h, bpl))[:, : w * 3].reshape((h, w, 3))
+            import cv2
+
             blurred = cv2.GaussianBlur(arr, (25, 25), 12)
             blurred = (blurred * 0.55).astype(np.uint8)
             out_img = QImage(blurred.tobytes(), w, h, w * 3, QImage.Format_RGB888).copy()

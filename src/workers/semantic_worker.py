@@ -12,7 +12,7 @@ from typing import Any, Sequence
 
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal, Slot
 
-from legacy_reference.imgBrowserv13 import CancellationFlag
+from src.utils.runtime_helpers import CancellationFlag
 from src.core.semantic_engine import (
     DEFAULT_SEMANTIC_MODEL_ID,
     SemanticEngine,

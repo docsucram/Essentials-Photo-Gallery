@@ -113,8 +113,14 @@ def _make_scope_pill_icon(kind: str, is_dark: bool, size: int = 14) -> QIcon:
     return QIcon(pix)
 
 
-def _make_pin_icon(pinned: bool, size: int = 16) -> QIcon:
-    """Draws a crisp pushpin vector icon (vertical pinned when active, angled when unpinned)."""
+def _make_pin_icon(
+    pinned: bool,
+    size: int = 16,
+    *,
+    outline_color: str = "#475569",
+    accent_color: str = "#2563EB",
+) -> QIcon:
+    """Draws a crisp two-state pushpin vector icon (upright filled when pinned, 45°-tilted outline when unpinned)."""
     pix = QPixmap(size, size)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
@@ -122,25 +128,24 @@ def _make_pin_icon(pinned: bool, size: int = 16) -> QIcon:
     s = float(size)
 
     if pinned:
-        # Vertical pin (active / latched)
-        p.setPen(QPen(QColor("#1A4B7D"), 1.0))
-        p.setBrush(QColor("#3A84C8"))
-        p.drawRoundedRect(QRectF(s * 0.32, s * 0.14, s * 0.36, s * 0.22), 1.5, 1.5)
-        p.setBrush(QColor("#236AA8"))
-        p.drawRect(QRectF(s * 0.40, s * 0.36, s * 0.20, s * 0.26))
-        p.setPen(QPen(QColor("#1A3A5C"), 1.8, Qt.SolidLine, Qt.RoundCap))
+        # Upright filled pushpin (active / latched)
+        fill = QColor(accent_color)
+        edge = fill.darker(125)
+        p.setPen(QPen(edge, 1.1))
+        p.setBrush(fill)
+        p.drawRoundedRect(QRectF(s * 0.31, s * 0.14, s * 0.38, s * 0.22), 1.5, 1.5)
+        p.drawRect(QRectF(s * 0.39, s * 0.36, s * 0.22, s * 0.26))
+        p.setPen(QPen(edge, 1.8, Qt.SolidLine, Qt.RoundCap))
         p.drawLine(QPointF(s * 0.50, s * 0.62), QPointF(s * 0.50, s * 0.90))
     else:
-        # Angled pushpin (unpinned / inactive)
+        # 45°-tilted outline pushpin (unpinned / inactive)
         p.save()
         p.translate(s * 0.5, s * 0.5)
         p.rotate(-45)
-        p.setPen(QPen(QColor("#5C728A"), 1.0))
-        p.setBrush(QColor("#8AA4BE"))
+        p.setPen(QPen(QColor(outline_color), 1.35, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(QRectF(-s * 0.18, -s * 0.34, s * 0.36, s * 0.20), 1.5, 1.5)
-        p.setBrush(QColor("#708CA8"))
         p.drawRect(QRectF(-s * 0.10, -s * 0.14, s * 0.20, s * 0.24))
-        p.setPen(QPen(QColor("#3C5268"), 1.6, Qt.SolidLine, Qt.RoundCap))
         p.drawLine(QPointF(0, s * 0.10), QPointF(0, s * 0.38))
         p.restore()
 
@@ -330,6 +335,7 @@ class SearchScopeBar(QFrame):
     customize_subjects_requested = Signal()
     person_boolean_toggled = Signal(str)        # "AND" or "OR"
     tag_boolean_toggled = Signal(str)           # "AND" or "OR"
+    save_smart_album_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -337,6 +343,7 @@ class SearchScopeBar(QFrame):
         self._is_pinned = False
         self._dark_mode = False
         self._is_dark = False
+        self._theme_name = "wlpg_aero"
         self._quick_subjects: list[tuple[str, str]] = []
         self._quick_subject_counts: dict[str, int] = {}
 
@@ -457,33 +464,23 @@ class SearchScopeBar(QFrame):
         r1_layout.addWidget(self.btn_quick_filter)
         r1_layout.addWidget(self.btn_quick_sort)
         r1_layout.addWidget(self.btn_quick_group)
-        r1_layout.addSpacing(4)
+
+        self._chrome_vsep = QFrame(self)
+        self._chrome_vsep.setFrameShape(QFrame.NoFrame)
+        self._chrome_vsep.setFixedSize(1, 16)
+        r1_layout.addSpacing(3)
+        r1_layout.addWidget(self._chrome_vsep, 0, Qt.AlignVCenter)
+        r1_layout.addSpacing(3)
 
         # Pin button (latches open)
         self.btn_pin = QToolButton(self)
+        self.btn_pin.setObjectName("ScopeBarPinBtn")
         self.btn_pin.setCheckable(True)
-        self.btn_pin.setFixedSize(20, 20)
+        self.btn_pin.setFixedSize(22, 22)
         self.btn_pin.setIcon(_make_pin_icon(False, 16))
         self.btn_pin.setIconSize(QSize(16, 16))
         self.btn_pin.setCursor(Qt.PointingHandCursor)
-        self.btn_pin.setToolTip("Pin search bar (keep open)")
-        self.btn_pin.setStyleSheet(
-            """
-            QToolButton {
-                border: 1px solid transparent;
-                background: transparent;
-                border-radius: 2px;
-            }
-            QToolButton:hover {
-                background: #E4EFF9;
-                border-color: #A0C2E2;
-            }
-            QToolButton:checked {
-                background: #CCE2F7;
-                border-color: #7AAAD4;
-            }
-            """ + _AERO_TOOLTIP_STYLE
-        )
+        self.btn_pin.setToolTip("Pin search bar (keep visible)")
         self.btn_pin.toggled.connect(self._on_pin_toggled)
         r1_layout.addWidget(self.btn_pin)
 
@@ -719,16 +716,53 @@ class SearchScopeBar(QFrame):
             """
         )
 
-    def set_dark_mode(self, is_dark: bool) -> None:
+    def apply_theme_mode(self, theme_name: str) -> None:
+        """Apply any of the 4 ThemeTokens themes ('wlpg_aero', 'modern', 'dark', 'dark_modern')."""
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        self._theme_name = tok.name
+        self.set_dark_mode(tok.is_dark, _theme_name=tok.name)
+
+    def _refresh_pin_appearance(self) -> None:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(getattr(self, "_theme_name", "dark" if self._dark_mode else "wlpg_aero"))
+        self.btn_pin.setIcon(
+            _make_pin_icon(
+                self._is_pinned,
+                16,
+                outline_color=tok.text_secondary,
+                accent_color=tok.accent,
+            )
+        )
+        self.btn_pin.setStyleSheet(
+            f"QToolButton#ScopeBarPinBtn {{"
+            f" border: 1px solid transparent; background: transparent; border-radius: {tok.radius_sm}px;"
+            f"}}"
+            f"QToolButton#ScopeBarPinBtn:hover {{"
+            f" background: {tok.bg_hover}; border-color: {tok.border_subtle};"
+            f"}}"
+            f"QToolButton#ScopeBarPinBtn:checked {{"
+            f" background: {tok.selection_bg}; border-color: {tok.accent};"
+            f"}}"
+            + _AERO_TOOLTIP_STYLE
+        )
+        if hasattr(self, "_chrome_vsep"):
+            self._chrome_vsep.setStyleSheet(f"background: {tok.border_subtle}; border: none;")
+
+    def set_dark_mode(self, is_dark: bool, _theme_name: str | None = None) -> None:
         self._dark_mode = bool(is_dark)
         self._is_dark = self._dark_mode
+        self._theme_name = _theme_name if _theme_name is not None else ("dark" if self._dark_mode else "wlpg_aero")
         self._apply_quick_pills_theme(self._dark_mode)
         if hasattr(self, "best_shots_controls_widget"):
             from src.ui.theme_tokens import get_theme_tokens
 
             self.best_shots_controls_widget.apply_theme_tokens(
-                get_theme_tokens("dark" if self._dark_mode else "wlpg_aero")
+                get_theme_tokens(self._theme_name)
             )
+        self._refresh_pin_appearance()
         if not self._dark_mode:
             self._apply_style()
             self.lbl_title.setStyleSheet(
@@ -753,23 +787,6 @@ class SearchScopeBar(QFrame):
                 }
                 QPushButton:hover {
                     color: #004499;
-                }
-                """ + _AERO_TOOLTIP_STYLE
-            )
-            self.btn_pin.setStyleSheet(
-                """
-                QToolButton {
-                    border: 1px solid transparent;
-                    background: transparent;
-                    border-radius: 2px;
-                }
-                QToolButton:hover {
-                    background: #E4EFF9;
-                    border-color: #A0C2E2;
-                }
-                QToolButton:checked {
-                    background: #CCE2F7;
-                    border-color: #7AAAD4;
                 }
                 """ + _AERO_TOOLTIP_STYLE
             )
@@ -841,23 +858,6 @@ class SearchScopeBar(QFrame):
                 }
                 QPushButton:hover {
                     color: #93C5FD;
-                }
-                """ + _AERO_TOOLTIP_STYLE
-            )
-            self.btn_pin.setStyleSheet(
-                """
-                QToolButton {
-                    border: 1px solid transparent;
-                    background: transparent;
-                    border-radius: 2px;
-                }
-                QToolButton:hover {
-                    background: #2A3444;
-                    border-color: #475569;
-                }
-                QToolButton:checked {
-                    background: #1E3A5F;
-                    border-color: #3B82F6;
                 }
                 """ + _AERO_TOOLTIP_STYLE
             )
@@ -950,13 +950,23 @@ class SearchScopeBar(QFrame):
         # Insert pills directly after vertical separator (before trailing stretch)
         insert_idx = max(0, self.r2_layout.count() - 1)
         self.r2_layout.insertWidget(insert_idx, bar)
-        # Reparent AI sensitivity slider + match count to right edge of Row 2 so it never scrolls off
-        if hasattr(bar, "visual_slider_host"):
+        # Reparent right-side AI sensitivity slider + Save as Smart Album cluster onto Row 2
+        if hasattr(bar, "right_controls_host"):
+            bar.right_controls_host.setParent(self._row2_host)
+            self._row2_host_layout.addWidget(bar.right_controls_host, 0)
+        elif hasattr(bar, "visual_slider_host"):
             bar.visual_slider_host.setParent(self._row2_host)
             self._row2_host_layout.addWidget(bar.visual_slider_host, 0)
+        if hasattr(bar, "save_as_smart_album_requested"):
+            bar.save_as_smart_album_requested.connect(self.save_smart_album_requested.emit)
         if hasattr(bar, "visibility_changed"):
             bar.visibility_changed.connect(self._sync_row2_and_height)
         self._sync_row2_and_height()
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        if self._interp_bar is not None and hasattr(self._interp_bar, "set_compact_slider_labels"):
+            self._interp_bar.set_compact_slider_labels(self.width() < 540)
 
     def _sync_row2_and_height(self) -> None:
         has_persistent = bool(
@@ -1388,13 +1398,18 @@ class SearchScopeBar(QFrame):
         self._is_pinned = bool(pinned)
         self.btn_pin.blockSignals(True)
         self.btn_pin.setChecked(self._is_pinned)
-        self.btn_pin.setIcon(_make_pin_icon(self._is_pinned, 16))
+        self.btn_pin.setToolTip(
+            "Unpin search bar (auto-hide when cleared)" if self._is_pinned else "Pin search bar (keep visible)"
+        )
+        self._refresh_pin_appearance()
         self.btn_pin.blockSignals(False)
 
     def _on_pin_toggled(self, checked: bool) -> None:
         self._is_pinned = checked
-        self.btn_pin.setIcon(_make_pin_icon(checked, 16))
-        self.btn_pin.setToolTip("Unpin search bar" if checked else "Pin search bar (keep open)")
+        self.btn_pin.setToolTip(
+            "Unpin search bar (auto-hide when cleared)" if checked else "Pin search bar (keep visible)"
+        )
+        self._refresh_pin_appearance()
         self.pin_toggled.emit(checked)
 
     def _on_close_clicked(self) -> None:

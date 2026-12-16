@@ -26,7 +26,7 @@ from PySide6.QtCore import (
     Signal,
 )
 
-from legacy_reference.imgBrowserv13 import LruCache
+from src.utils.runtime_helpers import LruCache
 from src.db.repository import MediaItemRecord
 
 _GET_GROUP_KEY = operator.attrgetter("group_key")

@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import replace as _dc_replace
 from typing import TYPE_CHECKING, Any
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QFrame,
@@ -41,6 +42,7 @@ from src.core.semantic_engine import (
     get_active_installed_model_id,
     get_model_threshold_bounds,
 )
+from src.ui.icon_provider import get_icon
 from src.ui.theme_tokens import (
     ThemeTokens,
     get_theme_tokens,
@@ -64,7 +66,9 @@ _TOKEN_ICONS: dict[str, str] = {
     "favourites": "♥",
     "best_shots": "✨",
     "media_type": "🎞",
-    "orientation": "🖼",
+    "orientation": "▭",
+    "faces": "👤",
+    "visual": "✨",
     "year": "📅",
     "month": "📅",
     "month_year": "📅",
@@ -89,6 +93,9 @@ _ALT_LABELS: dict[str, str] = {
     "place": "Place",
     "tag": "Tag only",
     "smart": "Smart search",
+    "visual": "Visual search",
+    "faces": "Has faces",
+    "orientation": "Orientation",
     "month": "Month",
     "month_year": "Date",
     "date_range": "Date",
@@ -103,12 +110,11 @@ _ALT_LABELS: dict[str, str] = {
 }
 
 
-def format_match_count(count: int, *, capped: bool = False, cap: int = 2000) -> str:
-    """Formats concise AI hit counter ('AI: 142', 'AI: 0', or 'AI: 2,000+' when capped)."""
+def format_match_count(count: int, *, capped: bool = False, cap: int = 2000, parens: bool = False) -> str:
+    """Formats concise AI hit counter ('AI: 142' or '(142)' when parens=True)."""
     n = max(0, int(count))
-    if capped or n >= int(cap):
-        return f"AI: {int(cap):,}+"
-    return f"AI: {n:,}"
+    val_str = f"{int(cap):,}+" if (capped or n >= int(cap)) else f"{n:,}"
+    return f"({val_str})" if parens else f"AI: {val_str}"
 
 
 class _SemanticEncodeSignals(QObject):
@@ -327,6 +333,7 @@ class QueryInterpretationBar(QFrame):
     sensitivity_changed = Signal(float)     # threshold in [0.10, 0.28]
     visibility_changed = Signal()
     save_as_smart_album_requested = Signal()
+    save_smart_album_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -372,16 +379,24 @@ class QueryInterpretationBar(QFrame):
 
         self._standalone_spacer = outer.addStretch(1)
 
-        # Right-aligned visual sensitivity controls (pinned right on Row 2)
-        self.visual_slider_host = QWidget(self)
+        # Right-aligned controls cluster (pinned right on Row 2): AI Match slider + divider + Save Smart Album icon
+        self.right_controls_host = QWidget(self)
+        self.right_controls_host.setStyleSheet("background: transparent;")
+        rlay = QHBoxLayout(self.right_controls_host)
+        rlay.setContentsMargins(4, 0, 0, 0)
+        rlay.setSpacing(6)
+
+        self.visual_slider_host = QWidget(self.right_controls_host)
         self.visual_slider_host.setStyleSheet("background: transparent;")
         vlay = QHBoxLayout(self.visual_slider_host)
-        vlay.setContentsMargins(6, 0, 0, 0)
-        vlay.setSpacing(5)
+        vlay.setContentsMargins(0, 0, 0, 0)
+        vlay.setSpacing(4)
 
-        self.lbl_visual_status = QLabel("", self.visual_slider_host)
-        self.lbl_visual_status.setFont(QFont("Segoe UI", 8))
-        vlay.addWidget(self.lbl_visual_status)
+        _slider_tip = "Visual match strictness — slide left for broader results, right for stricter matches"
+
+        self.lbl_ai_broad = QLabel("Broad", self.visual_slider_host)
+        self.lbl_ai_broad.setToolTip(_slider_tip)
+        vlay.addWidget(self.lbl_ai_broad)
 
         min_i = int(round(self._min_sensitivity * 100))
         def_i = int(round(self._sensitivity * 100))
@@ -389,26 +404,43 @@ class QueryInterpretationBar(QFrame):
         self.slider_sensitivity = QSlider(Qt.Horizontal, self.visual_slider_host)
         self.slider_sensitivity.setRange(min_i, max_i)
         self.slider_sensitivity.setValue(def_i)
-        self.slider_sensitivity.setFixedWidth(84)
+        self.slider_sensitivity.setFixedWidth(78)
         self.slider_sensitivity.setFixedHeight(16)
         self.slider_sensitivity.setCursor(Qt.PointingHandCursor)
-        self.slider_sensitivity.setToolTip("AI match strictness: Broader (left) ↔ Stricter (right)")
+        self.slider_sensitivity.setToolTip(_slider_tip)
         self.slider_sensitivity.valueChanged.connect(self._on_slider_moved)
         self.slider_sensitivity.sliderReleased.connect(self._emit_sensitivity)
         vlay.addWidget(self.slider_sensitivity)
 
-        self.visual_slider_host.setVisible(False)
-        outer.addWidget(self.visual_slider_host, 0)
+        self.lbl_ai_strict = QLabel("Strict", self.visual_slider_host)
+        self.lbl_ai_strict.setToolTip(_slider_tip)
+        vlay.addWidget(self.lbl_ai_strict)
 
-        self.btn_save_smart_album = QPushButton("Save as Smart Album…", self)
+        self.lbl_visual_status = QLabel("", self.visual_slider_host)
+        vlay.addWidget(self.lbl_visual_status)
+
+        self.visual_slider_host.setVisible(False)
+        rlay.addWidget(self.visual_slider_host, 0)
+
+        self._smart_album_vsep = QFrame(self.right_controls_host)
+        self._smart_album_vsep.setFrameShape(QFrame.NoFrame)
+        self._smart_album_vsep.setFixedSize(1, 16)
+        self._smart_album_vsep.setVisible(False)
+        rlay.addWidget(self._smart_album_vsep, 0, Qt.AlignVCenter)
+
+        self.btn_save_smart_album = QToolButton(self.right_controls_host)
         self.btn_save_smart_album.setObjectName("BtnSaveSmartAlbum")
-        self.btn_save_smart_album.setFixedHeight(22)
+        self.btn_save_smart_album.setFixedSize(26, 24)
+        self.btn_save_smart_album.setIcon(get_icon("save_smart_album", 16))
+        self.btn_save_smart_album.setIconSize(QSize(16, 16))
         self.btn_save_smart_album.setCursor(Qt.PointingHandCursor)
-        self.btn_save_smart_album.setFont(QFont("Segoe UI", 8))
-        self.btn_save_smart_album.setToolTip("Save this Smart Search as a live Smart Album")
-        self.btn_save_smart_album.clicked.connect(self.save_as_smart_album_requested.emit)
+        self.btn_save_smart_album.setToolTip("Save current search as Smart Album…")
+        self.btn_save_smart_album.clicked.connect(self._on_save_smart_album_clicked)
         self.btn_save_smart_album.setVisible(False)
-        outer.addWidget(self.btn_save_smart_album, 0)
+        rlay.addWidget(self.btn_save_smart_album, 0, Qt.AlignVCenter)
+
+        self.right_controls_host.setVisible(False)
+        outer.addWidget(self.right_controls_host, 0)
 
     def sync_sensitivity_bounds(self, model_id: str | None = None) -> None:
         """Sync slider range & default threshold to active SemanticEngine model specs."""
@@ -438,26 +470,58 @@ class QueryInterpretationBar(QFrame):
             self._sens_timer.stop()
         self.sensitivity_changed.emit(self._sensitivity)
 
+    def _on_save_smart_album_clicked(self) -> None:
+        self.save_as_smart_album_requested.emit()
+        self.save_smart_album_requested.emit()
+
+    def set_compact_slider_labels(self, compact: bool) -> None:
+        """Hide Broad/Strict text labels on very narrow widths to avoid clipping."""
+        vis = not bool(compact)
+        if hasattr(self, "lbl_ai_broad"):
+            self.lbl_ai_broad.setVisible(vis)
+        if hasattr(self, "lbl_ai_strict"):
+            self.lbl_ai_strict.setVisible(vis)
+
+    def _sync_right_controls_visibility(self) -> None:
+        vis_slider = not self.visual_slider_host.isHidden()
+        vis_save = not self.btn_save_smart_album.isHidden()
+        if hasattr(self, "_smart_album_vsep"):
+            self._smart_album_vsep.setVisible(vis_slider and vis_save)
+        if hasattr(self, "right_controls_host"):
+            self.right_controls_host.setVisible(vis_slider or vis_save)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        if not self._embedded_in_scope_bar:
+            self.set_compact_slider_labels(self.width() < 380)
+
     def apply_theme_mode(self, theme_name: str) -> None:
         tok = get_theme_tokens(theme_name)
         self._theme_name = tok.name
         self._tokens = tok
 
         self.setStyleSheet("QFrame#QueryInterpretationBar { background: transparent; border: none; }")
-        self.lbl_visual_status.setStyleSheet(f"color: {tok.text_secondary}; background: transparent;")
+        self.lbl_ai_broad.setStyleSheet(f"color: {tok.text_secondary}; font-family: 'Segoe UI'; font-size: 11px; background: transparent;")
+        self.lbl_ai_strict.setStyleSheet(f"color: {tok.text_secondary}; font-family: 'Segoe UI'; font-size: 11px; background: transparent;")
+        self.lbl_visual_status.setStyleSheet(f"color: {tok.text_primary}; font-family: 'Segoe UI'; font-size: 11px; background: transparent;")
+        self._smart_album_vsep.setStyleSheet(f"background: {tok.border_subtle}; border: none;")
         self.slider_sensitivity.setStyleSheet(
             f"QSlider::groove:horizontal {{ height: 4px; background: {tok.border_subtle}; border-radius: 2px; }}"
             f"QSlider::sub-page:horizontal {{ background: {tok.accent}; border-radius: 2px; }}"
             f"QSlider::handle:horizontal {{ width: 11px; height: 11px; margin: -4px 0; "
             f"border-radius: 5px; background: {tok.bg_elevated}; border: 2px solid {tok.accent}; }}"
         )
+        self.btn_save_smart_album.setIcon(get_icon("save_smart_album", 16))
         self.btn_save_smart_album.setStyleSheet(
-            f"QPushButton#BtnSaveSmartAlbum {{"
-            f" background: {tok.bg_elevated}; color: {tok.text_primary};"
-            f" border: 1px solid {tok.border_subtle}; border-radius: 10px;"
-            f" padding: 1px 9px; font-family: 'Segoe UI'; font-size: 8pt;"
+            f"QToolButton#BtnSaveSmartAlbum {{"
+            f" background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 0px;"
             f"}}"
-            f"QPushButton#BtnSaveSmartAlbum:hover {{ border-color: {tok.accent}; background: {tok.bg_hover}; }}"
+            f"QToolButton#BtnSaveSmartAlbum:hover {{"
+            f" background: {tok.bg_hover}; border-color: {tok.accent};"
+            f"}}"
+            f"QToolButton#BtnSaveSmartAlbum:pressed {{"
+            f" background: {tok.selection_bg}; border-color: {tok.accent};"
+            f"}}"
         )
         if self._last_parsed is not None:
             self._last_pill_sig = None
@@ -499,7 +563,7 @@ class QueryInterpretationBar(QFrame):
             return (
                 f"QToolButton {{"
                 f" background: {bg}; color: {fg}; border: none;"
-                f" border-radius: 9px; padding: {pad}; font-family: 'Segoe UI'; font-size: 8pt; font-style: italic;"
+                f" border-radius: 9px; padding: {pad}; font-family: 'Segoe UI'; font-size: 11px; font-style: italic;"
                 f"}}"
                 f"QToolButton:hover {{ background: {tok.bg_hover}; color: {tok.text_primary}; }}"
                 f"{ind_css}"
@@ -526,7 +590,7 @@ class QueryInterpretationBar(QFrame):
         return (
             f"QToolButton {{"
             f" background: {bg}; color: {fg}; border: 1px solid {brd};"
-            f" border-radius: 10px; padding: {pad}; font-family: 'Segoe UI'; font-size: 8pt;"
+            f" border-radius: 10px; padding: {pad}; font-family: 'Segoe UI'; font-size: 11px;"
             f"}}"
             f"QToolButton:hover {{ border-color: {tok.accent}; }}"
             f"{ind_css}"
@@ -573,9 +637,11 @@ class QueryInterpretationBar(QFrame):
     def _is_alt_checked(self, tok_item: ParsedToken, alt_kind: str) -> bool:
         if tok_item.kind == alt_kind:
             return True
-        if ":" in alt_kind and isinstance(tok_item.value, tuple) and len(tok_item.value) >= 1:
+        if ":" in alt_kind:
             base_k, val_s = alt_kind.split(":", 1)
-            return tok_item.kind == base_k and str(tok_item.value[0]) == val_s
+            if isinstance(tok_item.value, tuple) and len(tok_item.value) >= 1:
+                return tok_item.kind == base_k and str(tok_item.value[0]) == val_s
+            return tok_item.kind == base_k and str(tok_item.value) == val_s
         return False
 
     def _set_visible_state(self, visible: bool) -> None:
@@ -609,6 +675,7 @@ class QueryInterpretationBar(QFrame):
             self._clear_pills()
             self.visual_slider_host.setVisible(False)
             self.btn_save_smart_album.setVisible(False)
+            self._sync_right_controls_visibility()
             self._set_visible_state(False)
             return
 
@@ -623,6 +690,7 @@ class QueryInterpretationBar(QFrame):
             self._clear_pills()
             self.visual_slider_host.setVisible(False)
             self.btn_save_smart_album.setVisible(False)
+            self._sync_right_controls_visibility()
             self._set_visible_state(False)
             return
 
@@ -630,8 +698,8 @@ class QueryInterpretationBar(QFrame):
         sig = self._compute_pill_sig(parsed, has_visual, vq)
         if sig != self._last_pill_sig:
             self._rebuild_pills()
-        else:
-            self._sync_visual_host(has_visual)
+        self._sync_visual_host(has_visual)
+        self._sync_right_controls_visibility()
         self._set_visible_state(True)
 
     def set_visual_feedback(
@@ -667,15 +735,17 @@ class QueryInterpretationBar(QFrame):
         if not has_vis:
             self.lbl_visual_status.setText("")
             self.visual_slider_host.setVisible(False)
+            self._sync_right_controls_visibility()
             return
 
         self.visual_slider_host.setVisible(True)
         if self._stage1_busy or self._visual_busy:
             self.lbl_visual_status.setText("Searching…")
         elif self._visual_evaluated:
-            self.lbl_visual_status.setText(format_match_count(self._visual_count, capped=self._visual_capped))
+            self.lbl_visual_status.setText(format_match_count(self._visual_count, capped=self._visual_capped, parens=True))
         else:
             self.lbl_visual_status.setText("")
+        self._sync_right_controls_visibility()
 
     def _rebuild_pills(self) -> None:
         self._clear_pills()
@@ -689,7 +759,14 @@ class QueryInterpretationBar(QFrame):
             if tok_item.kind == "dismissed":
                 continue
             is_neg = bool(getattr(tok_item, "negated", False))
-            icon = "✕" if is_neg else _TOKEN_ICONS.get(tok_item.kind, "•")
+            if is_neg:
+                icon = "✕"
+            elif tok_item.kind == "orientation" and tok_item.value == "portrait":
+                icon = "▯"
+            elif tok_item.kind == "orientation":
+                icon = "▭"
+            else:
+                icon = _TOKEN_ICONS.get(tok_item.kind, "•")
             disp_txt = tok_item.display
             if not is_neg and icon and disp_txt.startswith(f"{icon} "):
                 disp_txt = disp_txt[len(icon) + 1 :]
@@ -702,6 +779,7 @@ class QueryInterpretationBar(QFrame):
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.setStyleSheet(
                     self._pill_stylesheet(
+                        is_visual=(tok_item.kind == "visual"),
                         is_literal=(tok_item.kind == "literal"),
                         is_negated=is_neg,
                         has_dropdown=True,
@@ -709,11 +787,19 @@ class QueryInterpretationBar(QFrame):
                 )
                 menu = QMenu(btn)
                 menu.setStyleSheet(menu_qss)
+                vq_ctx = parsed.visual_query.strip()
+                other_words = ""
+                if tok_item.kind == "visual" and not is_neg and vq_ctx:
+                    other_words = re.sub(rf"\b{re.escape(tok_item.raw_text)}\b", "", vq_ctx, flags=re.IGNORECASE).strip()
                 for alt_kind, alt_label in tok_item.alternatives:
                     base_k = alt_kind.split(":", 1)[0]
                     prefix = _ALT_LABELS.get(base_k, base_k.title())
-                    if base_k in ("literal", "smart"):
+                    if base_k in ("literal", "smart", "visual"):
                         act_txt = f'{prefix}: "{alt_label}"'
+                    elif base_k == "faces":
+                        act_txt = f'{alt_label} + "{other_words}"' if other_words else alt_label
+                    elif base_k == "orientation" and other_words:
+                        act_txt = f'{prefix}: {alt_label} + "{other_words}"'
                     else:
                         act_txt = f"{prefix}: {alt_label}"
                     act = menu.addAction(act_txt)
@@ -758,13 +844,21 @@ class QueryInterpretationBar(QFrame):
                 self.pills_layout.addWidget(or_lbl)
 
         vq = parsed.visual_query.strip()
+        vis_covered_by_token = any(
+            not t.negated
+            and (
+                (t.kind == "visual" and (str(t.value).lower() == vq.lower() or t.key in vq.lower()))
+                or (t.kind == "literal" and str(t.raw_text).lower() == vq.lower())
+            )
+            for t in parsed.tokens
+        )
         show_vis = bool(
             self._semantic_installed
             and not parsed.text_only
             and len(vq) >= 2
             and (self._visual_busy or self._stage1_busy or self._visual_evaluated)
         )
-        if show_vis:
+        if show_vis and not vis_covered_by_token:
             vis_or_groups = tuple(getattr(parsed, "visual_or_groups", ()) or ())
             if vis_or_groups and len(vis_or_groups[0]) >= 2:
                 branches = vis_or_groups[0]
@@ -1058,6 +1152,7 @@ class HybridSearchController(QObject):
             entity_index=self._get_entity_index(),
             overrides=self._overrides,
             text_only=self._text_only,
+            semantic_available=self._is_semantic_installed(),
         )
         self._cache_scope_key = None
         if self._parsed.visual_query.strip() != self._encoded_query:

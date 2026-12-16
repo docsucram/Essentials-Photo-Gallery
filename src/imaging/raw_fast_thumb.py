@@ -33,7 +33,7 @@ _TYPE_SIZES = {
     13: 4,  # IFD
 }
 
-_TIFF_RAW_EXTS = frozenset({"nef", "nrw", "arw", "sr2", "srf", "cr2", "dng", "orf", "rw2", "pef", "srw"})
+_TIFF_RAW_EXTS = frozenset({"nef", "nrw", "arw", "sr2", "srf", "cr2", "dng", "orf", "ori", "rw2", "rwl", "pef", "srw"})
 
 
 def _parse_jpeg_sof_dimensions(header_bytes: bytes) -> tuple[int, int] | None:

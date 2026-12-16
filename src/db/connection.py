@@ -20,12 +20,12 @@ from src.utils.paths import get_schema_path
 logger = logging.getLogger(__name__)
 
 # WLPG-clean writable metadata format SQL predicates (shared with CatalogRepository)
-EMBEDDED_EXT_SQL = "('jpg','jpeg','png','webp')"  # lossless in-file XMP (JPEG APP1, PNG iTXt, WebP XMP chunk)
+EMBEDDED_EXT_SQL = "('jpg','jpeg','jfif','png','webp')"  # lossless in-file XMP (JPEG APP1, PNG iTXt, WebP XMP chunk)
 JPEG_EXT_SQL = EMBEDDED_EXT_SQL
 EXIFTOOL_EXT_SQL = "('heic','heif','avif','jxl','tif','tiff','dng','mp4','mov','m4v')"
 JPEG_AND_RAW_EXT_SQL = (
-    "('jpg','jpeg','png','webp','dng','raf','cr2','cr3','nef','arw','orf','rw2',"
-    "'pef','srw','3fr','iiq','kdc','mrw','nrw','sr2','x3f')"
+    "('jpg','jpeg','jfif','png','webp','dng','raf','cr2','cr3','crw','nef','arw','orf','ori','rw2','rwl',"
+    "'pef','srw','3fr','iiq','kdc','mrw','nrw','sr2','srf','x3f','gpr')"
 )
 _BASE_WRITABLE_MEDIA_ROW_SQL = (
     f"COALESCE(is_video, 0) = 0 AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {JPEG_AND_RAW_EXT_SQL}"
@@ -1275,6 +1275,38 @@ class DualDatabaseEngine:
                     pass
                 cur.execute(
                     "INSERT OR IGNORE INTO schema_flags(name) VALUES ('video_thumbnails_reorient_v2');"
+                )
+                conn.commit()
+        except Exception:
+            pass
+
+        try:
+            cur = conn.cursor()
+            cur.execute("CREATE TABLE IF NOT EXISTS schema_flags (name TEXT PRIMARY KEY);")
+            done = cur.execute(
+                "SELECT 1 FROM schema_flags WHERE name = 'evict_ultrawide_thumbs_v1';"
+            ).fetchone()
+            if not done:
+                ultrawide_ids: list[int] = []
+                try:
+                    cat_rows = self.catalog_conn().execute(
+                        """
+                        SELECT id FROM media
+                        WHERE COALESCE(is_video, 0) = 0
+                          AND width > 0 AND height > 0
+                          AND MAX(width, height) > 384
+                          AND (CAST(MAX(width, height) AS REAL) / MIN(width, height)) > 3.0;
+                        """
+                    ).fetchall()
+                    ultrawide_ids = [int(r[0]) for r in cat_rows]
+                except Exception:
+                    ultrawide_ids = []
+                for i in range(0, len(ultrawide_ids), 900):
+                    chunk = ultrawide_ids[i : i + 900]
+                    ph = ",".join("?" for _ in chunk)
+                    conn.execute(f"DELETE FROM thumbnails WHERE media_id IN ({ph});", chunk)
+                cur.execute(
+                    "INSERT OR IGNORE INTO schema_flags(name) VALUES ('evict_ultrawide_thumbs_v1');"
                 )
                 conn.commit()
         except Exception:

@@ -622,9 +622,67 @@ class FaceRecognitionOptionsTab(QWidget):
             self._refresh_engine_status()
 
 
+def _resolve_dialog_tokens(widget: Any) -> Any:
+    """Resolve ThemeTokens for a dialog or group box across all 4 themes."""
+    from src.ui.theme_tokens import get_theme_tokens
+
+    theme_name = getattr(widget, "_theme_name", None)
+    if not theme_name:
+        theme_name = "dark" if bool(getattr(widget, "_is_dark", False)) else "wlpg_aero"
+    return get_theme_tokens(theme_name)
+
+
+class ElidedPathField(QLabel):
+    """Read-only middle-elided path field that preserves the full path in its tooltip."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        from PySide6.QtWidgets import QSizePolicy
+
+        self._full_path: str = ""
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMinimumWidth(80)
+        self.setMinimumHeight(24)
+
+    def fullPath(self) -> str:
+        return self._full_path
+
+    def setCursorPosition(self, _pos: int) -> None:
+        """No-op compatibility shim for callers that treated this field as QLineEdit."""
+
+    def setText(self, text: str) -> None:
+        self._full_path = str(text or "")
+        self.setToolTip(self._full_path)
+        self._update_elided_text()
+
+    def _update_elided_text(self) -> None:
+        avail = self.contentsRect().width()
+        if avail <= 20:
+            avail = max(120, self.width() - 16)
+        elided = self.fontMetrics().elidedText(self._full_path, Qt.ElideMiddle, max(40, avail))
+        super().setText(elided)
+
+    def resizeEvent(self, event: Any) -> None:
+        super().resizeEvent(event)
+        self._update_elided_text()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        self._update_elided_text()
+
+    def apply_theme(self, tok: Any) -> None:
+        self.setStyleSheet(
+            f"QLabel {{ background: {tok.bg_input}; color: {tok.text_primary}; "
+            f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; "
+            f"padding: 3px 8px; font-size: 8.5pt; }}"
+            f"QLabel:disabled {{ color: {tok.text_secondary}; background: {tok.bg_card}; }}"
+        )
+
+
 class ScheduledBackupGroupBox(QGroupBox):
     """
-    Options → Database group box for Scheduled Automatic Catalog Backups (v0.22.0).
+    Options → Database group box for Catalog Backups (manual + scheduled).
     Default OFF; supports frequency (Daily / Weekly / Monthly), rotation count
     (keep last N snapshots), and a custom backup folder with Reset to default.
     """
@@ -634,15 +692,17 @@ class ScheduledBackupGroupBox(QGroupBox):
         engine: Any | None = None,
         is_dark: bool = False,
         parent: QWidget | None = None,
+        theme_name: str | None = None,
     ) -> None:
-        super().__init__("Automatic Catalog Backups", parent)
+        super().__init__("Catalog Backups", parent)
         from pathlib import Path
-        from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QLineEdit, QSpinBox
-        from src.core.scheduled_backup import load_scheduled_backup_config, resolve_backup_dir
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QSpinBox
+        from src.core.scheduled_backup import load_scheduled_backup_config
         from src.utils.paths import get_default_db_dir
 
         self._engine = engine
         self._is_dark = bool(is_dark)
+        self._theme_name = theme_name or ("dark" if self._is_dark else "wlpg_aero")
         self._settings = QSettings("PhotoGallery64", "PhotoGallery64")
         self._default_catalog_path = (
             Path(engine.catalog_path)
@@ -655,16 +715,25 @@ class ScheduledBackupGroupBox(QGroupBox):
         lay.setContentsMargins(12, 10, 12, 10)
         lay.setSpacing(7)
 
-        self.chk_enabled = QCheckBox("Enable scheduled automatic backups of catalog.db", self)
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+        self.chk_enabled = QCheckBox("Enable automatic backups of catalog.db", self)
         self.chk_enabled.setChecked(cfg.enabled)
         self.chk_enabled.setToolTip(
             "Automatically saves rotated online snapshots of your catalog database (tags, ratings, albums, and people) in the background."
         )
-        lay.addWidget(self.chk_enabled)
+        top_row.addWidget(self.chk_enabled)
+        top_row.addStretch(1)
+        self.btn_backup_now = QPushButton("Back Up Now...", self)
+        self.btn_backup_now.setToolTip(
+            "Saves a safe copy of your tags, ratings, albums, and face tags in case of drive failure (creates an online SQLite snapshot of catalog.db)."
+        )
+        top_row.addWidget(self.btn_backup_now)
+        lay.addLayout(top_row)
 
         row_sched = QHBoxLayout()
         row_sched.setSpacing(8)
-        lbl_freq = QLabel("Schedule:", self)
+        self.lbl_freq = QLabel("Schedule:", self)
         self.cmb_frequency = QComboBox(self)
         self.cmb_frequency.addItem("Daily", "daily")
         self.cmb_frequency.addItem("Weekly", "weekly")
@@ -672,24 +741,23 @@ class ScheduledBackupGroupBox(QGroupBox):
         f_idx = self.cmb_frequency.findData(cfg.frequency)
         if f_idx >= 0:
             self.cmb_frequency.setCurrentIndex(f_idx)
-        row_sched.addWidget(lbl_freq)
+        row_sched.addWidget(self.lbl_freq)
         row_sched.addWidget(self.cmb_frequency, 1)
 
-        lbl_keep = QLabel("Keep last:", self)
+        self.lbl_keep = QLabel("Keep last:", self)
         self.spin_keep = QSpinBox(self)
         self.spin_keep.setRange(1, 20)
         self.spin_keep.setValue(cfg.keep_count)
         self.spin_keep.setSuffix(" backups")
         self.spin_keep.setToolTip("Older automatic snapshots beyond this count are pruned automatically.")
-        row_sched.addWidget(lbl_keep)
+        row_sched.addWidget(self.lbl_keep)
         row_sched.addWidget(self.spin_keep)
         lay.addLayout(row_sched)
 
         row_dir = QHBoxLayout()
         row_dir.setSpacing(6)
-        lbl_dir = QLabel("Backup folder:", self)
-        self.txt_backup_dir = QLineEdit(self)
-        self.txt_backup_dir.setReadOnly(True)
+        self.lbl_dir = QLabel("Backup folder:", self)
+        self.txt_backup_dir = ElidedPathField(self)
         self._custom_dir: str = cfg.backup_dir
         self._sync_dir_text()
         self.btn_browse_dir = QPushButton("Browse...", self)
@@ -700,7 +768,7 @@ class ScheduledBackupGroupBox(QGroupBox):
         self.btn_reset_dir.setFixedWidth(64)
         self.btn_reset_dir.setToolTip("Reset automatic backup folder to the default Backups subfolder next to catalog.db.")
         self.btn_reset_dir.clicked.connect(self._on_reset_dir)
-        row_dir.addWidget(lbl_dir)
+        row_dir.addWidget(self.lbl_dir)
         row_dir.addWidget(self.txt_backup_dir, 1)
         row_dir.addWidget(self.btn_browse_dir)
         row_dir.addWidget(self.btn_reset_dir)
@@ -722,17 +790,25 @@ class ScheduledBackupGroupBox(QGroupBox):
         from src.core.scheduled_backup import ScheduledBackupConfig, resolve_backup_dir
         eff = resolve_backup_dir(ScheduledBackupConfig(backup_dir=self._custom_dir), self._default_catalog_path)
         self.txt_backup_dir.setText(str(eff))
-        self.txt_backup_dir.setToolTip(str(eff))
-        self.txt_backup_dir.setCursorPosition(0)
 
     def _update_controls_enabled(self, enabled: bool) -> None:
-        for w in (self.cmb_frequency, self.spin_keep, self.txt_backup_dir, self.btn_browse_dir, self.btn_reset_dir):
-            w.setEnabled(bool(enabled))
+        on = bool(enabled)
+        for w in (
+            self.lbl_freq,
+            self.cmb_frequency,
+            self.lbl_keep,
+            self.spin_keep,
+            self.lbl_dir,
+            self.txt_backup_dir,
+            self.btn_browse_dir,
+            self.btn_reset_dir,
+        ):
+            w.setEnabled(on)
 
     def _on_browse_dir(self) -> None:
         from PySide6.QtWidgets import QFileDialog
         folder = QFileDialog.getExistingDirectory(
-            self, "Select Automatic Backup Folder", self.txt_backup_dir.text()
+            self, "Select Automatic Backup Folder", self.txt_backup_dir.fullPath()
         )
         if folder:
             self._custom_dir = folder
@@ -744,8 +820,9 @@ class ScheduledBackupGroupBox(QGroupBox):
 
     def apply_theme(self, is_dark: bool) -> None:
         self._is_dark = bool(is_dark)
-        muted = "#94A3B8" if self._is_dark else "#55687D"
-        self.lbl_last_backup.setStyleSheet(f"font-size: 8.5pt; color: {muted};")
+        tok = _resolve_dialog_tokens(self)
+        self.lbl_last_backup.setStyleSheet(f"font-size: 8.5pt; color: {tok.text_secondary};")
+        self.txt_backup_dir.apply_theme(tok)
 
     def save_settings(self) -> None:
         from src.core.scheduled_backup import ScheduledBackupConfig, save_scheduled_backup_config
@@ -933,48 +1010,85 @@ def run_refresh_offline_places(dialog: QWidget) -> None:
                 pass
 
 
-def build_face_addon_card(dialog: QWidget, parent: QWidget) -> QGroupBox:
-    """Create the unified Face Recognition (InsightFace) card inside Add-ons."""
-    is_dark = bool(getattr(dialog, "_is_dark", False))
-    grp_face = QGroupBox("Face Recognition (InsightFace buffalo_l)", parent)
-    v_face = QVBoxLayout(grp_face)
-    v_face.setContentsMargins(12, 8, 12, 8)
-    v_face.setSpacing(6)
+def _create_addon_card(
+    parent: QWidget,
+    tok: Any,
+    title: str,
+    initial_status: str,
+    description: str,
+) -> tuple[QWidget, QVBoxLayout, QLabel, QLabel, QHBoxLayout]:
+    """Create a uniform 3-row Add-on card (Header, Description, Actions) styled via ThemeTokens."""
+    from PySide6.QtWidgets import QFrame
 
-    dialog.lbl_face_addon_desc = QLabel(
-        "Detects faces and groups people automatically offline on your PC (InsightFace ONNX, ~281 MB).",
-        grp_face,
+    card = QFrame(parent)
+    card.setObjectName("addonCard")
+    card.setStyleSheet(
+        f"QFrame#addonCard {{ background: {tok.bg_card}; border: 1px solid {tok.border_subtle}; "
+        f"border-radius: {tok.radius_md}px; }}"
     )
-    dialog.lbl_face_addon_desc.setWordWrap(True)
-    dialog.lbl_face_addon_desc.setStyleSheet(
-        f"color: {'#94A3B8' if is_dark else '#55687D'}; font-size: 8.5pt;"
+    v_card = QVBoxLayout(card)
+    v_card.setContentsMargins(12, 10, 12, 10)
+    v_card.setSpacing(6)
+
+    hdr_row = QHBoxLayout()
+    hdr_row.setSpacing(8)
+    lbl_title = QLabel(title, card)
+    lbl_title.setStyleSheet(
+        f"font-weight: 700; font-size: 9.5pt; color: {tok.text_primary}; background: transparent; border: none;"
     )
-    v_face.addWidget(dialog.lbl_face_addon_desc)
+    lbl_status = QLabel(initial_status, card)
+    lbl_status.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+    lbl_status.setStyleSheet(
+        f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent; border: none;"
+    )
+    hdr_row.addWidget(lbl_title)
+    hdr_row.addStretch(1)
+    hdr_row.addWidget(lbl_status)
+    v_card.addLayout(hdr_row)
 
-    dialog.lbl_opt_face_status = QLabel("Checking Face Recognition add-on...", grp_face)
-    dialog.lbl_opt_face_status.setWordWrap(True)
-    dialog.lbl_opt_face_status.setStyleSheet("font-weight: 600;")
-    v_face.addWidget(dialog.lbl_opt_face_status)
+    lbl_desc = QLabel(description, card)
+    lbl_desc.setWordWrap(True)
+    lbl_desc.setStyleSheet(
+        f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent; border: none;"
+    )
+    v_card.addWidget(lbl_desc)
 
-    face_btn_row = QHBoxLayout()
-    dialog.btn_opt_face_download = QPushButton("Download Face Models (~281 MB)", grp_face)
+    btn_row = QHBoxLayout()
+    btn_row.setSpacing(8)
+    v_card.addLayout(btn_row)
+    return card, v_card, lbl_status, lbl_desc, btn_row
+
+
+def build_face_addon_card(dialog: QWidget, parent: QWidget) -> QWidget:
+    """Create the unified Face Recognition card inside Add-ons."""
+    tok = _resolve_dialog_tokens(dialog)
+    card, _v_face, lbl_status, lbl_desc, face_btn_row = _create_addon_card(
+        parent,
+        tok,
+        "Face Recognition",
+        "Checking...",
+        "Detects faces and groups people offline in People Directory and Batch People Tag.",
+    )
+    dialog.lbl_face_addon_desc = lbl_desc
+    dialog.lbl_opt_face_status = lbl_status
+
+    dialog.btn_opt_face_download = QPushButton("Download (~281 MB)", card)
     dialog.btn_opt_face_download.setToolTip(
         "Downloads InsightFace buffalo_l face detection and recognition models for offline people tagging (~281 MB)."
     )
-    dialog.btn_opt_face_uninstall = QPushButton("Uninstall", grp_face)
+    dialog.btn_opt_face_uninstall = QPushButton("Uninstall", card)
     dialog.btn_opt_face_uninstall.setToolTip(
-        "Removes cached InsightFace models from your PC (confirmed people tags are kept)."
+        "Removes cached face recognition models from your PC (confirmed people tags are kept)."
     )
     dialog.btn_opt_face_download.clicked.connect(lambda: on_opt_face_download(dialog))
     dialog.btn_opt_face_uninstall.clicked.connect(lambda: on_opt_face_uninstall(dialog))
     face_btn_row.addWidget(dialog.btn_opt_face_download)
     face_btn_row.addWidget(dialog.btn_opt_face_uninstall)
     face_btn_row.addStretch(1)
-    v_face.addLayout(face_btn_row)
 
     dialog._opt_face_dl_thread = None
     dialog._face_addon_installed = False
-    return grp_face
+    return card
 
 
 def probe_face_addon_status(res: dict[str, Any]) -> None:
@@ -991,14 +1105,15 @@ def apply_face_addon_status(dialog: QWidget, res: dict[str, Any]) -> None:
     """Update the Face Recognition add-on card from probe status dict."""
     if not hasattr(dialog, "lbl_opt_face_status"):
         return
-    is_dark = bool(getattr(dialog, "_is_dark", False))
-    green_col = "#4ADE80" if is_dark else "#1B6E2D"
-    muted_col = "#94A3B8" if is_dark else "#55687D"
+    tok = _resolve_dialog_tokens(dialog)
 
     if "face_err" in res:
         dialog._face_addon_installed = False
-        dialog.lbl_opt_face_status.setText(f"Face Recognition status unavailable: {res['face_err']}")
-        dialog.lbl_opt_face_status.setStyleSheet(f"color: {muted_col}; font-size: 8.5pt;")
+        dialog.lbl_opt_face_status.setText("Unavailable")
+        dialog.lbl_opt_face_status.setToolTip(f"Face Recognition status unavailable: {res['face_err']}")
+        dialog.lbl_opt_face_status.setStyleSheet(
+            f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent; border: none;"
+        )
         dialog.btn_opt_face_uninstall.setVisible(False)
         dialog.btn_opt_face_uninstall.setEnabled(False)
         return
@@ -1011,40 +1126,26 @@ def apply_face_addon_status(dialog: QWidget, res: dict[str, Any]) -> None:
     if installed:
         m_name = str(face_st.get("model_name") or "buffalo_l")
         p_name = str(face_st.get("active_provider") or "CPUExecutionProvider")
-        dialog.lbl_opt_face_status.setText(
-            f"InsightFace ({m_name}) Add-on: Installed ({p_name})"
+        dialog.lbl_opt_face_status.setText("Installed · 281 MB")
+        dialog.lbl_opt_face_status.setToolTip(f"Model: {m_name}\nProvider: {p_name}")
+        dialog.lbl_opt_face_status.setStyleSheet(
+            f"color: {tok.success}; font-size: 8.5pt; font-weight: 600; background: transparent; border: none;"
         )
-        dialog.lbl_opt_face_status.setStyleSheet(f"color: {green_col}; font-size: 8.5pt; font-weight: 600;")
         dialog.btn_opt_face_download.setText("Reinstall / Repair")
         dialog.btn_opt_face_uninstall.setVisible(True)
         dialog.btn_opt_face_uninstall.setEnabled(True)
     else:
-        dialog.lbl_opt_face_status.setText(
-            "InsightFace (buffalo_l) Add-on: Not installed (~281 MB optional download)"
+        dialog.lbl_opt_face_status.setText("Not installed · ~281 MB")
+        dialog.lbl_opt_face_status.setToolTip("Optional offline InsightFace (buffalo_l) model (~281 MB)")
+        dialog.lbl_opt_face_status.setStyleSheet(
+            f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent; border: none;"
         )
-        dialog.lbl_opt_face_status.setStyleSheet(f"color: {muted_col}; font-size: 8.5pt;")
-        dialog.btn_opt_face_download.setText("Download Face Models (~281 MB)")
+        dialog.btn_opt_face_download.setText("Download (~281 MB)")
         dialog.btn_opt_face_uninstall.setVisible(False)
         dialog.btn_opt_face_uninstall.setEnabled(False)
     dialog.btn_opt_face_download.setEnabled(bool(face_st.get("insightface_installed", True)))
 
     owner = dialog.parent().window() if dialog.parent() is not None else None
-    if hasattr(dialog, "btn_opt_exiftool_scan"):
-        dialog.btn_opt_exiftool_scan.setVisible(installed)
-        dialog.btn_opt_exiftool_scan.setEnabled(installed)
-        from src.ui.exiftool_enrichment_helper import (
-            get_library_exiftool_backfill_status,
-            is_library_exiftool_backfill_running,
-        )
-
-        running = installed and owner is not None and is_library_exiftool_backfill_running(owner)
-        dialog.btn_opt_exiftool_scan.setText(
-            "Stop scan" if running else "Scan existing library (RAWs, DSLR && videos)"
-        )
-        prog_txt = get_library_exiftool_backfill_status(owner) if running else ""
-        dialog.lbl_opt_exiftool_scan_progress.setText(prog_txt)
-        dialog.lbl_opt_exiftool_scan_progress.setVisible(bool(prog_txt))
-
     if owner is not None and hasattr(owner, "get_active_addon_download"):
         face_dl = owner.get_active_addon_download("face")
         if face_dl is not None and hasattr(dialog, "_attach_addon_dl_thread"):
@@ -1109,49 +1210,38 @@ def on_opt_face_uninstall(dialog: QWidget) -> None:
         dialog.face_tab._refresh_engine_status()
 
 
-def build_exiftool_addon_card(dialog: QWidget, parent: QWidget) -> QGroupBox:
-    """Create the unified ExifTool (Extended Metadata & MakerNotes) card inside Add-ons."""
-    from src.ui.theme_tokens import get_theme_tokens
-
-    tok = get_theme_tokens(getattr(dialog, "_theme_name", None) or ("dark" if getattr(dialog, "_is_dark", False) else "wlpg_aero"))
-    grp_et = QGroupBox("ExifTool (Extended Metadata && MakerNotes)", parent)
-    v_et = QVBoxLayout(grp_et)
-    v_et.setContentsMargins(12, 8, 12, 8)
-    v_et.setSpacing(6)
-
-    dialog.lbl_exiftool_addon_desc = QLabel(
-        "Optional local metadata engine for camera MakerNotes, LensID, Fujifilm/Canon/Nikon/Sony film profiles, ShutterCount, and full tag inspection (~8 MB).",
-        grp_et,
+def build_exiftool_addon_card(dialog: QWidget, parent: QWidget) -> QWidget:
+    """Create the unified ExifTool card inside Add-ons."""
+    tok = _resolve_dialog_tokens(dialog)
+    card, v_et, lbl_status, lbl_desc, et_btn_row = _create_addon_card(
+        parent,
+        tok,
+        "ExifTool",
+        "Checking...",
+        "Reads lens models, camera film profiles, shutter count, video GPS, and full file metadata, and enables expanded in-file write-back.",
     )
-    dialog.lbl_exiftool_addon_desc.setWordWrap(True)
-    dialog.lbl_exiftool_addon_desc.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
-    v_et.addWidget(dialog.lbl_exiftool_addon_desc)
+    dialog.lbl_exiftool_addon_desc = lbl_desc
+    dialog.lbl_opt_exiftool_status = lbl_status
 
-    dialog.lbl_opt_exiftool_status = QLabel("Checking ExifTool add-on...", grp_et)
-    dialog.lbl_opt_exiftool_status.setWordWrap(True)
-    dialog.lbl_opt_exiftool_status.setStyleSheet("font-weight: 600;")
-    v_et.addWidget(dialog.lbl_opt_exiftool_status)
-
-    et_btn_row = QHBoxLayout()
-    dialog.btn_opt_exiftool_download = QPushButton("Download && Install", grp_et)
+    dialog.btn_opt_exiftool_download = QPushButton("Download (~8 MB)", card)
     dialog.btn_opt_exiftool_download.setToolTip(
         "Downloads the official Windows 64-bit ExifTool v13.x add-on into AppData."
     )
-    dialog.btn_opt_exiftool_locate = QPushButton("Locate exiftool.exe...", grp_et)
+    dialog.btn_opt_exiftool_remove = QPushButton("Uninstall", card)
+    dialog.btn_opt_exiftool_remove.setToolTip(
+        "Removes the app-managed ExifTool add-on from AppData (or clears a custom path)."
+    )
+    dialog.btn_opt_exiftool_locate = QPushButton("Locate...", card)
     dialog.btn_opt_exiftool_locate.setToolTip(
         "Select an existing exiftool.exe on your PC."
     )
-    dialog.btn_opt_exiftool_remove = QPushButton("Remove", grp_et)
-    dialog.btn_opt_exiftool_remove.setToolTip(
-        "Removes the app-managed ExifTool add-on from AppData."
-    )
     dialog.btn_opt_exiftool_download.clicked.connect(lambda: on_opt_exiftool_download(dialog))
-    dialog.btn_opt_exiftool_locate.clicked.connect(lambda: on_opt_exiftool_locate(dialog))
     dialog.btn_opt_exiftool_remove.clicked.connect(lambda: on_opt_exiftool_remove(dialog))
+    dialog.btn_opt_exiftool_locate.clicked.connect(lambda: on_opt_exiftool_locate(dialog))
     et_btn_row.addWidget(dialog.btn_opt_exiftool_download)
-    et_btn_row.addWidget(dialog.btn_opt_exiftool_locate)
     et_btn_row.addWidget(dialog.btn_opt_exiftool_remove)
-    dialog.btn_opt_exiftool_scan = QPushButton("Scan existing library (RAWs, DSLR && videos)", grp_et)
+    et_btn_row.addWidget(dialog.btn_opt_exiftool_locate)
+    dialog.btn_opt_exiftool_scan = QPushButton("Scan existing library...", card)
     dialog.btn_opt_exiftool_scan.setToolTip(
         "Scans un-enriched camera RAWs, DSLR/mirrorless photos, and videos in the background for Lens, Film Profile, Shutter Count, and GPS/Timezone."
     )
@@ -1159,16 +1249,17 @@ def build_exiftool_addon_card(dialog: QWidget, parent: QWidget) -> QGroupBox:
     dialog.btn_opt_exiftool_scan.clicked.connect(lambda: on_opt_exiftool_scan(dialog))
     et_btn_row.addWidget(dialog.btn_opt_exiftool_scan)
     et_btn_row.addStretch(1)
-    v_et.addLayout(et_btn_row)
 
-    dialog.lbl_opt_exiftool_scan_progress = QLabel("", grp_et)
-    dialog.lbl_opt_exiftool_scan_progress.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
+    dialog.lbl_opt_exiftool_scan_progress = QLabel("", card)
+    dialog.lbl_opt_exiftool_scan_progress.setStyleSheet(
+        f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent; border: none;"
+    )
     dialog.lbl_opt_exiftool_scan_progress.setVisible(False)
     v_et.addWidget(dialog.lbl_opt_exiftool_scan_progress)
 
     dialog._opt_exiftool_dl_thread = None
     dialog._exiftool_source = None
-    return grp_et
+    return card
 
 
 def probe_exiftool_addon_status(res: dict[str, Any]) -> None:
@@ -1197,14 +1288,15 @@ def apply_exiftool_addon_status(dialog: QWidget, res: dict[str, Any]) -> None:
     """Update the ExifTool add-on card from probe status dict."""
     if not hasattr(dialog, "lbl_opt_exiftool_status"):
         return
-    from src.ui.theme_tokens import get_theme_tokens
-
-    tok = get_theme_tokens(getattr(dialog, "_theme_name", None) or ("dark" if getattr(dialog, "_is_dark", False) else "wlpg_aero"))
+    tok = _resolve_dialog_tokens(dialog)
 
     if "exiftool_err" in res:
         dialog._exiftool_source = None
-        dialog.lbl_opt_exiftool_status.setText(f"ExifTool status unavailable: {res['exiftool_err']}")
-        dialog.lbl_opt_exiftool_status.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
+        dialog.lbl_opt_exiftool_status.setText("Unavailable")
+        dialog.lbl_opt_exiftool_status.setToolTip(f"ExifTool status unavailable: {res['exiftool_err']}")
+        dialog.lbl_opt_exiftool_status.setStyleSheet(
+            f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent; border: none;"
+        )
         dialog.btn_opt_exiftool_remove.setVisible(False)
         dialog.btn_opt_exiftool_remove.setEnabled(False)
         return
@@ -1217,32 +1309,45 @@ def apply_exiftool_addon_status(dialog: QWidget, res: dict[str, Any]) -> None:
     source = st.get("source")
     ver = str(st.get("version") or "").strip()
     ver_tag = f"v{ver}" if ver else "v13.x"
+    et_path = str(st.get("path") or "")
     dialog._exiftool_source = source
 
     if avail and source == "addon":
-        dialog.lbl_opt_exiftool_status.setText(f"Installed ({ver_tag} — App Add-on)")
-        dialog.lbl_opt_exiftool_status.setStyleSheet(f"color: {tok.success}; font-size: 8.5pt; font-weight: 600;")
+        dialog.lbl_opt_exiftool_status.setText(f"Installed ({ver_tag})")
+        dialog.lbl_opt_exiftool_status.setToolTip(f"Managed app add-on\nPath: {et_path}")
+        dialog.lbl_opt_exiftool_status.setStyleSheet(
+            f"color: {tok.success}; font-size: 8.5pt; font-weight: 600; background: transparent; border: none;"
+        )
         dialog.btn_opt_exiftool_download.setText("Reinstall / Repair")
-        dialog.btn_opt_exiftool_remove.setText("Remove")
+        dialog.btn_opt_exiftool_remove.setText("Uninstall")
         dialog.btn_opt_exiftool_remove.setVisible(True)
         dialog.btn_opt_exiftool_remove.setEnabled(True)
     elif avail and source == "custom":
-        dialog.lbl_opt_exiftool_status.setText(f"Custom path ({ver_tag}) — {st.get('path', '')}")
-        dialog.lbl_opt_exiftool_status.setStyleSheet(f"color: {tok.success}; font-size: 8.5pt; font-weight: 600;")
-        dialog.btn_opt_exiftool_download.setText("Download && Install")
-        dialog.btn_opt_exiftool_remove.setText("Clear Custom")
+        dialog.lbl_opt_exiftool_status.setText(f"Installed ({ver_tag})")
+        dialog.lbl_opt_exiftool_status.setToolTip(f"Custom exiftool.exe path:\n{et_path}")
+        dialog.lbl_opt_exiftool_status.setStyleSheet(
+            f"color: {tok.success}; font-size: 8.5pt; font-weight: 600; background: transparent; border: none;"
+        )
+        dialog.btn_opt_exiftool_download.setText("Download (~8 MB)")
+        dialog.btn_opt_exiftool_remove.setText("Uninstall")
         dialog.btn_opt_exiftool_remove.setVisible(True)
         dialog.btn_opt_exiftool_remove.setEnabled(True)
     elif avail and source == "path":
-        dialog.lbl_opt_exiftool_status.setText(f"Detected on system PATH ({ver_tag})")
-        dialog.lbl_opt_exiftool_status.setStyleSheet(f"color: {tok.success}; font-size: 8.5pt; font-weight: 600;")
-        dialog.btn_opt_exiftool_download.setText("Download && Install")
+        dialog.lbl_opt_exiftool_status.setText(f"Installed ({ver_tag})")
+        dialog.lbl_opt_exiftool_status.setToolTip(f"Detected on system PATH:\n{et_path}")
+        dialog.lbl_opt_exiftool_status.setStyleSheet(
+            f"color: {tok.success}; font-size: 8.5pt; font-weight: 600; background: transparent; border: none;"
+        )
+        dialog.btn_opt_exiftool_download.setText("Download (~8 MB)")
         dialog.btn_opt_exiftool_remove.setVisible(False)
         dialog.btn_opt_exiftool_remove.setEnabled(False)
     else:
-        dialog.lbl_opt_exiftool_status.setText("Not installed (Optional)")
-        dialog.lbl_opt_exiftool_status.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
-        dialog.btn_opt_exiftool_download.setText("Download && Install")
+        dialog.lbl_opt_exiftool_status.setText("Not installed · ~8 MB")
+        dialog.lbl_opt_exiftool_status.setToolTip("Optional local metadata engine (~8 MB)")
+        dialog.lbl_opt_exiftool_status.setStyleSheet(
+            f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent; border: none;"
+        )
+        dialog.btn_opt_exiftool_download.setText("Download (~8 MB)")
         dialog.btn_opt_exiftool_remove.setVisible(False)
         dialog.btn_opt_exiftool_remove.setEnabled(False)
 
@@ -1257,7 +1362,7 @@ def apply_exiftool_addon_status(dialog: QWidget, res: dict[str, Any]) -> None:
 
         running = avail and owner is not None and is_library_exiftool_backfill_running(owner)
         dialog.btn_opt_exiftool_scan.setText(
-            "Stop scan" if running else "Scan existing library (RAWs, DSLR && videos)"
+            "Stop scan" if running else "Scan existing library..."
         )
         prog_txt = get_library_exiftool_backfill_status(owner) if running else ""
         dialog.lbl_opt_exiftool_scan_progress.setText(prog_txt)
@@ -1983,3 +2088,409 @@ def build_wizard_addons_page(
     p3.addWidget(lbl_addons_note)
     p3.addStretch(1)
     return page3
+
+
+def build_lama_addon_card(dialog: Any, parent: QWidget) -> QWidget:
+    """Create the uniform AI Inpainting (LaMa) card inside Add-ons."""
+    from PySide6.QtWidgets import QCheckBox
+
+    tok = _resolve_dialog_tokens(dialog)
+    card, v_lama, lbl_status, lbl_desc, lama_btn_row = _create_addon_card(
+        parent,
+        tok,
+        "AI Inpainting (LaMa)",
+        "Checking...",
+        "Upgrades Object Eraser, Crop AI Expand, Straighten, Panorama edge fill, and 3D Cinematic background fill.",
+    )
+    dialog.lbl_lama_desc = lbl_desc
+    dialog.lbl_opt_lama_status = lbl_status
+
+    dialog.chk_opt_lama_enabled = QCheckBox("Use LaMa AI inpainting when installed", card)
+    dialog.chk_opt_lama_enabled.setToolTip(
+        "Uses the high-quality LaMa model (lama_fp32.onnx) to fill erased areas; uncheck to switch back to the faster built-in filler without uninstalling."
+    )
+    dialog.chk_opt_lama_enabled.toggled.connect(dialog._on_opt_lama_enabled_toggled)
+    # Insert checkbox above the action buttons row
+    v_lama.insertWidget(2, dialog.chk_opt_lama_enabled)
+
+    dialog.btn_opt_lama_download = QPushButton("Download (~208 MB)", card)
+    dialog.btn_opt_lama_download.setToolTip(
+        "Downloads the offline LaMa inpainting model (lama_fp32.onnx, ~208 MB)."
+    )
+    dialog.btn_opt_lama_uninstall = QPushButton("Uninstall", card)
+    dialog.btn_opt_lama_uninstall.setToolTip(
+        "Removes the downloaded AI fill model to free disk space; editing tools fall back to the built-in filler."
+    )
+    dialog.btn_opt_lama_download.clicked.connect(dialog._on_opt_lama_download)
+    dialog.btn_opt_lama_uninstall.clicked.connect(dialog._on_opt_lama_uninstall)
+    lama_btn_row.addWidget(dialog.btn_opt_lama_download)
+    lama_btn_row.addWidget(dialog.btn_opt_lama_uninstall)
+    lama_btn_row.addStretch(1)
+    return card
+
+
+def build_ocr_addon_card(dialog: Any, parent: QWidget) -> QWidget:
+    """Create the uniform Text Recognition (OCR) card with collapsible custom paths."""
+    tok = _resolve_dialog_tokens(dialog)
+    card, v_ocr, lbl_status, lbl_desc, rapid_dl_row = _create_addon_card(
+        parent,
+        tok,
+        "Text Recognition (OCR)",
+        "Checking...",
+        "Reads printed text inside photos, signs, and receipts so you can search and copy it.",
+    )
+    dialog.lbl_ocr_desc = lbl_desc
+    dialog.lbl_opt_ocr_status = lbl_status
+    dialog.lbl_opt_rapid_status = lbl_status
+
+    ocr_engine_row = QHBoxLayout()
+    ocr_engine_row.setSpacing(8)
+    lbl_eng = QLabel("Engine:", card)
+    lbl_eng.setStyleSheet(f"color: {tok.text_primary}; background: transparent; border: none;")
+    ocr_engine_row.addWidget(lbl_eng)
+    dialog.cmb_opt_ocr_backend = QComboBox(card)
+    dialog.cmb_opt_ocr_backend.addItem("Auto (Recommended)", "auto")
+    dialog.cmb_opt_ocr_backend.addItem("Windows Native OCR (WinRT)", "windows_media_ocr")
+    dialog.cmb_opt_ocr_backend.addItem("RapidOCR", "rapidocr")
+    dialog.cmb_opt_ocr_backend.addItem("Tesseract OCR", "pytesseract")
+    dialog.cmb_opt_ocr_backend.setToolTip(
+        "Chooses which offline engine reads text inside photos; 'Auto' uses RapidOCR first if installed, then Windows Native OCR, then Tesseract."
+    )
+    dialog.cmb_opt_ocr_backend.currentIndexChanged.connect(dialog._on_opt_ocr_backend_changed)
+    ocr_engine_row.addWidget(dialog.cmb_opt_ocr_backend, 1)
+    dialog.btn_opt_rescan_ocr = QPushButton("Re-scan All OCR...", card)
+    dialog.btn_opt_rescan_ocr.setToolTip(
+        "Re-reads text across all OCR-enabled folders using the currently selected engine."
+    )
+    dialog.btn_opt_rescan_ocr.clicked.connect(dialog._on_opt_rescan_ocr)
+    ocr_engine_row.addWidget(dialog.btn_opt_rescan_ocr)
+    # Insert engine row above the action buttons row
+    v_ocr.insertLayout(2, ocr_engine_row)
+
+    dialog.btn_opt_rapid_download = QPushButton("Download (~15 MB)", card)
+    dialog.btn_opt_rapid_download.setToolTip(
+        "Downloads the lightweight offline RapidOCR text-recognition models (~15 MB)."
+    )
+    dialog.btn_opt_rapid_uninstall = QPushButton("Uninstall", card)
+    dialog.btn_opt_rapid_uninstall.setToolTip(
+        "Removes the RapidOCR model files from your PC."
+    )
+    dialog.btn_opt_rapid_download.clicked.connect(dialog._on_opt_rapid_download)
+    dialog.btn_opt_rapid_uninstall.clicked.connect(dialog._on_opt_rapid_uninstall)
+    rapid_dl_row.addWidget(dialog.btn_opt_rapid_download)
+    rapid_dl_row.addWidget(dialog.btn_opt_rapid_uninstall)
+
+    dialog.btn_opt_ocr_custom_paths = QPushButton("Custom paths ▸", card)
+    dialog.btn_opt_ocr_custom_paths.setCheckable(True)
+    dialog.btn_opt_ocr_custom_paths.setChecked(False)
+    dialog.btn_opt_ocr_custom_paths.setFlat(True)
+    dialog.btn_opt_ocr_custom_paths.setStyleSheet(
+        f"QPushButton {{ color: {tok.accent}; font-size: 8.5pt; padding: 2px 6px; border: none; background: transparent; text-align: left; }}"
+        f"QPushButton:hover {{ text-decoration: underline; }}"
+    )
+    rapid_dl_row.addWidget(dialog.btn_opt_ocr_custom_paths)
+    rapid_dl_row.addStretch(1)
+
+    custom_panel = QWidget(card)
+    custom_panel.setStyleSheet("background: transparent; border: none;")
+    v_custom = QVBoxLayout(custom_panel)
+    v_custom.setContentsMargins(0, 4, 0, 0)
+    v_custom.setSpacing(6)
+
+    rapid_row = QHBoxLayout()
+    rapid_lbl = QLabel("RapidOCR Folder:", custom_panel)
+    rapid_lbl.setMinimumWidth(105)
+    rapid_lbl.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
+    rapid_row.addWidget(rapid_lbl)
+    dialog.txt_opt_rapid_dir = ElidedPathField(custom_panel)
+    dialog.txt_opt_rapid_dir.apply_theme(tok)
+    dialog.txt_opt_rapid_dir.setText("Default (AppData)")
+    dialog.btn_opt_browse_rapid = QPushButton("Browse...", custom_panel)
+    dialog.btn_opt_browse_rapid.setToolTip(
+        "Point Photo Gallery to an existing folder of RapidOCR model files instead of downloading them again."
+    )
+    dialog.btn_opt_reset_rapid = QPushButton("Reset", custom_panel)
+    dialog.btn_opt_reset_rapid.setToolTip("Switches back to the default RapidOCR folder inside AppData.")
+    dialog.btn_opt_browse_rapid.clicked.connect(dialog._on_opt_browse_rapidocr)
+    dialog.btn_opt_reset_rapid.clicked.connect(dialog._on_opt_reset_rapidocr)
+    rapid_row.addWidget(dialog.txt_opt_rapid_dir, 1)
+    rapid_row.addWidget(dialog.btn_opt_browse_rapid)
+    rapid_row.addWidget(dialog.btn_opt_reset_rapid)
+    v_custom.addLayout(rapid_row)
+
+    tess_row = QHBoxLayout()
+    tess_lbl = QLabel("Tesseract (.exe):", custom_panel)
+    tess_lbl.setMinimumWidth(105)
+    tess_lbl.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
+    tess_row.addWidget(tess_lbl)
+    dialog.txt_opt_tesseract_path = ElidedPathField(custom_panel)
+    dialog.txt_opt_tesseract_path.apply_theme(tok)
+    dialog.txt_opt_tesseract_path.setText("Not detected")
+    dialog.btn_opt_browse_tess = QPushButton("Browse...", custom_panel)
+    dialog.btn_opt_browse_tess.setToolTip("Manually locate tesseract.exe on your PC if installed in a custom folder.")
+    dialog.btn_opt_detect_tess = QPushButton("Auto-Detect", custom_panel)
+    dialog.btn_opt_detect_tess.setToolTip("Scans your PATH and Program Files folders to find tesseract.exe automatically.")
+    dialog.btn_opt_browse_tess.clicked.connect(dialog._on_opt_browse_tesseract)
+    dialog.btn_opt_detect_tess.clicked.connect(dialog._on_opt_detect_tesseract)
+    tess_row.addWidget(dialog.txt_opt_tesseract_path, 1)
+    tess_row.addWidget(dialog.btn_opt_browse_tess)
+    tess_row.addWidget(dialog.btn_opt_detect_tess)
+    v_custom.addLayout(tess_row)
+
+    custom_panel.setVisible(False)
+    dialog.ocr_custom_paths_panel = custom_panel
+
+    def _toggle_custom_paths(checked: bool) -> None:
+        custom_panel.setVisible(bool(checked))
+        dialog.btn_opt_ocr_custom_paths.setText(
+            "Custom paths ▾" if checked else "Custom paths ▸"
+        )
+
+    dialog.btn_opt_ocr_custom_paths.toggled.connect(_toggle_custom_paths)
+    v_ocr.addWidget(custom_panel)
+    return card
+
+
+def build_semantic_addon_card(dialog: Any, parent: QWidget) -> QWidget:
+    """Create the uniform Semantic Search & Subjects card inside Add-ons."""
+    tok = _resolve_dialog_tokens(dialog)
+    card, _v_sem, lbl_status, lbl_desc, sem_btn_row = _create_addon_card(
+        parent,
+        tok,
+        "Semantic Search & Subjects",
+        "Checking...",
+        "Lets you search photos in plain English (like 'dog on beach') and powers the Subjects section using cached thumbnails.",
+    )
+    dialog.lbl_sem_desc = lbl_desc
+    dialog.lbl_opt_semantic_status = lbl_status
+
+    dialog.btn_opt_semantic_download = QPushButton("Download (~162 MB)", card)
+    dialog.btn_opt_semantic_download.setToolTip(
+        "Downloads the offline MobileCLIP2-S2 model for plain-English search and the Subjects sidebar (~162 MB)."
+    )
+    dialog.btn_opt_semantic_uninstall = QPushButton("Uninstall", card)
+    dialog.btn_opt_semantic_uninstall.setToolTip(
+        "Removes the semantic AI search model from your PC."
+    )
+    dialog.btn_opt_semantic_download.clicked.connect(dialog._on_opt_semantic_download)
+    dialog.btn_opt_semantic_uninstall.clicked.connect(dialog._on_opt_semantic_uninstall)
+    sem_btn_row.addWidget(dialog.btn_opt_semantic_download)
+    sem_btn_row.addWidget(dialog.btn_opt_semantic_uninstall)
+    sem_btn_row.addStretch(1)
+    return card
+
+
+def build_addons_tab(dialog: Any) -> QWidget:
+    """Build the unified scrollable Add-ons tab with consistent 3-row cards."""
+    from PySide6.QtWidgets import QFrame, QScrollArea
+
+    tok = _resolve_dialog_tokens(dialog)
+    tab_ai_scroll = QScrollArea()
+    tab_ai_scroll.setFrameShape(QFrame.NoFrame)
+    tab_ai_scroll.setWidgetResizable(True)
+    tab_ai_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
+    tab_ai = QWidget()
+    tab_ai.setObjectName("addonsScrollContent")
+    tab_ai.setStyleSheet("#addonsScrollContent { background: transparent; border: none; }")
+    v_ai = QVBoxLayout(tab_ai)
+    v_ai.setContentsMargins(14, 12, 14, 12)
+    v_ai.setSpacing(10)
+
+    dialog.lbl_ai_intro = QLabel(
+        "Manage optional offline AI, text recognition (OCR), and metadata add-ons from one place. Everything runs locally on your PC and can be uninstalled anytime.",
+        tab_ai,
+    )
+    dialog.lbl_ai_intro.setWordWrap(True)
+    dialog.lbl_ai_intro.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
+    v_ai.addWidget(dialog.lbl_ai_intro)
+
+    v_ai.addWidget(build_face_addon_card(dialog, tab_ai))
+    v_ai.addWidget(build_lama_addon_card(dialog, tab_ai))
+    v_ai.addWidget(build_ocr_addon_card(dialog, tab_ai))
+    v_ai.addWidget(build_semantic_addon_card(dialog, tab_ai))
+    v_ai.addWidget(build_exiftool_addon_card(dialog, tab_ai))
+    v_ai.addStretch(1)
+
+    dialog._opt_lama_dl_thread = None
+    dialog._opt_rapid_dl_thread = None
+    dialog._opt_semantic_dl_thread = None
+    dialog._opt_exiftool_dl_thread = None
+    dialog._refresh_ai_downloads_tab()
+
+    tab_ai_scroll.setWidget(tab_ai)
+    return tab_ai_scroll
+
+
+def build_database_tab(dialog: Any) -> QWidget:
+    """Build the polished Options → Database tab."""
+    import datetime
+    from PySide6.QtWidgets import QFrame
+    from src.utils.paths import get_custom_db_dir
+
+    tok = _resolve_dialog_tokens(dialog)
+    tab_database = QWidget()
+    v_db = QVBoxLayout(tab_database)
+    v_db.setContentsMargins(14, 14, 14, 14)
+    v_db.setSpacing(10)
+
+    # Card 0: Catalog & Cache Statistics
+    stats_group = QGroupBox("Catalog && Cache Statistics", tab_database)
+    stats_layout = QVBoxLayout(stats_group)
+    stats_layout.setContentsMargins(12, 10, 12, 10)
+    stats_layout.setSpacing(4)
+    dialog.lbl_db_stats = QLabel(stats_group)
+    dialog.lbl_db_stats.setWordWrap(True)
+    dialog.lbl_db_stats.setStyleSheet(f"color: {tok.text_primary}; font-size: 8.5pt;")
+    stats_layout.addWidget(dialog.lbl_db_stats)
+    v_db.addWidget(stats_group)
+
+    # Card 1: Maintenance (clean 2x2 grid + subtle integrity status line)
+    maint_frame = QGroupBox("Maintenance", tab_database)
+    maint_layout = QVBoxLayout(maint_frame)
+    maint_layout.setContentsMargins(12, 10, 12, 10)
+    maint_layout.setSpacing(8)
+
+    lbl_maint_desc = QLabel(
+        "Keep your gallery fast, regenerate preview thumbnails, check for database issues, or refresh offline place names.",
+        maint_frame,
+    )
+    lbl_maint_desc.setWordWrap(True)
+    lbl_maint_desc.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
+    maint_layout.addWidget(lbl_maint_desc)
+
+    maint_grid = QGridLayout()
+    maint_grid.setContentsMargins(0, 0, 0, 0)
+    maint_grid.setHorizontalSpacing(8)
+    maint_grid.setVerticalSpacing(6)
+    maint_grid.setColumnStretch(0, 1)
+    maint_grid.setColumnStretch(1, 1)
+
+    dialog.btn_compact_db = QPushButton("Optimize Databases", maint_frame)
+    dialog.btn_compact_db.setMinimumHeight(30)
+    dialog.btn_compact_db.setToolTip(
+        "Shrinks database files and speeds up browsing and searches after big imports or deletions (runs SQLite VACUUM and ANALYZE on catalog.db and thumbnails.db)."
+    )
+    dialog.btn_compact_db.clicked.connect(dialog._on_compact_clicked)
+    maint_grid.addWidget(dialog.btn_compact_db, 0, 0)
+
+    dialog.btn_rebuild_thumbs = QPushButton("Rebuild Thumbnails", maint_frame)
+    dialog.btn_rebuild_thumbs.setMinimumHeight(30)
+    dialog.btn_rebuild_thumbs.setToolTip(
+        "Regenerate all preview thumbnails to fix broken, blurry, or outdated thumbnails (rebuilds thumbnails.db)."
+    )
+    dialog.btn_rebuild_thumbs.clicked.connect(dialog._on_rebuild_thumbs_clicked)
+    maint_grid.addWidget(dialog.btn_rebuild_thumbs, 0, 1)
+
+    dialog.btn_check_integrity = QPushButton("Check Integrity", maint_frame)
+    dialog.btn_check_integrity.setMinimumHeight(30)
+    dialog.btn_check_integrity.setToolTip(
+        "Checks that your photo catalog and thumbnail cache are healthy and free of file corruption, useful after a crash or power cut."
+    )
+    dialog.btn_check_integrity.clicked.connect(dialog._on_check_integrity_clicked)
+    maint_grid.addWidget(dialog.btn_check_integrity, 1, 0)
+
+    dialog.btn_refresh_places = QPushButton("Refresh Place Names (Offline)", maint_frame)
+    dialog.btn_refresh_places.setMinimumHeight(30)
+    dialog.btn_refresh_places.setToolTip(
+        "Re-matches place names for already-indexed geotagged photos using the built-in offline gazetteer (towns, villages, landmarks, and parks)."
+    )
+    dialog.btn_refresh_places.clicked.connect(dialog._on_refresh_places_clicked)
+    maint_grid.addWidget(dialog.btn_refresh_places, 1, 1)
+    maint_layout.addLayout(maint_grid)
+
+    last_chk_ts = int(QSettings("PhotoGallery64", "PhotoGallery64").value("db/last_thumb_quick_check_ts", 0) or 0)
+    if last_chk_ts > 0:
+        chk_dt = datetime.datetime.fromtimestamp(last_chk_ts).strftime("%Y-%m-%d %H:%M")
+        init_chk_txt = f"Last integrity check: {chk_dt}"
+    else:
+        init_chk_txt = "Last integrity check: Never"
+    dialog.lbl_integrity_badge = QLabel(init_chk_txt, maint_frame)
+    dialog.lbl_integrity_badge.setStyleSheet(f"font-size: 8.5pt; color: {tok.text_secondary};")
+    maint_layout.addWidget(dialog.lbl_integrity_badge)
+
+    dialog.lbl_maint_status = QLabel("", maint_frame)
+    dialog.lbl_maint_status.setWordWrap(True)
+    dialog.lbl_maint_status.setStyleSheet(f"color: {tok.accent}; font-weight: 600;")
+    dialog.lbl_maint_status.setVisible(False)
+    maint_layout.addWidget(dialog.lbl_maint_status)
+    v_db.addWidget(maint_frame)
+
+    # Card 2: Catalog Backups (manual Back Up Now... + automatic scheduled backups)
+    dialog.scheduled_backup_group = ScheduledBackupGroupBox(
+        engine=dialog.engine,
+        is_dark=dialog._is_dark,
+        parent=tab_database,
+        theme_name=getattr(dialog, "_theme_name", None),
+    )
+    dialog.btn_backup_catalog = dialog.scheduled_backup_group.btn_backup_now
+    dialog.btn_backup_catalog.clicked.connect(dialog._on_backup_clicked)
+    v_db.addWidget(dialog.scheduled_backup_group)
+
+    # Card 3: Storage Location & Reset
+    storage_frame = QGroupBox("Storage Location && Reset", tab_database)
+    storage_v = QVBoxLayout(storage_frame)
+    storage_v.setContentsMargins(12, 10, 12, 10)
+    storage_v.setSpacing(8)
+
+    loc_row = QHBoxLayout()
+    loc_row.setSpacing(6)
+    dialog.txt_db_location = ElidedPathField(storage_frame)
+    dialog.txt_db_location.apply_theme(tok)
+    loc_row.addWidget(dialog.txt_db_location, 1)
+
+    dialog.btn_open_db_dir = QPushButton("Open", storage_frame)
+    dialog.btn_open_db_dir.setToolTip(
+        "Opens the database folder in File Explorer so you can inspect or manually back up the files."
+    )
+    dialog.btn_open_db_dir.clicked.connect(lambda: dialog._on_open_db_dir_link(""))
+    loc_row.addWidget(dialog.btn_open_db_dir)
+
+    dialog.btn_move_db_dir = QPushButton("Move Location...", storage_frame)
+    dialog.btn_move_db_dir.setToolTip(
+        "Moves your catalog and thumbnail cache to another drive or folder—useful if your C: drive is running low on space (restarts the app after copying)."
+    )
+    dialog.btn_move_db_dir.clicked.connect(lambda: dialog._on_relocate_db_clicked(use_default=False))
+    loc_row.addWidget(dialog.btn_move_db_dir)
+
+    dialog.btn_reset_db_dir = QPushButton("Default", storage_frame)
+    dialog.btn_reset_db_dir.setToolTip(
+        "Moves your catalog and thumbnail cache back to the default folder on this PC (restarts the app after copying)."
+    )
+    dialog.btn_reset_db_dir.setVisible(get_custom_db_dir() is not None)
+    dialog.btn_reset_db_dir.clicked.connect(lambda: dialog._on_relocate_db_clicked(use_default=True))
+    loc_row.addWidget(dialog.btn_reset_db_dir)
+    storage_v.addLayout(loc_row)
+
+    sep_danger = QFrame(storage_frame)
+    sep_danger.setFrameShape(QFrame.HLine)
+    sep_danger.setFrameShadow(QFrame.Sunken)
+    storage_v.addWidget(sep_danger)
+
+    danger_row = QHBoxLayout()
+    danger_row.setSpacing(10)
+    dialog.lbl_reset_hint = QLabel(
+        "Clears catalog & cached thumbnails only — your photos and Original Images backups are never deleted.",
+        storage_frame,
+    )
+    dialog.lbl_reset_hint.setWordWrap(True)
+    dialog.lbl_reset_hint.setStyleSheet(f"font-size: 8.5pt; color: {tok.text_secondary};")
+    danger_row.addWidget(dialog.lbl_reset_hint, 1)
+
+    dialog.btn_fresh_start = QPushButton("Fresh Start...", storage_frame)
+    dialog.btn_fresh_start.setStyleSheet(
+        f"QPushButton {{ color: {tok.danger}; border: 1px solid {tok.danger}; background: {tok.bg_card}; "
+        f"border-radius: {tok.radius_sm}px; padding: 5px 12px; font-weight: 600; }}"
+        f"QPushButton:hover {{ background: {tok.danger_hover}; color: {tok.text_on_accent}; border-color: {tok.danger_hover}; }}"
+    )
+    dialog.btn_fresh_start.setToolTip(
+        "Resets the gallery to an empty catalog so you can re-index from scratch; your actual photo files and Original Images backups are never deleted."
+    )
+    dialog.btn_fresh_start.clicked.connect(dialog._on_fresh_start_clicked)
+    danger_row.addWidget(dialog.btn_fresh_start)
+    storage_v.addLayout(danger_row)
+
+    v_db.addWidget(storage_frame)
+    dialog._refresh_db_stats()
+    v_db.addStretch(1)
+    return tab_database

@@ -26,7 +26,9 @@ from PySide6.QtCore import QObject, QRectF, QRunnable, Qt, QThreadPool, QTimer, 
 from PySide6.QtGui import QPixmap
 
 from src.imaging.image_loader import (
+    JXR_EXT_SET,
     RAW_EXT_SET,
+    decode_jxr_pil,
     decode_pil_to_srgb_and_alpha,
     decode_raw_embedded_preview_with_sensor_size,
     decode_raw_to_srgb,
@@ -36,7 +38,13 @@ from src.utils.paths import is_cloud_only_stat, is_volume_offline
 
 logger = logging.getLogger(__name__)
 
-_VIDEO_DOT_EXTS: frozenset[str] = frozenset({".mp4", ".mov", ".m4v", ".avi", ".mkv", ".wmv"})
+_VIDEO_DOT_EXTS: frozenset[str] = frozenset(
+    {
+        ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".wmv",
+        ".flv", ".webm", ".3gp", ".3g2", ".ts", ".mts", ".m2ts",
+        ".mpg", ".mpeg", ".asf", ".mod",
+    }
+)
 CacheKey = tuple[str, int, int, int, int]  # (norm_path, mtime_ns, size, orientation, metadata_dirty)
 
 
@@ -94,6 +102,23 @@ def decode_still_image_frame(
 ) -> DecodedViewerFrame | None:
     """Decode a still photo into a DecodedViewerFrame off-thread (never uses QPixmap)."""
     ext = file_path.suffix.lstrip(".").lower()
+    if ext in JXR_EXT_SET:
+        pil_jxr = decode_jxr_pil(file_path)
+        if pil_jxr is not None:
+            rgb_arr, alpha_arr = decode_pil_to_srgb_and_alpha(pil_jxr)
+            bsize = int(rgb_arr.nbytes) + (int(alpha_arr.nbytes) if alpha_arr is not None else 0)
+            return DecodedViewerFrame(
+                rgb=rgb_arr,
+                alpha=alpha_arr,
+                disk_orient=1,
+                effective_orient=int(orientation or 1),
+                is_anim=False,
+                delta_angle=0,
+                raw_needs_full_demosaic=False,
+                raw_sensor_size=None,
+                byte_size=bsize,
+            )
+        return None
     if ext in RAW_EXT_SET:
         rgb_raw, is_preview, sensor_size = decode_raw_embedded_preview_with_sensor_size(file_path)
         if rgb_raw is not None:

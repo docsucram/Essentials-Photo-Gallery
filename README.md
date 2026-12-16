@@ -13,6 +13,8 @@
 
   <p>
     <strong><a href="https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest">Download Windows Installer (.exe)</a></strong> ·
+    <a href="https://docsucram.github.io/Essentials-Photo-Gallery/">Website &amp; Guides</a> ·
+    <a href="https://docsucram.github.io/Essentials-Photo-Gallery/blog/">Blog &amp; Guides</a> ·
     <a href="#features">Features</a> ·
     <a href="#supported-formats">Formats</a> ·
     <a href="#privacy-backups--data-ownership">Privacy &amp; Safety</a> ·
@@ -60,7 +62,7 @@ Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_
 - **Built for large libraries:** Native 64-bit architecture with virtualised scrolling and a fast local catalog, designed to stay responsive across collections of 500,000+ photos and videos.
 - **Optional offline AI—no forced bloat:** Keep the app lean, or download only the local add-ons you want (**Face Recognition**, **Visual Semantic Search**, **AI Object Eraser**, **Text-in-Photo OCR**, and **ExifTool**) from **File → Options → Add-ons**. Everything runs on your own machine.
 - **Familiar, customizable interface:** Classic Ribbon, Navigation, and Info panes updated with **4 themes** (*Light Aero*, *Light Modern*, *Dark Studio*, *Dark Modern*), **3 icon packs**, and **4 gallery layouts** (*Grid*, *Tiles*, *Mosaic*, *Masonry*).
-- **Easy move from WLPG and Picasa:** Reads existing Windows Live Photo Gallery tags, ratings, captions, and face regions out of the box, and auto-imports Google Picasa albums, stars, captions, and faces.
+- **Open standards & cross-app compatibility:** Reads and (when write-back is enabled) writes standard **EXIF, XMP, and MWG face-region metadata** compatible with **Windows Live Photo Gallery**, **Adobe Lightroom Classic / Bridge**, **digiKam**, **XnView MP**, **ACDSee**, and **Windows File Explorer**—preserving third-party develop settings (`crs:*`, darktable history) and distinct titles (`dc:title`), reading both `photo.xmp` and `photo.ext.xmp` sidecars, and auto-importing `.picasa.ini` albums, stars, captions, and faces from **Google Picasa**.
 
 ---
 
@@ -81,7 +83,7 @@ Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_
 ### Edit &amp; Create
 - **Re-Editable Non-Destructive Adjustments:** Quick Auto Adjust, **Fine Tune** (exposure, colour, tone curve, HSL, film looks, `.cube` 3D LUTs, and automatic Subject/Background/Sky masks), **Crop, Straighten &amp; Guided Upright** perspective correction, **Hold-to-Compare (`B`)** &amp; **Split View (`Y`)**, and cross-session **Copy / Paste Edits**. Parametric edits reload from your untouched original when you return to edit, avoiding repeat JPEG recompression.
 - **Retouching, Depth &amp; Markup:** **Spot Fix** (blemish heal, `Shift+Drag` line healing, Red Eye, optional AI Object Eraser), **Depth &amp; Light** (portrait bokeh, interactive 3D relighting, one-click subject cutout / background removal), and vector **Markup** (16 stickers, 12 shapes, text, numbered step badges, EXIF/watermark stamps, and privacy blur).
-- **Create Studio:** Build **Photo Collages**, stitch **Panoramas**, swap expressions in group shots with **Photo Fuse**, create **Colour Pop** and **3D Cinematic** motion clips, print contact sheets, or turn any year into a 12-slide **Year in Review** visual story.
+- **Create Studio:** Build **Photo Collages**, stitch **Panoramas**, swap expressions in group shots with **Photo Fuse**, create **Colour Pop** edits and **3D Cinematic** motion clips, print contact sheets, or turn any year into a 12-slide **Year in Review** visual story.
 
 ### Cull, Clean Up &amp; Import
 - **Fast Culling &amp; Multi-Photo Compare:** Flick through photos with borderless **Spacebar Quick Preview**, `Z`/`X`/`F` Pick/Reject/Favourite shortcuts, a resizable viewer filmstrip, zoom minimap, camera autofocus-point overlay (`A`), and 2-to-4-pane **Compare Mode** with synchronized pan/zoom and wipe slider.
@@ -94,17 +96,17 @@ Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_
 
 | Category | Formats |
 | :--- | :--- |
-| **Photos &amp; Motion** | `JPG`/`JPEG`, `PNG`, `BMP`, `TIFF`, `WebP` (static &amp; animated), `GIF`, `ICO`, **Apple Live Photos**, **Android Motion Photos** |
-| **Next-Gen &amp; Wide-Gamut** | `HEIC`, `HEIF`, `HIF`, `AVIF`, `JPEG XL (.jxl)` with colour profile management |
-| **Camera RAW** | `CR2`, `CR3`, `NEF`, `ARW`, `RAF`, `DNG`, `ORF`, `RW2`, `PEF`, `SRW` |
-| **Videos** | `MP4`, `MOV`, `M4V`, `MKV`, `AVI`, `WMV`, `FLV`, `WebM`, `3GP`, `TS`, `MTS`, `M2TS` |
+| **Photos &amp; Motion** | `JPG`/`JPEG`/`JFIF`, `PNG`, `BMP`, `TIFF`, `WebP` (static &amp; animated), `GIF`, `ICO`, **Apple Live Photos**, **Android Motion Photos** |
+| **Next-Gen &amp; Wide-Gamut** | `HEIC`, `HEIF`, `HIF`, `AVIF`, `JPEG XL (.jxl)` with colour profile management, `JPEG XR (.jxr, .wdp, .hdp)` (read-only viewing via Windows WIC, including Windows 11 HDR screenshots) |
+| **Camera RAW** | `CR2`, `CR3`, `CRW`, `NEF`, `NRW`, `ARW`, `SR2`, `SRF`, `RAF`, `DNG`, `ORF`, `ORI`, `RW2`, `RWL`, `GPR`, `PEF`, `SRW`, `MRW`, `X3F`, `3FR` |
+| **Videos** | `MP4`, `MOV`, `M4V`, `MKV`, `AVI`, `WMV`, `FLV`, `WebM`, `3GP`, `3G2`, `TS`, `MTS`, `M2TS`, `MPG`, `MPEG`, `ASF`, `MOD` |
 
 ---
 
 ## Privacy, Backups &amp; Data Ownership
 
 - **Local catalog, relocatable storage:** Your catalog (`catalog.db`) and cached thumbnails (`thumbnails.db`) live in `%LOCALAPPDATA%\PhotoGallery\db\` and can be moved to another drive or backed up automatically on a schedule in **Options → Database**. There is no telemetry; the only optional network check is a configurable GitHub Releases update check (can be disabled in **Options → General**).
-- **Catalog-only Safe Mode &amp; clean XMP write-back:** Metadata changes stay strictly in the local catalog unless you turn on **Write metadata changes to original files**. When enabled, metadata embeds in-file for JPEG, PNG, and WebP (and HEIC/AVIF/JXL, TIFF, DNG, and MP4/MOV when ExifTool is installed) while preserving third-party Lightroom/darktable fields. Camera RAW `.xmp` sidecars remain strictly opt-in.
+- **Catalog-only Safe Mode &amp; clean XMP write-back:** Metadata changes stay strictly in the local catalog unless you turn on **Write metadata to files**. When enabled, ratings, captions, nested keywords, GPS, capture dates, and confirmed MWG face regions embed in-file for JPEG, PNG, and WebP (and HEIC/AVIF/JXL, TIFF, DNG, and MP4/MOV when ExifTool is installed) while preserving third-party Lightroom/darktable fields and distinct `dc:title` values. Camera RAW `.xmp` sidecars remain strictly opt-in (defaulting to standard `photo.xmp` and updating existing `photo.xmp` or `photo.ext.xmp` sidecars in place). Static Albums, Smart Albums, Pick/Reject flags, AI search indexes, and re-editable edit sliders always stay in the local catalog. See the full [Privacy &amp; Data Ownership guide](https://docsucram.github.io/Essentials-Photo-Gallery/privacy/).
 - **Centralized Original Backups:** Before saving image edits, untouched originals are backed up automatically into a single **Original Images** folder alongside your database—keeping your photo folders clean for OneDrive or NAS sync while letting you **Revert to original** anytime (an opt-in per-folder `.OriginalFiles` mode is also available in **Options → Save &amp; Originals**).
 - **OneDrive Files On-Demand safe:** Cloud-only placeholder files are never opened by background scanners, thumbnailers, OCR, face detection, or duplicate hashing.
 

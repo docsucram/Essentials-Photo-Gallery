@@ -436,7 +436,10 @@ class QuickPreviewDialog(QDialog):
         self._flag = int(flag or 0)
         self._is_favourite = bool(is_favourite)
         path_obj = Path(file_path)
-        video_exts = {"mp4", "mov", "m4v", "avi", "mkv", "wmv", "webm", "mts", "m2ts", "3gp", "mpg", "mpeg"}
+        video_exts = {
+            "mp4", "mov", "m4v", "avi", "mkv", "wmv", "webm",
+            "flv", "ts", "mts", "m2ts", "3gp", "3g2", "mpg", "mpeg", "asf", "mod",
+        }
         self._is_video = bool(is_video) or (path_obj.suffix.lstrip(".").lower() in video_exts)
         self._duration_sec = float(duration_sec) if duration_sec is not None else None
 
@@ -534,7 +537,18 @@ class QuickPreviewDialog(QDialog):
             return fallback_pixmap if fallback_pixmap is not None else QPixmap()
 
         ext = path.suffix.lstrip(".").lower()
-        if ext in {"nef", "nrw", "arw", "sr2", "srf", "cr2", "dng", "orf", "rw2", "pef", "srw"}:
+        if ext in {"jxr", "wdp", "hdp"}:
+            try:
+                from src.imaging.image_loader import extract_wic_thumbnail
+
+                max_dim = max(2048, self.width(), self.height())
+                qimg = extract_wic_thumbnail(path, max_dim=max_dim)
+                if qimg is not None and not qimg.isNull():
+                    return QPixmap.fromImage(qimg)
+            except Exception:
+                pass
+            return fallback_pixmap if fallback_pixmap is not None else QPixmap()
+        if ext in {"nef", "nrw", "arw", "sr2", "srf", "cr2", "cr3", "crw", "dng", "orf", "ori", "rw2", "rwl", "pef", "srw", "gpr", "mrw", "x3f", "3fr"}:
             try:
                 from PySide6.QtCore import QBuffer, QByteArray, QIODevice
                 from src.imaging.raw_fast_thumb import extract_tiff_embedded_jpeg

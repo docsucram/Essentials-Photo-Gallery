@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable, Iterable
 
 from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtGui import QFont, QFontMetrics
@@ -60,6 +60,8 @@ class FolderBreadcrumbWidget(QWidget):
         self._tokens: ThemeTokens = get_theme_tokens("wlpg_aero")
         self._segments: list[tuple[str, str]] = []
         self._last_layout_width: int = -1
+        self._catalog_paths: set[str] | None = None
+        self._catalog_checker: Callable[[str], bool] | None = None
 
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setMinimumHeight(22)
@@ -92,6 +94,31 @@ class FolderBreadcrumbWidget(QWidget):
     @property
     def current_folder_path(self) -> str:
         return self._folder_path
+
+    def set_catalog_paths(self, paths: Iterable[str] | None) -> None:
+        """Cache normalized cataloged folder paths for labeling non-catalog ancestors."""
+        if paths is None:
+            self._catalog_paths = None
+        else:
+            self._catalog_paths = {
+                os.path.normcase(os.path.normpath(str(p).strip()))
+                for p in paths
+                if str(p or "").strip()
+            }
+
+    def set_catalog_folder_checker(self, checker: Callable[[str], bool] | None) -> None:
+        """Set a lightweight callback ``checker(path) -> bool`` for catalog membership."""
+        self._catalog_checker = checker
+
+    def _is_in_catalog(self, folder_path: str) -> bool | None:
+        clean = (folder_path or "").strip()
+        if not clean:
+            return None
+        if self._catalog_checker is not None:
+            return bool(self._catalog_checker(clean))
+        if self._catalog_paths is not None:
+            return os.path.normcase(os.path.normpath(clean)) in self._catalog_paths
+        return None
 
     def set_folder(self, folder_path: str, *, multiple: bool = False) -> None:
         clean = (folder_path or "").strip()
@@ -262,7 +289,8 @@ class FolderBreadcrumbWidget(QWidget):
                 background: transparent;
                 border: none;
                 border-radius: 3px;
-                padding: 0px 4px;
+                margin: 0px;
+                padding: 0px 3px 0px 0px;
                 font-family: 'Segoe UI';
                 font-size: 9pt;
                 font-weight: 600;
@@ -274,10 +302,11 @@ class FolderBreadcrumbWidget(QWidget):
             """
         )
 
-        for w in self._segment_widgets:
+        for idx, w in enumerate(self._segment_widgets):
             if isinstance(w, QToolButton):
                 is_leaf = bool(w.property("is_leaf"))
                 weight = "600" if is_leaf else "400"
+                pad_left = "0px" if (idx == 0 and self._overflow_btn.isHidden()) else "2px"
                 w.setStyleSheet(
                     f"""
                     QToolButton#BreadcrumbSegmentButton {{
@@ -285,7 +314,8 @@ class FolderBreadcrumbWidget(QWidget):
                         background: transparent;
                         border: none;
                         border-radius: 3px;
-                        padding: 1px 3px;
+                        margin: 0px;
+                        padding: 1px 3px 1px {pad_left};
                         font-family: 'Segoe UI';
                         font-size: 9pt;
                         font-weight: {weight};
@@ -334,13 +364,20 @@ class FolderBreadcrumbWidget(QWidget):
         hidden = self._segments[:start_idx]
         folder_ico = make_wlpg_icon("folder", 14)
         for label, anc_path in hidden:
-            act = menu.addAction(folder_ico, label)
-            act.setToolTip(f"Show folder in Gallery: {anc_path}")
+            in_cat = self._is_in_catalog(anc_path)
+            if in_cat is False:
+                act_text = f"{label} (Explorer)"
+                tip = f"Open in File Explorer: {anc_path}"
+            else:
+                act_text = label
+                tip = f"Show folder in Gallery: {anc_path}"
+            act = menu.addAction(folder_ico, act_text)
+            act.setToolTip(tip)
             act.setData(anc_path)
             act.triggered.connect(lambda _c=False, p=anc_path: self.folder_gallery_requested.emit(p))
         if hidden:
             menu.addSeparator()
-        act_exp = menu.addAction(make_wlpg_icon("folder", 14), "Open in File Explorer")
+        act_exp = menu.addAction(make_wlpg_icon("open_file_location", 14), "Open in File Explorer")
         act_exp.triggered.connect(lambda: self.folder_explorer_requested.emit(self._folder_path))
         return menu
 
@@ -353,12 +390,12 @@ class FolderBreadcrumbWidget(QWidget):
     def _build_context_menu(self) -> QMenu:
         menu = QMenu(self)
         menu.setStyleSheet(self._themed_menu_stylesheet())
-        act_gal = menu.addAction(make_wlpg_icon("folder", 14), "Open in Gallery")
+        act_gal = menu.addAction(make_wlpg_icon("go_to_folder", 14), "Open in Gallery")
         act_gal.triggered.connect(lambda: self.folder_gallery_requested.emit(self._folder_path))
-        act_exp = menu.addAction("Open in File Explorer")
+        act_exp = menu.addAction(make_wlpg_icon("open_file_location", 14), "Open in File Explorer")
         act_exp.triggered.connect(lambda: self.folder_explorer_requested.emit(self._folder_path))
         menu.addSeparator()
-        act_copy = menu.addAction("Copy folder path")
+        act_copy = menu.addAction(make_wlpg_icon("copy", 14), "Copy folder path")
         act_copy.triggered.connect(self._copy_folder_path)
         return menu
 

@@ -7327,7 +7327,7 @@ class RibbonToolbar(QWidget):
         btn.setMenu(menu)
 
     def _build_colour_filter_menu(self, btn: QToolButton) -> None:
-        from src.core.duplicate_finder import DOMINANT_COLOR_SWATCHES
+        from src.utils.runtime_helpers import DOMINANT_COLOR_SWATCHES
 
         menu = QMenu(btn)
         menu.setFont(QFont("Segoe UI", 9))

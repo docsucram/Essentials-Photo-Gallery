@@ -1068,20 +1068,6 @@ class _MapLocationSearchBox(QLineEdit):
         self._completer = QCompleter(self._model, self)
         self._completer.setCaseSensitivity(Qt.CaseInsensitive)
         self._completer.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
-
-        popup = self._completer.popup()
-        if popup is not None:
-            popup.setStyleSheet(
-                "QListView { "
-                "  border: 1px solid #7DA2CE; "
-                "  background: #FFFFFF; "
-                "  font-family: 'Segoe UI', sans-serif; "
-                "  font-size: 9pt; "
-                "} "
-                "QListView::item { padding: 4px 8px; } "
-                "QListView::item:hover { background-color: #E5F3FF; } "
-                "QListView::item:selected { background-color: #CCE8FF; color: #000000; }"
-            )
         self.setCompleter(self._completer)
         self._completer.activated[QModelIndex].connect(self._on_item_activated)
         self.textEdited.connect(self._on_text_edited)
@@ -1961,7 +1947,7 @@ class WorldMapView(QWidget):
 
         from pathlib import Path
         from PySide6.QtCore import QThreadPool
-        from legacy_reference.imgBrowserv13 import CancellationFlag
+        from src.utils.runtime_helpers import CancellationFlag
         from src.workers.scanner_thumb_worker import ThumbnailDecodeWorker
 
         pool = self._thumb_pool if self._thumb_pool is not None else QThreadPool.globalInstance()

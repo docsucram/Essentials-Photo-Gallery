@@ -58,7 +58,7 @@ for prefix, uri in NS.items():
 
 from src.imaging.image_loader import RAW_DOT_EXT_SET as _LOADER_RAW_EXT_SET
 
-JPEG_EXT_SET: frozenset[str] = frozenset({".jpg", ".jpeg"})
+JPEG_EXT_SET: frozenset[str] = frozenset({".jpg", ".jpeg", ".jfif"})
 PNG_EXT_SET: frozenset[str] = frozenset({".png"})
 WEBP_EXT_SET: frozenset[str] = frozenset({".webp"})
 # Formats that receive lossless in-file XMP embedding (zero sidecars)
@@ -66,14 +66,17 @@ EMBEDDED_EXT_SET: frozenset[str] = JPEG_EXT_SET | PNG_EXT_SET | WEBP_EXT_SET
 RAW_EXT_SET: frozenset[str] = frozenset(
     _LOADER_RAW_EXT_SET
     | {
-        ".dng", ".raf", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2",
-        ".pef", ".srw", ".3fr", ".iiq", ".kdc", ".mrw", ".nrw", ".sr2", ".x3f",
+        ".dng", ".raf", ".cr2", ".cr3", ".crw", ".nef", ".arw", ".orf", ".ori",
+        ".rw2", ".rwl", ".pef", ".srw", ".3fr", ".iiq", ".kdc", ".mrw", ".nrw",
+        ".sr2", ".srf", ".x3f", ".gpr",
     }
 )
 CATALOG_ONLY_EXT_SET: frozenset[str] = frozenset(
     {
-        ".bmp", ".gif", ".heic", ".heif", ".avif", ".jxl",
+        ".bmp", ".gif", ".heic", ".heif", ".avif", ".jxl", ".jxr", ".wdp", ".hdp",
         ".tif", ".tiff", ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".wmv",
+        ".flv", ".webm", ".3gp", ".3g2", ".ts", ".mts", ".m2ts", ".mpg", ".mpeg",
+        ".asf", ".mod",
     }
 )
 METADATA_WRITE_RAW_SIDECARS_KEY = "metadata/write_raw_sidecars"
@@ -374,7 +377,60 @@ def build_wlpg_xmp_packet(media_detail: dict[str, Any]) -> bytes:
         </mwg-rs:RegionList>
       </mwg-rs:Regions>"""
 
-    date_attr = f' exif:DateTimeOriginal="{iso_dt}"' if iso_dt else ""
+    rating_attrs = (
+        f'\n        xmp:Rating="{rating}"'
+        f'\n        MicrosoftPhoto:Rating="{ms_rating}"'
+        if rating > 0
+        else ""
+    )
+    date_attr = f'\n        exif:DateTimeOriginal="{iso_dt}"' if iso_dt else ""
+    caption_clean = caption.strip()
+    description_xml = (
+        f"""\n      <dc:description>
+        <rdf:Alt>
+          <rdf:li xml:lang="x-default">{xml_escape(caption_clean)}</rdf:li>
+        </rdf:Alt>
+      </dc:description>"""
+        if caption_clean
+        else ""
+    )
+    title_xml = (
+        f"""\n      <dc:title>
+        <rdf:Alt>
+          <rdf:li xml:lang="x-default">{xml_escape(caption_clean)}</rdf:li>
+        </rdf:Alt>
+      </dc:title>"""
+        if caption_clean
+        else ""
+    )
+    subject_xml = (
+        f"""\n      <dc:subject>
+        <rdf:Bag>
+{dc_subject_items}
+        </rdf:Bag>
+      </dc:subject>"""
+        if leaf_names
+        else ""
+    )
+    hier_xml = (
+        f"""\n      <lr:hierarchicalSubject>
+        <rdf:Bag>
+{lr_hier_items}
+        </rdf:Bag>
+      </lr:hierarchicalSubject>
+      <MicrosoftPhoto:LastKeywordXMP>
+        <rdf:Bag>
+{ms_kw_items}
+        </rdf:Bag>
+      </MicrosoftPhoto:LastKeywordXMP>
+      <digiKam:TagsList>
+        <rdf:Seq>
+{digikam_items}
+        </rdf:Seq>
+      </digiKam:TagsList>"""
+        if full_paths
+        else ""
+    )
 
     xmp_str = f"""<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -393,40 +449,8 @@ def build_wlpg_xmp_packet(media_detail: dict[str, Any]) -> bytes:
         xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
         xmlns:stDim="http://ns.adobe.com/xap/1.0/sType/Dimensions#"
         xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#"
-        xmlns:digiKam="http://www.digikam.org/ns/1.0/"
-        xmp:Rating="{rating}"
-        MicrosoftPhoto:Rating="{ms_rating}"
-        tiff:Orientation="{orientation}"{date_attr}>
-      <dc:description>
-        <rdf:Alt>
-          <rdf:li xml:lang="x-default">{xml_escape(caption)}</rdf:li>
-        </rdf:Alt>
-      </dc:description>
-      <dc:title>
-        <rdf:Alt>
-          <rdf:li xml:lang="x-default">{xml_escape(caption)}</rdf:li>
-        </rdf:Alt>
-      </dc:title>{creator_xml}{location_xml}{gps_xml}
-      <dc:subject>
-        <rdf:Bag>
-{dc_subject_items}
-        </rdf:Bag>
-      </dc:subject>
-      <lr:hierarchicalSubject>
-        <rdf:Bag>
-{lr_hier_items}
-        </rdf:Bag>
-      </lr:hierarchicalSubject>
-      <MicrosoftPhoto:LastKeywordXMP>
-        <rdf:Bag>
-{ms_kw_items}
-        </rdf:Bag>
-      </MicrosoftPhoto:LastKeywordXMP>
-      <digiKam:TagsList>
-        <rdf:Seq>
-{digikam_items}
-        </rdf:Seq>
-      </digiKam:TagsList>{regions_xml}
+        xmlns:digiKam="http://www.digikam.org/ns/1.0/"{rating_attrs}
+        tiff:Orientation="{orientation}"{date_attr}>{description_xml}{title_xml}{creator_xml}{location_xml}{gps_xml}{subject_xml}{hier_xml}{regions_xml}
     </rdf:Description>
   </rdf:RDF>
 </x:xmpmeta>
@@ -527,21 +551,55 @@ def merge_wlpg_xmp_packet(
     else:
         primary_desc = existing_descs[0]
 
+    dc_title_tag = f"{{{NS['dc']}}}title"
+    dc_desc_tag = f"{{{NS['dc']}}}description"
+    rdf_li_tag = f"{{{NS['rdf']}}}li"
+
+    def _extract_dc_text(descs: list[ET.Element], tag: str) -> str:
+        for d in descs:
+            if tag in d.attrib and d.attrib[tag].strip():
+                return d.attrib[tag].strip()
+            el = d.find(tag)
+            if el is not None:
+                li = el.find(f".//{rdf_li_tag}")
+                if li is not None and li.text and li.text.strip():
+                    return li.text.strip()
+                if el.text and el.text.strip():
+                    return el.text.strip()
+        return ""
+
+    existing_title = _extract_dc_text(existing_descs, dc_title_tag)
+    existing_desc = _extract_dc_text(existing_descs, dc_desc_tag)
+    new_caption = str(media_detail.get("caption") or "").strip()
+    preserve_existing_title = (
+        bool(existing_title)
+        and existing_title != existing_desc
+        and existing_title != new_caption
+    )
+
     # Remove ONLY Gallery-managed attributes & child elements from all existing Description blocks
     for desc in existing_descs:
         for attr_key in list(desc.attrib.keys()):
             if attr_key in _MANAGED_XMP_TAGS:
+                if preserve_existing_title and attr_key == dc_title_tag:
+                    continue
                 del desc.attrib[attr_key]
         for child in list(desc):
             if child.tag in _MANAGED_XMP_TAGS:
+                if preserve_existing_title and child.tag == dc_title_tag:
+                    continue
                 desc.remove(child)
 
     # Splice freshly computed Gallery-managed attributes & child elements onto the primary Description
     for attr_key, attr_val in fresh_desc.attrib.items():
         if attr_key in _MANAGED_XMP_TAGS:
+            if preserve_existing_title and attr_key == dc_title_tag:
+                continue
             primary_desc.set(attr_key, attr_val)
     for child in list(fresh_desc):
         if child.tag in _MANAGED_XMP_TAGS:
+            if preserve_existing_title and child.tag == dc_title_tag:
+                continue
             primary_desc.append(child)
 
     # Ensure root is wrapped in <x:xmpmeta>
@@ -598,17 +656,11 @@ def _extract_jpeg_xmp_packet(file_path: Path) -> bytes | None:
 
 def _resolve_sidecar_write_path(file_path: Path) -> Path:
     """
-    Returns the target `.xmp` sidecar path for RAW / non-JPEG files.
-    Preserves existing Lightroom/ACR `<stem>.xmp` sidecars when present and
-    `<stem><ext>.xmp` does not already exist; otherwise uses `<stem><ext>.xmp`.
+    Returns the target `.xmp` sidecar path for opt-in Camera RAW metadata writes.
+    Delegates to `resolve_xmp_sidecar_write_path()` so existing `<stem>.xmp` or
+    `<filename>.xmp` sidecars are updated in place and new sidecars default to `<stem>.xmp`.
     """
-    ext_sidecar = file_path.with_suffix(file_path.suffix + ".xmp")
-    if ext_sidecar.is_file():
-        return ext_sidecar
-    stem_sidecar = file_path.with_suffix(".xmp")
-    if stem_sidecar.is_file():
-        return stem_sidecar
-    return ext_sidecar
+    return resolve_xmp_sidecar_write_path(file_path)
 
 
 from src.utils.xmp_parser import (
@@ -617,8 +669,10 @@ from src.utils.xmp_parser import (
     _parse_iso_or_exif_datetime,
     extract_png_xmp_packet,
     extract_webp_xmp_packet,
+    find_existing_xmp_sidecar,
     parse_xmp_packet_bytes,
     read_xmp_from_file,
+    resolve_xmp_sidecar_write_path,
     transform_box_raw_to_display,
 )
 

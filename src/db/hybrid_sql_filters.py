@@ -52,6 +52,8 @@ class HybridFilterSpecMixin:
     min_size_bytes: int | None = None
     max_size_bytes: int | None = None
     best_shots: bool = False
+    has_faces: bool = False
+    exclude_has_faces: bool = False
 
 _UK_ALIASES_MAP: dict[str, tuple[str, str]] = {
     "England": ("ENG", "ENGLAND"),
@@ -169,12 +171,12 @@ def build_literal_term_sql(term: str, *, fts_query: str | None = None) -> tuple[
         "OR COALESCE(m.lens_model, '') LIKE ? COLLATE NOCASE "
         "OR COALESCE(m.film_mode, '') LIKE ? COLLATE NOCASE "
         "OR COALESCE(m.author, '') LIKE ? COLLATE NOCASE "
-        "OR EXISTS (SELECT 1 FROM folders _f WHERE _f.id = m.folder_id AND COALESCE(_f.name, '') LIKE ? COLLATE NOCASE) "
+        "OR m.folder_id IN (SELECT _f.id FROM folders _f WHERE COALESCE(_f.name, '') LIKE ? COLLATE NOCASE) "
         f"OR {ocr_pred} "
-        "OR EXISTS (SELECT 1 FROM media_tags mt JOIN tags t ON mt.tag_id = t.id "
-        "WHERE mt.media_id = m.id AND t.name LIKE ? COLLATE NOCASE) "
-        "OR EXISTS (SELECT 1 FROM media_people mp JOIN people p ON mp.person_id = p.id "
-        "WHERE mp.media_id = m.id AND mp.state = 1 AND p.name LIKE ? COLLATE NOCASE))"
+        "OR m.id IN (SELECT mt.media_id FROM media_tags mt JOIN tags t ON mt.tag_id = t.id "
+        "WHERE t.name LIKE ? COLLATE NOCASE) "
+        "OR m.id IN (SELECT mp.media_id FROM media_people mp JOIN people p ON mp.person_id = p.id "
+        "WHERE mp.state = 1 AND p.name LIKE ? COLLATE NOCASE))"
     )
     p_list = [like_val] * 11 + [ocr_param, like_val, like_val]
     return atom, p_list
@@ -238,6 +240,15 @@ def append_hybrid_sql_filters(
             where_clauses.append("NOT (COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND m.height > m.width)")
         elif ori == "panorama":
             where_clauses.append("NOT (COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND CAST(m.width AS REAL) >= CAST(m.height AS REAL) * 2.0)")
+
+    if getattr(spec, "has_faces", False):
+        where_clauses.append(
+            "EXISTS (SELECT 1 FROM media_people mp WHERE mp.media_id = m.id AND COALESCE(mp.state, 0) IN (0, 1))"
+        )
+    if getattr(spec, "exclude_has_faces", False):
+        where_clauses.append(
+            "NOT EXISTS (SELECT 1 FROM media_people mp WHERE mp.media_id = m.id AND COALESCE(mp.state, 0) IN (0, 1))"
+        )
 
     for fl in getattr(spec, "exclude_flags", ()) or ():
         if int(fl) == -1:

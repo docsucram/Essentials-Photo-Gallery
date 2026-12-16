@@ -44,20 +44,21 @@ logger = logging.getLogger(__name__)
 from src.ui.split_curtain import SplitCurtainState, paint_split_curtain_chrome
 
 try:
-    from src.imaging.image_loader import RAW_EXT_SET, decode_wic_to_srgb, register_nextgen_codecs
+    from src.imaging.image_loader import JXR_EXT_SET, RAW_EXT_SET, decode_wic_to_srgb, register_nextgen_codecs
 
     register_nextgen_codecs()
     _RAW_EXTS = set(RAW_EXT_SET) | {
-        "arw", "cr2", "cr3", "nef", "dng", "raf", "rw2", "orf", "ori", "pef",
+        "arw", "cr2", "cr3", "crw", "nef", "dng", "raf", "rw2", "orf", "ori", "pef",
         "srw", "sr2", "srf", "mrw", "kdc", "dcr", "erf", "mef", "mos",
-        "nrw", "raw", "rwl", "x3f", "3fr", "fff", "iiq",
+        "nrw", "raw", "rwl", "x3f", "3fr", "fff", "iiq", "gpr",
     }
 except Exception:
+    JXR_EXT_SET = frozenset({"jxr", "wdp", "hdp"})
     decode_wic_to_srgb = None  # type: ignore[assignment]
     _RAW_EXTS = {
-        "arw", "cr2", "cr3", "nef", "dng", "raf", "rw2", "orf", "ori", "pef",
+        "arw", "cr2", "cr3", "crw", "nef", "dng", "raf", "rw2", "orf", "ori", "pef",
         "srw", "sr2", "srf", "mrw", "kdc", "dcr", "erf", "mef", "mos",
-        "nrw", "raw", "rwl", "x3f", "3fr", "fff", "iiq",
+        "nrw", "raw", "rwl", "x3f", "3fr", "fff", "iiq", "gpr",
     }
 
 
@@ -78,6 +79,19 @@ def _decode_media_image(file_path: Path | str, max_dim: int = 2400) -> QImage:
         return img
 
     ext = Path(path_str).suffix.lstrip(".").lower()
+
+    # 0. JPEG XR / HD Photo (.jxr, .wdp, .hdp) via native Windows WIC (with HDR tone mapping)
+    if ext in JXR_EXT_SET and decode_wic_to_srgb is not None:
+        try:
+            rgb_wic = decode_wic_to_srgb(path_str)
+            if rgb_wic is not None:
+                rh, rw, ch = rgb_wic.shape
+                qimg = QImage(rgb_wic.data, rw, rh, ch * rw, QImage.Format.Format_RGB888).copy()
+                if not qimg.isNull():
+                    return _scale_if_needed(qimg)
+        except Exception:
+            pass
+        return QImage()
 
     # 1. Direct rawpy path for known camera RAW extensions
     if ext in _RAW_EXTS:

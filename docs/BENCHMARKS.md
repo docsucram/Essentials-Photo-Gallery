@@ -315,3 +315,53 @@ Tests step sequentially through a folder of JPEGs comparing pre-v0.31.0 synchron
 | **Full Cold Boot (`import main` → first paint)** | `1,514.7 ms` | `3,443.5 ms` | **`2,596.4 ms`** | **`-847 ms` faster vs. v0.28.0-dev** |
 | **Working-Set RSS (empty DB)** | `172.7 MB` | `370.2 MB` | **`174.5 MB`** | Back to v0.26.0 baseline (`-53%` vs. v0.28.0-dev) |
 | **Single-Instance `"Open with"` IPC Handoff (fresh subprocess → primary)** | — | `~3,444 ms` (new process) | **`184.4 ms`** | **~14× faster** than spawning a cold second window (exits before SQLite / `MainWindow`) |
+
+
+---
+
+## 9. v0.34.0 Cold-Start, Import Hygiene & v0.32–v0.34 Subsystem Benchmarks
+
+*Measured: 2026-12-15 (`QT_QPA_PLATFORM=offscreen`, clean second-run empty-DB cold boot with `defer_initial_load=True`, real `525.46 MB` `db/catalog.db` with `100,892` active rows / `98,721` dated rows via `tests/benchmark_startup_and_views.py`, and v0.32–v0.34 SQL/UI micro-benchmarks)*
+
+### A. Cold-Start & Working-Set RSS Before vs. After Import Hygiene (Empty DB, `defer_initial_load=True`)
+
+| Measurement | v0.31.0-pre | v0.34.0-pre (Before Fixes) | v0.34.0 (`wlpg_aero`) | v0.34.0 (`dark_modern`) | Delta / Notes |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`import main` + UI modules** | `1,043.6 ms` | `524.0 ms` (`wlpg_aero`) / `506.2 ms` (`dark_modern`) | `564.5 ms` | **`420.2 ms`** | `~1.8×–2.5×` faster vs. v0.31.0 |
+| **`create_app()`** | `61.3 ms` | `40.0` / `43.0 ms` | `43.1 ms` | `33.4 ms` | — |
+| **`DualDatabaseEngine` init (empty DB)** | `57.9 ms` | `46.7` / `45.4 ms` | `45.9 ms` | `43.8 ms` | — |
+| **`MainWindow(defer_initial_load=True).__init__`** | `1,130.1 ms` | `1,329.0` / `1,415.5 ms` | **`1,084.5 ms`** | `1,349.4 ms` | **`-244.5 ms`** (`wlpg_aero`) after lazy imports |
+| **`show()` + initial events** | `303.5 ms` | `310.6` / `311.0 ms` | `326.6 ms` | **`202.3 ms`** | — |
+| **Full Cold Boot (first paint)** | `2,596.4 ms` | `2,250.3` / `2,321.0 ms` | **`2,064.6 ms`** | **`2,049.0 ms`** | **`-532 to -547 ms` faster** vs. v0.31.0 |
+| **Hydrated Total (`_complete_deferred_startup`)** | — | `2,267.5` / `2,334.8 ms` | **`2,078.2 ms`** | **`2,057.3 ms`** | — |
+| **Working-Set RSS (empty DB)** | `174.5 MB` | `177.3` / `199.9 MB` | **`170.2 MB`** | **`191.9 MB`** | **`-7.1 MB`** (`wlpg_aero`) / **`-8.0 MB`** (`dark_modern`) |
+| **Heavy/Lazy Modules Loaded at Boot** | `['cv2']` | `['cv2', 'PIL.ImageCms', 'exiftool_service']` | **`[]` (0 leaked)** | **`[]` (0 leaked)** | `cv2`, `skimage`, `onnxruntime`, `rawpy`, `PIL.ImageCms`, `QtWebEngineWidgets`, `exiftool_service`, `legacy_reference`, `qtawesome` (`wlpg_aero`), and all lazy views remain unloaded |
+
+### B. Populated Real-World Catalog Startup & View Switching (`525.46 MB` `db/catalog.db`, `100,892` Active Rows)
+
+| Phase / Operation | v0.28.0-dev After | v0.34.0-pre (Before) | v0.34.0 (After) | Notes |
+| :--- | :---: | :---: | :---: | :--- |
+| **`PhotoGalleryMainWindow.__init__()` (`cProfile`)** | `6,596.8 ms` | `6,793.2 ms` | **`2,279.5 ms`** | `setStyleSheet`: `1,074` calls (`489 ms` tottime) |
+| **`PhotoGalleryMainWindow.__init__()` (unprofiled)** | — | `2,325.0 ms` | **`1,913.1 ms`** | **`-412.0 ms`** (`-17.7%`) |
+| **`window.show()` + `processEvents()` (unprofiled)** | `2,532.8 ms` | `316.0 ms` | **`231.1 ms`** | **`11×` faster** vs. v0.28.0-dev |
+| **Startup `rebuild_and_run_query()` / `query_media_records()`** | `1×` (`530 ms`) | `1×` (`110.5` / `105.2 ms`) | **`1×` (`93.7` / `90.7 ms`)** | Strictly single startup query preserved |
+| **Working-Set RSS (populated `100k` DB)** | — | `512.7 MB` | **`504.5 MB`** | `-8.2 MB` |
+| **Gallery → People Directory View** | `400.0 ms` | `443.9 ms` | `470.8 ms` | `415.1 ms` open + `55.7 ms` render |
+| **Person Grid (`'Nansumay Robinson'`, `25,104` photos)** | `1,450.8 ms` | `800.3 ms` | **`314.6 ms`** | **`4.6×` faster** vs. v0.28.0-dev |
+| **Face Crops Toggle (`'crops'` / `'photos'`)** | `961.6` / `324.5 ms` | `119.6` / `25.3 ms` | **`99.9` / `10.6 ms`** | **`9.6×`–`30.6×` faster** vs. v0.28.0-dev |
+| **Gallery → Albums → Gallery** | — | `165.9` / `50.0 ms` | **`116.9` / `36.5 ms`** | — |
+| **People → Gallery** | `337.0 ms` | `54.9 ms` | **`49.0 ms`** | — |
+
+### C. v0.32–v0.34 Interactive & SQL Paths (`db/catalog.db`, `100,892` Active Rows)
+
+| Subsystem / Operation | Before Fixes | After Fixes | Query Plan / Notes |
+| :--- | :---: | :---: | :--- |
+| **`timeline_queries`: Year / All-Months / Any-Year / Daily** | `0.65 / 0.66 / 0.47 / 0.34 ms` | **`0.67 / 0.69 / 0.47 / 0.31 ms`** | `SCAN f` (`105`) → `SEARCH m USING INDEX idx_media_folder_id` → `USE TEMP B-TREE FOR GROUP BY` |
+| **`DateHeatmapPopover` (first / warm reopen)** | `138.6` / `85.2 ms` | **`130.7` / `63.2 ms`** | — |
+| **`TimelineView` (first / warm reopen)** | `100.2` / `8.2 ms` | **`80.2` / `7.8 ms`** | Lazy widget instantiated only on first open |
+| **Best Shots (`highlights_scorer.py`, `1,846` folder / `7,683` year)** | `186.1` / `556.9 ms` | **`136.6` / `520.7 ms`** | Returns `20` / `150` diversity-spread picks |
+| **Smart Search v2 `build_catalog_entity_index()`** | `142.9 ms` | `173.0 ms` | `17` people, `454` places, `781` tags, `159` cameras, `23` lenses |
+| **Smart Search v2 `parse_hybrid_query()` (`5` queries)** | `75.9–107.7 ms` | **`1.95–3.64 ms`** (`14.1 ms` cold) | **~30× faster** (`dict_key not in raw_lower` pre-filter avoids `~2,385` `re.compile()` calls/query) |
+| **Smart Search v2 `query_media_records()` (`portrait chef`, `vertical`, `has_faces`, `Alex NOT Ava`, `Fujifilm`, `35mm`)** | `71.0–217.2 ms` | `76.5–251.9 ms` | `SCAN m USING INDEX idx_media_effective_date` + `SCAN media_ocr_fts` + `CREATE BLOOM FILTER` |
+| **Full-Metadata Literal SQL (`build_literal_term_sql('chef')`)** | `1,193.6 ms` | **`125.7 ms`** | **9.5× faster** (`LIST SUBQUERY` + `CREATE BLOOM FILTER` replacing 3× correlated scalar subqueries) |
+| **Info Pane `bind_selection()` + `FolderBreadcrumbWidget` (`20` steps)** | `NameError` fixed (`os`) | **`11.31 ms` median** (`0.09 ms` SQL + `4.29 ms` bind + `6.85 ms` paint) | Zero exceptions; sub-16 ms selection stepping |

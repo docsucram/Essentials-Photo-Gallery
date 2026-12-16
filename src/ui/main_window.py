@@ -82,18 +82,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from legacy_reference.imgBrowserv13 import CancellationFlag, LruCache
-from src.core.originals_vault import (
-    ORIGINALS_STORAGE_MODE_KEY,
-    STORAGE_MODE_CENTRAL,
-    delete_original_backup,
-    get_originals_vault_dir,
-    prune_expired_originals,
-    resolve_db_dir_from_repo,
-    resolve_original_backup_path,
-    stash_original_before_edit,
-    sync_backup_after_move_or_rename,
-)
+from src.utils.runtime_helpers import CancellationFlag, LruCache
+from src.core.originals_vault import (ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL, delete_original_backup, get_originals_vault_dir, prune_expired_originals, resolve_db_dir_from_repo, resolve_original_backup_path, stash_original_before_edit, sync_backup_after_move_or_rename)
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import (
     ArrangeMode,
@@ -134,11 +124,7 @@ from src.ui.right_tag_dock import TagAndCaptionDock
 from src.ui.search_scope_bar import SearchScopeBar
 from src.ui.tag_someone_dialog import TagSomeoneDialog
 import src.ui.icon_provider as icon_provider
-from src.workers.scanner_thumb_worker import (
-    FolderSyncWorker,
-    ThumbnailDecodeWorker,
-    extract_media_metadata,
-)
+from src.workers.scanner_thumb_worker import FolderSyncWorker, ThumbnailDecodeWorker, extract_media_metadata
 if TYPE_CHECKING:
     from src.workers.face_worker import FaceDetectionWorker
 from src.workers.xmp_sync_worker import MetadataSyncDaemon
@@ -557,7 +543,7 @@ class _MoveFilesUndoCommand(QUndoCommand):
             src_p = Path(src)
             for xmp_cand in (src_p.with_name(src_p.name + ".xmp"), src_p.with_suffix(".xmp")):
                 if xmp_cand.exists() and xmp_cand != src_p:
-                    dst_xmp = Path(os.path.dirname(dst)) / (Path(dst).name + (xmp_cand.suffix if xmp_cand.suffix == ".xmp" else ".xmp"))
+                    dst_xmp = Path(dst).with_name(Path(dst).name + ".xmp") if xmp_cand.name == src_p.name + ".xmp" else Path(dst).with_suffix(".xmp")
                     try:
                         self._safe_move(str(xmp_cand), str(dst_xmp))
                         m["prev_xmp_path"] = str(xmp_cand)
@@ -2791,7 +2777,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             or not self.semantic_engine.is_available()
         ):
             return
-        from legacy_reference.imgBrowserv13 import CancellationFlag
+        from src.utils.runtime_helpers import CancellationFlag
         from src.workers.semantic_worker import SemanticIndexWorker
 
         if getattr(self, "_semantic_cancel", None) is not None:
@@ -13814,10 +13800,15 @@ class PhotoGalleryMainWindow(QMainWindow):
                     self._last_main_qss = qss
                 # Sync native QPalette Window/Base colors so Win32 WM_ERASEBKGND never
                 # flashes white behind modal dialogs in Dark Studio / Dark Modern.
+                sel_bg = tok.accent if is_dark else tok.selection_bg
+                sel_fg = tok.text_on_accent if is_dark else tok.selection_text
                 win_pal = self.palette()
                 win_pal.setColor(QPalette.ColorRole.Window, QColor(tok.bg_surface))
                 win_pal.setColor(QPalette.ColorRole.Base, QColor(tok.bg_elevated))
                 win_pal.setColor(QPalette.ColorRole.WindowText, QColor(tok.text_primary))
+                win_pal.setColor(QPalette.ColorRole.Text, QColor(tok.text_primary))
+                win_pal.setColor(QPalette.ColorRole.Highlight, QColor(sel_bg))
+                win_pal.setColor(QPalette.ColorRole.HighlightedText, QColor(sel_fg))
                 self.setPalette(win_pal)
                 app = QApplication.instance()
                 if app:
@@ -13826,6 +13817,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                     pal.setColor(QPalette.ColorRole.Window, QColor(tok.bg_surface))
                     pal.setColor(QPalette.ColorRole.Base, QColor(tok.bg_elevated))
                     pal.setColor(QPalette.ColorRole.WindowText, QColor(tok.text_primary))
+                    pal.setColor(QPalette.ColorRole.Text, QColor(tok.text_primary))
+                    pal.setColor(QPalette.ColorRole.Highlight, QColor(sel_bg))
+                    pal.setColor(QPalette.ColorRole.HighlightedText, QColor(sel_fg))
                     pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(tok.bg_elevated))
                     pal.setColor(QPalette.ColorRole.ToolTipText, QColor(tok.text_primary))
                     app.setPalette(pal)

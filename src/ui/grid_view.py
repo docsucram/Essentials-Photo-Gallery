@@ -84,7 +84,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from legacy_reference.imgBrowserv13 import LruCache, format_file_size
+from src.utils.runtime_helpers import LruCache, format_file_size
 from src.db.repository import _epoch_to_datetime_utc
 from src.ui.grid_model import CatalogListModel, CatalogRoles
 
@@ -127,7 +127,10 @@ def get_windows_open_with_apps(extension: str) -> list[tuple[str, str]]:
     try:
         import winreg
         clean_ext = ("." + extension.lstrip(".")).lower()
-        video_exts = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".wmv", ".webm", ".mts", ".m2ts", ".3gp", ".mpg", ".mpeg"}
+        video_exts = {
+            ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".wmv", ".webm",
+            ".flv", ".ts", ".mts", ".m2ts", ".3gp", ".3g2", ".mpg", ".mpeg", ".asf", ".mod",
+        }
         media_kind = "video" if clean_ext in video_exts else "image"
 
         seen_cmds: set[str] = set()

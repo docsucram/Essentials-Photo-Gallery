@@ -385,8 +385,10 @@ def save_current_image_with_backup(viewer: Any) -> str | None:
 
     viewer.ensure_master_rendered()
 
-    # Never overwrite proprietary Camera RAW sensor files in-place; route safely to Save as Copy (.jpg)
-    if viewer.current_file_path.suffix.lower() in RAW_DOT_EXT_SET:
+    # Never overwrite proprietary Camera RAW or read-only JPEG XR files in-place; route safely to Save as Copy (.jpg)
+    from src.imaging.image_loader import JXR_DOT_EXT_SET
+
+    if viewer.current_file_path.suffix.lower() in (RAW_DOT_EXT_SET | JXR_DOT_EXT_SET):
         return viewer.save_as_copy()
 
     viewer.ensure_master_rendered()
@@ -434,7 +436,7 @@ def save_current_image_with_backup(viewer: Any) -> str | None:
     save_img = build_save_pil_image(final_rendered, final_alpha, target_sfx)
 
     save_kwargs: dict[str, Any] = {}
-    if target_sfx in (".jpg", ".jpeg"):
+    if target_sfx in (".jpg", ".jpeg", ".jfif"):
         save_kwargs["quality"] = 95
     elif target_sfx in (".webp", ".jxl", ".avif", ".heic", ".heif"):
         save_kwargs["quality"] = 90
@@ -615,12 +617,15 @@ def save_as_copy(viewer: Any, forced_target: str | None = None) -> str | None:
     naming_pattern = str(settings.value("save_copy_naming_pattern", "{stem}_edited"))
     switch_view = settings.value("save_copy_switch_view", True, type=bool)
 
+    from src.imaging.image_loader import JXR_DOT_EXT_SET
+
     stem = viewer.current_file_path.stem
     orig_suffix = viewer.current_file_path.suffix
     is_raw_source = orig_suffix.lower() in RAW_DOT_EXT_SET
+    is_readonly_source = is_raw_source or (orig_suffix.lower() in JXR_DOT_EXT_SET)
     if viewer.master_alpha is not None and orig_suffix.lower() not in ALPHA_SAVE_DOT_EXT_SET:
         suffix = ".png"
-    elif is_raw_source:
+    elif is_readonly_source:
         suffix = ".jpg"
     else:
         suffix = orig_suffix
@@ -632,7 +637,7 @@ def save_as_copy(viewer: Any, forced_target: str | None = None) -> str | None:
 
     if forced_target == "choose" or (forced_target is None and loc_mode in ("ask", "prompt")):
         initial_path = str(viewer.current_file_path.parent / f"{base_pattern}{suffix}")
-        if is_raw_source:
+        if is_readonly_source:
             filter_str = (
                 "JPEG (*.jpg *.jpeg);;PNG (*.png);;WebP (*.webp);;JPEG XL (*.jxl);;"
                 "AVIF (*.avif);;HEIF (*.heic *.heif);;TIFF (*.tif *.tiff);;All Files (*.*)"
@@ -652,7 +657,7 @@ def save_as_copy(viewer: Any, forced_target: str | None = None) -> str | None:
         if not chosen:
             return None
         candidate = Path(chosen)
-        if not candidate.suffix or candidate.suffix.lower() in RAW_DOT_EXT_SET:
+        if not candidate.suffix or candidate.suffix.lower() in (RAW_DOT_EXT_SET | JXR_DOT_EXT_SET):
             candidate = candidate.with_suffix(".jpg")
     else:
         if forced_target == "original" or loc_mode == "original":
@@ -684,11 +689,11 @@ def save_as_copy(viewer: Any, forced_target: str | None = None) -> str | None:
     cand_sfx = candidate.suffix.lower()
     save_img = build_save_pil_image(final_rendered, final_alpha, cand_sfx)
     save_kwargs: dict[str, Any] = {}
-    if cand_sfx in (".jpg", ".jpeg"):
+    if cand_sfx in (".jpg", ".jpeg", ".jfif"):
         save_kwargs["quality"] = 95
     elif cand_sfx in (".webp", ".jxl", ".avif", ".heic", ".heif"):
         save_kwargs["quality"] = 90
-    if not is_raw_source:
+    if not is_readonly_source:
         try:
             with Image.open(viewer.current_file_path) as orig_pil:
                 orig_exif = orig_pil.getexif()

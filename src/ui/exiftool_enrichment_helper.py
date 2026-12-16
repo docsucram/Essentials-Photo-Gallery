@@ -8,6 +8,7 @@ daemon.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -15,19 +16,24 @@ from typing import Any
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal, Slot
 
-from src.core.exiftool_service import (
-    ExifToolService,
-    get_exiftool_service,
-    update_exiftool_enrichment_db,
-)
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository
 from src.utils.paths import is_cloud_only_stat
 
+
+def _exiftool_api():
+    from src.core.exiftool_service import (
+        ExifToolService,
+        get_exiftool_service,
+        update_exiftool_enrichment_db,
+    )
+
+    return ExifToolService, get_exiftool_service, update_exiftool_enrichment_db
+
 _VIDEO_ENRICH_EXTS = frozenset({".mp4", ".mov", ".m4v"})
 _BACKFILL_SKIP_EXTS = frozenset({".png", ".bmp", ".gif"})
 _AUTO_RAW_ENRICH_EXTS = frozenset({".raf", ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".rw2", ".pef"})
-_ALL_RAW_EXTS = _AUTO_RAW_ENRICH_EXTS | frozenset({".srw", ".3fr", ".iiq", ".kdc", ".mrw", ".nrw", ".sr2", ".x3f"})
+_ALL_RAW_EXTS = _AUTO_RAW_ENRICH_EXTS | frozenset({".srw", ".3fr", ".iiq", ".kdc", ".mrw", ".nrw", ".sr2", ".srf", ".x3f", ".crw", ".ori", ".rwl", ".gpr"})
 
 
 class _EnrichSignals(QObject):
@@ -62,6 +68,7 @@ class _ExifToolEnrichWorker(QRunnable):
         try:
             if not self._is_current_fn(self.generation):
                 return
+            _, get_exiftool_service, update_exiftool_enrichment_db = _exiftool_api()
             svc = get_exiftool_service()
             if self.is_video:
                 vmeta = svc.read_video_metadata(self.filepath)
@@ -139,7 +146,10 @@ def schedule_exiftool_enrichment(
     or when ExifTool is not installed.
     """
     cancel_exiftool_enrichment(mw)
-    if media_id is None or not ExifToolService.is_available():
+    if media_id is None:
+        return
+    ExifToolService, _, _ = _exiftool_api()
+    if not ExifToolService.is_available():
         return
     if getattr(mw, "_is_shutting_down", False):
         return
@@ -225,10 +235,12 @@ def shutdown_exiftool_enrichment(mw: Any) -> None:
     if et_pool is not None:
         et_pool.clear()
         et_pool.waitForDone(1000)
-    try:
-        get_exiftool_service().shutdown()
-    except Exception:
-        pass
+    if "src.core.exiftool_service" in sys.modules:
+        try:
+            _, get_exiftool_service, _ = _exiftool_api()
+            get_exiftool_service().shutdown()
+        except Exception:
+            pass
 
 
 class _LibraryBackfillSignals(QObject):
@@ -271,6 +283,7 @@ class LibraryExifToolBackfillWorker(QRunnable):
     def run(self) -> None:
         enriched = 0
         try:
+            ExifToolService, get_exiftool_service, update_exiftool_enrichment_db = _exiftool_api()
             if not ExifToolService.is_available():
                 return
             conn = self.engine.catalog_conn()
@@ -412,7 +425,10 @@ def cancel_new_import_exiftool_enrichment(mw: Any) -> None:
 
 def enqueue_new_media_exiftool_enrichment(mw: Any) -> None:
     """Quietly enrich newly imported un-enriched RAWs & videos off the GUI thread."""
-    if not ExifToolService.is_available() or getattr(mw, "_is_shutting_down", False):
+    if getattr(mw, "_is_shutting_down", False):
+        return
+    ExifToolService, _, _ = _exiftool_api()
+    if not ExifToolService.is_available():
         return
     if getattr(mw, "_exiftool_new_import_active", False):
         return
@@ -465,7 +481,10 @@ def start_library_exiftool_backfill(
     on_progress: Any = None,
     on_finished: Any = None,
 ) -> None:
-    if not ExifToolService.is_available() or getattr(mw, "_is_shutting_down", False):
+    if getattr(mw, "_is_shutting_down", False):
+        return
+    ExifToolService, _, _ = _exiftool_api()
+    if not ExifToolService.is_available():
         return
     if is_library_exiftool_backfill_running(mw):
         return

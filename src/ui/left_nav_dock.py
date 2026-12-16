@@ -83,7 +83,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from legacy_reference.imgBrowserv13 import FavouritesMenu
+from src.ui.legacy_widgets import FavouritesMenu
 from src.db.repository import ArrangeMode, CatalogRepository, FilterQuerySpec
 from src.ui import icon_provider
 from src.ui.dialogs import TagMergeConfirmDialog
@@ -3706,7 +3706,7 @@ class LeftNavigationDock(QDockWidget):
             menu.addAction(act_expand)
 
             if folder_path:
-                act_open_loc = QAction("Open folder location", menu)
+                act_open_loc = QAction(make_wlpg_icon("open_file_location", 16), "Open folder location", menu)
                 act_open_loc.triggered.connect(lambda _c=False, fp=folder_path: self._open_folder_location(fp))
                 menu.addAction(act_open_loc)
 

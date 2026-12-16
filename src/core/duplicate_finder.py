@@ -198,22 +198,7 @@ def compute_lab_palette_similarity(sig_a: bytes, sig_b: bytes) -> float:
     return max(0.0, min(1.0, 1.0 - (sym_dist / 30.0)))
 
 
-DOMINANT_COLOR_SWATCHES: tuple[tuple[str, str, str, int], ...] = (
-    ("red", "Red", "#DC2626", 1 << 0),
-    ("orange", "Orange", "#EA580C", 1 << 1),
-    ("yellow", "Yellow", "#EAB308", 1 << 2),
-    ("green", "Green", "#16A34A", 1 << 3),
-    ("teal", "Teal / Cyan", "#0891B2", 1 << 4),
-    ("blue", "Blue", "#2563EB", 1 << 5),
-    ("purple", "Purple", "#7C3AED", 1 << 6),
-    ("pink", "Pink", "#DB2777", 1 << 7),
-    ("brown", "Brown / Warm", "#92400E", 1 << 8),
-    ("neutral", "B&W / Neutral", "#64748B", 1 << 9),
-)
-
-DOMINANT_COLOR_BY_ID: dict[str, tuple[str, str, str, int]] = {
-    row[0]: row for row in DOMINANT_COLOR_SWATCHES
-}
+from src.utils.runtime_helpers import DOMINANT_COLOR_BY_ID, DOMINANT_COLOR_SWATCHES
 
 
 def compute_dominant_color_mask(img_bgr: np.ndarray) -> int:

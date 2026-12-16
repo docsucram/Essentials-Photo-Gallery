@@ -16,6 +16,7 @@ TagAndCaptionDock (QDockWidget) implementing Windows Live Photo Gallery's Right 
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -89,7 +90,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from legacy_reference.imgBrowserv13 import (
+from src.utils.runtime_helpers import (
     _format_exif_orientation,
     format_file_size,
 )
@@ -5730,7 +5731,7 @@ class TagAndCaptionDock(QDockWidget):
         grp_relight.set_expanded(True)
         self._dl_grp_relight = grp_relight
 
-        from src.imaging.creative_effects import RELIGHT_LOOK_PRESETS
+        from src.imaging.relight_presets import RELIGHT_LOOK_PRESETS
 
         presets_hdr = QHBoxLayout()
         presets_hdr.setSpacing(4)
@@ -7714,6 +7715,25 @@ class TagAndCaptionDock(QDockWidget):
         else:
             self._current_folder_path = ""
             self._folder_is_multiple = False
+        if clean_path and not multiple:
+            win = self.window()
+            norm_target = os.path.normcase(os.path.normpath(clean_path))
+            cached = getattr(self, "_cached_catalog_folder_paths", None)
+            if cached is None or norm_target not in cached:
+                dock = getattr(win, "left_nav_dock", None)
+                items = getattr(dock, "_folder_items", None) if dock is not None else None
+                if items:
+                    cached = [str(it.data(0, Qt.ItemDataRole.UserRole + 3) or "") for it in items.values()]
+                elif hasattr(win, "catalog_repo") and win.catalog_repo is not None:
+                    try:
+                        cached = [str(r.get("path") or "") for r in win.catalog_repo.get_folders()]
+                    except Exception:
+                        cached = None
+                if cached is not None:
+                    self._cached_catalog_folder_paths = {
+                        os.path.normcase(os.path.normpath(p)) for p in cached if p
+                    }
+                    self.folder_breadcrumb.set_catalog_paths(self._cached_catalog_folder_paths)
         self.folder_breadcrumb.set_folder(clean_path, multiple=multiple)
 
     def _update_folder_link_style(self) -> None:

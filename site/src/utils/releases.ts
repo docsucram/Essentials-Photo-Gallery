@@ -85,5 +85,5 @@ export function getLatestRelease(): ReleaseEntry {
   if (releases.length === 0) {
     throw new Error('No release headings found in RELEASES.md');
   }
-  return releases[0];
+  return releases.find((r) => !/\(pre-release\)/i.test(r.heading)) ?? releases[0];
 }

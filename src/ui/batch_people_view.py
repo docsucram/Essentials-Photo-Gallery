@@ -85,7 +85,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from legacy_reference.imgBrowserv13 import LruCache
+from src.utils.runtime_helpers import LruCache
 from src.core.face_matcher import (
     FaceVectorMatcher,
     deserialize_embedding,

@@ -19,7 +19,7 @@ from PySide6.QtCore import QMetaObject, QObject, QPointF, QRectF, QRunnable, Qt,
 from PySide6.QtGui import QBrush, QColor, QCursor, QPainter, QPen, QPixmap, QUndoCommand
 from PySide6.QtWidgets import QMessageBox
 
-from legacy_reference.imgBrowserv13 import ImageGraphicsView
+from src.ui.legacy_widgets import ImageGraphicsView
 
 
 class PixelArrayUndoCommand(QUndoCommand):

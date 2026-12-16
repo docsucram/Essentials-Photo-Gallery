@@ -153,7 +153,7 @@ class _MasterRenderRunnable(QRunnable):
             except RuntimeError:
                 pass
 
-from legacy_reference.imgBrowserv13 import (
+from src.ui.legacy_widgets import (
     EditCommand,
     ImageGraphicsView,
 )

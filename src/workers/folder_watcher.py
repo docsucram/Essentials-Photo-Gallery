@@ -26,7 +26,7 @@ from PySide6.QtCore import (
     Slot,
 )
 
-from legacy_reference.imgBrowserv13 import CancellationFlag
+from src.utils.runtime_helpers import CancellationFlag
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository, ThumbnailRepository
 from src.utils.media_metadata import _timestamp_from_filename

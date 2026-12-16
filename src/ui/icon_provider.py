@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 os.environ.setdefault("QT_API", "pyside6")
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 
 from src.utils.paths import get_icons_dir
 
@@ -329,6 +329,38 @@ def _get_theme_asset_files(theme_dir: Path) -> set[str]:
     return files
 
 
+def _render_fluent_smart_album_icon(minimal: bool = False) -> QIcon:
+    """Renders a crisp gold Smart Album star with a '+' badge for Fluent and Minimalist packs."""
+    import math as _math
+    icon = QIcon()
+    for sz in (16, 20, 24, 32, 48):
+        pm = QPixmap(sz, sz)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        s = float(sz)
+        cx, cy, r_out, r_in = s * 0.44, s * 0.46, s * 0.36, s * 0.16
+        star_pts = []
+        for k in range(10):
+            ang = -_math.pi / 2 + k * (_math.pi / 5)
+            rad = r_out if k % 2 == 0 else r_in
+            star_pts.append(QPointF(cx + rad * _math.cos(ang), cy + rad * _math.sin(ang)))
+        p.setPen(QPen(QColor("#92400E" if not minimal else "#525252"), max(1.0, s * 0.06), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(QColor("#FBBF24" if not minimal else "#F59E0B"))
+        p.drawPolygon(QPolygonF(star_pts))
+        bx, by, br = s * 0.74, s * 0.74, s * 0.21
+        p.setPen(QPen(QColor("#FFFFFF"), max(1.0, s * 0.07)))
+        p.setBrush(QColor("#16A34A" if not minimal else "#333333"))
+        p.drawEllipse(QPointF(bx, by), br, br)
+        p.setPen(QPen(QColor("#FFFFFF"), max(1.4, s * 0.09), Qt.SolidLine, Qt.RoundCap))
+        arm = br * 0.52
+        p.drawLine(QPointF(bx - arm, by), QPointF(bx + arm, by))
+        p.drawLine(QPointF(bx, by - arm), QPointF(bx, by + arm))
+        p.end()
+        icon.addPixmap(pm)
+    return icon
+
+
 def get_icon(kind: str, size: int = 20, color_override: str | None = None) -> QIcon:
     """
     Returns a cached high-DPI QIcon for the given action/kind, tailored to the active icon theme.
@@ -356,6 +388,8 @@ def get_icon(kind: str, size: int = 20, color_override: str | None = None) -> QI
     if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal") and kind == "lock_zoom":
         tint = color_override if color_override else ("#333333" if _CURRENT_ICON_THEME == "minimal" else "#0078D4")
         icon = _render_fluent_lock_zoom_icon(tint)
+    if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal") and kind == "save_smart_album":
+        icon = _render_fluent_smart_album_icon(minimal=(_CURRENT_ICON_THEME == "minimal"))
 
     # Fluent Theme via QtAwesome
     if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal"):

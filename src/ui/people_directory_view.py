@@ -1301,7 +1301,7 @@ class PeopleDirectoryView(QWidget):
                     self._cluster_cancel.set()
                 except Exception:
                     pass
-            from legacy_reference.imgBrowserv13 import CancellationFlag
+            from src.utils.runtime_helpers import CancellationFlag
             cflag = CancellationFlag()
             self._cluster_cancel = cflag
             self._cluster_gen_id += 1

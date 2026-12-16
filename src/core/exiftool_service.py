@@ -762,19 +762,24 @@ class ExifToolService:
         if preserve_mtime:
             args.append("-P")
 
-        # Ratings
+        # Ratings (explicitly clear when rating == 0 so cleared stars do not resurrect)
         rating = max(0, min(5, int(metadata.get("rating") or 0)))
-        pct = {0: 0, 1: 1, 2: 25, 3: 50, 4: 75, 5: 99}.get(rating, 0)
-        args.append(f"-XMP-xmp:Rating={rating}")
-        args.append(f"-XMP-microsoft:RatingPercent={pct}")
-        if video_flag:
-            args.append(f"-QuickTime:Rating={rating}")
+        if rating > 0:
+            pct = {1: 1, 2: 25, 3: 50, 4: 75, 5: 99}.get(rating, 0)
+            args.append(f"-XMP-xmp:Rating={rating}")
+            args.append(f"-XMP-microsoft:RatingPercent={pct}")
+            if video_flag:
+                args.append(f"-QuickTime:Rating={rating}")
+        else:
+            args.append("-XMP-xmp:Rating=")
+            args.append("-XMP-microsoft:RatingPercent=")
+            if video_flag:
+                args.append("-QuickTime:Rating=")
 
-        # Caption
+        # Caption (write to dc:Description only; never overwrite an existing distinct dc:Title)
         if "caption" in metadata:
             cap = str(metadata.get("caption") or "").strip()
             args.append(f"-XMP-dc:Description={cap}")
-            args.append(f"-XMP-dc:Title={cap}")
 
         # Author
         author = str(metadata.get("author") or "").strip()
@@ -861,7 +866,7 @@ class ExifToolService:
                 args.append(f"-QuickTime:CreateDate={dt_str}")
 
         # Confirmed People (still images only, state = 1)
-        if not video_flag:
+        if not video_flag and "people" in metadata:
             confirmed = [
                 p
                 for p in (metadata.get("people") or ())
@@ -881,12 +886,21 @@ class ExifToolService:
                         "-XMP-mwg-rs:RegionAreaUnit=",
                     ]
                 )
+                disp_w = int(metadata.get("width") or 0)
+                disp_h = int(metadata.get("height") or 0)
+                if disp_w > 0 and disp_h > 0:
+                    args.append(f"-XMP-mwg-rs:RegionAppliedToDimensionsW={disp_w}")
+                    args.append(f"-XMP-mwg-rs:RegionAppliedToDimensionsH={disp_h}")
+                    args.append("-XMP-mwg-rs:RegionAppliedToDimensionsUnit=pixel")
                 for p in confirmed:
                     pname = str(p.get("person_name") or p.get("name") or "").strip()
-                    rx = float(p.get("rect_x") or 0.0)
-                    ry = float(p.get("rect_y") or 0.0)
-                    rw = float(p.get("rect_w") or 0.0)
-                    rh = float(p.get("rect_h") or 0.0)
+                    if "rect" in p and isinstance(p["rect"], (tuple, list)) and len(p["rect"]) == 4:
+                        rx, ry, rw, rh = (float(v) for v in p["rect"])
+                    else:
+                        rx = float(p.get("rect_x") or 0.0)
+                        ry = float(p.get("rect_y") or 0.0)
+                        rw = float(p.get("rect_w") or 0.0)
+                        rh = float(p.get("rect_h") or 0.0)
                     cx = rx + rw * 0.5
                     cy = ry + rh * 0.5
                     args.append(f"-XMP-mwg-rs:RegionName+={pname}")
@@ -896,6 +910,8 @@ class ExifToolService:
                     args.append(f"-XMP-mwg-rs:RegionAreaW+={rw:.6f}")
                     args.append(f"-XMP-mwg-rs:RegionAreaH+={rh:.6f}")
                     args.append("-XMP-mwg-rs:RegionAreaUnit+=normalized")
+            else:
+                args.append("-XMP-mwg-rs:RegionInfo=")
 
         args.append(str(p))
         try:

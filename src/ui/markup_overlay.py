@@ -13,7 +13,6 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from typing import Any
-import cv2
 import numpy as np
 
 from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QSize, Signal
@@ -50,7 +49,6 @@ from PySide6.QtWidgets import (
     QMenu,
 )
 
-from src.imaging.creative_effects import apply_pixelate, apply_blur_redact
 from src.ui.icon_provider import ARROW_DROPDOWN_PATH, make_symbol_icon, make_wlpg_icon
 from src.ui.markup_assets import EXTENDED_SHAPE_KINDS, EXTENDED_STICKER_IDS, draw_extended_shape
 from src.ui.wlpg_icons import (
@@ -837,12 +835,16 @@ def _apply_obscure_element_to_rgb(base_rgb: np.ndarray, el: MarkupElement) -> np
         if rw <= 4 or rh <= 4:
             return base_rgb
         patch = base_rgb[y1:y2, x1:x2].copy()
+        from src.imaging.creative_effects import apply_blur_redact, apply_pixelate
+
         if el.kind == "pixelate":
             bs = max(6, int(round(6 + (strength / 100.0) * 26)))
             redacted = apply_pixelate(patch, (0, 0, rw, rh), block_size=bs)
         else:
             blur_rad = max(9, int(round(9 + (strength / 100.0) * 34))) | 1
             redacted = apply_blur_redact(patch, (0, 0, rw, rh), radius=blur_rad)
+
+        import cv2
 
         mask = np.zeros((rh, rw), dtype=np.uint8)
         pts_int = [(int(round(p.x() - x1)), int(round(p.y() - y1))) for p in el.points]
@@ -870,6 +872,8 @@ def _apply_obscure_element_to_rgb(base_rgb: np.ndarray, el: MarkupElement) -> np
         rw = max(1, min(w - rx, int(round(el.rect.width()))))
         rh = max(1, min(h - ry, int(round(el.rect.height()))))
         if rw > 4 and rh > 4:
+            from src.imaging.creative_effects import apply_blur_redact, apply_pixelate
+
             if el.kind == "pixelate":
                 bs = max(6, int(round(min(rw, rh) * (0.04 + 0.14 * (strength / 100.0)))))
                 return apply_pixelate(base_rgb, (rx, ry, rw, rh), block_size=bs)
@@ -1022,6 +1026,8 @@ def render_markup_element_pixmap(
             if rw > 4 and rh > 4:
                 strength = max(15, min(100, int(getattr(el, "obscure_strength", 55) or 55)))
                 patch = base_rgb[ry:ry+rh, rx:rx+rw].copy()
+                from src.imaging.creative_effects import apply_blur_redact, apply_pixelate
+
                 if el.kind == "pixelate":
                     bs = max(6, int(round(min(rw, rh) * (0.04 + 0.14 * (strength / 100.0)))))
                     patch = apply_pixelate(patch, (0, 0, rw, rh), block_size=bs)
@@ -1344,6 +1350,8 @@ def flatten_markup_onto_image(
     """
     if base_bgr is None or not elements:
         return base_bgr
+    import cv2
+
     rgb = cv2.cvtColor(base_bgr, cv2.COLOR_BGR2RGB)
     out_rgb = flatten_markup_onto_rgb_image(rgb, elements)
     return cv2.cvtColor(out_rgb, cv2.COLOR_RGB2BGR)

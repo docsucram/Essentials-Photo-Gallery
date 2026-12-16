@@ -103,31 +103,6 @@ class _GeotagInput(QLineEdit):
         self._completer.activated[str].connect(self._on_completer_activated)
         self.setCompleter(self._completer)
 
-        popup = self._completer.popup()
-        if popup is not None:
-            popup.setStyleSheet("""
-                QListView {
-                    border: 1px solid #0066CC;
-                    background-color: #FFFFFF;
-                    color: #1E395B;
-                    font-size: 11px;
-                    padding: 2px;
-                    outline: none;
-                }
-                QListView::item {
-                    padding: 5px 8px;
-                    border-radius: 2px;
-                }
-                QListView::item:hover {
-                    background-color: #EBF3FB;
-                    color: #0066CC;
-                }
-                QListView::item:selected {
-                    background-color: #0066CC;
-                    color: #FFFFFF;
-                }
-            """)
-
         self.act_pin = self.addAction(
             _make_pin_icon(16),
             QLineEdit.TrailingPosition,

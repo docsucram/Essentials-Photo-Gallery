@@ -15,15 +15,22 @@ from typing import Any
 
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
-from src.imaging.image_loader import RAW_DOT_EXT_SET
+from src.imaging.image_loader import JXR_DOT_EXT_SET, RAW_DOT_EXT_SET
 
 logger = logging.getLogger(__name__)
 
-VIDEO_DOT_EXTS: frozenset[str] = frozenset({".mp4", ".mov", ".m4v", ".avi", ".mkv", ".wmv"})
+VIDEO_DOT_EXTS: frozenset[str] = frozenset(
+    {
+        ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".wmv",
+        ".flv", ".webm", ".3gp", ".3g2", ".ts", ".mts", ".m2ts",
+        ".mpg", ".mpeg", ".asf", ".mod",
+    }
+)
 IMAGE_DOT_EXTS: frozenset[str] = frozenset(
     {
         ".jpg",
         ".jpeg",
+        ".jfif",
         ".png",
         ".bmp",
         ".gif",
@@ -37,6 +44,7 @@ IMAGE_DOT_EXTS: frozenset[str] = frozenset(
         ".ico",
     }
     | RAW_DOT_EXT_SET
+    | JXR_DOT_EXT_SET
 )
 EXTERNAL_MEDIA_DOT_EXTS: frozenset[str] = IMAGE_DOT_EXTS | VIDEO_DOT_EXTS
 

@@ -11,17 +11,25 @@ import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
 warnings.filterwarnings("ignore", message=r".*AVIF support not installed.*", category=UserWarning)
 warnings.filterwarnings("ignore", message=r".*Corrupt EXIF data.*", category=UserWarning)
 
-try:
-    from PIL import ImageCms
-except Exception:  # pragma: no cover
-    ImageCms = None  # type: ignore[assignment]
+_IMAGE_CMS_MODULE: Any = None
+
+
+def _get_image_cms() -> Any:
+    global _IMAGE_CMS_MODULE
+    if _IMAGE_CMS_MODULE is None:
+        try:
+            from PIL import ImageCms
+
+            _IMAGE_CMS_MODULE = ImageCms
+        except Exception:  # pragma: no cover
+            _IMAGE_CMS_MODULE = False
+    return _IMAGE_CMS_MODULE if _IMAGE_CMS_MODULE else None
 
 _CODECS_REGISTERED = False
 _WIC_LOCK = threading.Lock()
@@ -73,6 +81,8 @@ if TYPE_CHECKING:
 HEIF_EXT_SET: frozenset[str] = frozenset({"heic", "heif", "hif"})
 AVIF_EXT_SET: frozenset[str] = frozenset({"avif"})
 JXL_EXT_SET: frozenset[str] = frozenset({"jxl"})
+JXR_EXT_SET: frozenset[str] = frozenset({"jxr", "wdp", "hdp"})
+JXR_DOT_EXT_SET: frozenset[str] = frozenset(f".{ext}" for ext in JXR_EXT_SET)
 NEXTGEN_EXT_SET: frozenset[str] = HEIF_EXT_SET | AVIF_EXT_SET | JXL_EXT_SET
 NEXTGEN_DOT_EXT_SET: frozenset[str] = frozenset(f".{ext}" for ext in NEXTGEN_EXT_SET)
 
@@ -81,6 +91,7 @@ RAW_EXT_SET: frozenset[str] = frozenset(
         "raf",
         "cr2",
         "cr3",
+        "crw",
         "nef",
         "nrw",
         "arw",
@@ -103,6 +114,7 @@ RAW_EXT_SET: frozenset[str] = frozenset(
         "mos",
         "mef",
         "iiq",
+        "gpr",
     }
 )
 RAW_DOT_EXT_SET: frozenset[str] = frozenset(f".{ext}" for ext in RAW_EXT_SET)
@@ -152,9 +164,10 @@ def sniff_image_format(path: Path | str) -> str | None:
 
 def _get_srgb_cms_profile() -> Any:
     global _SRGB_CMS_PROFILE
-    if _SRGB_CMS_PROFILE is None and ImageCms is not None:
+    cms = _get_image_cms()
+    if _SRGB_CMS_PROFILE is None and cms is not None:
         try:
-            _SRGB_CMS_PROFILE = ImageCms.createProfile("sRGB")
+            _SRGB_CMS_PROFILE = cms.createProfile("sRGB")
         except Exception:
             _SRGB_CMS_PROFILE = None
     return _SRGB_CMS_PROFILE
@@ -215,18 +228,19 @@ def convert_icc_to_srgb(img: Image.Image) -> Image.Image:
     ProPhoto RGB, CMYK, calibrated Grayscale) to standard sRGB via LittleCMS2 (`PIL.ImageCms`),
     preserving any alpha channel intact. Falls back safely if no profile or corrupt profile.
     """
-    if ImageCms is None:
-        return img
     icc_bytes = img.info.get("icc_profile")
     if not icc_bytes:
+        return img
+    cms = _get_image_cms()
+    if cms is None:
         return img
     srgb_prof = _get_srgb_cms_profile()
     if srgb_prof is None:
         return img
 
     try:
-        src_prof = ImageCms.ImageCmsProfile(io.BytesIO(icc_bytes))
-        desc = (ImageCms.getProfileDescription(src_prof) or "").strip().lower()
+        src_prof = cms.ImageCmsProfile(io.BytesIO(icc_bytes))
+        desc = (cms.getProfileDescription(src_prof) or "").strip().lower()
         if "srgb" in desc and img.mode in ("RGB", "RGBA"):
             return img
 
@@ -243,11 +257,11 @@ def convert_icc_to_srgb(img: Image.Image) -> Image.Image:
         elif work.mode not in ("RGB", "CMYK", "L"):
             work = work.convert("RGB")
 
-        converted = ImageCms.profileToProfile(
+        converted = cms.profileToProfile(
             work,
             src_prof,
             srgb_prof,
-            renderingIntent=ImageCms.Intent.PERCEPTUAL,
+            renderingIntent=cms.Intent.PERCEPTUAL,
             outputMode="RGB",
         )
         if converted is None:
@@ -314,6 +328,13 @@ def decode_pil_to_srgb_and_alpha(
     return rgb, None
 
 
+def decode_jxr_pil(file_path: Path | str, *, max_dim: int | None = None) -> Image.Image | None:
+    """Lazily imports `src.imaging.wic_decoder` and decodes `.jxr`/`.wdp`/`.hdp` via Windows WIC."""
+    from src.imaging.wic_decoder import decode_jxr_via_wic
+
+    return decode_jxr_via_wic(file_path, max_dim=max_dim)
+
+
 def decode_wic_to_srgb(file_path: Path | str) -> np.ndarray | None:
     """
     Decodes an image or camera RAW file via Windows Imaging Component (WIC) using native
@@ -327,6 +348,11 @@ def decode_wic_to_srgb(file_path: Path | str) -> np.ndarray | None:
     try:
         p = Path(file_path)
         if not p.is_file() or p.stat().st_size <= 0:
+            return None
+        if p.suffix.lower() in JXR_DOT_EXT_SET:
+            pil_jxr = decode_jxr_pil(p)
+            if pil_jxr is not None:
+                return np.ascontiguousarray(np.array(pil_jxr.convert("RGB"), dtype=np.uint8))
             return None
     except OSError:
         return None
@@ -475,7 +501,17 @@ def extract_wic_thumbnail(file_path: Path | str, max_dim: int = 256) -> Any | No
     Extracts an embedded thumbnail or fast preview via Windows Imaging Component (WIC),
     returning a PySide6 `QImage` scaled to `max_dim`, or None if unsupported.
     """
-    arr = decode_wic_to_srgb(file_path)
+    try:
+        p = Path(file_path)
+        if p.suffix.lower() in JXR_DOT_EXT_SET:
+            pil_jxr = decode_jxr_pil(p, max_dim=max_dim)
+            if pil_jxr is None:
+                return None
+            arr = np.ascontiguousarray(np.array(pil_jxr.convert("RGB"), dtype=np.uint8))
+        else:
+            arr = decode_wic_to_srgb(file_path)
+    except Exception:
+        arr = None
     if arr is None:
         return None
     try:
@@ -517,6 +553,8 @@ def decode_raw_embedded_preview_with_sensor_size(
             try:
                 thumb = raw.extract_thumb()
                 if thumb.format == rawpy.ThumbFormat.JPEG:
+                    import cv2
+
                     arr = np.frombuffer(thumb.data, dtype=np.uint8)
                     bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
                     if bgr is not None and bgr.size > 0:
@@ -588,6 +626,8 @@ def transform_alpha_for_recipe(
     target_hw: tuple[int, int] | None = None,
 ) -> np.ndarray:
     """Applies identical straighten + crop geometry as `render_adjusted_image` to an alpha channel."""
+    import cv2
+
     alpha = master_alpha
     if abs(recipe.straighten_deg) >= 0.05:
         h, w = alpha.shape[:2]

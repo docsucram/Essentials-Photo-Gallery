@@ -502,6 +502,47 @@ def extract_webp_xmp_packet(file_path: Path | str) -> bytes | None:
     return None
 
 
+def find_existing_xmp_sidecar(file_path: str | Path) -> Path | None:
+    """
+    Locates an existing `.xmp` sidecar beside `file_path`, supporting both:
+    - Commercial / Adobe Lightroom convention: `<stem>.xmp` (e.g. `DSCF1234.xmp`)
+    - Appended-extension convention (darktable / digiKam): `<filename>.xmp` (e.g. `DSCF1234.RAF.xmp`)
+
+    Deterministic rule when both exist: prefer `<stem>.xmp` unless `<filename>.xmp`
+    has a strictly newer filesystem mtime.
+    """
+    p = Path(file_path)
+    stem_sidecar = p.with_suffix(".xmp")
+    ext_sidecar = p.with_name(p.name + ".xmp")
+    stem_exists = stem_sidecar != p and stem_sidecar.is_file()
+    ext_exists = ext_sidecar != p and ext_sidecar.is_file()
+    if stem_exists and ext_exists:
+        try:
+            if ext_sidecar.stat().st_mtime > stem_sidecar.stat().st_mtime:
+                return ext_sidecar
+        except OSError:
+            pass
+        return stem_sidecar
+    if stem_exists:
+        return stem_sidecar
+    if ext_exists:
+        return ext_sidecar
+    return None
+
+
+def resolve_xmp_sidecar_write_path(file_path: str | Path) -> Path:
+    """
+    Returns the target `.xmp` sidecar path for opt-in Camera RAW metadata writes.
+    If an existing sidecar (`<stem>.xmp` or `<filename>.xmp`) is already on disk,
+    returns that exact path to update in place without spawning a second sidecar.
+    Otherwise defaults brand-new sidecars to `<stem>.xmp` for widest cross-app compatibility.
+    """
+    existing = find_existing_xmp_sidecar(file_path)
+    if existing is not None:
+        return existing
+    return Path(file_path).with_suffix(".xmp")
+
+
 def read_xmp_from_file(
     file_path: Path | str,
     image_width: int | None = None,
@@ -512,28 +553,39 @@ def read_xmp_from_file(
 ) -> dict[str, Any]:
     """Reads XMP metadata from a JPEG, RAW sidecar, or header slice without loading full pixel data."""
     p = Path(file_path)
-    # Check sidecars (.ext.xmp or .xmp)
-    sidecar_candidates = [
-        p.with_suffix(p.suffix + ".xmp"),
-        p.with_suffix(".xmp"),
-    ]
+    # Check sidecars (<stem>.xmp and <filename>.xmp) using deterministic preference order
+    primary_sc = find_existing_xmp_sidecar(p)
+    sidecar_candidates: list[Path] = []
+    if primary_sc is not None:
+        sidecar_candidates.append(primary_sc)
+        other_sc = p.with_name(p.name + ".xmp") if primary_sc == p.with_suffix(".xmp") else p.with_suffix(".xmp")
+        if other_sc != p and other_sc.is_file():
+            sidecar_candidates.append(other_sc)
     for sc in sidecar_candidates:
-        if sc.is_file():
-            try:
-                data = sc.read_bytes()
-                if b"<x:xmpmeta" in data:
-                    res = parse_xmp_packet_bytes(
-                        data,
-                        image_width=image_width,
-                        image_height=image_height,
-                        raw_width=raw_width,
-                        raw_height=raw_height,
-                        orientation=orientation,
-                    )
-                    if res.get("people") or res.get("hierarchical_tags") or res.get("rating") is not None:
-                        return res
-            except Exception:
-                pass
+        try:
+            data = sc.read_bytes()
+            if b"<x:xmpmeta" in data or b"<rdf:RDF" in data:
+                res = parse_xmp_packet_bytes(
+                    data,
+                    image_width=image_width,
+                    image_height=image_height,
+                    raw_width=raw_width,
+                    raw_height=raw_height,
+                    orientation=orientation,
+                )
+                if (
+                    res.get("people")
+                    or res.get("hierarchical_tags")
+                    or res.get("rating") is not None
+                    or res.get("caption")
+                    or res.get("author")
+                    or res.get("location_name")
+                    or res.get("lat") is not None
+                    or res.get("date_taken") is not None
+                ):
+                    return res
+        except Exception:
+            pass
 
     # Lossless in-file containers: PNG iTXt / WebP "XMP " chunk
     _sfx = p.suffix.lower()

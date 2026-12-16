@@ -675,9 +675,15 @@ def dialog_base_qss(*, is_dark: bool = False, theme_name: str | None = None) -> 
     return (
         f"QDialog {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }}"
         f"QLabel {{ color: {tok.text_primary}; }}"
+        f"QLabel:disabled {{ color: {tok.text_secondary}; }}"
         f"QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ "
         f"background-color: {tok.bg_input}; color: {tok.text_primary}; "
         f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; padding: 4px 6px; }}"
+        f"QLineEdit:disabled, QTextEdit:disabled, QPlainTextEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{ "
+        f"background-color: {tok.bg_card}; color: {tok.text_secondary}; "
+        f"border-color: {tok.border_subtle}; }}"
+        f"QPushButton:disabled {{ background-color: {tok.bg_card}; color: {tok.text_secondary}; "
+        f"border-color: {tok.border_subtle}; }}"
         + scrollbar_qss(theme_name=tok.name)
         + build_shared_roles_qss(tok)
     )
@@ -870,18 +876,68 @@ def popup_chrome_qss(tokens: ThemeTokens | None = None, *, theme_name: str | Non
     )
 
 
+def completer_popup_qss(
+    tokens: ThemeTokens | None = None,
+    *,
+    theme_name: str | None = None,
+    is_dark: bool = False,
+) -> str:
+    """
+    Theme-aware stylesheet for top-level QCompleter popups (QAbstractItemView / QListView)
+    so autocomplete dropdowns never render black-on-dark under Dark Studio / Dark Modern.
+    """
+    tok = tokens or get_theme_tokens(theme_name, is_dark=is_dark)
+    bg = tok.bg_elevated
+    fg = tok.text_primary
+    brd = tok.border_strong or tok.border_subtle
+    sel_bg = tok.accent if tok.is_dark else tok.selection_bg
+    sel_fg = tok.text_on_accent if tok.is_dark else tok.selection_text
+    rad = tok.radius_sm
+    item_rad = max(2, tok.radius_sm - 1)
+    return (
+        f"QAbstractItemView {{\n"
+        f"    background-color: {bg};\n"
+        f"    color: {fg};\n"
+        f"    border: 1px solid {brd};\n"
+        f"    border-radius: {rad}px;\n"
+        f"    padding: 2px;\n"
+        f"    outline: none;\n"
+        f"    font-family: 'Segoe UI', sans-serif;\n"
+        f"    font-size: 9pt;\n"
+        f"    selection-background-color: {sel_bg};\n"
+        f"    selection-color: {sel_fg};\n"
+        f"}}\n"
+        f"QAbstractItemView::item {{\n"
+        f"    color: {fg};\n"
+        f"    background-color: transparent;\n"
+        f"    padding: 4px 8px;\n"
+        f"    border-radius: {item_rad}px;\n"
+        f"}}\n"
+        f"QAbstractItemView::item:hover {{\n"
+        f"    background-color: {tok.bg_hover};\n"
+        f"    color: {fg};\n"
+        f"}}\n"
+        f"QAbstractItemView::item:selected,\n"
+        f"QAbstractItemView::item:selected:hover {{\n"
+        f"    background-color: {sel_bg};\n"
+        f"    color: {sel_fg};\n"
+        f"}}\n"
+    )
+
+
 class UniversalToolTipFilter:
     """Placeholder marker for universal tooltip styling filter."""
 
 
 def install_universal_tooltip_filter(app: object = None) -> object:
     """
-    Installs a universal event filter intercepting all QTipLabel / ToolTip widgets across the app.
-    Guarantees tooltips never render with system dark mode / black backgrounds or clipped text.
+    Installs a universal event filter intercepting QTipLabel / ToolTip, QMenu, and
+    top-level QCompleter popup (QAbstractItemView) widgets across the app.
+    Guarantees popups never render with system dark mode / black-on-dark text or clipped text.
     """
     from PySide6.QtCore import QEvent, QObject, Qt
     from PySide6.QtGui import QColor, QPalette
-    from PySide6.QtWidgets import QApplication, QMenu, QWidget
+    from PySide6.QtWidgets import QAbstractItemView, QApplication, QMenu, QWidget
 
     class _ToolTipFilter(QObject):
         def eventFilter(self, obj: QObject, event: QEvent) -> bool:
@@ -896,6 +952,29 @@ def install_universal_tooltip_filter(app: object = None) -> object:
                     if getattr(obj, "_popup_chrome_theme", None) != tok.name:
                         try:
                             obj.setStyleSheet(popup_chrome_qss(tok))
+                            obj._popup_chrome_managed = True
+                            obj._popup_chrome_theme = tok.name
+                        except Exception:
+                            pass
+                return False
+            if isinstance(obj, QAbstractItemView) and obj.windowType() == Qt.WindowType.Popup:
+                if not obj.styleSheet() or getattr(obj, "_popup_chrome_managed", False):
+                    cur_app = QApplication.instance()
+                    t_name = getattr(cur_app, "_active_theme_name", None) if cur_app is not None else None
+                    tok = get_theme_tokens(t_name)
+                    if getattr(obj, "_popup_chrome_theme", None) != tok.name:
+                        try:
+                            sel_bg = tok.accent if tok.is_dark else tok.selection_bg
+                            sel_fg = tok.text_on_accent if tok.is_dark else tok.selection_text
+                            pal = obj.palette()
+                            pal.setColor(QPalette.ColorRole.Base, QColor(tok.bg_elevated))
+                            pal.setColor(QPalette.ColorRole.Window, QColor(tok.bg_elevated))
+                            pal.setColor(QPalette.ColorRole.Text, QColor(tok.text_primary))
+                            pal.setColor(QPalette.ColorRole.WindowText, QColor(tok.text_primary))
+                            pal.setColor(QPalette.ColorRole.Highlight, QColor(sel_bg))
+                            pal.setColor(QPalette.ColorRole.HighlightedText, QColor(sel_fg))
+                            obj.setPalette(pal)
+                            obj.setStyleSheet(completer_popup_qss(tok))
                             obj._popup_chrome_managed = True
                             obj._popup_chrome_theme = tok.name
                         except Exception:

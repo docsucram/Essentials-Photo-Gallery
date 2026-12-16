@@ -199,8 +199,8 @@ class _DbStatsWorker(QRunnable):
             people_cnt = int(conn.execute("SELECT COUNT(*) FROM people;").fetchone()[0])
             dirty_cnt = int(CatalogRepository(self._engine).count_dirty_media())
             text = (
-                f"Indexed Media: {media_cnt:,} items across {folder_cnt:,} folders  |  "
-                f"People: {people_cnt:,}  |  Pending file writes: {dirty_cnt:,}\n"
+                f"Indexed Media: {media_cnt:,} items across {folder_cnt:,} folders  •  "
+                f"People: {people_cnt:,}  •  Pending file writes: {dirty_cnt:,}\n"
                 f"Storage: catalog.db ({cat_mb:.1f} MB)  •  thumbnails.db ({thumb_mb:.1f} MB){sem_txt}"
             )
         except Exception:

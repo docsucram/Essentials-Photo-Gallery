@@ -1126,20 +1126,21 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawPoint(QPointF(s * 0.50, s * 0.74))
 
     elif kind in ("pin", "pin_active"):
-        p.setPen(QPen(QColor("#24548A") if kind == "pin_active" else QColor("#5A738E"), 1.2))
-        p.setBrush(QColor("#2B78C5") if kind == "pin_active" else QColor("#8AA4BE"))
         if kind == "pin_active":
-            p.drawRoundedRect(QRectF(s * 0.35, s * 0.15, s * 0.30, s * 0.22), 1.5, 1.5)
-            p.drawRect(QRectF(s * 0.42, s * 0.37, s * 0.16, s * 0.28))
-            p.setPen(QPen(QColor("#1A3A60"), 1.8, Qt.SolidLine, Qt.RoundCap))
-            p.drawLine(QPointF(s * 0.50, s * 0.65), QPointF(s * 0.50, s * 0.90))
+            p.setPen(QPen(QColor("#1D4ED8"), 1.1))
+            p.setBrush(QColor("#2563EB"))
+            p.drawRoundedRect(QRectF(s * 0.31, s * 0.14, s * 0.38, s * 0.22), 1.5, 1.5)
+            p.drawRect(QRectF(s * 0.39, s * 0.36, s * 0.22, s * 0.26))
+            p.setPen(QPen(QColor("#1D4ED8"), 1.8, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(s * 0.50, s * 0.62), QPointF(s * 0.50, s * 0.90))
         else:
             p.save()
             p.translate(s * 0.5, s * 0.5)
             p.rotate(-45)
+            p.setPen(QPen(QColor("#475569"), 1.35, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(QRectF(-s * 0.18, -s * 0.34, s * 0.36, s * 0.20), 1.5, 1.5)
             p.drawRect(QRectF(-s * 0.10, -s * 0.14, s * 0.20, s * 0.24))
-            p.setPen(QPen(QColor("#455A6E"), 1.6, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(QPointF(0, s * 0.10), QPointF(0, s * 0.38))
             p.restore()
 
@@ -2319,6 +2320,31 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawLine(QPointF(s * 0.70, s * 0.76), QPointF(s * 0.85, s * 0.76))
         p.drawLine(QPointF(s * 0.79, s * 0.69), QPointF(s * 0.86, s * 0.76))
         p.drawLine(QPointF(s * 0.79, s * 0.83), QPointF(s * 0.86, s * 0.76))
+
+    elif kind == "save_smart_album":
+        # Gold Smart Album star with a crisp '+' badge in the bottom-right corner
+        import math as _math
+        cx, cy, r_out, r_in = s * 0.44, s * 0.46, s * 0.36, s * 0.16
+        star_pts = []
+        for k in range(10):
+            ang = -_math.pi / 2 + k * (_math.pi / 5)
+            rad = r_out if k % 2 == 0 else r_in
+            star_pts.append(QPointF(cx + rad * _math.cos(ang), cy + rad * _math.sin(ang)))
+        star_grad = QLinearGradient(0, s * 0.10, 0, s * 0.82)
+        star_grad.setColorAt(0.0, QColor("#FDE047"))
+        star_grad.setColorAt(1.0, QColor("#F59E0B"))
+        p.setPen(QPen(QColor("#B45309"), 1.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(star_grad)
+        p.drawPolygon(QPolygonF(star_pts))
+        # Crisp '+' badge at bottom-right
+        bx, by, br = s * 0.74, s * 0.74, s * 0.21
+        p.setPen(QPen(QColor("#FFFFFF"), 1.2))
+        p.setBrush(QColor("#16A34A"))
+        p.drawEllipse(QPointF(bx, by), br, br)
+        p.setPen(QPen(QColor("#FFFFFF"), max(1.4, s * 0.09), Qt.SolidLine, Qt.RoundCap))
+        arm = br * 0.52
+        p.drawLine(QPointF(bx - arm, by), QPointF(bx + arm, by))
+        p.drawLine(QPointF(bx, by - arm), QPointF(bx, by + arm))
 
     elif kind in ("save_highlights_album", "albums"):
         # Photo album cover with spine and golden highlight star

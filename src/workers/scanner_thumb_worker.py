@@ -19,11 +19,6 @@ import warnings
 from pathlib import Path
 from typing import Any
 
-import cv2
-try:
-    cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_SILENT)
-except Exception:
-    pass
 from PIL import ExifTags, Image, ImageOps
 
 warnings.filterwarnings("ignore", message=r".*AVIF support not installed.*", category=UserWarning)
@@ -57,7 +52,7 @@ from PySide6.QtGui import (
     QTransform,
 )
 
-from legacy_reference.imgBrowserv13 import (
+from src.utils.runtime_helpers import (
     CancellationFlag,
     LruCache,
     _to_degrees_from_exif_gps,
@@ -80,6 +75,7 @@ from src.imaging.image_loader import (
     AVIF_EXT_SET,
     HEIF_EXT_SET,
     JXL_EXT_SET,
+    JXR_EXT_SET,
     NEXTGEN_EXT_SET,
     NEXTGEN_DOT_EXT_SET,
     RAW_EXT_SET,
@@ -88,8 +84,16 @@ from src.imaging.image_loader import (
 
 register_nextgen_codecs()
 
-IMAGE_EXT_SET = {"png", "jpg", "jpeg", "gif", "bmp", "ico", "tiff", "tif", "webp"} | set(RAW_EXT_SET) | set(NEXTGEN_EXT_SET)
-VIDEO_EXT_SET = {"mp4", "avi", "mkv", "mov", "wmv", "flv", "m4v", "webm", "3gp", "ts", "mts", "m2ts"}
+IMAGE_EXT_SET = (
+    {"png", "jpg", "jpeg", "jfif", "gif", "bmp", "ico", "tiff", "tif", "webp"}
+    | set(RAW_EXT_SET)
+    | set(NEXTGEN_EXT_SET)
+    | set(JXR_EXT_SET)
+)
+VIDEO_EXT_SET = {
+    "mp4", "avi", "mkv", "mov", "wmv", "flv", "m4v", "webm", "3gp", "3g2",
+    "ts", "mts", "m2ts", "mpg", "mpeg", "asf", "mod",
+}
 ALL_MEDIA_EXT_SET = IMAGE_EXT_SET | VIDEO_EXT_SET
 IGNORED_DIR_NAMES = {
     ".originalfiles",
@@ -104,7 +108,7 @@ IGNORED_DIR_NAMES = {
 
 THUMB_MAX_DIM = 384
 THUMB_PANORAMA_MIN_SHORT = 240
-THUMB_PANORAMA_MAX_LONG = 768
+THUMB_PANORAMA_MAX_LONG = 2048
 THUMB_WEBP_QUALITY = 85
 
 
@@ -129,6 +133,16 @@ def compute_thumb_target_size(orig_w: int, orig_h: int) -> QSize:
     else:
         scale = THUMB_MAX_DIM / float(long_side)
     return QSize(max(1, int(round(orig_w * scale))), max(1, int(round(orig_h * scale))))
+
+
+def _scale_qimage_to_thumb_target(qimg: QImage) -> QImage:
+    """Scale *qimg* down to `compute_thumb_target_size(w, h)` without upscaling."""
+    if qimg.isNull():
+        return qimg
+    target = compute_thumb_target_size(qimg.width(), qimg.height())
+    if qimg.width() > target.width() or qimg.height() > target.height():
+        return qimg.scaled(target, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    return qimg
 
 
 def create_filmstrip_for_qimage(
@@ -926,7 +940,9 @@ class ThumbnailDecodeWorker(QRunnable):
                     pil_img.mode == "P" and "transparency" in pil_img.info
                 )
                 pil_img = pil_img.convert("RGBA" if has_alpha else "RGB")
-                pil_img.thumbnail((THUMB_MAX_DIM, THUMB_MAX_DIM), Image.Resampling.BILINEAR)
+                target_sz = compute_thumb_target_size(pil_img.width, pil_img.height)
+                if pil_img.width > target_sz.width() or pil_img.height > target_sz.height():
+                    pil_img.thumbnail((target_sz.width(), target_sz.height()), Image.Resampling.BILINEAR)
 
                 target_orient = int(self.orientation or 1)
                 orient_to_angle = {1: 0, 6: 90, 3: 180, 8: 270}
@@ -974,6 +990,23 @@ class ThumbnailDecodeWorker(QRunnable):
     def _decode_image_thumbnail(self) -> QImage | None:
         """Uses rawpy for RAW camera formats, Pillow for next-gen (HEIC/AVIF/JXL), and QImageReader/Pillow for standard formats."""
         ext = self.file_path.suffix.lstrip(".").lower()
+        if ext in JXR_EXT_SET:
+            try:
+                from src.imaging.image_loader import extract_wic_thumbnail
+                from src.imaging.wic_decoder import get_jxr_dimensions
+
+                dims = get_jxr_dimensions(self.file_path)
+                if dims is not None:
+                    tsz = compute_thumb_target_size(dims[0], dims[1])
+                    jxr_max_dim = max(tsz.width(), tsz.height())
+                else:
+                    jxr_max_dim = THUMB_MAX_DIM
+                wic_img = extract_wic_thumbnail(self.file_path, jxr_max_dim)
+                if wic_img is not None and not wic_img.isNull():
+                    return _scale_qimage_to_thumb_target(wic_img)
+            except Exception:
+                pass
+            return None
         if ext in NEXTGEN_EXT_SET:
             return self._decode_nextgen_thumbnail()
         if ext in RAW_EXT_SET:
@@ -991,12 +1024,10 @@ class ThumbnailDecodeWorker(QRunnable):
                     t_reader.setDecideFormatFromContent(True)
                     t_reader.setAutoTransform(True)
                     orig_sz = t_reader.size()
-                    if orig_sz.isValid() and (
-                        orig_sz.width() > THUMB_MAX_DIM or orig_sz.height() > THUMB_MAX_DIM
-                    ):
-                        t_reader.setScaledSize(
-                            orig_sz.scaled(QSize(THUMB_MAX_DIM, THUMB_MAX_DIM), Qt.KeepAspectRatio)
-                        )
+                    if orig_sz.isValid():
+                        tsz = compute_thumb_target_size(orig_sz.width(), orig_sz.height())
+                        if orig_sz.width() > tsz.width() or orig_sz.height() > tsz.height():
+                            t_reader.setScaledSize(tsz)
                     qimg_fast = t_reader.read()
                     jpg_trans = t_reader.transformation()
                     buf.close()
@@ -1006,14 +1037,7 @@ class ThumbnailDecodeWorker(QRunnable):
                             qimg_fast = qimg_fast.transformed(
                                 QTransform().rotate(angle_map[tiff_orient]), Qt.SmoothTransformation
                             )
-                        if qimg_fast.width() > THUMB_MAX_DIM or qimg_fast.height() > THUMB_MAX_DIM:
-                            qimg_fast = qimg_fast.scaled(
-                                THUMB_MAX_DIM,
-                                THUMB_MAX_DIM,
-                                Qt.KeepAspectRatio,
-                                Qt.SmoothTransformation,
-                            )
-                        return qimg_fast
+                        return _scale_qimage_to_thumb_target(qimg_fast)
             except Exception:
                 pass
 
@@ -1047,14 +1071,7 @@ class ThumbnailDecodeWorker(QRunnable):
                         qimg = QImage(rgb.data, w, h, ch * w, QImage.Format_RGB888).copy()
 
                     if qimg is not None and not qimg.isNull():
-                        if qimg.width() > THUMB_MAX_DIM or qimg.height() > THUMB_MAX_DIM:
-                            qimg = qimg.scaled(
-                                THUMB_MAX_DIM,
-                                THUMB_MAX_DIM,
-                                Qt.KeepAspectRatio,
-                                Qt.SmoothTransformation,
-                            )
-                        return qimg
+                        return _scale_qimage_to_thumb_target(qimg)
             except Exception:
                 pass
 
@@ -1087,13 +1104,8 @@ class ThumbnailDecodeWorker(QRunnable):
         disk_trans = reader.transformation()
         del reader
         if not qimg.isNull():
-            if target_size is not None and (
-                qimg.width() > target_size.width() or qimg.height() > target_size.height()
-            ):
-                # Account for autoTransform swapping width/height on 90/270 rotations
-                final_target = compute_thumb_target_size(qimg.width(), qimg.height())
-                if qimg.width() > final_target.width() or qimg.height() > final_target.height():
-                    qimg = qimg.scaled(final_target, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            # Account for autoTransform swapping width/height on 90/270 rotations
+            qimg = _scale_qimage_to_thumb_target(qimg)
             # Convert wide-gamut embedded ICC profiles (Display P3, Adobe RGB, ProPhoto) to sRGB
             try:
                 if qimg.colorSpace().isValid():
@@ -1157,14 +1169,7 @@ class ThumbnailDecodeWorker(QRunnable):
                 except Exception:
                     pass
 
-            if qimg.width() > THUMB_MAX_DIM or qimg.height() > THUMB_MAX_DIM:
-                qimg = qimg.scaled(
-                    THUMB_MAX_DIM,
-                    THUMB_MAX_DIM,
-                    Qt.KeepAspectRatio,
-                    Qt.SmoothTransformation,
-                )
-            return qimg
+            return _scale_qimage_to_thumb_target(qimg)
 
         # Fallback via Pillow for CMYK, 16-bit/float TIFF, or uncommon formats
         try:
@@ -1189,7 +1194,9 @@ class ThumbnailDecodeWorker(QRunnable):
                     pil_img.mode == "P" and "transparency" in pil_img.info
                 )
                 pil_img = pil_img.convert("RGBA" if has_alpha else "RGB")
-                pil_img.thumbnail((THUMB_MAX_DIM, THUMB_MAX_DIM), Image.Resampling.BILINEAR)
+                target_sz = compute_thumb_target_size(pil_img.width, pil_img.height)
+                if pil_img.width > target_sz.width() or pil_img.height > target_sz.height():
+                    pil_img.thumbnail((target_sz.width(), target_sz.height()), Image.Resampling.BILINEAR)
                 raw_bytes = pil_img.tobytes("raw", pil_img.mode)
                 stride = (4 if pil_img.mode == "RGBA" else 3) * pil_img.width
                 fmt = (
@@ -1214,18 +1221,11 @@ class ThumbnailDecodeWorker(QRunnable):
                     rgb = raw.postprocess(half_size=True, use_auto_wb=True)
                 h, w, ch = rgb.shape
                 qimg = QImage(rgb.data, w, h, ch * w, QImage.Format_RGB888).copy()
-                if qimg.width() > THUMB_MAX_DIM or qimg.height() > THUMB_MAX_DIM:
-                    qimg = qimg.scaled(
-                        THUMB_MAX_DIM,
-                        THUMB_MAX_DIM,
-                        Qt.KeepAspectRatio,
-                        Qt.SmoothTransformation,
-                    )
-                return qimg
+                return _scale_qimage_to_thumb_target(qimg)
         except Exception:
             pass
 
-        if Path(self.file_path).suffix.lower() not in {".jpg", ".jpeg", ".png", ".bmp", ".gif"}:
+        if Path(self.file_path).suffix.lower() not in {".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".gif"}:
             try:
                 from src.imaging.image_loader import extract_wic_thumbnail
 
@@ -1236,6 +1236,12 @@ class ThumbnailDecodeWorker(QRunnable):
 
     def _decode_video_thumbnail(self) -> QImage | None:
         """Samples a non-dark frame at 15% -> 50% -> 1000ms, respects orientation, and composites a perforated filmstrip."""
+        import cv2
+        try:
+            cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_SILENT)
+        except Exception:
+            pass
+
         cap = cv2.VideoCapture(str(self.file_path))
         if not cap.isOpened():
             return None

@@ -468,6 +468,7 @@ class AppSettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Photo Gallery Options")
         self.engine = engine
+        self._theme_name: str = str(current_theme or "wlpg_aero")
         self._is_dark: bool = is_dark_theme(current_theme)
         self.resize(600, 550)
         self.setMinimumSize(560, 500)
@@ -1138,231 +1139,9 @@ class AppSettingsDialog(QDialog):
         # -------------------------------------------------------------
         # Tab 5: Unified Add-ons (Scrollable Optional AI & OCR Models)
         # -------------------------------------------------------------
-        tab_ai_scroll = QScrollArea()
-        tab_ai_scroll.setFrameShape(QFrame.NoFrame)
-        tab_ai_scroll.setWidgetResizable(True)
-        tab_ai_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        from src.ui.options_dialog import build_addons_tab, build_database_tab
 
-        tab_ai = QWidget()
-        tab_ai.setObjectName("addonsScrollContent")
-        tab_ai.setStyleSheet("#addonsScrollContent { background: transparent; border: none; }")
-        v_ai = QVBoxLayout(tab_ai)
-        v_ai.setContentsMargins(14, 12, 14, 12)
-        v_ai.setSpacing(9)
-
-        self.lbl_ai_intro = QLabel(
-            "Manage optional offline AI and text-recognition (OCR) add-ons from one place. Everything runs locally on your PC and can be uninstalled anytime.",
-            tab_ai,
-        )
-        self.lbl_ai_intro.setWordWrap(True)
-        self.lbl_ai_intro.setStyleSheet(
-            f"color: {'#94A3B8' if self._is_dark else '#55687D'}; font-size: 8.5pt;"
-        )
-        v_ai.addWidget(self.lbl_ai_intro)
-
-        from src.ui.options_dialog import build_face_addon_card
-        v_ai.addWidget(build_face_addon_card(self, tab_ai))
-
-        # 1. AI Neural Inpainting (LaMa)
-        grp_lama = QGroupBox("AI Neural Inpainting (LaMa)", tab_ai)
-        v_lama = QVBoxLayout(grp_lama)
-        v_lama.setContentsMargins(12, 8, 12, 8)
-        v_lama.setSpacing(6)
-        self.lbl_lama_desc = QLabel(
-            "Upgrades Object Eraser, Crop AI Expand, Panorama edge fill, and 3D Cinematic background fill for cleaner results; uses the built-in filler if not installed (optional offline LaMa model, ~208 MB).",
-            grp_lama,
-        )
-        self.lbl_lama_desc.setWordWrap(True)
-        self.lbl_lama_desc.setStyleSheet(
-            f"color: {'#94A3B8' if self._is_dark else '#55687D'}; font-size: 8.5pt;"
-        )
-        v_lama.addWidget(self.lbl_lama_desc)
-
-        self.lbl_opt_lama_status = QLabel("Checking status...", grp_lama)
-        self.lbl_opt_lama_status.setWordWrap(True)
-        v_lama.addWidget(self.lbl_opt_lama_status)
-
-        self.chk_opt_lama_enabled = QCheckBox(
-            "Use AI Object Eraser (LaMa) when installed", grp_lama
-        )
-        self.chk_opt_lama_enabled.setToolTip(
-            "Uses the high-quality AI model to fill erased areas seamlessly; uncheck to switch back to the faster built-in filler without uninstalling."
-        )
-        self.chk_opt_lama_enabled.toggled.connect(self._on_opt_lama_enabled_toggled)
-        v_lama.addWidget(self.chk_opt_lama_enabled)
-
-        lama_btn_row = QHBoxLayout()
-        self.btn_opt_lama_download = QPushButton("Download AI Object Eraser", grp_lama)
-        self.btn_opt_lama_download.setToolTip(
-            "Downloads the offline AI fill model for cleaner object removal, Crop AI Expand, and panorama edge fill (LaMa ONNX, ~208 MB)."
-        )
-        self.btn_opt_lama_uninstall = QPushButton("Uninstall Model", grp_lama)
-        self.btn_opt_lama_uninstall.setToolTip(
-            "Removes the downloaded AI fill model to free ~208 MB; editing tools will fall back to the built-in filler."
-        )
-        self.btn_opt_lama_download.clicked.connect(self._on_opt_lama_download)
-        self.btn_opt_lama_uninstall.clicked.connect(self._on_opt_lama_uninstall)
-        lama_btn_row.addWidget(self.btn_opt_lama_download)
-        lama_btn_row.addWidget(self.btn_opt_lama_uninstall)
-        lama_btn_row.addStretch(1)
-        v_lama.addLayout(lama_btn_row)
-        v_ai.addWidget(grp_lama)
-
-        # 2. Offline Text Recognition (OCR)
-        grp_ocr = QGroupBox("Offline Text Recognition (OCR)", tab_ai)
-        v_ocr = QVBoxLayout(grp_ocr)
-        v_ocr.setContentsMargins(12, 8, 12, 8)
-        v_ocr.setSpacing(6)
-        self.lbl_ocr_desc = QLabel(
-            "• Windows Native OCR: Built into Windows 10/11 — zero download and best for photos (used first by Auto).\n"
-            "• RapidOCR: Self-contained offline AI text reader downloaded to your PC (~15 MB).\n"
-            "• Tesseract OCR: Uses an existing external installation on your PC if present (tesseract.exe).",
-            grp_ocr,
-        )
-        self.lbl_ocr_desc.setWordWrap(True)
-        self.lbl_ocr_desc.setStyleSheet(
-            f"color: {'#94A3B8' if self._is_dark else '#55687D'}; font-size: 8.5pt;"
-        )
-        v_ocr.addWidget(self.lbl_ocr_desc)
-
-        self.lbl_opt_ocr_status = QLabel("Detecting OCR engine...", grp_ocr)
-        self.lbl_opt_ocr_status.setWordWrap(True)
-        self.lbl_opt_ocr_status.setStyleSheet("font-weight: 600;")
-        v_ocr.addWidget(self.lbl_opt_ocr_status)
-
-        ocr_engine_row = QHBoxLayout()
-        ocr_engine_row.addWidget(QLabel("Preferred Engine:", grp_ocr))
-        self.cmb_opt_ocr_backend = QComboBox(grp_ocr)
-        self.cmb_opt_ocr_backend.addItem("Auto (Recommended)", "auto")
-        self.cmb_opt_ocr_backend.addItem("Windows Native OCR (WinRT)", "windows_media_ocr")
-        self.cmb_opt_ocr_backend.addItem("RapidOCR (ONNX)", "rapidocr")
-        self.cmb_opt_ocr_backend.addItem("Tesseract OCR", "pytesseract")
-        self.cmb_opt_ocr_backend.setToolTip(
-            "Chooses which offline engine reads text inside photos for searching and copying text; 'Auto' uses Windows Native OCR first with no download needed."
-        )
-        self.cmb_opt_ocr_backend.currentIndexChanged.connect(self._on_opt_ocr_backend_changed)
-        ocr_engine_row.addWidget(self.cmb_opt_ocr_backend, 1)
-        self.btn_opt_rescan_ocr = QPushButton("Re-scan All OCR...", grp_ocr)
-        self.btn_opt_rescan_ocr.setToolTip(
-            "Re-reads text across all OCR-enabled folders using the currently selected engine—useful after switching engines or installing RapidOCR."
-        )
-        self.btn_opt_rescan_ocr.clicked.connect(self._on_opt_rescan_ocr)
-        ocr_engine_row.addWidget(self.btn_opt_rescan_ocr)
-        v_ocr.addLayout(ocr_engine_row)
-
-        self.lbl_opt_rapid_status = QLabel("RapidOCR Add-on: Checking...", grp_ocr)
-        self.lbl_opt_rapid_status.setWordWrap(True)
-        v_ocr.addWidget(self.lbl_opt_rapid_status)
-
-        rapid_dl_row = QHBoxLayout()
-        self.btn_opt_rapid_download = QPushButton("Download RapidOCR (~15 MB)", grp_ocr)
-        self.btn_opt_rapid_download.setToolTip(
-            "Downloads a lightweight offline text-recognition model as an alternative to Windows Native OCR (RapidOCR ONNX, ~15 MB)."
-        )
-        self.btn_opt_rapid_uninstall = QPushButton("Uninstall RapidOCR", grp_ocr)
-        self.btn_opt_rapid_uninstall.setToolTip(
-            "Removes the RapidOCR model files from your PC; Photo Gallery will fall back to Windows Native OCR."
-        )
-        self.btn_opt_rapid_download.clicked.connect(self._on_opt_rapid_download)
-        self.btn_opt_rapid_uninstall.clicked.connect(self._on_opt_rapid_uninstall)
-        rapid_dl_row.addWidget(self.btn_opt_rapid_download)
-        rapid_dl_row.addWidget(self.btn_opt_rapid_uninstall)
-        rapid_dl_row.addStretch(1)
-        v_ocr.addLayout(rapid_dl_row)
-
-        rapid_row = QHBoxLayout()
-        rapid_lbl = QLabel("RapidOCR Folder:", grp_ocr)
-        rapid_lbl.setMinimumWidth(105)
-        rapid_row.addWidget(rapid_lbl)
-        self.txt_opt_rapid_dir = QLabel("Default (AppData)", grp_ocr)
-        self.txt_opt_rapid_dir.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.txt_opt_rapid_dir.setStyleSheet(
-            f"color: {'#CBD5E1' if self._is_dark else '#475569'}; font-size: 8.5pt;"
-        )
-        self.txt_opt_rapid_dir.setWordWrap(True)
-        self.btn_opt_browse_rapid = QPushButton("Browse...", grp_ocr)
-        self.btn_opt_browse_rapid.setToolTip(
-            "Lets you point Photo Gallery to an existing folder of RapidOCR model files instead of downloading them again (requires *det*.onnx and *rec*.onnx)."
-        )
-        self.btn_opt_reset_rapid = QPushButton("Reset", grp_ocr)
-        self.btn_opt_reset_rapid.setToolTip("Switches back to the default RapidOCR folder inside AppData.")
-        self.btn_opt_browse_rapid.clicked.connect(self._on_opt_browse_rapidocr)
-        self.btn_opt_reset_rapid.clicked.connect(self._on_opt_reset_rapidocr)
-        rapid_row.addWidget(self.txt_opt_rapid_dir, 1)
-        rapid_row.addWidget(self.btn_opt_browse_rapid)
-        rapid_row.addWidget(self.btn_opt_reset_rapid)
-        v_ocr.addLayout(rapid_row)
-
-        tess_row = QHBoxLayout()
-        tess_lbl = QLabel("Tesseract (.exe):", grp_ocr)
-        tess_lbl.setMinimumWidth(105)
-        tess_row.addWidget(tess_lbl)
-        self.txt_opt_tesseract_path = QLabel("Not detected", grp_ocr)
-        self.txt_opt_tesseract_path.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.txt_opt_tesseract_path.setStyleSheet(
-            f"color: {'#CBD5E1' if self._is_dark else '#475569'}; font-size: 8.5pt;"
-        )
-        self.txt_opt_tesseract_path.setWordWrap(True)
-        self.btn_opt_browse_tess = QPushButton("Browse...", grp_ocr)
-        self.btn_opt_browse_tess.setToolTip("Manually locate tesseract.exe on your PC if it is installed in a custom folder.")
-        self.btn_opt_detect_tess = QPushButton("Auto-Detect", grp_ocr)
-        self.btn_opt_detect_tess.setToolTip("Scans your PATH and Program Files folders to find tesseract.exe automatically.")
-        self.btn_opt_browse_tess.clicked.connect(self._on_opt_browse_tesseract)
-        self.btn_opt_detect_tess.clicked.connect(self._on_opt_detect_tesseract)
-        tess_row.addWidget(self.txt_opt_tesseract_path, 1)
-        tess_row.addWidget(self.btn_opt_browse_tess)
-        tess_row.addWidget(self.btn_opt_detect_tess)
-        v_ocr.addLayout(tess_row)
-
-        v_ai.addWidget(grp_ocr)
-
-        # Group 3: Optional Semantic Search & Subjects (MobileCLIP2-S2 ONNX ~162 MB)
-        grp_sem = QGroupBox("Semantic Search && Subjects (MobileCLIP2-S2 ONNX)", tab_ai)
-        v_sem = QVBoxLayout(grp_sem)
-        v_sem.setContentsMargins(12, 8, 12, 8)
-        v_sem.setSpacing(6)
-        self.lbl_sem_desc = QLabel(
-            "Lets you search photos in plain English (like 'dog on beach') and enables the Subjects sidebar; runs completely offline on cached thumbnails (MobileCLIP2-S2 ONNX, ~162 MB).",
-            grp_sem,
-        )
-        self.lbl_sem_desc.setWordWrap(True)
-        self.lbl_sem_desc.setStyleSheet(
-            f"color: {'#94A3B8' if self._is_dark else '#55687D'}; font-size: 8.5pt;"
-        )
-        v_sem.addWidget(self.lbl_sem_desc)
-
-        self.lbl_opt_semantic_status = QLabel("Checking MobileCLIP2-S2 add-on...", grp_sem)
-        self.lbl_opt_semantic_status.setWordWrap(True)
-        self.lbl_opt_semantic_status.setStyleSheet("font-weight: 600;")
-        v_sem.addWidget(self.lbl_opt_semantic_status)
-
-        sem_btn_row = QHBoxLayout()
-        self.btn_opt_semantic_download = QPushButton("Download MobileCLIP2-S2 (~162 MB)", grp_sem)
-        self.btn_opt_semantic_download.setToolTip(
-            "Downloads the offline AI model that lets you search photos in plain English—like 'dog on beach'—and powers the Subjects sidebar (MobileCLIP2-S2 ONNX, ~162 MB)."
-        )
-        self.btn_opt_semantic_uninstall = QPushButton("Uninstall", grp_sem)
-        self.btn_opt_semantic_uninstall.setToolTip(
-            "Removes the MobileCLIP2-S2 AI search model from your PC."
-        )
-        self.btn_opt_semantic_download.clicked.connect(self._on_opt_semantic_download)
-        self.btn_opt_semantic_uninstall.clicked.connect(self._on_opt_semantic_uninstall)
-        sem_btn_row.addWidget(self.btn_opt_semantic_download)
-        sem_btn_row.addWidget(self.btn_opt_semantic_uninstall)
-        sem_btn_row.addStretch(1)
-        v_sem.addLayout(sem_btn_row)
-        v_ai.addWidget(grp_sem)
-        from src.ui.options_dialog import build_exiftool_addon_card
-        v_ai.addWidget(build_exiftool_addon_card(self, tab_ai))
-        v_ai.addStretch(1)
-
-        self._opt_lama_dl_thread = None
-        self._opt_rapid_dl_thread = None
-        self._opt_semantic_dl_thread = None
-        self._opt_exiftool_dl_thread = None
-        self._refresh_ai_downloads_tab()
-
-        tab_ai_scroll.setWidget(tab_ai)
+        tab_ai_scroll = build_addons_tab(self)
         self.addons_tab = tab_ai_scroll
         self.tab_widget.addTab(tab_ai_scroll, "Add-ons")
         self.ai_downloads_tab = tab_ai_scroll
@@ -1370,187 +1149,7 @@ class AppSettingsDialog(QDialog):
         # -------------------------------------------------------------
         # Tab 6: Database
         # -------------------------------------------------------------
-        tab_database = QWidget()
-        v_db = QVBoxLayout(tab_database)
-        v_db.setContentsMargins(14, 14, 14, 14)
-        v_db.setSpacing(10)
-
-        # Card 0: Catalog & Cache Statistics (counts + storage sizes)
-        stats_group = QGroupBox("Catalog && Cache Statistics", tab_database)
-        stats_layout = QVBoxLayout(stats_group)
-        stats_layout.setContentsMargins(12, 10, 12, 10)
-        stats_layout.setSpacing(4)
-
-        self.lbl_db_stats = QLabel(stats_group)
-        self.lbl_db_stats.setWordWrap(True)
-        stats_layout.addWidget(self.lbl_db_stats)
-        v_db.addWidget(stats_group)
-
-        # Card 1: Maintenance & Backups (2x2 compact grid + Check Integrity utility row)
-        maint_frame = QGroupBox("Maintenance && Backups", tab_database)
-        maint_layout = QVBoxLayout(maint_frame)
-        maint_layout.setContentsMargins(12, 10, 12, 10)
-        maint_layout.setSpacing(8)
-
-        lbl_maint_desc = QLabel(
-            "Keep your gallery fast, regenerate preview thumbnails, refresh offline place names, back up your catalog, or check for database issues.",
-            maint_frame,
-        )
-        lbl_maint_desc.setWordWrap(True)
-        maint_layout.addWidget(lbl_maint_desc)
-
-        maint_grid = QGridLayout()
-        maint_grid.setContentsMargins(0, 0, 0, 0)
-        maint_grid.setHorizontalSpacing(8)
-        maint_grid.setVerticalSpacing(6)
-        maint_grid.setColumnStretch(0, 1)
-        maint_grid.setColumnStretch(1, 1)
-
-        self.btn_compact_db = QPushButton("Optimize Databases", maint_frame)
-        self.btn_compact_db.setToolTip(
-            "Shrinks database files and speeds up browsing and searches after big imports or deletions (runs SQLite VACUUM and ANALYZE on catalog.db and thumbnails.db)."
-        )
-        self.btn_compact_db.clicked.connect(self._on_compact_clicked)
-        maint_grid.addWidget(self.btn_compact_db, 0, 0)
-
-        self.btn_rebuild_thumbs = QPushButton("Rebuild Thumbnails", maint_frame)
-        self.btn_rebuild_thumbs.setToolTip(
-            "Regenerate all preview thumbnails to fix broken, blurry, or outdated thumbnails (rebuilds thumbnails.db)."
-        )
-        self.btn_rebuild_thumbs.clicked.connect(self._on_rebuild_thumbs_clicked)
-        maint_grid.addWidget(self.btn_rebuild_thumbs, 0, 1)
-
-        self.btn_backup_catalog = QPushButton("Backup Catalog...", maint_frame)
-        self.btn_backup_catalog.setToolTip(
-            "Saves a safe copy of your tags, ratings, albums, and face tags in case of drive failure (creates an online SQLite snapshot of catalog.db)."
-        )
-        self.btn_backup_catalog.clicked.connect(self._on_backup_clicked)
-        maint_grid.addWidget(self.btn_backup_catalog, 1, 0)
-
-        self.btn_refresh_places = QPushButton("Refresh Place Names (Offline)", maint_frame)
-        self.btn_refresh_places.setToolTip(
-            "Re-matches place names for already-indexed geotagged photos using the built-in offline gazetteer (towns, villages, landmarks, and parks). Does not use the internet or edit files on disk."
-        )
-        self.btn_refresh_places.clicked.connect(self._on_refresh_places_clicked)
-        maint_grid.addWidget(self.btn_refresh_places, 1, 1)
-
-        maint_layout.addLayout(maint_grid)
-
-        integrity_row = QHBoxLayout()
-        integrity_row.setContentsMargins(0, 2, 0, 0)
-        integrity_row.setSpacing(8)
-        self.btn_check_integrity = QPushButton("Check Integrity", maint_frame)
-        self.btn_check_integrity.setToolTip(
-            "Checks that your photo catalog and thumbnail cache are healthy and free of file corruption, useful after a crash or power cut (runs SQLite PRAGMA quick_check(1) on catalog.db and thumbnails.db)."
-        )
-        self.btn_check_integrity.clicked.connect(self._on_check_integrity_clicked)
-        integrity_row.addWidget(self.btn_check_integrity)
-
-        last_chk_ts = int(QSettings("PhotoGallery64", "PhotoGallery64").value("db/last_thumb_quick_check_ts", 0) or 0)
-        if last_chk_ts > 0:
-            chk_dt = datetime.datetime.fromtimestamp(last_chk_ts).strftime("%Y-%m-%d %H:%M")
-            init_chk_txt = f"Last checked: {chk_dt}"
-        else:
-            init_chk_txt = "Not checked yet"
-        self.lbl_integrity_badge = QLabel(init_chk_txt, maint_frame)
-        self.lbl_integrity_badge.setStyleSheet(
-            f"font-size: 8.5pt; color: {'#94A3B8' if self._is_dark else '#55687D'};"
-        )
-        integrity_row.addWidget(self.lbl_integrity_badge, 1)
-        maint_layout.addLayout(integrity_row)
-
-        self.lbl_maint_status = QLabel("", maint_frame)
-        self.lbl_maint_status.setWordWrap(True)
-        self.lbl_maint_status.setStyleSheet("color: #3B82F6; font-weight: 600;")
-        self.lbl_maint_status.setVisible(False)
-        maint_layout.addWidget(self.lbl_maint_status)
-
-        v_db.addWidget(maint_frame)
-
-        from src.ui.options_dialog import ScheduledBackupGroupBox
-        self.scheduled_backup_group = ScheduledBackupGroupBox(
-            engine=self.engine, is_dark=self._is_dark, parent=tab_database
-        )
-        v_db.addWidget(self.scheduled_backup_group)
-
-        # Card 2: Storage Location & Reset
-        storage_frame = QGroupBox("Storage Location && Reset", tab_database)
-        storage_v = QVBoxLayout(storage_frame)
-        storage_v.setContentsMargins(12, 10, 12, 10)
-        storage_v.setSpacing(8)
-
-        loc_row = QHBoxLayout()
-        loc_row.setSpacing(6)
-        self.txt_db_location = QLineEdit(storage_frame)
-        self.txt_db_location.setReadOnly(True)
-        self.txt_db_location.setToolTip(
-            "Shows where Essentials Photo Gallery stores its catalog and thumbnail cache (catalog.db, thumbnails.db, and optional AI vectors)."
-        )
-        loc_row.addWidget(self.txt_db_location, 1)
-
-        self.btn_open_db_dir = QPushButton("Open", storage_frame)
-        self.btn_open_db_dir.setToolTip(
-            "Opens the database folder in File Explorer so you can inspect or manually back up the files."
-        )
-        self.btn_open_db_dir.clicked.connect(lambda: self._on_open_db_dir_link(""))
-        loc_row.addWidget(self.btn_open_db_dir)
-
-        self.btn_move_db_dir = QPushButton("Move Location...", storage_frame)
-        self.btn_move_db_dir.setToolTip(
-            "Moves your catalog and thumbnail cache to another drive or folder—useful if your C: drive is running low on space (restarts the app after copying)."
-        )
-        self.btn_move_db_dir.clicked.connect(lambda: self._on_relocate_db_clicked(use_default=False))
-        loc_row.addWidget(self.btn_move_db_dir)
-
-        from src.utils.paths import get_custom_db_dir
-
-        self.btn_reset_db_dir = QPushButton("Default", storage_frame)
-        self.btn_reset_db_dir.setToolTip(
-            "Moves your catalog and thumbnail cache back to the default folder on this PC (restarts the app after copying)."
-        )
-        self.btn_reset_db_dir.setVisible(get_custom_db_dir() is not None)
-        self.btn_reset_db_dir.clicked.connect(lambda: self._on_relocate_db_clicked(use_default=True))
-        loc_row.addWidget(self.btn_reset_db_dir)
-        storage_v.addLayout(loc_row)
-
-        sep_danger = QFrame(storage_frame)
-        sep_danger.setFrameShape(QFrame.HLine)
-        sep_danger.setFrameShadow(QFrame.Sunken)
-        storage_v.addWidget(sep_danger)
-
-        danger_row = QHBoxLayout()
-        danger_row.setSpacing(10)
-        self.lbl_reset_hint = QLabel(
-            "Clears catalog & cached thumbnails only — your photo files on disk are never deleted.",
-            storage_frame,
-        )
-        self.lbl_reset_hint.setWordWrap(True)
-        self.lbl_reset_hint.setStyleSheet(
-            f"font-size: 8.5pt; color: {'#94A3B8' if self._is_dark else '#64748B'};"
-        )
-        danger_row.addWidget(self.lbl_reset_hint, 1)
-
-        self.btn_fresh_start = QPushButton("Fresh Start...", storage_frame)
-        self.btn_fresh_start.setStyleSheet(
-            "QPushButton { color: #B91C1C; border: 1px solid #FCA5A5; background: #FEF2F2; "
-            "border-radius: 3px; padding: 5px 12px; font-weight: 600; }"
-            "QPushButton:hover { background: #FEE2E2; border-color: #EF4444; }"
-            if not self._is_dark
-            else "QPushButton { color: #FCA5A5; border: 1px solid #7F1D1D; background: #2D181B; "
-            "border-radius: 3px; padding: 5px 12px; font-weight: 600; }"
-            "QPushButton:hover { background: #451A20; border-color: #EF4444; }"
-        )
-        self.btn_fresh_start.setToolTip(
-            "Resets the gallery to an empty catalog so you can re-index from scratch; your actual photo files on disk are never deleted (deletes catalog.db and thumbnails.db)."
-        )
-        self.btn_fresh_start.clicked.connect(self._on_fresh_start_clicked)
-        danger_row.addWidget(self.btn_fresh_start)
-        storage_v.addLayout(danger_row)
-
-        v_db.addWidget(storage_frame)
-        self._refresh_db_stats()
-        v_db.addStretch(1)
-
+        tab_database = build_database_tab(self)
         self.tab_widget.addTab(tab_database, "Database")
         self.database_tab = tab_database
 
@@ -1611,9 +1210,15 @@ class AppSettingsDialog(QDialog):
                 apply_windows_dark_titlebar(self, self._is_dark)
             except Exception:
                 pass
-        from src.ui.theme_tokens import build_combobox_qss
+        from src.ui.theme_tokens import build_combobox_qss, get_theme_tokens
 
-        combo_qss = build_combobox_qss(self._is_dark)
+        tok = get_theme_tokens(getattr(self, "_theme_name", None) or ("dark" if self._is_dark else "wlpg_aero"))
+        disabled_qss = (
+            f"QLabel:disabled {{ color: {tok.text_secondary}; }}"
+            f"QLineEdit:disabled, QSpinBox:disabled {{ background: {tok.bg_card}; color: {tok.text_secondary}; border-color: {tok.border_subtle}; }}"
+            f"QPushButton:disabled {{ background: {tok.bg_card}; color: {tok.text_secondary}; border-color: {tok.border_subtle}; }}"
+        )
+        combo_qss = build_combobox_qss(self._is_dark) + disabled_qss
         if self._is_dark:
             self.setStyleSheet(
                 """
@@ -1850,14 +1455,16 @@ class AppSettingsDialog(QDialog):
     def _start_ai_downloads_probe_async(self) -> None:
         """Probe optional AI add-on statuses off the GUI thread so Options never stalls on first open."""
         self._ai_probe_started = True
-        if hasattr(self, "lbl_opt_lama_status"):
-            self.lbl_opt_lama_status.setText("Status: Checking...")
-        if hasattr(self, "lbl_opt_ocr_status"):
-            self.lbl_opt_ocr_status.setText("Active OCR Engine: Checking...")
-        if hasattr(self, "lbl_opt_semantic_status"):
-            self.lbl_opt_semantic_status.setText("MobileCLIP2-S2 Add-on: Checking...")
-        if hasattr(self, "lbl_opt_exiftool_status"):
-            self.lbl_opt_exiftool_status.setText("Checking ExifTool add-on...")
+        for attr in (
+            "lbl_opt_face_status",
+            "lbl_opt_lama_status",
+            "lbl_opt_ocr_status",
+            "lbl_opt_semantic_status",
+            "lbl_opt_exiftool_status",
+        ):
+            lbl = getattr(self, attr, None)
+            if lbl is not None:
+                lbl.setText("Checking...")
 
         collect_fn = self._collect_ai_downloads_status
 
@@ -1874,33 +1481,47 @@ class AppSettingsDialog(QDialog):
         worker.start()
 
     def _apply_ai_downloads_probe_result(self, res: dict[str, Any]) -> None:
+        from src.ui.options_dialog import (
+            _resolve_dialog_tokens,
+            apply_exiftool_addon_status,
+            apply_face_addon_status,
+        )
+
+        tok = _resolve_dialog_tokens(self)
+        green_style = f"color: {tok.success}; font-size: 8.5pt; font-weight: 600; background: transparent; border: none;"
+        muted_style = f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent; border: none;"
+
         if "lama_err" in res:
-            self.lbl_opt_lama_status.setText(f"Status unavailable: {res['lama_err']}")
+            self.lbl_opt_lama_status.setText("Unavailable")
+            self.lbl_opt_lama_status.setToolTip(f"Status unavailable: {res['lama_err']}")
+            self.lbl_opt_lama_status.setStyleSheet(muted_style)
         elif "lama_st" in res:
             st = res["lama_st"]
             enabled = bool(res.get("lama_enabled", False))
             self.chk_opt_lama_enabled.blockSignals(True)
             self.chk_opt_lama_enabled.setChecked(enabled)
             self.chk_opt_lama_enabled.blockSignals(False)
+            size_mb = float(st.get("size_mb", 208) or 208)
             if st.get("installed"):
-                state_txt = "Enabled" if enabled else "Disabled (using built-in synthesizer)"
-                self.lbl_opt_lama_status.setText(
-                    f"Status: Installed ({st.get('filename')}, {st.get('size_mb', 0):.0f} MB) — {state_txt}"
-                )
+                state_txt = "Enabled" if enabled else "Disabled (using built-in filler)"
+                self.lbl_opt_lama_status.setText(f"Installed · {size_mb:.0f} MB")
+                self.lbl_opt_lama_status.setToolTip(f"Model file: {st.get('filename')}\nState: {state_txt}")
+                self.lbl_opt_lama_status.setStyleSheet(green_style)
                 self.btn_opt_lama_download.setText("Reinstall / Repair")
                 self.btn_opt_lama_uninstall.setVisible(True)
                 self.btn_opt_lama_uninstall.setEnabled(True)
             else:
-                self.lbl_opt_lama_status.setText(
-                    f"Status: Not installed (using built-in multi-scale texture synthesizer). "
-                    f"Optional download: ~{st.get('size_mb', 50)} MB."
-                )
-                self.btn_opt_lama_download.setText(f"Download AI Object Eraser (~{st.get('size_mb', 50)} MB)")
+                self.lbl_opt_lama_status.setText(f"Not installed · ~{size_mb:.0f} MB")
+                self.lbl_opt_lama_status.setToolTip("Optional LaMa neural inpainting model (lama_fp32.onnx)")
+                self.lbl_opt_lama_status.setStyleSheet(muted_style)
+                self.btn_opt_lama_download.setText(f"Download (~{size_mb:.0f} MB)")
                 self.btn_opt_lama_uninstall.setVisible(False)
                 self.btn_opt_lama_uninstall.setEnabled(False)
 
         if "ocr_err" in res:
-            self.lbl_opt_ocr_status.setText(f"OCR status unavailable: {res['ocr_err']}")
+            self.lbl_opt_ocr_status.setText("Unavailable")
+            self.lbl_opt_ocr_status.setToolTip(f"OCR status unavailable: {res['ocr_err']}")
+            self.lbl_opt_ocr_status.setStyleSheet(muted_style)
         elif "ocr_st" in res:
             pref = res.get("ocr_pref", "auto")
             ocr_st = res["ocr_st"]
@@ -1909,17 +1530,15 @@ class AppSettingsDialog(QDialog):
             self.cmb_opt_ocr_backend.setCurrentIndex(max(0, p_idx))
             self.cmb_opt_ocr_backend.blockSignals(False)
             labels = {
-                "rapidocr": "RapidOCR (ONNX)",
-                "winocr": "Windows Native OCR (WinRT)",
+                "rapidocr": "RapidOCR",
+                "winocr": "Windows Native OCR",
                 "windows_media_ocr": "Windows Native OCR",
                 "pytesseract": "Tesseract OCR",
-                "stub": "Not configured (MSER stub)",
+                "stub": "Basic fallback",
             }
             b_label = labels.get(ocr_st["backend"], ocr_st["backend"])
-            self.lbl_opt_ocr_status.setText(f"Active OCR Engine: {b_label}")
             tess_det = ocr_st.get("tesseract_detected") or ""
             self.txt_opt_tesseract_path.setText(tess_det or "Not found on PC")
-            self.txt_opt_tesseract_path.setToolTip(tess_det)
             rapid_installed = bool(ocr_st.get("rapidocr_installed"))
             rapid_mb = ocr_st.get("rapidocr_size_mb", 15)
             custom_dir = ocr_st.get("custom_model_dir") or ""
@@ -1929,46 +1548,52 @@ class AppSettingsDialog(QDialog):
                 if det_p and rec_p:
                     self.txt_opt_rapid_dir.setText(custom_dir)
                 else:
-                    self.txt_opt_rapid_dir.setText(f"{custom_dir} (no .onnx models found — click Reset)")
+                    self.txt_opt_rapid_dir.setText(f"{custom_dir} (no models found)")
             else:
                 self.txt_opt_rapid_dir.setText("Default (AppData)")
-            green_col = "#4ADE80" if self._is_dark else "#1B6E2D"
-            muted_col = "#94A3B8" if self._is_dark else "#55687D"
+            ocr_tip = (
+                f"Active engine: {b_label}\n"
+                "Auto priority: RapidOCR -> Windows Native OCR -> Tesseract"
+            )
             if rapid_installed:
-                self.lbl_opt_rapid_status.setText(f"RapidOCR Add-on: Installed ({rapid_mb} MB)")
-                self.lbl_opt_rapid_status.setStyleSheet(f"color: {green_col}; font-size: 8.5pt; font-weight: 600;")
+                self.lbl_opt_ocr_status.setText(f"Installed · {rapid_mb} MB ({b_label})")
+                self.lbl_opt_ocr_status.setStyleSheet(green_style)
                 self.btn_opt_rapid_download.setText("Reinstall / Repair")
                 self.btn_opt_rapid_uninstall.setVisible(True)
                 self.btn_opt_rapid_uninstall.setEnabled(True)
             else:
-                self.lbl_opt_rapid_status.setText(f"RapidOCR Add-on: Not installed (~{rapid_mb} MB download)")
-                self.lbl_opt_rapid_status.setStyleSheet(f"color: {muted_col}; font-size: 8.5pt;")
-                self.btn_opt_rapid_download.setText(f"Download RapidOCR (~{rapid_mb} MB)")
+                self.lbl_opt_ocr_status.setText(f"Not installed · ~{rapid_mb} MB")
+                self.lbl_opt_ocr_status.setStyleSheet(muted_style)
+                self.btn_opt_rapid_download.setText(f"Download (~{rapid_mb} MB)")
                 self.btn_opt_rapid_uninstall.setVisible(False)
                 self.btn_opt_rapid_uninstall.setEnabled(False)
+            self.lbl_opt_ocr_status.setToolTip(ocr_tip)
 
         if "sem_err" in res:
-            self.lbl_opt_semantic_status.setText(f"Semantic status unavailable: {res['sem_err']}")
+            self.lbl_opt_semantic_status.setText("Unavailable")
+            self.lbl_opt_semantic_status.setToolTip(f"Semantic status unavailable: {res['sem_err']}")
+            self.lbl_opt_semantic_status.setStyleSheet(muted_style)
         elif "sem_st" in res:
             sem_st = res["sem_st"]
             s2_ok = bool(sem_st.get("s2_installed", sem_st.get("installed")))
             up_avail = bool(sem_st.get("upgrade_available", False))
             sem_mb = sem_st.get("size_mb", 162)
             up_mb = sem_st.get("upgrade_size_mb", 162)
-            green_col = "#4ADE80" if self._is_dark else "#1B6E2D"
-            muted_col = "#94A3B8" if self._is_dark else "#55687D"
             if s2_ok:
-                self.lbl_opt_semantic_status.setText(f"MobileCLIP2-S2 Add-on: Installed ({sem_mb} MB)")
-                self.lbl_opt_semantic_status.setStyleSheet(f"color: {green_col}; font-size: 8.5pt; font-weight: 600;")
+                self.lbl_opt_semantic_status.setText(f"Installed · {sem_mb} MB")
+                self.lbl_opt_semantic_status.setToolTip("Model: MobileCLIP2-S2")
+                self.lbl_opt_semantic_status.setStyleSheet(green_style)
                 self.btn_opt_semantic_download.setText("Reinstall / Repair")
             elif up_avail:
-                self.lbl_opt_semantic_status.setText("Installed: MobileCLIP-S1 (Legacy) — MobileCLIP2-S2 upgrade available for improved search accuracy")
-                self.lbl_opt_semantic_status.setStyleSheet(f"color: {green_col}; font-size: 8.5pt; font-weight: 600;")
-                self.btn_opt_semantic_download.setText(f"Upgrade to MobileCLIP2-S2 (~{up_mb} MB)")
+                self.lbl_opt_semantic_status.setText(f"Upgrade available · ~{up_mb} MB")
+                self.lbl_opt_semantic_status.setToolTip("Installed: MobileCLIP-S1 (Legacy)\nUpgrade available: MobileCLIP2-S2")
+                self.lbl_opt_semantic_status.setStyleSheet(green_style)
+                self.btn_opt_semantic_download.setText(f"Upgrade (~{up_mb} MB)")
             else:
-                self.lbl_opt_semantic_status.setText(f"MobileCLIP2-S2 Add-on: Not installed (~{up_mb} MB optional download)")
-                self.lbl_opt_semantic_status.setStyleSheet(f"color: {muted_col}; font-size: 8.5pt;")
-                self.btn_opt_semantic_download.setText(f"Download MobileCLIP2-S2 (~{up_mb} MB)")
+                self.lbl_opt_semantic_status.setText(f"Not installed · ~{up_mb} MB")
+                self.lbl_opt_semantic_status.setToolTip("Model: MobileCLIP2-S2")
+                self.lbl_opt_semantic_status.setStyleSheet(muted_style)
+                self.btn_opt_semantic_download.setText(f"Download (~{up_mb} MB)")
             self.btn_opt_semantic_uninstall.setVisible(s2_ok or up_avail)
             self.btn_opt_semantic_uninstall.setEnabled(s2_ok or up_avail)
             owner = self.parent().window() if self.parent() is not None else None
@@ -1981,8 +1606,7 @@ class AppSettingsDialog(QDialog):
                     self._attach_addon_dl_thread("lama", lama_dl, self.btn_opt_lama_download, self.btn_opt_lama_uninstall, self.lbl_opt_lama_status)
                 rapid_dl = owner.get_active_addon_download("rapidocr")
                 if rapid_dl is not None:
-                    self._attach_addon_dl_thread("rapidocr", rapid_dl, self.btn_opt_rapid_download, self.btn_opt_rapid_uninstall, self.lbl_opt_rapid_status)
-        from src.ui.options_dialog import apply_exiftool_addon_status, apply_face_addon_status
+                    self._attach_addon_dl_thread("rapidocr", rapid_dl, self.btn_opt_rapid_download, self.btn_opt_rapid_uninstall, self.lbl_opt_ocr_status)
         apply_face_addon_status(self, res)
         apply_exiftool_addon_status(self, res)
 

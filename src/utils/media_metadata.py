@@ -20,7 +20,7 @@ from typing import Any
 
 from PIL import ExifTags, Image, IptcImagePlugin
 
-from legacy_reference.imgBrowserv13 import _to_degrees_from_exif_gps
+from src.utils.runtime_helpers import _to_degrees_from_exif_gps
 from src.utils.xmp_parser import (
     _ms_percent_to_stars,
     _parse_iso_or_exif_datetime,
@@ -678,6 +678,16 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
 
         except Exception:
             pass
+
+        if (meta["width"] is None or meta["height"] is None) and Path(file_path).suffix.lower() in (".jxr", ".wdp", ".hdp"):
+            try:
+                from src.imaging.wic_decoder import get_jxr_dimensions
+
+                dims = get_jxr_dimensions(file_path)
+                if dims is not None:
+                    meta["width"], meta["height"] = dims
+            except Exception:
+                pass
 
         # Parse embedded XMP packet (tags, people regions, rating, caption, date_taken)
         xmp = read_xmp_from_file(

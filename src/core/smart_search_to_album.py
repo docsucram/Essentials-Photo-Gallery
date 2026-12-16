@@ -138,6 +138,10 @@ def parsed_query_to_smart_album_rules(
     for eori in parsed.exclude_orientations:
         if eori in ("landscape", "portrait", "square"):
             rules.append({"field": "orientation", "op": "is_not", "value": eori})
+    if getattr(parsed, "has_faces", False):
+        rules.append({"field": "face_count", "op": "gte", "value": "1"})
+    if getattr(parsed, "exclude_has_faces", False):
+        rules.append({"field": "face_count", "op": "lte", "value": "0"})
 
     # 6. File Size (MB)
     if parsed.min_size_bytes is not None and parsed.max_size_bytes is not None:

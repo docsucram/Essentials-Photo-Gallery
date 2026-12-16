@@ -19,6 +19,9 @@ This document tracks **genuinely unbuilt future enhancements** for **Essentials 
 
 ## Longer-Term / Unscheduled Ideas
 
+* **Rework import** - significant rework of import, see all images, duplicate detection, maybe  lightroom style import? - to consider
+* **Restyle file menu** -
+* **further year in review enhanvements** - inpriration from google photos
 * **Multi-Language OCR & Interactive Text Selection:** Optional CJK / Latin / Cyrillic RapidOCR packs and click-to-drag text selection overlay directly on photos in Single Image View.
 * **Basic Video Clipping (Lossless Trim):** Simple `In` / `Out` trim handles on the video seek bar saving a lossless trimmed copy via optional `ffmpeg -c copy`.
 * **Metadata Quality / "Fix My Library" Filters:** Quick maintenance views for *Missing Date Taken*, *Ungeotagged Photos*, *Untagged People*, and *Offline / Missing Files*.
@@ -26,6 +29,7 @@ This document tracks **genuinely unbuilt future enhancements** for **Essentials 
 * **UI Localization (i18n):** `QTranslator` support for menus, ribbons, and dialogs (keeping UI strings decoupled from English `query_parser.py` phrases initially, with localized Smart Search dictionaries later).
 * **Linux Support & Cross-Platform CI:** Guard Windows-only modules (`win32_frame.py`, `win32_dir_watcher.py`, `wpd_mtp.py`, Known Folders, Registry `Open with`) and stand up `ubuntu-latest` GitHub Actions pytest CI + WSLg visual testing.
 * **"On This Day" Memories & Automatic Smart Album Examples *(Low Priority)*:** Optional showcase inside **Smart Albums** view without cluttering the main Thumbnail Grid.
+* **editing  OpenCL GPU path option*:** 
 
 ---
 

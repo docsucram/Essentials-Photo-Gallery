@@ -181,6 +181,8 @@ class ParsedSearchQuery:
     max_size_bytes: int | None = None
     or_after_keys: tuple[str, ...] = ()
     best_shots: bool = False
+    has_faces: bool = False
+    exclude_has_faces: bool = False
 
     @property
     def has_structured_tokens(self) -> bool:
@@ -409,6 +411,7 @@ def parse_hybrid_query(
     text_only: bool = False,
     *,
     today: date | None = None,
+    semantic_available: bool = True,
 ) -> ParsedSearchQuery:
     """
     Parse free-form text into deterministic SQL constraints + visual residual phrase.
@@ -450,7 +453,7 @@ def parse_hybrid_query(
         tokens.append(tok)
         if consume:
             consumed_spans.append((tok.start, tok.end))
-        elif tok.kind == "literal":
+        elif tok.kind in ("literal", "visual"):
             consumed_spans.append((tok.start, tok.end))
             kept_literal_spans.append((tok.start, tok.end))
 
@@ -1278,8 +1281,8 @@ def parse_hybrid_query(
         (r"\bscreenshots?\b", "media_type", "screenshots", "Screenshots"),
         (r"\b(?:documents?|docs?|receipts?)\b", "media_type", "documents", "Documents"),
         (r"\bpanoramas?\b", "orientation", "panorama", "Panorama"),
-        (r"\bportrait\b", "orientation", "portrait", "Portrait"),
-        (r"\blandscape\b", "orientation", "landscape", "Landscape"),
+        (r"\b(?:portrait\s+(?:orientation|aspect)|vertical|tall)\b", "orientation", "portrait", "Vertical"),
+        (r"\b(?:landscape\s+(?:orientation|aspect)|horizontal|wide)\b", "orientation", "landscape", "Horizontal"),
     )
     for pat, knd, val, disp in media_rules:
         for m in re.finditer(pat, raw, re.IGNORECASE):
@@ -1300,6 +1303,62 @@ def parse_hybrid_query(
             else:
                 _add_token(ParsedToken(key, span_txt, knd, val, disp, s, e, negated=is_neg))
 
+    # 1h-bis. Ambiguous portrait/portraits & landscape/landscapes (Visual / Faces / Orientation / Literal)
+    for m in re.finditer(r"\b(portraits?|landscapes?)\b", raw, re.IGNORECASE):
+        s, e = m.span()
+        if _span_overlaps(s, e, consumed_spans):
+            continue
+        word_low = m.group(1).lower()
+        is_portrait_word = word_low.startswith("portrait")
+        is_plural = word_low.endswith("s")
+
+        neg_s = _find_negation_prefix(raw, s, consumed_spans)
+        is_neg = neg_s is not None
+        if neg_s is not None:
+            s = neg_s
+        span_txt = raw[s:e]
+        key = span_txt.lower()
+        ov = _match_override(key, ov_map)
+
+        rest_txt = re.sub(r"\b(?:and|or|not)\b", " ", raw[:s] + " " + raw[e:], flags=re.IGNORECASE).strip(" -")
+        is_standalone_bare = (not is_plural) and (not rest_txt)
+        vis_phrase = raw.strip() if (not is_neg and not is_standalone_bare and len(raw.strip()) <= 40) else m.group(1)
+
+        if is_portrait_word:
+            alts: tuple[tuple[str, str], ...] = (
+                ("visual", vis_phrase),
+                ("faces", "Has faces"),
+                ("orientation:portrait", "Vertical"),
+                ("literal", span_txt),
+            )
+            default_kind = "faces" if (is_standalone_bare and not semantic_available) else "visual"
+        else:
+            alts = (
+                ("visual", vis_phrase),
+                ("orientation:landscape", "Horizontal"),
+                ("literal", span_txt),
+            )
+            default_kind = "orientation:landscape" if (is_standalone_bare and not semantic_available) else "visual"
+
+        chosen = ov if ov else default_kind
+        if chosen == "dismissed":
+            _add_token(ParsedToken(key, span_txt, "dismissed", None, span_txt, s, e, alts, True, negated=is_neg), consume=True)
+        elif chosen == "literal":
+            _add_token(ParsedToken(key, span_txt, "literal", span_txt, span_txt, s, e, alts, True), consume=False)
+        elif chosen == "faces" and is_portrait_word:
+            _add_token(ParsedToken(key, span_txt, "faces", True, "Has faces", s, e, alts, True, negated=is_neg), consume=True)
+        elif chosen in ("orientation", "orientation:portrait", "orientation:landscape"):
+            if chosen == "orientation:portrait" or (chosen == "orientation" and is_portrait_word):
+                _add_token(ParsedToken(key, span_txt, "orientation", "portrait", "Vertical", s, e, alts, True, negated=is_neg), consume=True)
+            else:
+                _add_token(ParsedToken(key, span_txt, "orientation", "landscape", "Horizontal", s, e, alts, True, negated=is_neg), consume=True)
+        else:
+            disp_vis = f'"{vis_phrase}"' if not is_neg else m.group(1)
+            _add_token(
+                ParsedToken(key, span_txt, "visual", m.group(1) if is_neg else vis_phrase, disp_vis, s, e, alts, True, negated=is_neg),
+                consume=is_neg,
+            )
+
     # 1i. Standalone 4-digit Year
     for m in re.finditer(r"\b((?:19|20)\d{2})\b", raw):
         s, e = m.span()
@@ -1317,6 +1376,7 @@ def parse_hybrid_query(
             _add_token(ParsedToken(key, span_txt, "year", yr, span_txt, s, e))
 
     # --- Pass 2: Catalog Dictionary Matching (Longest phrases first, Collision Priority) ---
+    raw_lower = raw.lower()
     all_keys = sorted(
         set(idx.people.keys())
         | set(idx.places.keys())
@@ -1328,7 +1388,7 @@ def parse_hybrid_query(
         key=lambda k: (-len(k), k),
     )
     for dict_key in all_keys:
-        if not dict_key:
+        if not dict_key or dict_key.lower() not in raw_lower:
             continue
         pat = re.compile(rf"(?<!\w){re.escape(dict_key)}(?!\w)", re.IGNORECASE)
         for m in pat.finditer(raw):
@@ -1420,6 +1480,8 @@ def parse_hybrid_query(
                     if full_lens not in lst:
                         lst.append(full_lens)
         for pref_low in sorted(lens_prefixes.keys(), key=lambda x: (-len(x), x)):
+            if pref_low not in raw_lower:
+                continue
             cands = lens_prefixes[pref_low]
             if len(cands) != 1:
                 continue
@@ -1469,6 +1531,8 @@ def parse_hybrid_query(
                     if sub not in lst:
                         lst.append(sub)
         for tok_low in sorted(cam_subtokens.keys(), key=lambda x: (-len(x), x)):
+            if tok_low not in raw_lower:
+                continue
             canon_val = cam_subtokens[tok_low][0]
             pat = re.compile(rf"(?<!\w){re.escape(tok_low)}(?!\w)", re.IGNORECASE)
             for m in pat.finditer(raw):
@@ -1501,6 +1565,8 @@ def parse_hybrid_query(
                 lst.append((pid, pname))
 
     for pref in sorted(multi_prefix_people.keys(), key=lambda x: (-len(x), x)):
+        if pref not in raw_lower:
+            continue
         pat = re.compile(rf"(?<!\w){re.escape(pref)}(?!\w)", re.IGNORECASE)
         for m in pat.finditer(raw):
             s, e = m.span()
@@ -1744,7 +1810,11 @@ def parse_hybrid_query(
     for os_s, os_e in or_connector_spans:
         consumed_spans.append((os_s, os_e))
 
-    peeled_spans = sorted((t.start, t.end) for t in tokens if t.kind not in ("literal", "dismissed"))
+    peeled_spans = sorted(
+        (t.start, t.end)
+        for t in tokens
+        if t.kind not in ("literal", "dismissed") and not (t.kind == "visual" and not t.negated)
+    )
     all_word_spans = [(m.start(), m.end(), m.group(0)) for m in re.finditer(r"[^\s]+", raw)]
 
     # Classify each whitespace-delimited word as either peeled/dismissed, kept literal, or free word
@@ -1822,9 +1892,10 @@ def parse_hybrid_query(
     # Collect optional Descriptive Tag matches within visual_query for one-click "Tag only" menu
     vis_tag_matches: list[tuple[int, str]] = []
     if visual_query and idx.tags:
+        visual_lower = visual_query.lower()
         seen_tids: set[int] = set()
         for t_key in sorted(idx.tags.keys(), key=lambda k: (-len(k), k)):
-            if not t_key:
+            if not t_key or t_key.lower() not in visual_lower:
                 continue
             if re.search(rf"(?<!\w){re.escape(t_key)}(?!\w)", visual_query, re.IGNORECASE):
                 tid, tname = idx.tags[t_key]
@@ -1847,6 +1918,8 @@ def parse_hybrid_query(
     fav_only = False
     ex_fav = False
     best_shots_flag = False
+    has_faces_flag = False
+    ex_has_faces_flag = False
     media_tp: str | None = None
     ex_media_tps: list[str] = []
     orient_flt: str | None = None
@@ -1957,6 +2030,16 @@ def parse_hybrid_query(
                 fav_only = True
         elif tok.kind == "best_shots":
             best_shots_flag = True
+        elif tok.kind == "faces":
+            if tok.negated:
+                ex_has_faces_flag = True
+            else:
+                has_faces_flag = True
+        elif tok.kind == "visual":
+            if tok.negated:
+                vq_ex = str(tok.value).strip()
+                if vq_ex and vq_ex not in ex_vis_queries:
+                    ex_vis_queries.append(vq_ex)
         elif tok.kind == "media_type":
             mt_v = str(tok.value)
             if tok.negated:
@@ -2101,6 +2184,8 @@ def parse_hybrid_query(
         max_size_bytes=max_sz,
         or_after_keys=tuple(or_after_keys),
         best_shots=best_shots_flag,
+        has_faces=has_faces_flag,
+        exclude_has_faces=ex_has_faces_flag,
     )
 
 
@@ -2160,6 +2245,10 @@ def merge_parsed_query_into_spec(
 
     if parsed.best_shots:
         changes["best_shots"] = True
+    if getattr(parsed, "has_faces", False):
+        changes["has_faces"] = True
+    if getattr(parsed, "exclude_has_faces", False):
+        changes["exclude_has_faces"] = True
 
     if parsed.media_type is not None:
         changes["media_type"] = parsed.media_type
