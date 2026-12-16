@@ -121,9 +121,71 @@ def mark_startup_stage(stage: str) -> float:
     return _STARTUP_STAGES[stage]
 
 
+def record_startup_timing(stage: str) -> float:
+    """Zero-overhead alias that records elapsed milliseconds from process start for `stage`."""
+    return mark_startup_stage(stage)
+
+
 def get_startup_timings() -> dict[str, float]:
     """Returns a copy of recorded startup stage timestamps (in ms)."""
     return dict(_STARTUP_STAGES)
+
+
+def flush_startup_timings_log(
+    *,
+    theme: str = "",
+    icon_pack: str = "",
+    catalog_db_path: Path | str | None = None,
+    log_dir: Path | str | None = None,
+) -> None:
+    """Writes a compact startup timing table to logs/startup_timings.log (keeps last 10 runs)."""
+    if "PYTEST_CURRENT_TEST" in os.environ and log_dir is None:
+        return
+    try:
+        target_dir = Path(log_dir) if log_dir is not None else _get_log_dir()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        log_file = target_dir / "startup_timings.log"
+
+        mode = "frozen" if getattr(sys, "frozen", False) else "dev"
+        db_size_str = "n/a"
+        if catalog_db_path is not None:
+            try:
+                p = Path(catalog_db_path)
+                if p.is_file():
+                    db_size_str = f"{p.stat().st_size / (1024.0 * 1024.0):.2f} MB"
+            except OSError:
+                pass
+
+        ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        stages = list(_STARTUP_STAGES.items())
+        total_ms = stages[-1][1] if stages else 0.0
+        header = (
+            f"=== Startup Run {ts} | mode={mode} | theme={theme or 'unknown'} "
+            f"| icons={icon_pack or 'unknown'} | catalog_db={db_size_str} | total={total_ms:.2f} ms ==="
+        )
+        lines = [
+            header,
+            f"{'Stage':<30} {'Elapsed (ms)':>14} {'Delta (ms)':>12}",
+            "-" * 58,
+        ]
+        prev_ms = 0.0
+        for stage, elapsed_ms in stages:
+            delta_ms = max(0.0, elapsed_ms - prev_ms)
+            lines.append(f"{stage:<30} {elapsed_ms:>14.2f} {delta_ms:>12.2f}")
+            prev_ms = elapsed_ms
+        lines.append("")
+        new_block = "\n".join(lines) + "\n"
+
+        existing_blocks: list[str] = []
+        if log_file.is_file():
+            content = log_file.read_text(encoding="utf-8", errors="replace")
+            marker = "=== Startup Run "
+            parts = content.split(marker)
+            existing_blocks = [marker + part for part in parts[1:] if part.strip()]
+        kept = (existing_blocks + [new_block])[-10:]
+        log_file.write_text("".join(kept), encoding="utf-8")
+    except Exception:
+        pass
 
 
 def _get_log_dir() -> Path:

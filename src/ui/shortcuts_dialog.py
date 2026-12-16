@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QCompleter,
     QDialog,
-    QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -282,12 +282,23 @@ class KeyboardShortcutsDialog(QDialog):
         self.resize(620, 520)
         self.setMinimumSize(520, 420)
         self._is_dark = bool(is_dark)
-        tok = get_theme_tokens("dark" if self._is_dark else "wlpg_aero", is_dark=self._is_dark)
+        theme_name = getattr(parent, "current_theme", None) if parent is not None else None
+        tok = get_theme_tokens(theme_name or ("dark" if self._is_dark else "wlpg_aero"), is_dark=self._is_dark)
 
         self.setStyleSheet(
             f"""
             QDialog {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }}
             QLabel {{ color: {tok.text_primary}; background: transparent; }}
+            QLabel#HotkeyBadge {{
+                background-color: {tok.bg_elevated};
+                color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle};
+                border-radius: 4px;
+                padding: 3px 8px;
+                font-family: 'Segoe UI';
+                font-size: 9pt;
+                font-weight: 600;
+            }}
             QLineEdit, QComboBox, QTreeWidget {{
                 background-color: {tok.bg_card};
                 color: {tok.text_primary};
@@ -310,6 +321,30 @@ class KeyboardShortcutsDialog(QDialog):
                 border: 1px solid {tok.border_subtle};
                 background-color: {tok.bg_surface};
                 border-radius: 4px;
+            }}
+            QTabBar::tab {{
+                background-color: {tok.bg_card};
+                color: {tok.text_secondary};
+                border: 1px solid {tok.border_subtle};
+                padding: 5px 12px;
+                border-top-left-radius: 4px;
+                border-top-right-radius: 4px;
+            }}
+            QTabBar::tab:selected {{
+                background-color: {tok.bg_surface};
+                color: {tok.text_primary};
+                font-weight: 600;
+            }}
+            QPushButton {{
+                background-color: {tok.bg_elevated};
+                color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle};
+                border-radius: 4px;
+                padding: 4px 12px;
+            }}
+            QPushButton:hover {{
+                background-color: {tok.bg_hover};
+                border-color: {tok.accent};
             }}
             """
         )
@@ -359,12 +394,21 @@ class KeyboardShortcutsDialog(QDialog):
         lbl_info.setWordWrap(True)
         v_tags.addWidget(lbl_info)
 
-        form = QFormLayout()
-        form.setSpacing(7)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(7)
+        grid.setColumnStretch(1, 1)
         current_map = load_quick_tag_hotkeys()
         sorted_tags = sorted({str(t).strip() for t in available_tags if str(t or "").strip()}, key=str.casefold)
+        self.hotkey_labels: dict[int, QLabel] = {}
         self.hotkey_combos: dict[int, _FilterableTagComboBox] = {}
-        for slot in range(1, 10):
+        for row_idx, slot in enumerate(range(1, 10)):
+            lbl_key = QLabel(f"Alt + {slot}", tab_tags)
+            lbl_key.setObjectName("HotkeyBadge")
+            lbl_key.setAlignment(Qt.AlignCenter)
+            lbl_key.setFixedWidth(72)
+            lbl_key.setMinimumHeight(26)
+
             cmb = _FilterableTagComboBox(sorted_tags, tab_tags)
             if slot in current_map:
                 val = current_map[slot]
@@ -375,9 +419,11 @@ class KeyboardShortcutsDialog(QDialog):
                     cmb.setEditText(val)
             else:
                 cmb.setEditText("")
+            self.hotkey_labels[slot] = lbl_key
             self.hotkey_combos[slot] = cmb
-            form.addRow(f"Alt + {slot}:", cmb)
-        v_tags.addLayout(form)
+            grid.addWidget(lbl_key, row_idx, 0)
+            grid.addWidget(cmb, row_idx, 1)
+        v_tags.addLayout(grid)
 
         row_clear = QHBoxLayout()
         self.btn_clear_hotkeys = QPushButton("Clear All", tab_tags)

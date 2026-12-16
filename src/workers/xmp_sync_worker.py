@@ -1175,6 +1175,59 @@ def write_metadata_lossless(
     return _sync_single_media_item(media_detail, write_raw_sidecars=write_raw_sidecars)
 
 
+def write_date_taken_directly(
+    engine: DualDatabaseEngine,
+    media_ids: Sequence[int],
+    *,
+    update_file_mtime: bool = False,
+) -> tuple[int, int]:
+    """
+    Targeted direct date write for selected media IDs without unpausing MetadataSyncDaemon.
+    Returns (written_count, catalog_only_count).
+    """
+    written_count = 0
+    catalog_only_count = 0
+    repo = CatalogRepository(engine)
+    for raw_id in media_ids:
+        mid = int(raw_id)
+        try:
+            detail = repo.get_media_detail(mid)
+        except KeyError:
+            continue
+        item = dict(detail)
+        if int(item.get("is_video") or 0) == 0 and item.get("width") is None:
+            item["width"] = 0
+        res_mtime = _sync_single_media_item(item, engine=engine)
+        if res_mtime is not None:
+            written_count += 1
+        else:
+            catalog_only_count += 1
+
+        if update_file_mtime and item.get("date_taken") is not None:
+            folder_path = item.get("folder_path")
+            filename = item.get("filename")
+            if folder_path and filename:
+                file_path = Path(folder_path) / str(filename)
+                if file_path.is_file() and not is_cloud_only_file(file_path):
+                    new_ts = max(0, int(item["date_taken"]))
+                    try:
+                        os.utime(file_path, (new_ts, new_ts))
+                        st = os.stat(file_path)
+                        new_mtime_int = int(st.st_mtime)
+                        new_size = int(st.st_size)
+                        record_recently_written(file_path, new_size, new_mtime_int)
+                        with engine.write_lock:
+                            conn = engine.catalog_conn()
+                            conn.execute(
+                                "UPDATE media SET mtime = ?, size = ? WHERE id = ?;",
+                                (new_mtime_int, new_size, mid),
+                            )
+                            conn.commit()
+                    except OSError:
+                        logger.warning("Failed to update file mtime for %s", file_path, exc_info=True)
+    return written_count, catalog_only_count
+
+
 class _AsyncFlushSignals(QObject):
     batch_synced = Signal(list)
     sync_error = Signal(int, str)

@@ -229,64 +229,151 @@ def get_timeline_cover_candidates(
     year: int | None = None,
     per_bucket_limit: int = 8,
     include_private: bool = False,
+    buckets: Sequence[int] | None = None,
 ) -> dict[int, list[int]]:
     """
     Returns top cover-photo media_id candidates per populated year (year=None)
-    or per populated month 1..12 (year=YYYY). Prefers non-rejected, non-screenshot
-    still photos ordered by is_favourite, rating, flag, and recency.
+    or per populated month 1..12 (year=YYYY). Uses indexed date_taken range
+    queries per populated bucket (leveraging idx_media_date_active) and prefers
+    non-rejected, non-screenshot still photos ordered by is_favourite, rating,
+    flag, and recency.
     """
     from src.core.screenshot_detector import screenshot_doc_sql_clause
 
     conn = repo.engine.catalog_conn()
-    where = _visibility_where(include_private=include_private)
-    if year is not None:
-        start_ts, end_ts = date_bounds_utc(int(year))
-        start_ts = max(start_ts, _MIN_VALID_TS)
-        end_ts = min(end_ts, _MAX_VALID_TS)
-        bucket_expr = f"CAST(strftime('%m', {_TS_EXPR}, 'unixepoch') AS INTEGER)"
-        min_b, max_b = 1, 12
+    if buckets is not None:
+        target_buckets = sorted({int(b) for b in buckets}, reverse=(year is None))
+    elif year is not None:
+        mo_map = get_timeline_month_counts(repo, year=int(year), include_private=include_private)
+        target_buckets = sorted(m for (_y, m) in mo_map)
     else:
-        start_ts, end_ts = _MIN_VALID_TS, _MAX_VALID_TS
-        bucket_expr = f"CAST(strftime('%Y', {_TS_EXPR}, 'unixepoch') AS INTEGER)"
-        min_b, max_b = 1900, 2100
+        yr_counts = get_timeline_year_counts(repo, include_private=include_private)
+        target_buckets = [y for y, _ in yr_counts]
+
+    if not target_buckets:
+        return {}
 
     scr_clause = screenshot_doc_sql_clause("m")
     limit = max(1, int(per_bucket_limit))
-    sql = f"""
-        WITH ranked AS (
-            SELECT
-                {bucket_expr} AS bucket,
-                m.id AS media_id,
-                COALESCE(m.is_rejected, 0) AS is_rej,
-                ROW_NUMBER() OVER (
-                    PARTITION BY {bucket_expr}
-                    ORDER BY
-                        COALESCE(m.is_rejected, 0) ASC,
-                        CASE WHEN NOT ({scr_clause}) THEN 0 ELSE 1 END ASC,
-                        COALESCE(m.is_video, 0) ASC,
-                        COALESCE(m.is_favourite, 0) DESC,
-                        COALESCE(m.rating, 0) DESC,
-                        COALESCE(m.flag, 0) DESC,
-                        {_TS_EXPR} DESC
-                ) AS rn
-            FROM media m
-            JOIN folders f ON m.folder_id = f.id
-            WHERE {where}
-        )
-        SELECT bucket, media_id, is_rej
-        FROM ranked
-        WHERE rn <= ? AND bucket BETWEEN ? AND ?
-        ORDER BY bucket DESC, rn ASC;
-    """
-    rows = conn.execute(sql, (start_ts, end_ts, limit, min_b, max_b)).fetchall()
-    raw_buckets: dict[int, list[tuple[int, int]]] = {}
-    for bucket, mid, is_rej in rows:
-        if bucket is None or mid is None:
-            continue
-        raw_buckets.setdefault(int(bucket), []).append((int(mid), int(is_rej or 0)))
+    probe_limit = max(limit * 3, 24)
+
+    excluded_fids: list[int] = []
+    if include_private:
+        f_rows = conn.execute(
+            "SELECT id FROM folders WHERE COALESCE(monitor_mode, 'always') = 'excluded';"
+        ).fetchall()
+    else:
+        f_rows = conn.execute(
+            "SELECT id FROM folders WHERE COALESCE(monitor_mode, 'always') = 'excluded' "
+            "OR COALESCE(is_private, 0) != 0;"
+        ).fetchall()
+    excluded_fids = [int(r[0]) for r in f_rows if r[0] is not None]
+    folder_filter = (
+        f"AND m.folder_id NOT IN ({','.join(str(fid) for fid in excluded_fids)})\n"
+        if excluded_fids
+        else ""
+    )
+
+    base_where = (
+        "m.is_missing = 0\n"
+        "AND m.date_taken IS NOT NULL\n"
+        "AND m.date_taken != 0\n"
+        "AND m.live_companion_for_id IS NULL\n"
+        "AND m.stack_parent_id IS NULL\n"
+        f"{folder_filter}"
+        "AND m.date_taken BETWEEN ? AND ?"
+    )
+    order_clause = (
+        "COALESCE(m.is_rejected, 0) ASC,\n"
+        "CASE WHEN COALESCE(m.doc_override, 0) IN (1, 2) THEN 1 ELSE 0 END ASC,\n"
+        "COALESCE(m.is_video, 0) ASC,\n"
+        "COALESCE(m.is_favourite, 0) DESC,\n"
+        "COALESCE(m.rating, 0) DESC,\n"
+        "COALESCE(m.flag, 0) DESC,\n"
+        "m.date_taken DESC"
+    )
+    sql = (
+        "SELECT m.id AS media_id, COALESCE(m.is_rejected, 0) AS is_rej, "
+        "CASE WHEN COALESCE(m.doc_override, 0) IN (1, 2) THEN 1 ELSE 0 END AS is_doc_ovr, "
+        "COALESCE(m.is_video, 0) AS is_vid, COALESCE(m.is_favourite, 0) AS is_fav, "
+        "COALESCE(m.rating, 0) AS rating, COALESCE(m.flag, 0) AS flag, "
+        "m.date_taken AS dt "
+        "FROM media m "
+        f"WHERE {base_where} "
+        f"ORDER BY {order_clause} "
+        f"LIMIT ?;"
+    )
+
+    has_ms = (
+        conn.execute(
+            "SELECT 1 FROM media WHERE is_missing = 0 AND date_taken IS NOT NULL "
+            "AND date_taken != 0 AND date_taken > 100000000000 LIMIT 1;"
+        ).fetchone()
+        is not None
+    )
+
+    bucket_rows: dict[int, list[tuple[Any, ...]]] = {}
+    all_probe_ids: list[int] = []
+    for b in target_buckets:
+        if year is not None:
+            if not (1 <= b <= 12):
+                continue
+            s_ts, e_ts = date_bounds_utc(int(year), b)
+        else:
+            if not (1900 <= b <= 2100):
+                continue
+            s_ts, e_ts = date_bounds_utc(b)
+        s_ts = max(s_ts, _MIN_VALID_TS)
+        e_ts = min(e_ts, _MAX_VALID_TS)
+        rows = conn.execute(sql, (s_ts, e_ts, probe_limit)).fetchall()
+        if has_ms:
+            ms_rows = conn.execute(sql, (s_ts * 1000, e_ts * 1000 + 999, probe_limit)).fetchall()
+            if ms_rows:
+                combined = list(rows) + list(ms_rows)
+                combined.sort(
+                    key=lambda r: (
+                        r[1],
+                        r[2],
+                        r[3],
+                        -r[4],
+                        -r[5],
+                        -r[6],
+                        -(r[7] / 1000.0 if r[7] > 100000000000 else r[7]),
+                    )
+                )
+                rows = combined[:probe_limit]
+        if rows:
+            bucket_rows[b] = list(rows)
+            all_probe_ids.extend(int(r[0]) for r in rows if r[0] is not None)
+
+    scr_ids: set[int] = set()
+    if all_probe_ids:
+        unique_probe = list(dict.fromkeys(all_probe_ids))
+        for i in range(0, len(unique_probe), 900):
+            chunk = unique_probe[i : i + 900]
+            ph = ",".join("?" for _ in chunk)
+            for (mid,) in conn.execute(
+                f"SELECT m.id FROM media m WHERE m.id IN ({ph}) AND ({scr_clause});",
+                chunk,
+            ).fetchall():
+                scr_ids.add(int(mid))
 
     result: dict[int, list[int]] = {}
-    for b, items in raw_buckets.items():
+    for b, rows in bucket_rows.items():
+        # Re-rank the small probe list with exact screenshot demotion
+        ranked = sorted(
+            rows,
+            key=lambda r: (
+                int(r[1] or 0),
+                1 if int(r[0]) in scr_ids else 0,
+                int(r[3] or 0),
+                -int(r[4] or 0),
+                -int(r[5] or 0),
+                -int(r[6] or 0),
+                -(r[7] / 1000.0 if r[7] > 100000000000 else r[7]),
+            ),
+        )[:limit]
+        items = [(int(r[0]), int(r[1] or 0)) for r in ranked if r[0] is not None]
         non_rej = [mid for mid, rej in items if rej == 0]
         result[b] = non_rej if non_rej else [mid for mid, _ in items]
     return result

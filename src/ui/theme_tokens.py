@@ -971,7 +971,9 @@ def sync_app_tooltip_chrome(app: Any, tokens: ThemeTokens | None = None, *, them
     cur_app._active_theme_name = tok.name
     pal = _apply_tooltip_palette_roles(cur_app.palette(), tok)
     QToolTip.setPalette(pal)
-    cur_app.setStyleSheet(popup_chrome_qss(tok))
+    new_qss = popup_chrome_qss(tok)
+    if cur_app.styleSheet() != new_qss:
+        cur_app.setStyleSheet(new_qss)
     tooltip_qss = _build_tooltip_qss(tok)
     for w in cur_app.topLevelWidgets():
         if getattr(w, "objectName", lambda: "")() == "qtooltip_label" or (

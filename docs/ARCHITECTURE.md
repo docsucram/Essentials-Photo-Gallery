@@ -34,7 +34,7 @@ Gallery/
 │   ├── CODE_HEALTH_AUDIT.md                     # Read-only AST maintainability, coupling & complexity audit baseline
 │   ├── editing_engine.md                        # Unified Edit & Create engine spec (math, LUTs, Depth & Light, markup UX)
 │   ├── BENCHMARKS.md                            # Verified 100k & 500k synthetic catalog benchmark report
-│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.35 backlog & feature concepts)
+│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.36 backlog & feature concepts)
 │   └── images/                                  # Screenshots referenced by README.md (excluded from PyInstaller dist)
 ├── db/
 │   └── schema.sql                               # Complete SQLite DDL: WAL, R*Tree, closure tables, albums, indexes, triggers
@@ -49,6 +49,7 @@ Gallery/
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── af_area_parser.py                    # On-demand, LRU-cached EXIF SubjectArea & MakerNote AF box parser with ExifTool fallback (FocusPixel/FacePositions)
+│   │   ├── date_repair.py                       # Qt-free filename/folder date parsing, batch date repair planning & suspect-date detection
 │   │   ├── duplicate_finder.py                  # Exact hashing, pHash/dHash, 10-colour bitmask, progressive + semantic Find Similar, Preferred Folder keep rules
 │   │   ├── exiftool_service.py                  # Zero-boot-cost lazy ExifTool v13.x `-stay_open` service, in-memory resolved path cache, 180s idle shutdown, photo/video camera & enthusiast read/write helpers & SourceForge add-on downloader
 │   │   ├── face_engine.py                       # InsightFace SCRFD + ArcFace ONNX wrapper (session-cached, detection+recognition) & OpenCV fallback
@@ -107,6 +108,7 @@ Gallery/
 │   │   ├── create_studio/                       # Integrated full-window Create Studio workspaces (base, panorama, collage, photo_fuse, colour_pop, cinematic, year_in_review, shared_widgets, workers)
 │   │   ├── crop_tool.py                         # Interactive Rule-of-Thirds CropOverlayItem with Guided Upright 4-line perspective, fixed-ratio bounds & Uncrop
 │   │   ├── customize_subjects_dialog.py         # Searchable categorized checklist & inline custom-topic dialog for AI Subjects
+│   │   ├── change_time_dialog.py                # Upgraded Change Time Taken dialog with smart auto-fill, live Before -> After preview & opt-in direct file write
 │   │   ├── date_heatmap_popover.py              # Consolidated Find -> Date taken two-column calendar density heatmap popover (presets, Days/Months/Years, Shift+Click range, Any year)
 │   │   ├── dialogs.py                           # FirstRunSetupWizard, UnsavedChangesDialog, PasteAdjustmentsDialog, Export/Resize, UpdateAvailableDialog, About, Options & Time Shift
 │   │   ├── duplicate_finder_dialog.py           # Side-by-side comparison workspace, auto-select & preferred-folder rules, Recycle Bin delete
@@ -197,7 +199,7 @@ Gallery/
 │       ├── thumb_scheduler.py                   # Two-tier viewport-center priority scheduler & ThumbnailWriteCoalescer
 │       ├── win32_dir_watcher.py                 # Minimal-root Windows ReadDirectoryChangesW subtree watcher (zero subfolder handles)
 │       └── xmp_sync_worker.py                   # MetadataSyncDaemon: Tier-1 lossless JPEG/PNG/WebP XMP, optional Tier-2 ExifTool HEIC/AVIF/JXL/TIFF/DNG/MP4/MOV + video lock deferral, opt-in RAW sidecars
-└── tests/                                       # Automated pytest regression suites (223 suites incl. test_architecture_boundaries.py) & scale benchmark harness
+└── tests/                                       # Automated pytest regression suites (224 suites incl. test_architecture_boundaries.py) & scale benchmark harness
 ```
 
 ---
@@ -334,7 +336,7 @@ CREATE INDEX idx_album_items_media ON album_items(media_id);
 - **`GpsMatchDialog` (`src/ui/gps_match_dialog.py`, `src/core/gps_matcher.py`):** Companion Phone GPS Matching workflow accessible from **Home → Geotag ▾ → Match Locations from Timed Photos...** and the contextual **Map** Ribbon tab. Features in-dialog bounded Scope selection (**Selected Photos**, **Current Folder / View**, **Map Area**), `.gpx` track loading (`parse_gpx_file`), side-by-side **Destination ← GPS Source** `96×96` thumbnails with `260×195` hover preview cards (`_HoverPhotoPreviewPopup`), sortable columns, collapsible **Clock & Time Window** controls (`_CalibrateClockDialog` + optional `apply_relative_time_shift`), `15 min` same-spot clamping, speed-guarded (`<= 250 km/h`) linear interpolation, offline reverse geocoding (`resolve_missing_place_names`), and single-step `Ctrl+Z` undo (`_BatchGpsMatchUndoCommand`).
 - **`DuplicateFinderView` & Find Similar (`duplicate_finder.py`, `duplicate_finder_dialog.py`, `search_scope_bar.py`):** Contextual **`Duplicates`** Ribbon workspace (`Compare Selected` opening Light Table Compare Mode, `Zoom In/Out`, `Info Pane`, `Sort & Group`, `Auto-Pick` with cached sharpness tie-break, `Metadata` merge mode, `Move Duplicates...`, and `Delete All Duplicates`) plus per-card `Show Card Details ▸` toggles (`QSettings`), exact hashing, multi-index pHash/dHash, and cached `media_signatures` burst sharpness reuse. **Find Similar** (`find_similar_to_photo`) is non-blocking and progressive: it immediately displays already-cached matches using NumPy-vectorized LAB Haar + 8-cell palette + pHash/dHash scoring (optionally blended `0.45` with `MobileCLIP2-S2` semantic cosine similarity, releasing the GIL) while streaming uncached photo indexing via a slim inline `SearchScopeBar` progress bar + **Stop** button and live `70%–98%` threshold slider.
 - **`TagAndCaptionDock` (`right_tag_dock.py`) & `TagSomeoneDialog`:** Info pane shows `(All)` when every selected photo shares a people/descriptive tag, suppresses `(no box - add)` on multi-selection, and dismisses `TagSomeoneDialog` with a quick fade-out when clicking into the dock or elsewhere.
-- **`ChangeTimeTakenDialog`:** Relative $\Delta t = T_{\text{lead\_new}} - T_{\text{lead\_orig}}$ multi-selection timestamp shifting.
+- **`ChangeTimeTakenDialog`:** Relative $\Delta t = T_{\text{lead\_new}} - T_{\text{lead\_orig}}$ shifting, exact batch mode (with optional +1 s increment), smart per-file auto-fill (filename/folder/file dates), collapsible live Before → After preview, and opt-in direct file write & mtime update.
 - **`TagHierarchyDialog` & `PrintDialog`:** Drag-and-drop tag tree cleanup and Windows printing / contact sheets.
 
 ---

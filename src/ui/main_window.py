@@ -191,14 +191,6 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.catalog_repo = CatalogRepository(engine)
         self.repo = self.catalog_repo
         self.thumb_repo = ThumbnailRepository(engine)
-        try:
-            self.thumb_repo.purge_mismatched_orientation_thumbnails()
-        except Exception:
-            pass
-        try:
-            self.catalog_repo.deduplicate_slash_folders()
-        except Exception:
-            pass
         self.pixmap_cache = LruCache(2500)
 
         self.retention_days: int = 180
@@ -225,6 +217,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._active_special_people_label: str | None = None
         self._active_date_range: tuple[int, int] | None = None
         self._active_date_label: str | None = None
+        self._active_date_audit_filter: str | None = None
         self._setting_date_preset: bool = False
         self._search_scope_bar_explicitly_opened: bool = False
         self._selected_ids: list[int] = []
@@ -307,7 +300,11 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.folder_watcher.reconciliation_completed.connect(self._on_startup_reconciliation_completed)
         self.folder_watcher.missing_roots_detected.connect(self._on_missing_root_folders_detected)
         self._missing_roots_prompted: set[int] = set()
-        self.folder_watcher.update_watched_paths()
+        from src.utils.scan_logger import record_startup_timing
+
+        if "PYTEST_CURRENT_TEST" in os.environ or not self._defer_initial_load:
+            self.folder_watcher.update_watched_paths()
+            record_startup_timing("folder_watcher_init")
         try:
             QApplication.clipboard().dataChanged.connect(self._on_clipboard_data_changed)
         except Exception:
@@ -330,12 +327,14 @@ class PhotoGalleryMainWindow(QMainWindow):
                 QTimer.singleShot(250, self._rhi_surface_anchor.hide)
             except Exception:
                 pass
+        record_startup_timing("rhi_anchor_done")
 
         # 1. Top Ribbon Toolbar spanning the full top width of the window
         self.ribbon = RibbonToolbar(self, defer_stylesheet=True)
         self.setMenuWidget(self.ribbon)
         self.undo_stack.canUndoChanged.connect(self.ribbon.set_undo_enabled)
         self.undo_stack.canRedoChanged.connect(self.ribbon.set_redo_enabled)
+        record_startup_timing("ribbon_built")
 
         # 2. Central QStackedWidget (0: Grid, 1: Single Viewer, 2: World Map)
         class _CentralStackedWidget(QStackedWidget):
@@ -446,6 +445,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.central_stack.addWidget(self.startup_loading_page)
 
         self.setCentralWidget(self.central_stack)
+        record_startup_timing("grid_and_scope_built")
 
         # 3. Left Navigation Dock & Right Tag/Caption Dock
         self.left_nav_dock = LeftNavigationDock(self)
@@ -459,6 +459,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.bottom_dock.bind_sources(self.catalog_model, self.pixmap_cache, self.thumb_repo)
         self.addDockWidget(Qt.BottomDockWidgetArea, self.bottom_dock)
         self.bottom_dock.hide()
+        record_startup_timing("docks_built")
         self._filmstrip_viewer_enabled: bool = False
         self._active_create_workspace: Any = None
         self._create_ws_snapshot: dict[str, Any] | None = None
@@ -522,6 +523,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         else:
             _it = None
         self.apply_theme(initial_theme)
+        record_startup_timing("theme_applied")
         if _it in ("wlpg_aero", "fluent", "minimal") and getattr(self, "current_icon_theme", None) != _it:
             self.current_icon_theme = _it
             icon_provider.set_icon_theme(_it)
@@ -562,6 +564,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         QTimer.singleShot(400, self._check_stale_scan_crash_trace)
         QTimer.singleShot(1000, self._start_async_avatar_backfill)
         QTimer.singleShot(1200, self.folder_watcher.start_startup_reconciliation)
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            QTimer.singleShot(3000, self._run_startup_db_housekeeping)
         QTimer.singleShot(8500, self._schedule_startup_integrity_check)
         QTimer.singleShot(5400, self._schedule_startup_update_check)
 
@@ -581,17 +585,74 @@ class PhotoGalleryMainWindow(QMainWindow):
                 app.installEventFilter(self._resize_filter)
             app.installEventFilter(self)
 
+    def _init_folder_watcher_paths(self) -> None:
+        if getattr(self, "_is_shutting_down", False):
+            return
+        self.folder_watcher.update_watched_paths()
+        from src.utils.scan_logger import record_startup_timing
+
+        record_startup_timing("folder_watcher_init")
+
+    def _run_startup_db_housekeeping(self) -> None:
+        if getattr(self, "_is_shutting_down", False):
+            return
+        eng = self.engine
+
+        class _HousekeepingWorker(QRunnable):
+            def run(self) -> None:
+                try:
+                    ThumbnailRepository(eng).purge_mismatched_orientation_thumbnails()
+                except Exception:
+                    pass
+                try:
+                    CatalogRepository(eng).deduplicate_slash_folders()
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        eng.close_thread_connections()
+                    except Exception:
+                        pass
+
+        QThreadPool.globalInstance().start(_HousekeepingWorker())
+
+    def _hydrate_pending_nav_sections(self, sections: set[str]) -> None:
+        if getattr(self, "_is_shutting_down", False):
+            return
+        pending = getattr(self.left_nav_dock, "_pending_sections", None)
+        if not pending:
+            return
+        to_load = pending & sections
+        if not to_load:
+            return
+        pending -= to_load
+        self.refresh_navigation_and_autocomplete(sections=to_load)
+
     def _finish_initial_hydration(self) -> None:
         """Populates navigation trees, restores persisted UI state, and runs the initial catalog query."""
-        self.refresh_navigation_and_autocomplete()
+        from src.utils.scan_logger import record_startup_timing
+
+        record_startup_timing("hydration_nav_start")
+        if self._defer_initial_load and "PYTEST_CURRENT_TEST" not in os.environ:
+            self.left_nav_dock.mark_sections_pending(
+                {"dates", "people", "ratings", "places", "cameras", "subjects"}
+            )
+            self.refresh_navigation_and_autocomplete(sections={"folders", "albums", "tags"})
+            QTimer.singleShot(300, lambda: self._hydrate_pending_nav_sections({"dates", "people", "ratings"}))
+            QTimer.singleShot(700, lambda: self._hydrate_pending_nav_sections({"places", "cameras", "subjects"}))
+        else:
+            self.refresh_navigation_and_autocomplete()
+        record_startup_timing("hydration_nav_done")
         self._nav_history = [self.left_nav_dock.current_filter_state()]
         self._nav_index = 0
         self._update_nav_buttons()
 
         self._restore_app_state()
+        record_startup_timing("hydration_restore_done")
         if not self._did_initial_query:
             self.rebuild_and_run_query()
             self._did_initial_query = True
+        record_startup_timing("hydration_query_done")
         self._deferred_startup_done = True
 
     def _complete_deferred_startup(self) -> None:
@@ -609,6 +670,16 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.update()
         if self.central_stack.currentWidget() is self.grid_view:
             self.grid_view.setFocus()
+        from src.utils.scan_logger import flush_startup_timings_log, record_startup_timing
+
+        record_startup_timing("deferred_hydration_done")
+        if self._defer_initial_load and "PYTEST_CURRENT_TEST" not in os.environ:
+            QTimer.singleShot(600, self._init_folder_watcher_paths)
+        flush_startup_timings_log(
+            theme=getattr(self, "current_theme", ""),
+            icon_pack=getattr(self, "current_icon_theme", ""),
+            catalog_db_path=getattr(getattr(self, "engine", None), "catalog_path", None),
+        )
 
     def _build_status_bar(self) -> None:
         sb = self.statusBar()
@@ -2254,10 +2325,14 @@ class PhotoGalleryMainWindow(QMainWindow):
     def _on_startup_reconciliation_completed(
         self, added: int, modified: int, deleted: int, folders_changed: int
     ) -> None:
+        import time
+
         media_changed = (added > 0 or modified > 0 or deleted > 0)
         if media_changed or folders_changed > 0:
             self._media_meta_lookup.clear()
-            if media_changed:
+            modify_only = (added <= 0 and deleted <= 0 and folders_changed <= 0)
+            affects_scope = self._watcher_delta_affects_current_scope([], modify_only=modify_only)
+            if media_changed and not modify_only:
                 # Stagger scoped nav updates across event-loop ticks so startup never stalls the GUI
                 self.refresh_navigation_and_autocomplete({"folders", "dates", "albums"})
                 QTimer.singleShot(
@@ -2268,10 +2343,21 @@ class PhotoGalleryMainWindow(QMainWindow):
                     600,
                     lambda: self.refresh_navigation_and_autocomplete({"places", "cameras"}),
                 )
-                self.rebuild_and_run_query()
-            else:
-                # Only folder metadata changed (0 added/modified/deleted media): refresh folders only
+            elif folders_changed > 0:
+                # Only folder metadata changed (0 added/deleted media): refresh folders only
                 self.refresh_navigation_and_autocomplete({"folders"})
+            if affects_scope and (not modify_only or folders_changed > 0):
+                self.rebuild_and_run_query()
+            self._last_watcher_delta_flush_ts = time.monotonic()
+            if hasattr(self, "_pending_watcher_delta"):
+                pend = self._pending_watcher_delta
+                pend["added"] = 0
+                pend["modified"] = 0
+                pend["deleted"] = 0
+                pend["folders_changed"] = 0
+                pend["folders"].clear()
+            if hasattr(self, "_watcher_delta_timer") and self._watcher_delta_timer.isActive():
+                self._watcher_delta_timer.stop()
             parts: list[str] = []
             if added > 0:
                 parts.append(f"+{added} item(s)")
@@ -2732,6 +2818,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             or state.get("date_month") is not None
             or state.get("date_day") is not None
             or self._active_date_range is not None
+            or getattr(self, "_active_date_audit_filter", None) is not None
             or self._search_text
             or self._active_bbox is not None
             or self._active_map_media_ids is not None
@@ -2902,6 +2989,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._active_subject_label = ""
         self._active_date_range = None
         self._active_date_label = None
+        self._active_date_audit_filter = None
         self._active_special_people_filter = None
         self._active_special_people_label = None
         if hasattr(self.grid_view, "empty_state_overlay"):
@@ -2986,6 +3074,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             or state.get("date_month") is not None
             or state.get("date_day") is not None
             or self._active_date_range is not None
+            or getattr(self, "_active_date_audit_filter", None) is not None
             or self._active_bbox is not None
             or self._active_map_media_ids is not None
             or self._active_map_location_label is not None
@@ -3015,6 +3104,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             )
         self._active_date_range = None
         self._active_date_label = None
+        self._active_date_audit_filter = None
         self._active_bbox = None
         self._active_map_media_ids = None
         self._stop_similar_search()
@@ -3361,6 +3451,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             if not getattr(self, "_setting_date_preset", False):
                 self._active_date_range = None
                 self._active_date_label = None
+                self._active_date_audit_filter = None
         state = self.left_nav_dock.current_filter_state()
         cur_folder_key = (state.get("folder_id"), tuple(state.get("folder_ids") or ()))
         prev_folder_key = getattr(self, "_last_nav_folder_key", None)
@@ -4003,11 +4094,13 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._active_map_media_ids = None
         self._active_date_range = None
         self._active_date_label = label
+        self._active_date_audit_filter = None
         self.left_nav_dock.select_date(y, m, d)
 
     def _clear_date_filter(self) -> None:
         self._active_date_range = None
         self._active_date_label = None
+        self._active_date_audit_filter = None
         self.left_nav_dock.select_date(None, None, None)
         self._update_scope_bar_visibility()
         self.rebuild_and_run_query()
@@ -4023,6 +4116,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.left_nav_dock.select_date(None, None, None)
             self._active_date_range = (start_ts, end_ts)
             self._active_date_label = label
+            self._active_date_audit_filter = None
         finally:
             self._setting_date_preset = False
         self._update_scope_bar_visibility()
@@ -4038,6 +4132,23 @@ class PhotoGalleryMainWindow(QMainWindow):
         import datetime
         from src.ui.date_heatmap_popover import compute_preset_date_range
 
+        if code in ("missing_date_taken", "suspect_dates"):
+            if self.central_stack.currentWidget() != self.grid_view:
+                self.show_grid_view()
+            self._active_special_people_filter = None
+            self._active_special_people_label = None
+            self._active_map_media_ids = None
+            self._setting_date_preset = True
+            try:
+                self.left_nav_dock.select_date(None, None, None)
+                self._active_date_range = None
+                self._active_date_audit_filter = code
+                self._active_date_label = "Missing capture date" if code == "missing_date_taken" else "Suspect dates"
+            finally:
+                self._setting_date_preset = False
+            self._update_scope_bar_visibility()
+            self.rebuild_and_run_query()
+            return
         if code == "on_this_day":
             today = datetime.date.today()
             self._on_date_filter_selected(None, today.month, today.day, label=f"On This Day ({today.day} {calendar.month_abbr[today.month]})")
@@ -4244,13 +4355,15 @@ class PhotoGalleryMainWindow(QMainWindow):
             sort_reverse=self._sort_reverse,
             group_reverse=self._group_reverse,
         )
-        if self._active_date_range is not None:
+        audit_filt = getattr(self, "_active_date_audit_filter", None)
+        if self._active_date_range is not None or audit_filt is not None:
             from dataclasses import replace as _dc_replace
 
             spec = _dc_replace(
                 spec,
-                date_from=self._active_date_range[0],
-                date_to=self._active_date_range[1],
+                date_from=self._active_date_range[0] if self._active_date_range is not None else spec.date_from,
+                date_to=self._active_date_range[1] if self._active_date_range is not None else spec.date_to,
+                date_audit_filter=audit_filt,
             )
         sim_order = getattr(self, "_active_similar_order", None)
         subj_order = getattr(self, "_active_subject_ids", None)
@@ -6581,7 +6694,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             ).fetchone()
             if p_row and p_row["name"]:
                 person_name = str(p_row["name"])
-        self.refresh_people_navigation_and_autocomplete()
+        if hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden():
+            self._mark_nav_dirty({"people"})
+        else:
+            self.refresh_people_navigation_and_autocomplete()
         if target_ids:
             summary = self.catalog_repo.get_selection_summary(target_ids)
             self.right_tag_dock.bind_selection(target_ids, summary)
@@ -7202,42 +7318,9 @@ class PhotoGalleryMainWindow(QMainWindow):
     def open_change_time_taken_dialog(
         self, auto_accept_timestamp: int | None = None
     ) -> ChangeTimeTakenDialog | None:
-        if not self._selected_ids:
-            return None
-        lead_id = self._lead_selected_id or self._selected_ids[0]
-        lead_detail = self.catalog_repo.get_media_detail(lead_id)
-        lead_dt = int(
-            lead_detail["date_taken"]
-            if lead_detail["date_taken"] is not None
-            else lead_detail["mtime"]
-        )
-        from src.ui.dialogs import ChangeTimeTakenDialog
+        from src.ui.change_time_dialog import execute_change_time_taken_dialog
 
-        dlg = ChangeTimeTakenDialog(
-            lead_filename=str(lead_detail["filename"]),
-            lead_date_taken=lead_dt,
-            selected_count=len(self._selected_ids),
-            parent=self,
-        )
-        if auto_accept_timestamp is not None:
-            self.catalog_repo.apply_relative_time_shift(
-                self._selected_ids, lead_id, int(auto_accept_timestamp)
-            )
-            self.refresh_navigation_and_autocomplete({"dates", "albums"})
-            self.rebuild_and_run_query()
-            summary = self.catalog_repo.get_selection_summary(self._selected_ids)
-            self.right_tag_dock.bind_selection(self._selected_ids, summary)
-            return dlg
-
-        if dlg.exec() == ChangeTimeTakenDialog.Accepted:
-            self.catalog_repo.apply_relative_time_shift(
-                self._selected_ids, lead_id, dlg.new_lead_timestamp()
-            )
-            self.refresh_navigation_and_autocomplete({"dates", "albums"})
-            self.rebuild_and_run_query()
-            summary = self.catalog_repo.get_selection_summary(self._selected_ids)
-            self.right_tag_dock.bind_selection(self._selected_ids, summary)
-        return dlg
+        return execute_change_time_taken_dialog(self, auto_accept_timestamp=auto_accept_timestamp)
 
     # -------------------------------------------------------------------------
     # View Switching (Grid <-> Single Media Viewer <-> World Map)
@@ -7327,11 +7410,16 @@ class PhotoGalleryMainWindow(QMainWindow):
             if hasattr(self, "bottom_dock") and self.bottom_dock is not None and getattr(self, "_active_create_workspace", None) is None:
                 if hasattr(self.bottom_dock, "set_override_media_ids"):
                     self.bottom_dock.set_override_media_ids(getattr(self, "viewer_nav_media_ids", None))
-                self.bottom_dock.refresh_items()
-                self.bottom_dock.set_filmstrip_mode()
                 show_fs = bool(getattr(self, "_filmstrip_viewer_enabled", False))
-                self.bottom_dock.setVisible(show_fs)
-                self.bottom_dock.set_active_media_id(media_id)
+                if show_fs:
+                    self.bottom_dock.refresh_items()
+                    self.bottom_dock.set_filmstrip_mode()
+                    self.bottom_dock.setVisible(True)
+                    self.bottom_dock.set_active_media_id(media_id)
+                    self._bottom_dock_dirty = False
+                else:
+                    self.bottom_dock.setVisible(False)
+                    self._bottom_dock_dirty = True
                 if hasattr(self.ribbon, "btn_toggle_filmstrip"):
                     self.ribbon.btn_toggle_filmstrip.blockSignals(True)
                     self.ribbon.btn_toggle_filmstrip.setChecked(show_fs)
@@ -10716,6 +10804,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._active_bbox = None
         self._active_date_range = None
         self._active_date_label = None
+        self._active_date_audit_filter = None
 
         from src.ui.options_dialog import run_fresh_start_extra_cleanup
 
@@ -12124,29 +12213,36 @@ class PhotoGalleryMainWindow(QMainWindow):
             done = Signal(bool, str, bool, str, bool)
 
         class _IntegrityRunnable(QRunnable):
-            def __init__(self, eng: Any, do_thumbs: bool, sig: _IntegritySig) -> None:
+            def __init__(self, eng: Any, do_thumbs: bool, sig: _IntegritySig, win: Any = None) -> None:
                 super().__init__()
                 self.setAutoDelete(False)
                 self._eng = eng
                 self._do_thumbs = do_thumbs
                 self._sig = sig
+                self._win = win
 
             def run(self) -> None:
+                if getattr(self, "_is_shutting_down", False) or getattr(self._win, "_is_shutting_down", False):
+                    return
                 c_ok, c_msg = self._eng.quick_check_catalog()
+                if getattr(self, "_is_shutting_down", False) or getattr(self._win, "_is_shutting_down", False):
+                    return
                 t_ok, t_msg = (True, "skipped")
                 if self._do_thumbs:
                     t_ok, t_msg = self._eng.quick_check_thumbnails()
-                self._sig.done.emit(c_ok, c_msg, t_ok, t_msg, self._do_thumbs)
+                if getattr(self, "_is_shutting_down", False) or getattr(self._win, "_is_shutting_down", False):
+                    return
+                try:
+                    self._sig.done.emit(c_ok, c_msg, t_ok, t_msg, self._do_thumbs)
+                except RuntimeError:
+                    pass
 
         sig = _IntegritySig(self)
-        worker = _IntegrityRunnable(self.engine, check_thumbs, sig)
-        if not hasattr(self, "_inflight_workers"):
-            self._inflight_workers = set()
-        self._inflight_workers.add(worker)
+        worker = _IntegrityRunnable(self.engine, check_thumbs, sig, self)
+        self._retain_pool_worker(worker, sig)
 
         def _on_done(c_ok: bool, c_msg: str, t_ok: bool, t_msg: str, checked_t: bool, w=worker, s=sig) -> None:
-            self._inflight_workers.discard(w)
-            s.deleteLater()
+            self._release_pool_worker(w, s)
             if getattr(self, "_is_shutting_down", False):
                 return
             if checked_t and t_ok:
@@ -12263,12 +12359,17 @@ class PhotoGalleryMainWindow(QMainWindow):
                     install_universal_tooltip_filter(app)
 
             # Propagate theme mode to ribbon and panels
+            from src.utils.scan_logger import record_startup_timing
+
+            _ribbon_ref = getattr(self, "ribbon", None)
+            _left_ref = getattr(self, "left_nav_dock", None)
+            _right_ref = getattr(self, "right_tag_dock", None)
             for w in (
-                getattr(self, "ribbon", None),
-                getattr(self, "left_nav_dock", None),
+                _ribbon_ref,
+                _left_ref,
                 getattr(self, "grid_view", None),
                 getattr(self, "_media_viewer", None),
-                getattr(self, "right_tag_dock", None),
+                _right_ref,
                 getattr(self, "bottom_dock", None),
                 getattr(self, "_active_create_workspace", None),
                 getattr(self, "person_header_bar", None),
@@ -12287,6 +12388,12 @@ class PhotoGalleryMainWindow(QMainWindow):
                         w.apply_theme_mode(tok.name)
                     elif hasattr(w, "set_dark_mode"):
                         w.set_dark_mode(is_dark)
+                    if w is _ribbon_ref:
+                        record_startup_timing("theme_ribbon_done")
+                    elif w is _left_ref:
+                        record_startup_timing("theme_left_nav_done")
+                    elif w is _right_ref:
+                        record_startup_timing("theme_right_dock_done")
 
             # Update status bar styling from ThemeTokens (works for any registered theme)
             sb = self.statusBar()
@@ -12812,10 +12919,6 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.find_people_enabled = _to_bool(_get_val("find_people_enabled", True), True)
             self.auto_group_bursts = _to_bool(_get_val("auto_group_bursts", False), False)
             self.auto_group_raw_jpeg = _to_bool(_get_val("auto_group_raw_jpeg", True), True)
-            if not self.auto_group_bursts:
-                self.catalog_repo.unstack_by_source("burst")
-            if not self.auto_group_raw_jpeg:
-                self.catalog_repo.unstack_by_source("raw_jpeg")
             if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_photo_grouping_state"):
                 self.ribbon.set_photo_grouping_state(
                     auto_bursts=self.auto_group_bursts,
@@ -12849,7 +12952,10 @@ class PhotoGalleryMainWindow(QMainWindow):
                 show_subjects=self.nav_show_subjects,
             )
             if self.nav_show_subjects:
-                self._refresh_subjects_nav_counts()
+                if self._defer_initial_load and "PYTEST_CURRENT_TEST" not in os.environ:
+                    QTimer.singleShot(700, self._refresh_subjects_nav_counts)
+                else:
+                    self._refresh_subjects_nav_counts()
             elif (
                 "PYTEST_CURRENT_TEST" not in os.environ
                 and getattr(self, "semantic_repo", None) is not None
@@ -12877,8 +12983,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                     self._on_icon_theme_changed(saved_icon_theme)
                     if hasattr(self, "left_nav_dock") and self.left_nav_dock is not None:
                         self.left_nav_dock.refresh_icons()
-                if hasattr(self, "ribbon"):
-                    self.ribbon.refresh_icons()
+                    if hasattr(self, "ribbon"):
+                        self.ribbon.refresh_icons()
 
             # Defer phantom/duplicate person-tag cleanup so it never blocks app launch
             QTimer.singleShot(
@@ -12897,7 +13003,11 @@ class PhotoGalleryMainWindow(QMainWindow):
                 pass
 
             # Re-run query with restored filter
+            from src.utils.scan_logger import record_startup_timing
+
+            record_startup_timing("restore_pre_query")
             records = self.rebuild_and_run_query()
+            record_startup_timing("restore_query_done")
             self._did_initial_query = True
             if len(records) == 0 and self.catalog_repo.get_total_media_count() > 0:
                 # Restored filter produced 0 results (e.g. stale/conflicting sub-filter from prior session).
@@ -13051,7 +13161,14 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.engine.close_all()
 
     def eventFilter(self, watched: Any, event: Any) -> bool:
-        if event.type() == QEvent.Type.KeyPress:
+        ev_type = event.type()
+        if ev_type not in (
+            QEvent.Type.KeyPress,
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseButtonRelease,
+        ):
+            return False
+        if ev_type == QEvent.Type.KeyPress:
             from PySide6.QtWidgets import QAbstractItemView, QAbstractSpinBox, QComboBox
             if (
                 QApplication.activeModalWidget() is None

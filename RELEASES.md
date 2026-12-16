@@ -4,6 +4,67 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.36.0
+
+**Essentials Photo Gallery 0.36.0** cuts real-world startup time roughly in half on large libraries, makes Visual Timeline loading much faster, eliminates a shutdown crash and everyday UI stalls, and introduces a complete date-repair workflow with Missing/Suspect date filters and an upgraded Change Time Taken dialog.
+
+### What's New
+
+- **Missing & Suspect Date Discovery Filters:** Added **Missing capture date** and **Suspect dates** presets under **Find → Date taken** (with removable filter chips and full compatibility with folder scope and **Hide Docs & Screenshots**) so undated and mismatched-year photos are easy to find.
+- **Upgraded Change Time Taken Dialog:** Added a unified **Mode** dropdown supporting relative time shifts (with `-1 hr` and `+1 hr` timezone buttons), exact batch dates (with optional 1-second-per-file increment to preserve filename order), and per-file auto-fill from filenames (WhatsApp, screenshot, and camera patterns), folder names, or file timestamps — paired with a one-click folder-date fill button, a collapsible live Before/After preview table, and opt-in checkboxes to write corrected dates directly to files and update file modified timestamps.
+
+### Improvements & Fixes
+
+- **Startup Integrity Shutdown Fix:** Prevented an uncaught background worker error on application exit when the startup catalog integrity check finishes during shutdown.
+- **Faster Visual Timeline & Header Fix:** Replaced the full-catalog cover scan with indexed per-year and per-month range queries so multi-decade libraries load much faster, added a themed loading state, and fixed the duplicate **Timeline  Timeline** header in Years view.
+- **Snappier Photo Opening, People Confirm & Merge:** Skipped rebuilding the hidden filmstrip dock when opening a photo with the filmstrip turned off, deferred hidden Navigation Pane refreshes when confirming people in the Right Pane, and moved face-centroid recalculation off the UI thread when merging people.
+- **Startup Stage Timing Diagnostics:** Added lightweight startup milestone timing logs for packaged builds to measure launch stages cleanly.
+- **Faster Cold Startup, Theme Switching & Library Sync:** Deferred folder-watcher setup, startup database housekeeping, and collapsed Navigation Pane sections until after the gallery window appears, eliminated redundant full-app stylesheet re-polishing and startup stack re-scans, and prevented sub-2-second file timestamp drift from triggering unnecessary library refreshes on startup.
+- **Navigation Pane Chevrons & Smoother Filmstrip Opening:** Restored crisp expand/collapse chevrons in the Navigation Pane across all themes and made opening photos with the filmstrip enabled avoid full-list layout stalls.
+- **File-Modified Date Tooltip in Right Pane:** When a photo has no embedded capture date and displays its file modified date, the Right Pane now shows a tooltip explaining that the date came from the file's modified timestamp and can be clicked to set an exact capture date.
+- **Legacy Edited-Photo Date Recovery:** Recovered capture dates from saved modification metadata on older edited JPEGs when standard camera capture and edit-history timestamps are absent.
+- **Clearer Quick-Tag Hotkey Labels:** Replaced the cramped form labels in the **Keyboard Shortcuts → Quick-Tag Hotkeys (Alt+1–9)** tab with clear `Alt + 1` through `Alt + 9` keycap badges beside each tag dropdown across all themes.
+- **Streamlined File Menu & Folder Manager Icon:** Removed **Back up catalog...** and **Pause file write-back** from the Ribbon **File** menu (both remain available in **Options**) and gave **Folder manager...** a dedicated folder-with-cog icon.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Startup Stage Profiler (`src/utils/scan_logger.py`, `main.py`, `src/ui/main_window.py`):**
+  - Added `record_startup_timing()` and `flush_startup_timings_log()` writing `logs/startup_timings.log` (retaining the last 10 runs, skipped under `PYTEST_CURRENT_TEST`) across `main_entered`, `imports_done`, `qapp_created`, `db_engine_ready`, `folder_watcher_init`, `rhi_anchor_done`, `ribbon_built`, `grid_and_scope_built`, `docks_built`, `theme_applied` (plus `theme_ribbon_done`, `theme_left_nav_done`, `theme_right_dock_done`), `window_shown`, hydration sub-stages (`restore_pre_query`, `restore_query_done`), and `deferred_hydration_done`.
+  - Drew crisp antialiased vector chevrons in `_LeftNavTree.drawBranches()` with `QPainter` (supporting `ChildIndicatorPolicy.ShowIndicator` for pending deferred sections) so chevrons never disappear under `QApplication.setStyleSheet()`.
+  - Removed synchronous `unstack_by_source()` DB scans and redundant `ribbon.refresh_icons()` rebuilds from `_restore_app_state()`, and deferred `_refresh_subjects_nav_counts()` when `defer_initial_load` is active.
+  - Enabled `QListView.LayoutMode.Batched` (`batchSize=64`) on `BottomFilmstripDock.filmstrip_view` and removed the redundant synchronous `doItemsLayout()` call after `filmstrip_model.set_records()`.
+  - Guarded `sync_app_tooltip_chrome()` in `src/ui/theme_tokens.py` to call `QApplication.setStyleSheet()` only when the stylesheet actually changes, and added an immediate non-key/non-mouse fast-path in `PhotoGalleryMainWindow.eventFilter()`.
+  - Added `abs(disk_mtime - db_mtime) > 2` tolerance for SMB/NTFS timestamp drift in `DeltaSyncWorker`, `StartupReconciliationWorker`, and `FolderWatchOverflowCheckWorker`, stopped inflating `folders_changed` with `max(1, fc)`, logged non-zero reconciliation summaries at `INFO`, and coalesced `_on_startup_reconciliation_completed()` with `_pending_watcher_delta` / `_last_watcher_delta_flush_ts`.
+  - Deferred `folder_watcher.update_watched_paths()` (`600 ms` after `_complete_deferred_startup()`), backgrounded `purge_mismatched_orientation_thumbnails()` / `deduplicate_slash_folders()` (`3000 ms` `QRunnable`), staggered collapsed `LeftNavigationDock` sections (`dates`/`people`/`ratings` at `+300 ms`, `places`/`cameras`/`subjects` at `+700 ms`, with immediate on-demand population on expand), and removed duplicate stylesheet/icon passes in `RibbonToolbar.apply_theme_mode()`.
+- **Startup Integrity Worker Shutdown Fix (`src/ui/main_window.py`):**
+  - Retained and released `_IntegrityRunnable` and `_IntegritySig` via `_retain_pool_worker()` / `_release_pool_worker()`, added `_is_shutting_down` early-return guards, and wrapped `.emit()` in `try ... except RuntimeError: pass`.
+- **Visual Timeline Query & Header Fixes (`src/db/timeline_queries.py`, `src/ui/timeline_view.py`):**
+  - Rewrote `get_timeline_cover_candidates()` to run indexed `m.date_taken BETWEEN ? AND ?` queries (`idx_media_date_active`) per populated bucket with `LIMIT` (supporting optional `buckets` passthrough, pre-1970 negative timestamps, and millisecond timestamps).
+  - Hid `btn_back_timeline` by default in `TimelineView.__init__` and `refresh()`, and added a themed `"Loading timeline…"` placeholder while worker data loads.
+- **UI Freeze Fixes (`src/ui/main_window.py`, `src/ui/ribbon_action_dispatcher.py`, `src/ui/people_directory_view.py`, `src/db/repository.py`):**
+  - Skipped `bottom_dock.refresh_items()` in `open_single_viewer()` when `_filmstrip_viewer_enabled` is `False`, marking `_bottom_dock_dirty = True` until toggled open.
+  - Deferred `refresh_people_navigation_and_autocomplete()` via `_mark_nav_dirty({"people"})` when `left_nav_dock.isHidden()` during `_on_dock_person_confirm_requested()`.
+  - Added `recalculate_centroid: bool = True` to `CatalogRepository.merge_people()`, and updated `PeopleDirectoryView._on_merge_person()` to pass `recalculate_centroid=False` and run `recalculate_person_centroid()` on a background `QRunnable` that closes its thread connection in `finally`.
+- **Undated Photo Handling & Change Time Taken (`src/db/repository.py`, `src/ui/right_tag_dock.py`, `src/utils/xmp_parser.py`, `src/ui/dialogs.py`, `src/ui/main_window.py`):**
+  - Kept WLPG-faithful `COALESCE(m.date_taken, m.mtime, 0)` chronological grouping and sorting in `CatalogRepository.query_media_records()`, falling back to `"No date taken"` only when both `date_taken` and `mtime` are unset (`NULL` / `0`).
+  - Updated `TagAndCaptionDock._bind_date_taken_display()` to show the effective date (`date_taken` or `mtime`) with `"File modified date (no EXIF Date taken — click to set)"` when `date_taken` is absent, or muted italic `"No date taken"` when both are `0`/`None`.
+  - Added `xmp:ModifyDate` fallback in `parse_xmp_metadata()` after `stEvt:when` and ahead of `xmp:MetadataDate`, and fixed `test_mtime_preservation_on_metadata_sync` to supply `width=64, height=64` so it passes the Stage-1 stub guard.
+  - Extended `ChangeTimeTakenDialog` (themed via `ThemeTokens`) with exact batch mode + 1-second increment, `±1 hr` buttons, `_parse_folder_date()` quick-fill, and `lead_has_date_taken` status text, wired to `CatalogRepository.set_exact_date_taken()` in `PhotoGalleryMainWindow.open_change_time_taken_dialog()`.
+- **Date Repair Engine, Discovery Filters & Direct File Write (`src/core/date_repair.py`, `src/db/repository.py`, `src/ui/date_heatmap_popover.py`, `src/ui/change_time_dialog.py`, `src/workers/xmp_sync_worker.py`, `src/ui/main_window.py`):**
+  - Added Qt-free `parse_date_from_filename()`, `parse_date_from_folder_name()`, `compute_batch_date_plan()`, and `is_suspect_date_record()` in `src/core/date_repair.py`.
+  - Added `date_audit_filter` (`"missing_date_taken"` / `"suspect_dates"`) to `FilterQuerySpec` / `CatalogRepository.query_media_records()`, wired to a **Date repair** section in `DateHeatmapPopover` and removable `SearchScopeBar` date chips.
+  - Extracted `ChangeTimeTakenDialog` into `src/ui/change_time_dialog.py` (re-exported in `src/ui/dialogs.py`) with a decluttered `Mode:` dropdown (relative shift, exact batch date, and per-file auto-fill modes), a collapsible live `Before → After` preview table, `write_date_taken_directly()` targeted disk/mtime write-back without unpausing `MetadataSyncDaemon`, and `CatalogRepository.set_date_taken_batch()`.
+- **Quick-Tag Hotkeys Keycap Badges (`src/ui/shortcuts_dialog.py`):**
+  - Replaced `QFormLayout` implicit labels in `KeyboardShortcutsDialog` Tab 2 with a 2-column `QGridLayout` pairing fixed-width `Alt + 1`..`Alt + 9` `QLabel#HotkeyBadge` badges with `_FilterableTagComboBox` dropdowns, styled via `ThemeTokens` across all 4 themes.
+- **File Menu Cleanup & Folder Manager Icon (`src/ui/ribbon_toolbar.py`, `src/ui/wlpg_icons.py`, `src/ui/icon_provider.py`):**
+  - Removed **Back up catalog...** (`backup_catalog`) and **Pause file write-back** (`act_pause_write_back`) from `RibbonToolbar.file_menu`.
+  - Added `"folder_manager"` vector icon (folder with cog badge in `wlpg_icons.py` and `mdi6.folder-cog-outline` in `icon_provider.py`) and wired it to **Folder manager...**.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.35.0
 
 **Essentials Photo Gallery 0.35.0** delivers a major UI polish, dark-theme consistency, and speed pass across the Ribbon, Search bar, Gallery grid, and side panes — restyling the File menu with crisp 24×24 icons, unifying dark-mode popups and tooltips, fixing face-crop EXIF orientation and search/navigation edge cases, cutting empty cold startup under 1.5 seconds, and refactoring the core UI hub modules for long-term maintainability.

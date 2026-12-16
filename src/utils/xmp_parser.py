@@ -65,6 +65,7 @@ _XMP_NS = {
     "mwg-rs": "http://www.metadataworkinggroup.com/schemas/regions/",
     "stDim": "http://ns.adobe.com/xap/1.0/sType/Dimensions#",
     "stArea": "http://ns.adobe.com/xmp/sType/Area#",
+    "stEvt": "http://ns.adobe.com/xap/1.0/sType/ResourceEvent#",
     "lr": "http://ns.adobe.com/lightroom/1.0/",
     "digiKam": "http://www.digikam.org/ns/1.0/",
     "Iptc4xmpCore": "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/",
@@ -195,6 +196,41 @@ def parse_xmp_packet_bytes(
                             break
                     except Exception:
                         pass
+
+        # Fallback for edited/exported JPEGs where DateTimeOriginal/CreateDate were stripped
+        # but xmp:MetadataDate or xmpMM:History stEvt:when preserves the original edit year/date.
+        if result["date_taken"] is None:
+            hist_ts: list[int] = []
+            for el in root.iter():
+                when_val = el.attrib.get(f"{{{_XMP_NS['stEvt']}}}when")
+                if when_val:
+                    parsed_ts = _parse_iso_or_exif_datetime(when_val)
+                    if parsed_ts is not None:
+                        hist_ts.append(parsed_ts)
+            if hist_ts:
+                result["date_taken"] = min(hist_ts)
+        if result["date_taken"] is None:
+            for desc in root.findall(".//rdf:Description", _XMP_NS):
+                mod_attr = desc.attrib.get(f"{{{_XMP_NS['xmp']}}}ModifyDate")
+                if mod_attr:
+                    result["date_taken"] = _parse_iso_or_exif_datetime(mod_attr)
+                    if result["date_taken"] is not None:
+                        break
+        if result["date_taken"] is None:
+            mod_el = root.find(".//xmp:ModifyDate", _XMP_NS)
+            if mod_el is not None and mod_el.text:
+                result["date_taken"] = _parse_iso_or_exif_datetime(mod_el.text.strip())
+        if result["date_taken"] is None:
+            for desc in root.findall(".//rdf:Description", _XMP_NS):
+                md_attr = desc.attrib.get(f"{{{_XMP_NS['xmp']}}}MetadataDate")
+                if md_attr:
+                    result["date_taken"] = _parse_iso_or_exif_datetime(md_attr)
+                    if result["date_taken"] is not None:
+                        break
+        if result["date_taken"] is None:
+            md_el = root.find(".//xmp:MetadataDate", _XMP_NS)
+            if md_el is not None and md_el.text:
+                result["date_taken"] = _parse_iso_or_exif_datetime(md_el.text.strip())
 
         # Caption (prefer dc:description, fallback to dc:title or photoshop:Headline)
         cap_el = root.find(".//dc:description/rdf:Alt/rdf:li", _XMP_NS)

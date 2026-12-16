@@ -35,6 +35,7 @@ _FLUENT_MAP: dict[str, tuple[str, str]] = {
     "open_file_location": ("ri.folder-shared-line", "#D97706"),
     "go_to_folder": ("mdi6.folder-image", "#0078D4"),
     "folder_add": ("msc.new-folder", "#107C41"),
+    "folder_manager": ("mdi6.folder-cog-outline", "#0078D4"),
     "pictures_library": ("mdi6.image-album", "#0078D4"),
     "albums": ("mdi6.image-album", "#0078D4"),
     "save_highlights_album": ("mdi6.star-box-multiple-outline", "#0078D4"),

@@ -331,7 +331,7 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawLine(QPointF(s * 0.66, s * 0.18), QPointF(s * 0.88, s * 0.18))
         p.drawLine(QPointF(s * 0.88, s * 0.18), QPointF(s * 0.88, s * 0.40))
 
-    elif kind in ("folder", "folder_add", "folder_open", "open_file_location", "go_to_folder"):
+    elif kind in ("folder", "folder_add", "folder_open", "open_file_location", "go_to_folder", "folder_manager"):
         grad = QLinearGradient(0, s * 0.2, 0, s * 0.88)
         grad.setColorAt(0.0, QColor("#FFE88C"))
         grad.setColorAt(1.0, QColor("#E2B034"))
@@ -396,6 +396,25 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
             p.setPen(QPen(QColor("#FFFFFF"), 1.8, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(QPointF(cx - r * 0.5, cy), QPointF(cx + r * 0.5, cy))
             p.drawLine(QPointF(cx, cy - r * 0.5), QPointF(cx, cy + r * 0.5))
+
+        elif kind == "folder_manager":
+            # Slate-blue cog badge at bottom-right of folder
+            cx, cy = s * 0.73, s * 0.72
+            r_outer = s * 0.22
+            r_inner = s * 0.145
+            p.setPen(QPen(QColor("#334155"), 0.9))
+            p.setBrush(QColor("#E2E8F0"))
+            import math as _m
+
+            teeth = 8
+            pts: list[QPointF] = []
+            for ti in range(teeth * 2):
+                ang = (ti * _m.pi) / teeth
+                rad = r_outer if (ti % 2 == 0) else r_inner
+                pts.append(QPointF(cx + rad * _m.cos(ang), cy + rad * _m.sin(ang)))
+            p.drawPolygon(QPolygonF(pts))
+            p.setBrush(QColor("#475569"))
+            p.drawEllipse(QPointF(cx, cy), s * 0.065, s * 0.065)
 
     elif kind in ("import", "import_media", "camera_import"):
         # Digital Camera Body + Optical Glass Lens + Blue Incoming Download Badge

@@ -8,6 +8,7 @@ and deletions instantly in catalog.db and thumbnails.db.
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import threading
@@ -15,6 +16,8 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from PySide6.QtCore import (
     QFileSystemWatcher,
@@ -487,12 +490,13 @@ class DeltaSyncWorker(QRunnable):
                     added_count += 1
                 else:
                     mid, prev_mtime, prev_size, prev_width = existing_map[fname_l]
-                    if prev_mtime != mtime_int or prev_size != size_int or prev_width is None:
+                    mtime_changed = abs(mtime_int - prev_mtime) > 2
+                    if mtime_changed or prev_size != size_int or prev_width is None:
                         # Prevent self-triggered watcher loop
                         if prev_width is not None and is_recently_written(entry.path, size=size_int, mtime=mtime_int, window_secs=20.0):
                             continue
                         to_update_enrich.append((mid, Path(entry.path), bool(is_vid), mtime_int))
-                        if prev_mtime != mtime_int or prev_size != size_int:
+                        if mtime_changed or prev_size != size_int:
                             thumb_repo.invalidate([mid])
                         modified_count += 1
 
@@ -700,7 +704,8 @@ class StartupReconciliationWorker(QRunnable):
                 try:
                     disk_st = os.stat(f_path)
                     disk_mtime = int(disk_st.st_mtime)
-                    if disk_mtime != int(f_data.get("mtime") or 0):
+                    db_mtime = int(f_data.get("mtime") or 0)
+                    if abs(disk_mtime - db_mtime) > 2:
                         # Folder mtime changed: run DeltaSyncWorker inline without closing shared thread conn
                         worker = DeltaSyncWorker(
                             self.engine,
@@ -713,7 +718,7 @@ class StartupReconciliationWorker(QRunnable):
                         total_added += a
                         total_modified += m
                         total_deleted += d
-                        folders_changed += max(1, fc)
+                        folders_changed += fc
                 except OSError:
                     pass
 
@@ -771,7 +776,7 @@ class StartupReconciliationWorker(QRunnable):
                     total_added += a
                     total_modified += m
                     total_deleted += d
-                    folders_changed += max(1, fc)
+                    folders_changed += fc
                     step4_mod_batch += m
                     now_mono = time.monotonic()
                     if step4_mod_batch > 0 and (now_mono - step4_last_emit) >= 3.0 and not self.cancel_flag.is_set:
@@ -782,6 +787,14 @@ class StartupReconciliationWorker(QRunnable):
                 self.signals.progress_delta.emit("", 0, step4_mod_batch, 0, 0)
 
             if not self.cancel_flag.is_set:
+                if total_added > 0 or total_modified > 0 or total_deleted > 0 or folders_changed > 0:
+                    logger.info(
+                        "Startup reconciliation summary: +%d added, ~%d modified, -%d deleted, %d folder(s) changed",
+                        total_added,
+                        total_modified,
+                        total_deleted,
+                        folders_changed,
+                    )
                 if missing_roots:
                     self.signals.missing_roots_detected.emit(missing_roots)
                 self.signals.reconciliation_completed.emit(
@@ -901,7 +914,7 @@ class _SubtreeOverflowReconcileWorker(QRunnable):
                     disk_mtime = int(os.stat(f_path).st_mtime)
                 except OSError:
                     continue
-                if disk_mtime != f_mtime:
+                if abs(disk_mtime - f_mtime) > 2:
                     worker = DeltaSyncWorker(
                         self.engine,
                         f_path,

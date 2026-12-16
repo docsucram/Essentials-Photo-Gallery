@@ -358,6 +358,7 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
                 mw.bottom_dock.refresh_items()
                 mw.bottom_dock.set_filmstrip_mode()
                 mw.bottom_dock.set_active_media_id(getattr(mw.media_viewer, "current_media_id", None))
+                mw._bottom_dock_dirty = False
             if hasattr(mw.bottom_dock, "animate_visible"):
                 mw.bottom_dock.animate_visible(new_fs)
             else:

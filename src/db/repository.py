@@ -28,6 +28,7 @@ from src.db.connection import (
     fetch_writable_dirty_media_ids,
 )
 from src.utils.media_metadata import format_camera_display_name
+from src.core.date_repair import apply_date_audit_filter_sql, exec_set_date_taken_batch
 
 def _iter_id_chunks(media_ids: Sequence[int], chunk_size: int = 900) -> Iterator[Sequence[int]]:
     """Yields consecutive slices of media_ids to avoid SQLite parameter limit (32,766)."""
@@ -299,6 +300,7 @@ class FilterQuerySpec(HybridFilterSpecMixin):
     collapse_stacks: bool = True
     expanded_stack_ids: tuple[int, ...] = ()
     favourites_only: bool = False
+    date_audit_filter: str | None = None
 
 
 @dataclass(slots=True)
@@ -1319,6 +1321,7 @@ class CatalogRepository:
             )
             params.extend(dows)
 
+        if getattr(spec, "date_audit_filter", None): apply_date_audit_filter_sql(spec.date_audit_filter, conn, where_clauses, params)
         # 3. Hierarchical Descriptive Tags (Boolean AND / OR / NOT via tag_closure)
         if spec.untagged_only:
             where_clauses.append(
@@ -1809,7 +1812,7 @@ class CatalogRepository:
             trip_rows = cur.execute(sql_trips, params).fetchall()
             cluster_input = [
                 (
-                    dt_taken if dt_taken is not None else (mtime if mtime else None),
+                    dt_taken if (dt_taken is not None and dt_taken != 0) else (mtime if (mtime is not None and mtime != 0) else None),
                     lat,
                     lon,
                     city,
@@ -1826,7 +1829,8 @@ class CatalogRepository:
                 _Record(
                     mid, fid, fname, size, mtime,
                     dt_taken if dt_taken is not None else (mtime or 0),
-                    rating, flag, w, h, orient, is_vid, caption, gkey,
+                    rating, flag, w, h, orient, is_vid, caption,
+                    "No date taken" if gkey == "Unknown Date" else gkey,
                 )
                 for (
                     mid, fid, fname, size, mtime, dt_taken, rating, flag,
@@ -1863,14 +1867,11 @@ class CatalogRepository:
             records: list[MediaItemRecord] = []
 
             if group_mode in ("month", "month taken", "auto"):
-                cur_m_start = 1
-                cur_m_end = 0
-                cur_m_label = "Unknown Date"
+                cur_m_start, cur_m_end, cur_m_label = 1, 0, "No date taken"
                 for mid, fid, fname, size, mtime, dt_taken, rating, flag, w, h, orient, is_vid, caption in raw_rows:
-                    eff_dt = dt_taken if dt_taken is not None else (mtime if mtime else None)
+                    eff_dt = dt_taken if (dt_taken is not None and dt_taken != 0) else (mtime if (mtime is not None and mtime != 0) else None)
                     if eff_dt is None:
-                        gkey = "Unknown Date"
-                        dt_val = 0
+                        gkey, dt_val = "No date taken", 0
                     else:
                         dt_val = eff_dt
                         if cur_m_start <= dt_val <= cur_m_end:
@@ -1880,9 +1881,7 @@ class CatalogRepository:
                             cur_m_start, cur_m_end = _date_bounds(dt.year, dt.month)
                             cur_m_label = dt.strftime("%B %Y")
                             gkey = cur_m_label
-                    records.append(
-                        _Record(mid, fid, fname, size, mtime, dt_val, rating, flag, w, h, orient, is_vid, caption, gkey)
-                    )
+                    records.append(_Record(mid, fid, fname, size, mtime, dt_val, rating, flag, w, h, orient, is_vid, caption, gkey))
                 return self._annotate_media_records(cur, records)
 
             if group_mode in ("none", "flat"):
@@ -1895,14 +1894,11 @@ class CatalogRepository:
                 )
 
             if group_mode in ("year", "year taken"):
-                cur_y_start = 1
-                cur_y_end = 0
-                cur_y_label = "Unknown Date"
+                cur_y_start, cur_y_end, cur_y_label = 1, 0, "No date taken"
                 for mid, fid, fname, size, mtime, dt_taken, rating, flag, w, h, orient, is_vid, caption in raw_rows:
-                    eff_dt = dt_taken if dt_taken is not None else (mtime if mtime else None)
+                    eff_dt = dt_taken if (dt_taken is not None and dt_taken != 0) else (mtime if (mtime is not None and mtime != 0) else None)
                     if eff_dt is None:
-                        gkey = "Unknown Date"
-                        dt_val = 0
+                        gkey, dt_val = "No date taken", 0
                     else:
                         dt_val = eff_dt
                         if cur_y_start <= dt_val <= cur_y_end:
@@ -1912,20 +1908,15 @@ class CatalogRepository:
                             cur_y_start, cur_y_end = _date_bounds(dt.year)
                             cur_y_label = str(dt.year)
                             gkey = cur_y_label
-                    records.append(
-                        _Record(mid, fid, fname, size, mtime, dt_val, rating, flag, w, h, orient, is_vid, caption, gkey)
-                    )
+                    records.append(_Record(mid, fid, fname, size, mtime, dt_val, rating, flag, w, h, orient, is_vid, caption, gkey))
                 return self._annotate_media_records(cur, records)
 
             if group_mode in ("date", "date taken", "day"):
-                cur_d_start = 1
-                cur_d_end = 0
-                cur_d_label = "Unknown Date"
+                cur_d_start, cur_d_end, cur_d_label = 1, 0, "No date taken"
                 for mid, fid, fname, size, mtime, dt_taken, rating, flag, w, h, orient, is_vid, caption in raw_rows:
-                    eff_dt = dt_taken if dt_taken is not None else (mtime if mtime else None)
+                    eff_dt = dt_taken if (dt_taken is not None and dt_taken != 0) else (mtime if (mtime is not None and mtime != 0) else None)
                     if eff_dt is None:
-                        gkey = "Unknown Date"
-                        dt_val = 0
+                        gkey, dt_val = "No date taken", 0
                     else:
                         dt_val = eff_dt
                         if cur_d_start <= dt_val <= cur_d_end:
@@ -1935,9 +1926,7 @@ class CatalogRepository:
                             cur_d_start, cur_d_end = _date_bounds(dt.year, dt.month, dt.day)
                             cur_d_label = dt.strftime("%A, %d %B %Y")
                             gkey = cur_d_label
-                    records.append(
-                        _Record(mid, fid, fname, size, mtime, dt_val, rating, flag, w, h, orient, is_vid, caption, gkey)
-                    )
+                    records.append(_Record(mid, fid, fname, size, mtime, dt_val, rating, flag, w, h, orient, is_vid, caption, gkey))
                 return self._annotate_media_records(cur, records)
 
         sql = f"""
@@ -2002,7 +1991,7 @@ class CatalogRepository:
             ) = row[:20]
             g_extra = row[20] if len(row) > 20 else ""
 
-            eff_dt = dt_taken if dt_taken is not None else (mtime if mtime else None)
+            eff_dt = dt_taken if (dt_taken is not None and dt_taken != 0) else (mtime if (mtime is not None and mtime != 0) else None)
             if group_mode in ("none", "flat"):
                 gkey = ""
             elif group_mode in ("person", "people"):
@@ -2013,13 +2002,12 @@ class CatalogRepository:
                 gkey = "All photos and videos"
             elif group_mode in ("date", "date taken", "day"):
                 if eff_dt is None:
-                    gkey = "Unknown Date"
+                    gkey = "No date taken"
                 else:
-                    dt = _epoch_to_datetime_utc(eff_dt)
-                    gkey = dt.strftime("%A, %d %B %Y")
+                    gkey = _epoch_to_datetime_utc(eff_dt).strftime("%A, %d %B %Y")
             elif group_mode in ("month", "month taken", "auto"):
                 if eff_dt is None:
-                    gkey = "Unknown Date"
+                    gkey = "No date taken"
                 elif cur_m_start <= eff_dt <= cur_m_end:
                     gkey = cur_m_label
                 else:
@@ -2029,10 +2017,9 @@ class CatalogRepository:
                     gkey = cur_m_label
             elif group_mode in ("year", "year taken"):
                 if eff_dt is None:
-                    gkey = "Unknown Date"
+                    gkey = "No date taken"
                 else:
-                    dt = _epoch_to_datetime_utc(eff_dt)
-                    gkey = dt.strftime("%Y")
+                    gkey = _epoch_to_datetime_utc(eff_dt).strftime("%Y")
             elif group_mode in ("time", "time taken"):
                 if dt_taken is None:
                     gkey = "Unknown Time"
@@ -2962,6 +2949,7 @@ class CatalogRepository:
                 )
             conn.commit()
 
+    def set_date_taken_batch(self, id_to_ts: dict[int, int] | Any) -> int: return exec_set_date_taken_batch(self.engine, id_to_ts, SET_DIRTY_IF_WRITABLE_SQL)
     def set_date_taken(self, media_ids: Sequence[int], timestamp: int) -> None:
         if not media_ids:
             return
@@ -3668,6 +3656,18 @@ class CatalogRepository:
                 )
             conn.commit()
             return delta_seconds
+
+    def set_exact_date_taken(self, media_ids: Sequence[int], base_timestamp: int, *, increment_sec: int = 0) -> int:
+        """Sets exact date_taken = base_timestamp + idx * increment_sec for all selected IDs."""
+        if not media_ids:
+            return 0
+        base_ts, inc = int(base_timestamp), int(increment_sec)
+        with self.engine.write_lock:
+            conn = self.engine.catalog_conn()
+            for idx, mid in enumerate(media_ids):
+                conn.execute(f"UPDATE media SET date_taken = ?, {SET_DIRTY_IF_WRITABLE_SQL} WHERE id = ?;", (base_ts + idx * inc, int(mid)))
+            conn.commit()
+        return len(media_ids)
 
     # -------------------------------------------------------------------------
     # Hierarchical Descriptive Tags & Closure Table
@@ -4632,7 +4632,7 @@ class CatalogRepository:
             conn.commit()
         return int(person_id)
 
-    def merge_people(self, source_person_id: int, target_person_id: int) -> None:
+    def merge_people(self, source_person_id: int, target_person_id: int, *, recalculate_centroid: bool = True) -> None:
         """
         Merges `source_person_id` into `target_person_id`:
         - Reassigns all confirmed and suggested face regions to `target_person_id`
@@ -4716,8 +4716,8 @@ class CatalogRepository:
         except Exception:
             pass
 
-        # Recalculate target person centroid / sub-centroids
-        self.recalculate_person_centroid(dst_id)
+        if recalculate_centroid:
+            self.recalculate_person_centroid(dst_id)
 
     def set_person_display_picture(self, person_id: int, media_id: int) -> bool:
         """

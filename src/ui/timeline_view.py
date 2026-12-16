@@ -182,24 +182,32 @@ class _TimelineDataWorker(QRunnable):
             if self._year is None:
                 year_counts = get_timeline_year_counts(repo, include_private=self._include_private)
                 month_counts = get_timeline_month_counts(repo, include_private=self._include_private)
+                buckets = [y for y, _ in year_counts]
                 candidates = get_timeline_cover_candidates(
-                    repo, year=None, per_bucket_limit=8, include_private=self._include_private
+                    repo,
+                    year=None,
+                    per_bucket_limit=8,
+                    include_private=self._include_private,
+                    buckets=buckets,
                 )
                 daily_counts: dict[str, int] = {}
-                buckets = [y for y, _ in year_counts]
                 prefix = "year"
             else:
                 year_counts = get_timeline_year_counts(repo, include_private=self._include_private)
                 month_counts = get_timeline_month_counts(
                     repo, year=self._year, include_private=self._include_private
                 )
+                buckets = sorted(m for (_y, m) in month_counts)
                 candidates = get_timeline_cover_candidates(
-                    repo, year=self._year, per_bucket_limit=8, include_private=self._include_private
+                    repo,
+                    year=self._year,
+                    per_bucket_limit=8,
+                    include_private=self._include_private,
+                    buckets=buckets,
                 )
                 daily_counts = get_timeline_daily_counts(
                     repo, self._year, include_private=self._include_private
                 )
-                buckets = sorted(m for (_y, m) in month_counts)
                 prefix = f"month:{self._year}"
 
             if self._cancel.is_set():
@@ -776,6 +784,7 @@ class TimelineView(QWidget):
         self.btn_back_timeline = QPushButton("Timeline", self._header_frame)
         self.btn_back_timeline.setObjectName("TimelineBreadcrumbBtn")
         self.btn_back_timeline.setCursor(Qt.PointingHandCursor)
+        self.btn_back_timeline.setVisible(False)
         self.btn_back_timeline.clicked.connect(lambda: self.show_years_grid(emit_state=True))
         hdr.addWidget(self.btn_back_timeline)
 
@@ -871,6 +880,22 @@ class TimelineView(QWidget):
             return
         self._dirty = False
         self._cancel_workers()
+        if self._level == "years":
+            self.btn_back_timeline.setVisible(False)
+            self.lbl_crumb_sep.setVisible(False)
+            self.lbl_title.setVisible(True)
+            self.lbl_title.setText("Timeline")
+        if not self._tiles:
+            self._clear_content()
+            self.lbl_summary.setText("Loading…")
+            loading_lbl = QLabel("Loading timeline…", self._content)
+            loading_lbl.setObjectName("TimelineLoadingLabel")
+            loading_lbl.setAlignment(Qt.AlignCenter)
+            loading_lbl.setStyleSheet(
+                f"color: {self._tokens.text_secondary}; font-size: 13px; padding: 48px;"
+            )
+            self._content_lay.addWidget(loading_lbl)
+            self._content_lay.addStretch(1)
         self._gen += 1
         gen = self._gen
         cancel_flag = threading.Event()

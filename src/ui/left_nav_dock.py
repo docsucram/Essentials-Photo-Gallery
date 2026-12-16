@@ -43,6 +43,7 @@ from PySide6.QtGui import (
     QColor,
     QCursor,
     QDrag,
+    QPen,
     QDragEnterEvent,
     QDragMoveEvent,
     QDropEvent,
@@ -935,25 +936,36 @@ class _LeftNavTree(QTreeWidget):
         super().drawRow(painter, opt, index)
 
     def drawBranches(self, painter: QPainter, rect: QRect, index: QModelIndex) -> None:
-        """Paint only the native platform disclosure chevron beside nodes with children."""
+        """Paint a crisp vector disclosure chevron beside nodes with children (or pending deferred roots)."""
         model = self.model()
-        if not index.isValid() or model is None or not model.hasChildren(index):
+        if not index.isValid() or model is None:
+            return
+        item = self.itemFromIndex(index)
+        has_kids = model.hasChildren(index) or (
+            item is not None
+            and item.childIndicatorPolicy() == QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator
+        )
+        if not has_kids:
             return
         indent = max(12, self.indentation())
         chev_rect = QRect(rect.right() - indent + 1, rect.top(), indent, rect.height())
-        opt = QStyleOptionViewItem()
-        opt.rect = chev_rect
-        opt.state = QStyle.StateFlag.State_Enabled | QStyle.StateFlag.State_Children
+        is_dark = getattr(self, "_is_dark", False)
+        col = QColor("#94A3B8") if is_dark else QColor("#64748B")
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(col, 1.4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        cx = float(chev_rect.center().x())
+        cy = float(chev_rect.center().y())
         if self.isExpanded(index):
-            opt.state |= QStyle.StateFlag.State_Open
-        pal = self.palette()
-        chev_col = QColor("#CBD5E1") if getattr(self, "_is_dark", False) else QColor("#475569")
-        pal.setColor(QPalette.ColorRole.Text, chev_col)
-        pal.setColor(QPalette.ColorRole.WindowText, chev_col)
-        opt.palette = pal
-        base_style = QApplication.style()
-        if base_style is not None:
-            base_style.drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorBranch, opt, painter, self)
+            painter.drawLine(QPointF(cx - 3.5, cy - 1.5), QPointF(cx, cy + 2.0))
+            painter.drawLine(QPointF(cx, cy + 2.0), QPointF(cx + 3.5, cy - 1.5))
+        else:
+            painter.drawLine(QPointF(cx - 1.5, cy - 3.5), QPointF(cx + 2.0, cy))
+            painter.drawLine(QPointF(cx + 2.0, cy), QPointF(cx - 1.5, cy + 3.5))
+        painter.restore()
 
 
 class LeftNavigationDock(QDockWidget):
@@ -1148,6 +1160,7 @@ class LeftNavigationDock(QDockWidget):
         self.tree.itemSelectionChanged.connect(self._on_tree_selection_changed)
         self.tree.itemClicked.connect(self._on_item_clicked)
         self.tree.itemExpanded.connect(self._on_tree_item_expanded)
+        self._pending_sections: set[str] = set()
         self.tree.itemCollapsed.connect(self._on_tree_item_collapsed)
         self.tree.itemChanged.connect(self._on_item_changed)
         self.tree.customContextMenuRequested.connect(self._on_context_menu)
@@ -1755,6 +1768,19 @@ class LeftNavigationDock(QDockWidget):
         if item is None:
             return
         ntype = item.data(0, _NODE_TYPE_ROLE)
+        _section_map = {
+            "section_dates": "dates",
+            "section_people": "people",
+            "section_ratings": "ratings",
+            "section_places": "places",
+            "section_cameras": "cameras",
+            "section_subjects": "subjects",
+        }
+        pending_sec = _section_map.get(ntype)
+        if pending_sec and pending_sec in getattr(self, "_pending_sections", ()):
+            self._pending_sections.discard(pending_sec)
+            if getattr(self, "_repo", None) is not None:
+                self.refresh_trees(self._repo, sections={pending_sec})
         if not self._updating_tree and ntype in ("all_media", "folder") and hasattr(self, "_expand_save_timer"):
             self._expand_save_timer.start()
         if ntype == "date":
@@ -1779,6 +1805,23 @@ class LeftNavigationDock(QDockWidget):
                 if sel_model is not None:
                     sel_model.blockSignals(prev_sel_block)
                 self.tree.blockSignals(prev_block)
+
+    def mark_sections_pending(self, sections: set[str]) -> None:
+        """Marks deferred sections as pending and shows their disclosure chevron until populated."""
+        self._pending_sections = set(sections)
+        _attr_map = {
+            "dates": "root_dates",
+            "people": "root_people",
+            "ratings": "root_ratings",
+            "places": "root_places",
+            "cameras": "root_cameras",
+            "subjects": "root_subjects",
+        }
+        for sec in self._pending_sections:
+            attr = _attr_map.get(sec)
+            itm = getattr(self, attr, None) if attr else None
+            if itm is not None:
+                itm.setChildIndicatorPolicy(QTreeWidgetItem.ChildIndicatorPolicy.ShowIndicator)
 
     def refresh_trees(
         self,

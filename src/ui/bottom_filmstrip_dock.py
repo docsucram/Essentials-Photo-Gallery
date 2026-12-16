@@ -562,6 +562,8 @@ class BottomFilmstripDock(QDockWidget):
         self.filmstrip_view.setWrapping(False)
         self.filmstrip_view.setResizeMode(QListView.ResizeMode.Adjust)
         self.filmstrip_view.setUniformItemSizes(True)
+        self.filmstrip_view.setLayoutMode(QListView.LayoutMode.Batched)
+        self.filmstrip_view.setBatchSize(64)
         self.filmstrip_view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.filmstrip_view.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.filmstrip_view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -923,7 +925,6 @@ class BottomFilmstripDock(QDockWidget):
             self.filmstrip_view.viewport().update()
         else:
             self.filmstrip_model.set_records(filtered)
-            self.filmstrip_view.doItemsLayout()
         cnt = self.filmstrip_model.rowCount()
         self.lbl_count.setText(f"({cnt:,} items)" if cnt else "")
         if self._active_media_id is not None and cnt > 0:

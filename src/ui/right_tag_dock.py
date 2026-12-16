@@ -4839,24 +4839,11 @@ class TagAndCaptionDock(QDockWidget):
                     multiple=False,
                 )
 
-                dt_val = summary.get("date_taken") or summary.get("mtime")
-                if dt_val is not None:
-                    self._current_date_taken_ts = int(dt_val)
-                    qdt = QDateTime.fromSecsSinceEpoch(int(dt_val), QTimeZone.utc())
-                    self.date_edit.setDate(qdt.date())
-                    self.time_edit.setTime(qdt.time())
-                    self.time_edit.setToolTip(qdt.time().toString("HH:mm"))
-                    dt_str = qdt.toString("dd/MM/yyyy HH:mm")
-                    self.btn_date_taken.setText(dt_str)
-                    self.stack_date_time.set_display_text(dt_str)
-                else:
-                    self.btn_date_taken.setText("Unavailable")
-                    self.stack_date_time.set_display_text("Unavailable")
-                self.date_edit.setEnabled(True)
-                self.time_edit.setEnabled(True)
-                self.stack_date_time._on_click_override = None
-                self.stack_date_time.finish_edit()
-                self.stack_date_time.set_editable(True)
+                self._bind_date_taken_display(
+                    summary.get("date_taken"),
+                    summary.get("mtime"),
+                    click_override=None,
+                )
 
                 sz_str = format_file_size(float(summary.get("size") or 0))
                 self.lbl_size.setText(sz_str)
@@ -4952,24 +4939,11 @@ class TagAndCaptionDock(QDockWidget):
                         multiple=False,
                     )
 
-                lead_dt = lead.get("date_taken") or lead.get("mtime")
-                if lead_dt is not None:
-                    self._current_date_taken_ts = int(lead_dt)
-                    qdt = QDateTime.fromSecsSinceEpoch(int(lead_dt), QTimeZone.utc())
-                    self.date_edit.setDate(qdt.date())
-                    self.time_edit.setTime(qdt.time())
-                    self.time_edit.setToolTip(qdt.time().toString("HH:mm"))
-                    dt_str = qdt.toString("dd/MM/yyyy HH:mm")
-                    self.btn_date_taken.setText(dt_str)
-                    self.stack_date_time.set_display_text(dt_str)
-                else:
-                    self.btn_date_taken.setText("Multiple")
-                    self.stack_date_time.set_display_text("Multiple")
-                self.date_edit.setEnabled(True)
-                self.time_edit.setEnabled(True)
-                self.stack_date_time.finish_edit()
-                self.stack_date_time._on_click_override = self.change_time_requested.emit
-                self.stack_date_time.set_editable(True)
+                self._bind_date_taken_display(
+                    lead.get("date_taken"),
+                    lead.get("mtime"),
+                    click_override=self.change_time_requested.emit,
+                )
 
                 total_sz = f"{format_file_size(float(summary.get('total_size') or 0))} total"
                 self.lbl_size.setText(total_sz)
@@ -5302,6 +5276,51 @@ class TagAndCaptionDock(QDockWidget):
                 f"QLabel#InfoPivotLinkLabel {{ color: {col}; font-family: 'Segoe UI'; font-size: 9pt; background: transparent; border: none; }}"
             )
 
+    def _bind_date_taken_display(
+        self,
+        raw_dt: Any,
+        raw_mtime: Any,
+        *,
+        click_override: Callable[[], None] | None,
+    ) -> None:
+        has_dt = raw_dt is not None and int(raw_dt) != 0
+        has_mtime = raw_mtime is not None and int(raw_mtime) != 0
+        eff_ts = int(raw_dt) if has_dt else (int(raw_mtime) if has_mtime else None)
+        prefill_ts = eff_ts if eff_ts is not None else int(QDateTime.currentSecsSinceEpoch())
+        self._current_date_taken_ts = int(raw_dt) if has_dt else 0
+        qdt = QDateTime.fromSecsSinceEpoch(prefill_ts, QTimeZone.utc())
+        self.date_edit.setDate(qdt.date())
+        self.time_edit.setTime(qdt.time())
+        self.time_edit.setToolTip(qdt.time().toString("HH:mm"))
+        if eff_ts is not None:
+            dt_str = qdt.toString("dd/MM/yyyy HH:mm")
+            self.btn_date_taken.setText(dt_str)
+            self.stack_date_time.set_display_text(dt_str)
+            tip = "" if has_dt else "File modified date (no EXIF Date taken — click to set)"
+        else:
+            self.btn_date_taken.setText("No date taken")
+            self.stack_date_time.set_display_text("No date taken")
+            tip = "No capture date in file metadata"
+        self.stack_date_time.setToolTip(tip)
+        self.stack_date_time.view_label.setToolTip(tip)
+        self.date_edit.setEnabled(True)
+        self.time_edit.setEnabled(True)
+        self.stack_date_time._on_click_override = click_override
+        self.stack_date_time.finish_edit()
+        self.stack_date_time.set_editable(True)
+        if eff_ts is None:
+            self._apply_undated_label_style()
+
+    def _apply_undated_label_style(self) -> None:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens("dark" if getattr(self, "_is_dark", False) else "wlpg_aero")
+        self.stack_date_time.view_label.setStyleSheet(
+            f"QLabel {{ color: {tok.text_secondary}; font-family: 'Segoe UI'; font-size: 9pt; "
+            f"font-style: italic; border: none; margin: 0px; padding: 0px; }} "
+            f"QLabel:hover {{ background: {tok.bg_hover}; text-decoration: underline; }}"
+        )
+
     def _on_datetime_committed(self) -> None:
         if self._updating_ui or not self._selected_ids:
             self.stack_date_time.finish_edit()
@@ -5311,6 +5330,9 @@ class TagAndCaptionDock(QDockWidget):
         qdt = QDateTime(qdate, qtime, QTimeZone.utc())
         ts = int(qdt.toSecsSinceEpoch())
         self.time_edit.setToolTip(qtime.toString("HH:mm"))
+        self.stack_date_time.setToolTip("")
+        self.stack_date_time.view_label.setToolTip("")
+        self.stack_date_time.set_editable(True)
         self.stack_date_time.finish_edit(qdt.toString("dd/MM/yyyy HH:mm"))
         if ts != self._current_date_taken_ts:
             self._current_date_taken_ts = ts

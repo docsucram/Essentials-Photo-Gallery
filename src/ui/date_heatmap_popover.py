@@ -258,7 +258,7 @@ class DateHeatmapPopover(QFrame):
 
         # --- Left Quick-Presets Column ---
         self._left_panel = QWidget(self)
-        self._left_panel.setFixedWidth(134)
+        self._left_panel.setFixedWidth(148)
         left_lay = QVBoxLayout(self._left_panel)
         left_lay.setContentsMargins(0, 0, 0, 0)
         left_lay.setSpacing(2)
@@ -274,6 +274,32 @@ class DateHeatmapPopover(QFrame):
             btn.clicked.connect(lambda _c=False, cd=code: self._on_preset_clicked(cd))
             left_lay.addWidget(btn)
             self._preset_buttons.append(btn)
+
+        self._repair_sep = QFrame(self._left_panel)
+        self._repair_sep.setFrameShape(QFrame.HLine)
+        self._repair_sep.setFixedHeight(1)
+        left_lay.addSpacing(3)
+        left_lay.addWidget(self._repair_sep)
+        left_lay.addSpacing(3)
+
+        self._repair_title = QLabel("Date repair", self._left_panel)
+        left_lay.addWidget(self._repair_title)
+
+        self.btn_missing_date = QPushButton("Missing capture date", self._left_panel)
+        self.btn_missing_date.setObjectName("PresetBtn")
+        self.btn_missing_date.setCursor(Qt.PointingHandCursor)
+        self.btn_missing_date.setToolTip("Show files whose EXIF/catalog capture date (Date taken) is missing")
+        self.btn_missing_date.clicked.connect(lambda: self._on_preset_clicked("missing_date_taken"))
+        left_lay.addWidget(self.btn_missing_date)
+
+        self.btn_suspect_dates = QPushButton("Suspect dates", self._left_panel)
+        self.btn_suspect_dates.setObjectName("PresetBtn")
+        self.btn_suspect_dates.setCursor(Qt.PointingHandCursor)
+        self.btn_suspect_dates.setToolTip(
+            "Show files with future dates, pre-1980/zero dates, or capture years differing by 2+ years from a leading folder year (e.g. 2022 in a 2014 Trip folder)"
+        )
+        self.btn_suspect_dates.clicked.connect(lambda: self._on_preset_clicked("suspect_dates"))
+        left_lay.addWidget(self.btn_suspect_dates)
 
         self._preset_sep = QFrame(self._left_panel)
         self._preset_sep.setFrameShape(QFrame.HLine)
@@ -816,13 +842,14 @@ class DateHeatmapPopover(QFrame):
         )
 
         self._presets_title.setStyleSheet(f"color: {tok.text_secondary}; font-size: 11px; font-weight: 600; padding: 2px 6px;")
+        self._repair_title.setStyleSheet(f"color: {tok.text_secondary}; font-size: 11px; font-weight: 600; padding: 2px 6px;")
         self._days_hint.setStyleSheet(f"color: {tok.text_secondary}; font-size: 10px;")
         self._lbl_any_year.setStyleSheet(f"color: {tok.text_secondary}; font-size: 11px; font-weight: 600;")
         self._lbl_less.setStyleSheet(f"color: {tok.text_secondary}; font-size: 10px;")
         self._lbl_more.setStyleSheet(f"color: {tok.text_secondary}; font-size: 10px;")
         for lbl in self._weekday_labels:
             lbl.setStyleSheet(f"color: {tok.text_secondary}; font-size: 10px; font-weight: 600;")
-        for sep in (self._preset_sep, self._v_div, self._footer_sep):
+        for sep in (self._repair_sep, self._preset_sep, self._v_div, self._footer_sep):
             sep.setStyleSheet(f"background-color: {tok.border_subtle}; border: none;")
         nav_qss = (
             f"QPushButton {{ background-color: {tok.bg_card}; color: {tok.text_primary};"

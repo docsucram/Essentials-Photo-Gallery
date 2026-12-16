@@ -2031,11 +2031,36 @@ class PeopleDirectoryView(QWidget):
                 dst_id = dlg.target_person_id()
                 if dst_id is not None:
                     try:
-                        self.repo.merge_people(person_id, dst_id)
+                        self.repo.merge_people(person_id, dst_id, recalculate_centroid=False)
                         self._apply_merge_in_place(person_id, dst_id)
                         self._emit_directory_updated_debounced()
+                        self._schedule_centroid_recalculation(int(dst_id))
                     except Exception as e:
                         QMessageBox.warning(self, "Merge Failed", f"Could not merge people: {e}")
+
+    def _schedule_centroid_recalculation(self, person_id: int) -> None:
+        """Recalculates merged person centroids off the GUI thread."""
+        engine = self.repo.engine
+
+        class _CentroidWorker(QRunnable):
+            def run(self) -> None:
+                try:
+                    from src.db.repository import CatalogRepository
+
+                    CatalogRepository(engine).recalculate_person_centroid(person_id)
+                except Exception:
+                    logging.getLogger(__name__).debug(
+                        "Background centroid recalculation failed for person %s",
+                        person_id,
+                        exc_info=True,
+                    )
+                finally:
+                    try:
+                        engine.close_thread_connections()
+                    except Exception:
+                        pass
+
+        QThreadPool.globalInstance().start(_CentroidWorker())
 
     def _on_review_person(self, person_id: int) -> None:
         self.person_selected.emit(person_id)

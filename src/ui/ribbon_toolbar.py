@@ -275,6 +275,10 @@ class RibbonToolbar(QWidget):
         super().__init__(parent)
         self.setObjectName("RibbonToolbar")
         self._defer_stylesheet = bool(defer_stylesheet)
+        from src.ui.icon_provider import get_icon_theme
+
+        self._init_icon_theme = get_icon_theme()
+        self._has_applied_theme_once = False
 
         self._arrange_by: ArrangeMode = "date"
         self._reverse_sort: bool = False
@@ -667,7 +671,7 @@ class RibbonToolbar(QWidget):
         self._apply_file_menu_stylesheet(False)
         _add_file_act("import", "Import photos and videos...", "import_media")
         _add_file_act("folder_add", "Add folder...", "add_folder")
-        _add_file_act("folder", "Folder manager...", "open_folder_manager")
+        _add_file_act("folder_manager", "Folder manager...", "open_folder_manager")
         from src.ui.folder_manager_dialog import _make_feature_icon
 
         self.act_show_private_folders = QAction(_make_feature_icon("private", True, size=24), "Unlock private folders", self)
@@ -678,13 +682,6 @@ class RibbonToolbar(QWidget):
         file_menu.addSeparator()
         self.act_file_export = _add_file_act("resize", "Export / Resize...", "resize_photo")
         _add_file_act("print", "Print...\tCtrl+P", "print")
-        file_menu.addSeparator()
-        _add_file_act("save", "Back up catalog...", "backup_catalog")
-        self.act_pause_write_back = QAction(make_wlpg_icon("pause", 24), "Pause file write-back", self)
-        self.act_pause_write_back.setCheckable(True)
-        self.act_pause_write_back.setChecked(True)
-        self.act_pause_write_back.triggered.connect(lambda: self.action_triggered.emit("toggle_pause_write_back"))
-        file_menu.addAction(self.act_pause_write_back)
         file_menu.addSeparator()
         _add_file_act("options", "Options...", "open_settings")
         _add_file_act("help", "Keyboard shortcuts\tF1", "show_shortcuts")
@@ -8872,7 +8869,8 @@ class RibbonToolbar(QWidget):
                 # Skip custom QWidgetAction-only menus (like WLPG rating menu with _WLPGStarRowWidget)
                 if any(isinstance(a, QWidgetAction) for a in m.actions()):
                     continue
-                m.setStyleSheet(menu_qss)
+                if existing_ss != menu_qss:
+                    m.setStyleSheet(menu_qss)
         self._last_menu_qss = menu_qss
 
     def _apply_menu_polish(self, menu: QMenu) -> None:
@@ -8893,7 +8891,9 @@ class RibbonToolbar(QWidget):
         self._current_theme_mode = "wlpg_aero"
         icon_check = (get_icons_dir() / "check_dark.svg").as_posix()
         arrow_drop_down = (get_icons_dir() / "arrow_dropdown_mini.svg").as_posix()
-        self.setStyleSheet(build_aero_ribbon_qss(icon_check, arrow_drop_down))
+        aero_qss = build_aero_ribbon_qss(icon_check, arrow_drop_down)
+        if self.styleSheet() != aero_qss:
+            self.setStyleSheet(aero_qss)
         for carousel in (getattr(self, "home_face_carousel", None), getattr(self, "find_face_carousel", None)):
             if carousel and hasattr(carousel, "set_dark_mode"):
                 carousel.set_dark_mode(False)
@@ -8904,12 +8904,6 @@ class RibbonToolbar(QWidget):
             if hasattr(btn, "_is_dark"):
                 btn._is_dark = False
                 btn.update()
-        for btn in getattr(self, "_responsive_secondary_buttons", []):
-            if hasattr(btn, "_is_dark"):
-                btn._is_dark = False
-            if hasattr(btn, "_theme_mode"):
-                btn._theme_mode = "modern"
-            btn.update()
         for btn in getattr(self, "_responsive_secondary_buttons", []):
             if hasattr(btn, "_is_dark"):
                 btn._is_dark = False
@@ -9067,7 +9061,9 @@ class RibbonToolbar(QWidget):
 
         icon_check = (get_icons_dir() / "check_white.svg").as_posix()
         arrow_drop_down = (get_icons_dir() / "arrow_dropdown_mini_dark.svg").as_posix()
-        self.setStyleSheet(build_dark_ribbon_qss(icon_check, arrow_drop_down, extra_qss))
+        dark_qss = build_dark_ribbon_qss(icon_check, arrow_drop_down, extra_qss)
+        if self.styleSheet() != dark_qss:
+            self.setStyleSheet(dark_qss)
         for carousel in (getattr(self, "home_face_carousel", None), getattr(self, "find_face_carousel", None)):
             if carousel and hasattr(carousel, "set_dark_mode"):
                 carousel.set_dark_mode(True)
@@ -9095,6 +9091,7 @@ class RibbonToolbar(QWidget):
             act.blockSignals(False)
 
     def apply_theme_mode(self, theme_name: str) -> None:
+        from src.ui.icon_provider import get_icon_theme
         from src.ui.theme_tokens import get_theme_tokens
 
         tok = get_theme_tokens(theme_name)
@@ -9104,7 +9101,6 @@ class RibbonToolbar(QWidget):
         self._applied_theme_mode = tok.name
         self._current_theme_mode = tok.name
         if tok.is_dark:
-            modern_qss = ""
             modern_qss = build_dark_modern_extra_qss() if tok.style_family == "modern" else ""
             self.set_dark_mode(True, extra_qss=modern_qss)
         elif tok.style_family == "modern":
@@ -9112,13 +9108,14 @@ class RibbonToolbar(QWidget):
         else:
             self.set_dark_mode(False)
         self._current_theme_mode = tok.name
-        self._apply_file_menu_stylesheet(tok.is_dark, tok.name)
-        self._apply_popup_themes(tok.name)
         for btn in getattr(self, "_responsive_secondary_buttons", []):
             if hasattr(btn, "_theme_mode"):
                 btn._theme_mode = theme_name
             btn.update()
-        self.refresh_icons()
+        cur_icon_theme = get_icon_theme()
+        if getattr(self, "_has_applied_theme_once", False) or cur_icon_theme != getattr(self, "_init_icon_theme", cur_icon_theme):
+            self.refresh_icons()
+        self._has_applied_theme_once = True
         if hasattr(self, "tab_widget") and self.tab_widget.tabBar():
             self.tab_widget.tabBar().update()
 
@@ -9128,7 +9125,9 @@ class RibbonToolbar(QWidget):
         self._current_theme_mode = "modern"
         self._apply_arrange_box_theme(False)
         arrow_drop_down = ARROW_DROPDOWN_PATH
-        self.setStyleSheet(build_fluent_ribbon_qss(arrow_drop_down))
+        fluent_qss = build_fluent_ribbon_qss(arrow_drop_down)
+        if self.styleSheet() != fluent_qss:
+            self.setStyleSheet(fluent_qss)
         for carousel in (getattr(self, "home_face_carousel", None), getattr(self, "find_face_carousel", None)):
             if carousel and hasattr(carousel, "set_dark_mode"):
                 carousel.set_dark_mode(False)

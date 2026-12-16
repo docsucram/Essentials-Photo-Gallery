@@ -11,6 +11,14 @@ import os
 import sys
 from pathlib import Path
 
+from src.utils.scan_logger import (
+    flush_startup_timings_log,
+    install_global_crash_logger,
+    record_startup_timing,
+)
+
+record_startup_timing("main_entered")
+
 # Keep Qt OpenGL off discrete NVIDIA OpenGL drivers (avoids Optimus/Overlay popup)
 # while giving QtWebEngine hardware-accelerated Direct3D 11 (ANGLE) compositing like WebView2.
 os.environ.setdefault("QT_OPENGL", "software")
@@ -37,7 +45,8 @@ from src.utils.paths import (
     is_volume_offline,
     set_custom_db_dir,
 )
-from src.utils.scan_logger import install_global_crash_logger
+
+record_startup_timing("imports_done")
 
 
 def _register_gallery_map_scheme_fast() -> None:
@@ -154,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     app = create_app(argv, defer_startup_hooks=True)
+    record_startup_timing("qapp_created")
     from src.ui.single_instance import SingleInstanceServer, try_handoff_to_running_instance
 
     if try_handoff_to_running_instance(args.file_path):
@@ -201,6 +211,7 @@ def main(argv: list[str] | None = None) -> int:
         catalog_path=db_dir / "catalog.db",
         thumbnails_path=db_dir / "thumbnails.db",
     )
+    record_startup_timing("db_engine_ready")
 
     window = PhotoGalleryMainWindow(
         engine=engine,
@@ -216,6 +227,13 @@ def main(argv: list[str] | None = None) -> int:
         window.apply_theme(args.theme)
     window.show()
     app.processEvents()
+    record_startup_timing("window_shown")
+    if args.file_path is not None:
+        flush_startup_timings_log(
+            theme=getattr(window, "current_theme", ""),
+            icon_pack=getattr(window, "current_icon_theme", ""),
+            catalog_db_path=engine.catalog_path,
+        )
     from src.imaging.image_loader import register_nextgen_codecs
 
     register_nextgen_codecs()
