@@ -13,7 +13,7 @@
 
   <p>
     <strong><a href="https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest">Download Windows Installer (.exe)</a></strong> ·
-    <a href="https://docsucram.github.io/Essentials-Photo-Gallery/">Website &amp; Guides</a> ·
+    <a href="https://docsucram.github.io/Essentials-Photo-Gallery/">Website</a> ·
     <a href="https://docsucram.github.io/Essentials-Photo-Gallery/blog/">Blog &amp; Guides</a> ·
     <a href="#features">Features</a> ·
     <a href="#supported-formats">Formats</a> ·
