@@ -319,7 +319,7 @@ class _Stage1QueryRunnable(QRunnable):
                 best_match=ctx["best_match"],
             )
         except Exception as exc:
-            logger.debug("Async Stage 1 query failed: %s", exc)
+            logger.warning("Async Stage 1 query failed: %s", exc)
         try:
             self.signals.finished.emit(self.generation, self.context, res)
         except RuntimeError:
@@ -660,6 +660,7 @@ class QueryInterpretationBar(QFrame):
         visual_count: int = 0,
         visual_capped: bool = False,
         visual_evaluated: bool = False,
+        visual_eligible: bool = False,
         best_match: bool = False,
     ) -> None:
         self._last_parsed = parsed
@@ -669,6 +670,7 @@ class QueryInterpretationBar(QFrame):
         self._visual_count = int(visual_count)
         self._visual_capped = bool(visual_capped)
         self._visual_evaluated = bool(visual_evaluated)
+        self._visual_eligible = bool(visual_eligible)
         del best_match
 
         if parsed is None or parsed.text_only or not parsed.raw_text.strip():
@@ -684,7 +686,7 @@ class QueryInterpretationBar(QFrame):
         has_visual = bool(
             semantic_installed
             and len(vq) >= 2
-            and (visual_busy or stage1_busy or visual_evaluated)
+            and (visual_busy or stage1_busy or visual_evaluated or visual_eligible)
         )
         if not (has_tokens or has_visual):
             self._clear_pills()
@@ -856,7 +858,7 @@ class QueryInterpretationBar(QFrame):
             self._semantic_installed
             and not parsed.text_only
             and len(vq) >= 2
-            and (self._visual_busy or self._stage1_busy or self._visual_evaluated)
+            and (self._visual_busy or self._stage1_busy or self._visual_evaluated or getattr(self, "_visual_eligible", False))
         )
         if show_vis and not vis_covered_by_token:
             vis_or_groups = tuple(getattr(parsed, "visual_or_groups", ()) or ())
@@ -967,6 +969,7 @@ class HybridSearchController(QObject):
         self._stage1_busy: bool = False
         self._stage1_pool = QThreadPool(self)
         self._stage1_pool.setMaxThreadCount(1)
+        self._inflight_stage1_runnables: set[QRunnable] = set()
 
         self._encoded_vec: Any = None
         self._encoded_query: str = ""
@@ -1075,9 +1078,12 @@ class HybridSearchController(QObject):
 
     def on_typing(self, raw_text: str) -> None:
         """Immediately cancel in-flight Stage 1/2 work while the user is typing/backspacing."""
+        cleaned = str(raw_text or "").strip()
+        if cleaned and cleaned == self._raw_text.strip() and self._stage1_busy:
+            return
         self._stage1_gen += 1
         self._stage2_timer.stop()
-        has_text = bool(str(raw_text or "").strip())
+        has_text = bool(cleaned)
         self._stage1_busy = has_text
         if has_text and not self._bar.isHidden():
             self._bar.set_visual_feedback(stage1_busy=True)
@@ -1096,6 +1102,9 @@ class HybridSearchController(QObject):
         if not txt.strip():
             self.reset()
             return
+        txt_lower = txt.lower()
+        if self._overrides:
+            self._overrides = {k: v for k, v in self._overrides.items() if k in txt_lower}
         self._raw_text = txt
         self._user_picked_sort_this_query = False
         self._reparse_stage1()
@@ -1172,6 +1181,7 @@ class HybridSearchController(QObject):
             visual_count=self._last_scoped_count,
             visual_capped=self._ai_hits_capped,
             visual_evaluated=self._visual_evaluated,
+            visual_eligible=eligible,
         )
 
     def _should_run_stage2(self) -> bool:
@@ -1380,11 +1390,16 @@ class HybridSearchController(QObject):
             "prev_ids": tuple(prev_ids) if prev_ids else None,
         }
         runnable = _Stage1QueryRunnable(gen, self._catalog_repo, ctx)
+        ctx["_runnable"] = runnable
+        self._inflight_stage1_runnables.add(runnable)
         runnable.signals.finished.connect(self._on_stage1_finished)
         self._stage1_pool.start(runnable)
         return gen
 
     def _on_stage1_finished(self, generation: int, context: dict[str, Any], result: Any) -> None:
+        runnable = context.pop("_runnable", None)
+        if runnable is not None:
+            self._inflight_stage1_runnables.discard(runnable)
         if generation != self._stage1_gen:
             return
         self._stage1_busy = False

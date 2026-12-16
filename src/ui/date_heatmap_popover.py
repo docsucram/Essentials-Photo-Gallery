@@ -777,6 +777,9 @@ class DateHeatmapPopover(QFrame):
         self._theme_name = tok.name
         self._tokens = tok
 
+        clear_fg = "#F87171" if tok.is_dark else "#B91C1C"
+        clear_hover_fg = "#FCA5A5" if tok.is_dark else "#DC2626"
+        clear_hover_bg = "rgba(248, 113, 113, 0.12)" if tok.is_dark else tok.bg_hover
         brd = tok.border_strong or tok.border_subtle
         self.setStyleSheet(
             f"QFrame#DateHeatmapPopover {{"
@@ -792,9 +795,9 @@ class DateHeatmapPopover(QFrame):
             f"QPushButton#PresetBtn:hover {{ background-color: {tok.bg_hover}; color: {tok.text_primary}; }}"
             f"QPushButton#ClearPresetBtn {{"
             f" text-align: left; padding: 4px 8px; border: none; border-radius: {tok.radius_sm}px;"
-            f" background-color: transparent; color: {tok.danger}; font-size: 12px;"
+            f" background-color: transparent; color: {clear_fg}; font-size: 12px;"
             f"}}"
-            f"QPushButton#ClearPresetBtn:hover {{ background-color: {tok.bg_hover}; }}"
+            f"QPushButton#ClearPresetBtn:hover {{ background-color: {clear_hover_bg}; color: {clear_hover_fg}; }}"
             f"QFrame#SegmentedSwitch {{"
             f" background-color: {tok.bg_card}; border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px;"
             f"}}"

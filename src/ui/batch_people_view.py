@@ -3846,7 +3846,25 @@ class BatchPeopleView(QWidget):
             self._schedule_async_rematch(min_score)
 
     def _schedule_async_rematch(self, min_score: float) -> None:
-        """Runs recalculate_signatures_and_rematch on a 1-thread background pool so Confirm All never stalls the UI."""
+        """Coalesces rapid confirm clicks (250 ms) and runs at most 1 _RematchWorker at a time."""
+        self._rematch_coalesce_score = float(min_score)
+        if getattr(self, "_rematch_running", False):
+            self._rematch_pending_score = float(min_score)
+            return
+        timer = getattr(self, "_rematch_coalesce_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(250)
+            timer.timeout.connect(self._launch_rematch_worker)
+            self._rematch_coalesce_timer = timer
+        timer.start()
+
+    def _launch_rematch_worker(self) -> None:
+        min_score = float(getattr(self, "_rematch_coalesce_score", 0.52))
+        if getattr(self, "_rematch_running", False):
+            self._rematch_pending_score = min_score
+            return
         pool = getattr(self, "_rematch_pool", None)
         if pool is None:
             pool = QThreadPool(self)
@@ -3880,9 +3898,6 @@ class BatchPeopleView(QWidget):
                     except RuntimeError:
                         pass
 
-        if getattr(self, "_rematch_running", False):
-            self._rematch_pending_score = float(min_score)
-            return
         self._rematch_running = True
         self._rematch_pending_score = None
 
@@ -3900,7 +3915,8 @@ class BatchPeopleView(QWidget):
             pending_score = getattr(self, "_rematch_pending_score", None)
             if pending_score is not None:
                 self._rematch_pending_score = None
-                self._schedule_async_rematch(float(pending_score))
+                self._rematch_coalesce_score = float(pending_score)
+                self._launch_rematch_worker()
                 return
             if self.isVisible():
                 self.refresh_suggestions(debounce=True)

@@ -34,7 +34,7 @@ Gallery/
 │   ├── CODE_HEALTH_AUDIT.md                     # Read-only AST maintainability, coupling & complexity audit baseline
 │   ├── editing_engine.md                        # Unified Edit & Create engine spec (math, LUTs, Depth & Light, markup UX)
 │   ├── BENCHMARKS.md                            # Verified 100k & 500k synthetic catalog benchmark report
-│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.33 backlog & feature concepts)
+│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.35 backlog & feature concepts)
 │   └── images/                                  # Screenshots referenced by README.md (excluded from PyInstaller dist)
 ├── db/
 │   └── schema.sql                               # Complete SQLite DDL: WAL, R*Tree, closure tables, albums, indexes, triggers
@@ -128,6 +128,8 @@ Gallery/
 │   │   ├── left_nav_dock.py                     # LeftNavigationDock: Albums, Folders, Dates, Places, Tags (AND/OR/NOT), People, Ratings, Cameras & Subjects
 │   │   ├── legacy_widgets.py                    # Shared lightweight legacy UI helper widgets extracted from dialogs & docks
 │   │   ├── main_window.py                       # PhotoGalleryMainWindow: Central coordinator, thread pools, status bar & shortcuts
+│   │   ├── main_window_albums.py                # Extracted Static & Smart Album creation, rename, cover picker, delete & rule-builder handlers
+│   │   ├── main_window_commands.py              # Extracted QUndoCommand classes, background backfill/preload workers & _FramelessResizeFilter
 │   │   ├── main_window_nav_helpers.py           # Extracted section-scoped nav dirty tracking, People entry filter clear & hierarchical Esc navigation
 │   │   ├── map_view.py                          # WorldMapView: QWebEngineView + bundled Leaflet + gallerythumb:// + Web Worker Supercluster
 │   │   ├── markup_assets.py                     # Pure-vector QPainter geometry & sticker painters (extended 16 stickers & 12 shapes)
@@ -144,8 +146,12 @@ Gallery/
 │   │   ├── properties_dialog.py                 # Two-tab Properties dialog (General + searchable read-only All Metadata with async load & Python fallback)
 │   │   ├── query_interpretation_bar.py          # Interactive Smart Search pill strip (NOT/OR/quote/size badges, Save as Smart Album), strictness slider & async two-stage controller
 │   │   ├── quick_preview_dialog.py              # Spacebar QuickLook preview popover for rapid Grid View culling
+│   │   ├── ribbon_action_dispatcher.py          # Extracted central ribbon/menu action router (`dispatch_ribbon_action`)
 │   │   ├── ribbon_menus_helper.py               # Extracted menu builders (View Theme/Icons, Find Subjects, Find Media type split, Doc override menus)
+│   │   ├── ribbon_qss.py                        # Pure QSS stylesheet builders (Aero, Dark, Fluent, File menu, corner & immersive buttons)
 │   │   ├── ribbon_toolbar.py                    # RibbonToolbar: Integrated Title Bar, QAT, streamlined Home/Edit/Find (consolidated Date taken heatmap popover)/Create/View (Group/Sort, Views ▾, Theme ▾, Zoom + Lock zoom) & contextual tabs
+│   │   ├── ribbon_widgets.py                    # Standalone ribbon sub-widgets, menus, carousels & icon helpers (re-exported by ribbon_toolbar.py)
+│   │   ├── right_dock_widgets.py                # Standalone right-inspector sub-widgets (sliders, histogram, tone curve, face/tag chips & click-to-edit controls)
 │   │   ├── right_tag_dock.py                    # TagAndCaptionDock: Info (Ctrl+I, interactive FolderBreadcrumbWidget, clickable Camera/Lens/Film pivot links, filename right-click Rename/Copy file path & async local-file face crop offload), Fine Tune (Ctrl+F), Depth & Light 2.0, hidden histogram short-circuit & ranked people autocomplete
 │   │   ├── search_scope_bar.py                  # 2-row SearchScopeBar: search input + Smart toggle, clickable + / / OR/AND toggle, Quick Filter/Sort/lazy Group pills, Find Similar slider & cached `has_any_film_mode()`
 │   │   ├── secondary_view_factory.py            # Lazy view factory & signal wiring keeping SingleMediaViewer/TimelineView/YearInReviewWorkspace/cv2 out of cold boot
@@ -191,7 +197,7 @@ Gallery/
 │       ├── thumb_scheduler.py                   # Two-tier viewport-center priority scheduler & ThumbnailWriteCoalescer
 │       ├── win32_dir_watcher.py                 # Minimal-root Windows ReadDirectoryChangesW subtree watcher (zero subfolder handles)
 │       └── xmp_sync_worker.py                   # MetadataSyncDaemon: Tier-1 lossless JPEG/PNG/WebP XMP, optional Tier-2 ExifTool HEIC/AVIF/JXL/TIFF/DNG/MP4/MOV + video lock deferral, opt-in RAW sidecars
-└── tests/                                       # Automated pytest regression suites (211 suites incl. test_architecture_boundaries.py) & scale benchmark harness
+└── tests/                                       # Automated pytest regression suites (223 suites incl. test_architecture_boundaries.py) & scale benchmark harness
 ```
 
 ---
@@ -289,7 +295,7 @@ CREATE INDEX idx_album_items_media ON album_items(media_id);
 +------------------------------------------------------------------------------------+
 ```
 
-### 3.1 Ribbon Toolbar & Integrated Title Bar (`src/ui/ribbon_toolbar.py`)
+### 3.1 Ribbon Toolbar & Integrated Title Bar (`src/ui/ribbon_toolbar.py`, `src/ui/ribbon_widgets.py`, `src/ui/ribbon_qss.py`)
 - **Primary Tabs:** `Home`, `Edit` (including small-icon **Copy edits** / **Paste edits** `Ctrl+Shift+C`/`Ctrl+Shift+V`), `Find` (including compact **`Camera & EXIF`**, exclusive **`Colour`** 10-swatch dropdown, and **`Favourites`** toggle in `File details`), `Create`, `View` (with **Badges** + **Photo stacks** in `Show details`, compact **Group by** / **Sort by** / **Reverse sort**, **Gallery / Albums / People / World Map / Compare**, **Slide show**, **Gallery Layout**, **Panes**, and quick **Theme ▾** switcher).
 - **Contextual Map Ribbon Mode:** Switching into World Map View replaces the standard editing tabs with a dedicated **`Map`** tab containing **Location Search** (embedded gazetteer/Nominatim search box + `Go`), **Map Style** (`Clean (Light)`, `Street (OSM)`, `Satellite`), **Map Filters** (`Year`, `Person`, `Rating` dropdowns synchronized live with the `SearchScopeBar`), **Navigation / Fit** (`Fit to photos`, `View area in grid`), **Panes** toggles, and **`Close map` (`Esc`)** at the far right.
 - **Contextual Compare Ribbon Mode:** Triggering multi-photo comparison (`Compare` / `C`) activates the dedicated **`Compare`** tab providing **Layout** controls (`Side-by-Side`, `Top / Bottom`, `3-Up`, `2x2 Quad`, `Wipe Slider`, `Swap Panes`), **Inspect & Sync** (`Lock Pan & Zoom`, `Zoom to Face (F)`, `1:1 (100%)`, `Fit to Pane`, `Focus Peaking`, `Clipping Warnings`, `AF Focus Points`, and `Dark Backdrop` toggle), **Select & Cull** (`Auto-Advance`, `Open Selected in Editor`), and **`Close Compare` (`Esc`)** immediately adjacent.

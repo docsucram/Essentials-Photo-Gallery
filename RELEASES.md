@@ -4,6 +4,45 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.35.0
+
+**Essentials Photo Gallery 0.35.0** delivers a major UI polish, dark-theme consistency, and speed pass across the Ribbon, Search bar, Gallery grid, and side panes — restyling the File menu with crisp 24×24 icons, unifying dark-mode popups and tooltips, fixing face-crop EXIF orientation and search/navigation edge cases, cutting empty cold startup under 1.5 seconds, and refactoring the core UI hub modules for long-term maintainability.
+
+### What's New
+
+- **Restyled File Menu (`24×24` Icons):** Redesigned the Ribbon **File** menu with crisp `24×24` icons, balanced spacing, and theme-matched styling across Light Aero, Light Modern, Dark Studio, and Dark Modern.
+
+### Improvements & Fixes
+
+- **Unified Dark-Theme Chrome & Readable Tooltips:** Fixed dark-on-black tooltips after switching from Dark Studio or Dark Modern to Light Aero or Light Modern, and unified dark-theme styling across Ribbon popups, Navigation Pane tag/album headers, Right Pane inputs/lists/links, and inline caption editing.
+- **Reliable Smart Search & Navigation Filtering:** Fixed typing a search word (such as `sunset`) after dismissing a search chip or switching folders so parsed search pills and filtered results appear consistently, preserved Camera and Subject filters when clearing a Place filter, and fixed Private folder context menus and inline renames.
+- **Ribbon, Grid & Right Pane Fixes:** Fixed reverse-sort toggling and compact **Find** dropdown widths, guarded star-bar clicks outside rating mode, fixed stale hover states and `Z` Pick shortcut handling in the Gallery grid, prevented arrow keys in the Right Pane from stealing focus from text inputs, synced Geotag coordinate tooltips, and fixed face-crop EXIF orientation and person-filter resets.
+- **Faster Cold Startup, Smooth Scrolling & Responsive Batch People:** Cut empty-library cold startup under 1.5 seconds (`~1.47 s` under Light Aero), deferred building the Ribbon Tags menu until opened, prevented redundant background face scans from colliding with live re-matching in Batch People, cached Windows "Open with" lookups, and kept Gallery scrolling under `13.4 ms` per frame (`60 FPS`).
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Restyled File Menu & Ribbon Fixes (`src/ui/ribbon_toolbar.py`, `src/ui/ribbon_widgets.py`, `src/ui/ribbon_qss.py`, `tests/test_v035_ribbon_fixes.py`):**
+  - Restyled the Ribbon **File** menu with `24×24` icons and theme-consistent QSS across all 4 `ThemeTokens` themes (`wlpg_aero`, `modern`, `dark`, `dark_modern`).
+  - Fixed `reverse_sort` emitting `arrange_changed` cleanly without `NameError`, guarded rated-mode toggles before `rating_selected`, aligned compact **Find** dropdown widths and split-button icon sizes, and unified dark-theme Ribbon popup menus.
+  - Made `WLPGTagsMenu.populate()` defer `WLPGTagsMenuWidget` / `QAction` construction until `aboutToShow` or `actions()` access (`_flush_pending_tags()`).
+- **Dark → Light Tooltip Chrome, Search Trigger & Batch People Responsiveness (`src/ui/theme_tokens.py`, `src/ui/query_interpretation_bar.py`, `src/ui/search_scope_bar.py`, `src/ui/batch_people_view.py`, `src/ui/main_window.py`):**
+  - Added `sync_app_tooltip_chrome()`, `_build_tooltip_qss()`, and `_apply_tooltip_palette_roles()` in `src/ui/theme_tokens.py`, wired from `MainWindow.apply_theme()` and `install_universal_tooltip_filter()`, updating `QApplication.setStyleSheet(popup_chrome_qss(tok))`, `QToolTip.setPalette()`, and existing `qtooltip_label` top-level widgets on every theme transition.
+  - Fixed `HybridSearchController` (`on_typing()`, `on_search_text_changed()` override pruning, `_inflight_stage1_runnables` lifetime, `QueryInterpretationBar.set_state(..., visual_eligible=...)`) and flushed pending debounced `SearchScopeBar` text on `MainWindow._on_nav_filter_changed()` so re-typing or switching folders reliably triggers Stage 1/2 search and renders visual pills.
+  - Coalesced `BatchPeopleView._schedule_async_rematch()` (`250 ms` single-flight), skipped redundant `start_face_detection()` calls during `_on_batch_faces_confirmed()` while `BatchPeopleView` is open (running on `close_batch_people_view()` when modified), and staggered `_schedule_startup_integrity_check` (`8500 ms`) and `_maybe_start_startup_face_scan` (`9500 ms`).
+- **Grid View, Left Nav, Right Dock & MainWindow Fixes (`src/ui/grid_view.py`, `src/ui/left_nav_dock.py`, `src/ui/right_tag_dock.py`, `src/ui/main_window.py`, `tests/test_v035_grid_view_fixes.py`, `tests/test_v035_left_nav_fixes.py`, `tests/test_v035_right_dock_fixes.py`, `tests/test_v035_main_window_fixes.py`):**
+  - Guarded star-bar clicks in non-rating modes, reset delegate hover state on `leaveEvent`, checked active layout mode in background context menu, fixed `Z` Pick shortcut and `record_by_id` lookup, styled inline caption editing for dark themes, and bounded scaled pixmap cache with LRU eviction.
+  - Fixed Private folder context menu real path/name, dark-theme tag states and album subheader contrast, inline folder rename cancel/lock-prefix preservation, and preserving Camera/Subject filters when clearing Place filters.
+  - Guarded Right Dock arrow keys when text inputs are not focused, synced geotag coordinates/tooltips on place selection/clear, styled dark-theme Right Dock inputs/lists/link buttons, and fixed face-crop EXIF orientation and person-filter resets.
+  - Fixed `NameError`s in person-face linking, dock retagging, and grid batch paste adjustments; ensured lazy views stay `None` at cold boot and on stray action dispatches; deduplicated `PhotoGalleryMainWindow` methods; and cached `get_windows_open_with_apps()`.
+- **Core UI Hub Modularization & Cold-Boot / Scroll Benchmarks (`src/ui/ribbon_widgets.py`, `src/ui/ribbon_qss.py`, `src/ui/right_dock_widgets.py`, `src/ui/main_window_commands.py`, `src/ui/ribbon_action_dispatcher.py`, `src/ui/main_window_albums.py`, `docs/BENCHMARKS.md`):**
+  - Extracted 6 dedicated UI modules from `ribbon_toolbar.py`, `right_tag_dock.py`, and `main_window.py` while keeping all `tests/test_architecture_boundaries.py` LOC ceilings and cold-boot lazy-loading guarantees intact.
+  - Cut empty-DB cold boot to `1,465.7 ms` (`wlpg_aero`) / `1,560.4 ms` (`dark_modern`) and verified `p95: 9.16 ms` (`60 FPS`) warm grid scrolling (recorded in Section 10 of `docs/BENCHMARKS.md`).
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.34.0
 
 **Essentials Photo Gallery 0.34.0** expands format support with native Windows JPEG XR viewing (including HDR screenshots), `.jfif`, legacy videos, and additional camera RAWs, hardens cross-app XMP compatibility, sharpens ultra-wide thumbnails, polishes the Search bar, Options tabs, and dark-theme autocomplete popups, and speeds up cold startup and search parsing.

@@ -185,3 +185,110 @@ Read-only AST measurement across the `v0.32.0` working tree (reflecting `SingleM
 | **`right_tag_dock.py` LOC** | 8,747 (v0.20.0) | **8,829** | `+82` LOC |
 | **`repository.py` LOC** | 8,677 (v0.20.0) | **8,822** | `+145` LOC |
 | **`left_nav_dock.py` / `dialogs.py` / `grid_view.py` / `batch_people_view.py` LOC** | — | **5,433 / 5,348 / 4,882 / 4,040** | Current top-10 remaining > 1,500 LOC |
+
+---
+
+## 9. `v0.35.0-pre` AST Static Health Audit & Modularization Delta
+
+Read-only Python AST & static inspection across `src/` and `tests/` (`src/` and `tests/` untouched).
+
+### 9.1 Total Scale (vs. `v0.32.0` Baseline)
+
+| Metric | `v0.32.0` Baseline | `v0.35.0-pre` Current | Delta |
+| :--- | ---: | ---: | :--- |
+| **`src/` Python files** | 144 | **159** | `+15` focused modules |
+| **`src/` Total LOC** | 189,652 | **195,534** | `+5,882` LOC (`182,686` executable + `12,848` `gazetteer_data.py`) |
+| **`tests/` Pytest suites (`test_*.py`) / total `.py`** | 206 / 212 | **223 / 229** | `+17` test suites (`+17` `.py` files) |
+| **`tests/` Total LOC / `test_*` cases** | 64,198 / 1,275 | **68,085 / 1,372** | `+3,887` LOC / `+97` test cases (`34.8%` test-to-source LOC ratio) |
+| **`src/` files > 1,500 LOC** | 28 | **30** | Includes 1 static table (`gazetteer_data.py`, `12,848` LOC) |
+
+### 9.2 Hub-File LOC Comparison (`v0.32.0` vs. `v0.35.0-pre` Splits)
+
+| Hub File | `v0.32.0` LOC | `v0.35.0-pre` LOC | Delta | Notes |
+| :--- | ---: | ---: | ---: | :--- |
+| `src/ui/main_window.py` | 15,229 | **13,347** | **`-1,882`** | Action dispatch, commands & state helpers extracted |
+| `src/ui/media_viewer.py` | 11,294 | **11,417** | `+123` | Viewer + Markup + Spot Fix + Crop + Video |
+| `src/ui/ribbon_toolbar.py` | 13,940 | **9,155** | **`-4,785`** | `wlpg_icons.py` (`3,460`) & `ribbon_widgets.py` (`3,299`) extracted |
+| `src/db/repository.py` | 8,822 | **8,830** | `+8` | Catalog + Thumbnail + Smart Albums compiler |
+| `src/ui/right_tag_dock.py` | 8,829 | **6,395** | **`-2,434`** | Fine-tune / dock panels split |
+| `src/ui/dialogs.py` | 5,348 | **4,930** | **`-418`** | Options / dialog helpers split |
+
+### 9.3 Top 15 Largest `.py` Files in `src/`
+
+| Rank | File | LOC | Classes | Functions / Methods |
+| ---: | :--- | ---: | ---: | ---: |
+| 1 | `src/ui/main_window.py` | **13,347** | 1 | 459 |
+| 2 | `src/core/gazetteer_data.py` | **12,848** | 0 | 0 |
+| 3 | `src/ui/media_viewer.py` | **11,417** | 14 | 375 |
+| 4 | `src/ui/ribbon_toolbar.py` | **9,155** | 1 | 216 |
+| 5 | `src/db/repository.py` | **8,830** | 4 | 232 |
+| 6 | `src/ui/right_tag_dock.py` | **6,395** | 1 | 160 |
+| 7 | `src/ui/left_nav_dock.py` | **5,390** | 4 | 159 |
+| 8 | `src/ui/dialogs.py` | **4,930** | 10 | 153 |
+| 9 | `src/ui/grid_view.py` | **4,847** | 4 | 129 |
+| 10 | `src/ui/batch_people_view.py` | **4,040** | 10 | 131 |
+| 11 | `src/ui/wlpg_icons.py` | **3,460** | 0 | 9 |
+| 12 | `src/ui/duplicate_finder_dialog.py` | **3,307** | 7 | 126 |
+| 13 | `src/ui/ribbon_widgets.py` | **3,299** | 21 | 123 |
+| 14 | `src/imaging/creative_effects.py` | **3,183** | 2 | 72 |
+| 15 | `src/ui/map_view.py` | **2,965** | 9 | 116 |
+
+### 9.4 Complexity & Hygiene
+
+Across `src/`, **271 functions/methods exceed 100 LOC**.
+
+#### Top 15 Longest Functions / Methods in `src/`
+| Rank | File | Function / Method | Line | LOC | Cyclomatic (CC) |
+| ---: | :--- | :--- | ---: | ---: | ---: |
+| 1 | `src/ui/wlpg_icons.py` | `_render_aero_raw` | 280 | **3,055** | 257 |
+| 2 | `src/core/query_parser.py` | `parse_hybrid_query` | 407 | **1,783** | 685 |
+| 3 | `src/db/repository.py` | `CatalogRepository.query_media_records` | 1220 | **980** | 346 |
+| 4 | `src/db/connection.py` | `DualDatabaseEngine._migrate_catalog_schema` | 241 | **978** | 154 |
+| 5 | `src/ui/ribbon_toolbar.py` | `RibbonToolbar._build_markup_tab` | 6633 | **975** | 27 |
+| 6 | `src/imaging/opencv_engine.py` | `render_adjusted_image` | 642 | **891** | 187 |
+| 7 | `src/ui/media_viewer.py` | `SingleMediaViewer.eventFilter` | 10258 | **863** | 350 |
+| 8 | `src/ui/right_tag_dock.py` | `TagAndCaptionDock._build_fine_tune_page` | 1329 | **853** | 21 |
+| 9 | `src/ui/ribbon_action_dispatcher.py` | `dispatch_ribbon_action` | 22 | **804** | 363 |
+| 10 | `src/ui/dialogs.py` | `AppSettingsDialog.__init__` | 442 | **748** | 36 |
+| 11 | `src/ui/right_tag_dock.py` | `TagAndCaptionDock._apply_stylesheet` | 5690 | **584** | 12 |
+| 12 | `src/ui/ribbon_toolbar.py` | `RibbonToolbar.__init__` | 274 | **580** | 4 |
+| 13 | `src/ui/right_tag_dock.py` | `TagAndCaptionDock._build_info_page` | 749 | **576** | 10 |
+| 14 | `src/ui/media_viewer.py` | `SingleMediaViewer.__init__` | 1641 | **519** | 10 |
+| 15 | `src/ui/map_view.py` | `generate_leaflet_html` | 404 | **514** | 2 |
+
+#### Top 15 Highest-Branching (Cyclomatic Complexity) Functions / Methods in `src/`
+| Rank | File | Function / Method | Line | CC | LOC |
+| ---: | :--- | :--- | ---: | ---: | ---: |
+| 1 | `src/core/query_parser.py` | `parse_hybrid_query` | 407 | **685** | 1,783 |
+| 2 | `src/ui/ribbon_action_dispatcher.py` | `dispatch_ribbon_action` | 22 | **363** | 804 |
+| 3 | `src/ui/media_viewer.py` | `SingleMediaViewer.eventFilter` | 10258 | **350** | 863 |
+| 4 | `src/db/repository.py` | `CatalogRepository.query_media_records` | 1220 | **346** | 980 |
+| 5 | `src/ui/wlpg_icons.py` | `_render_aero_raw` | 280 | **257** | 3,055 |
+| 6 | `src/imaging/opencv_engine.py` | `render_adjusted_image` | 642 | **187** | 891 |
+| 7 | `src/ui/left_nav_dock.py` | `LeftNavigationDock.refresh_trees` | 1783 | **176** | 450 |
+| 8 | `src/ui/left_nav_dock.py` | `LeftNavigationDock._on_tree_selection_changed` | 2915 | **166** | 299 |
+| 9 | `src/db/connection.py` | `DualDatabaseEngine._migrate_catalog_schema` | 241 | **154** | 978 |
+| 10 | `src/db/repository.py` | `_compile_single_smart_rule` | 8307 | **154** | 422 |
+| 11 | `src/utils/xmp_parser.py` | `parse_xmp_packet_bytes` | 108 | **143** | 313 |
+| 12 | `src/ui/right_tag_dock.py` | `TagAndCaptionDock.bind_selection` | 4625 | **137** | 404 |
+| 13 | `src/utils/media_metadata.py` | `extract_media_metadata` | 464 | **137** | 350 |
+| 14 | `src/ui/left_nav_dock.py` | `LeftNavigationDock._sync_tree_selection` | 2605 | **128** | 293 |
+| 15 | `src/db/hybrid_sql_filters.py` | `append_hybrid_sql_filters` | 185 | **127** | 264 |
+
+#### Hygiene & Architectural Checks
+- **Duplicate method names in `src/ui/`:** **0** shadowed methods across all UI classes.
+- **Non-UI layer violations (`core/`, `db/`, `imaging/`, `utils/` → `src.ui` / `QtWidgets`):** **0** violations.
+- **Circular imports:** **0** top-level cycles; **2** lazy function-local SCCs (unchanged from `v0.21.0`):
+  - `src.core.face_engine` ↔ `src.imaging.{creative_effects, image_loader, opencv_engine}`
+  - `src.ui.dialogs` ↔ `src.ui.options_dialog`
+- **Inline `.setStyleSheet(` sprawl in `src/ui/`:** **1,030** calls total (vs. `932` in `v0.21.0` / `1,068` in `v0.20.0`). Top 10 files:
+  1. `src/ui/batch_people_view.py` (**85**)
+  2. `src/ui/ribbon_widgets.py` (**78**)
+  3. `src/ui/dialogs.py` (**72**)
+  4. `src/ui/duplicate_finder_dialog.py` (**69**)
+  5. `src/ui/right_tag_dock.py` (**68**)
+  6. `src/ui/search_scope_bar.py` (**60**)
+  7. `src/ui/media_viewer.py` (**57**)
+  8. `src/ui/options_dialog.py` (**56**)
+  9. `src/ui/ribbon_toolbar.py` (**55**)
+  10. `src/ui/person_header_bar.py` (**34**)

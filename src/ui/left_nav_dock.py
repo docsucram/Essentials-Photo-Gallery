@@ -16,6 +16,7 @@ import time
 
 logger = logging.getLogger(__name__)
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -83,12 +84,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.ui.legacy_widgets import FavouritesMenu
 from src.db.repository import ArrangeMode, CatalogRepository, FilterQuerySpec
 from src.ui import icon_provider
 from src.ui.dialogs import TagMergeConfirmDialog
 from src.ui.icon_provider import make_person_avatar_pixmap, make_wlpg_icon
-from src.ui.theme_tokens import ThemeTokens, get_theme_tokens, left_nav_qss
+from src.ui.theme_tokens import ThemeTokens, get_theme_tokens, left_nav_qss, menu_stylesheet
 
 _NODE_TYPE_ROLE = Qt.UserRole + 10
 _NODE_PAYLOAD_ROLE = Qt.UserRole + 11
@@ -97,6 +97,59 @@ _OLD_NAME_ROLE = Qt.UserRole + 13
 _OLD_PATH_ROLE = Qt.UserRole + 14
 _HAS_AVATAR_ROLE = Qt.UserRole + 15
 _DESCENDANT_SELECTED_ROLE = Qt.UserRole + 16
+
+
+@lru_cache(maxsize=8)
+def _make_builtin_smart_icon(kind: str) -> QIcon:
+    """Builds and caches the 4 built-in Smart Album icons (heart, picked, rejected, unflagged)."""
+    from PySide6.QtGui import QLinearGradient, QPainterPath, QPolygonF
+
+    pm = QPixmap(32, 32)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    if kind == "heart":
+        p.setPen(Qt.NoPen)
+        cx, cy, r = 16.0, 16.0, 8.6
+        grad = QLinearGradient(cx, cy - r, cx, cy + r)
+        grad.setColorAt(0.0, QColor("#FB7185"))
+        grad.setColorAt(1.0, QColor("#E11D48"))
+        p.setBrush(grad)
+        hpath = QPainterPath()
+        hpath.moveTo(cx, cy + 1.0 * r)
+        hpath.cubicTo(cx - 1.15 * r, cy + 0.30 * r, cx - 1.20 * r, cy - 0.72 * r, cx - 0.64 * r, cy - 0.96 * r)
+        hpath.cubicTo(cx - 0.28 * r, cy - 1.12 * r, cx - 0.06 * r, cy - 0.76 * r, cx, cy - 0.46 * r)
+        hpath.cubicTo(cx + 0.06 * r, cy - 0.76 * r, cx + 0.28 * r, cy - 1.12 * r, cx + 0.64 * r, cy - 0.96 * r)
+        hpath.cubicTo(cx + 1.20 * r, cy - 0.72 * r, cx + 1.15 * r, cy + 0.30 * r, cx, cy + 1.0 * r)
+        p.drawPath(hpath)
+    elif kind == "picked":
+        banner = QPolygonF([QPointF(9.0, 6.0), QPointF(26.0, 11.5), QPointF(9.0, 17.5)])
+        grad = QLinearGradient(9.0, 6.0, 9.0, 18.0)
+        grad.setColorAt(0.0, QColor("#F87171"))
+        grad.setColorAt(0.5, QColor("#DC2626"))
+        grad.setColorAt(1.0, QColor("#991B1B"))
+        p.setPen(QPen(QColor("#7F1D1D"), 1.2))
+        p.setBrush(grad)
+        p.drawPolygon(banner)
+        p.setPen(QPen(QColor("#94A3B8"), 2.4, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(8, 5, 8, 27)
+    elif kind == "rejected":
+        p.setPen(QPen(QColor("#94A3B8"), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(8, 5, 8, 27)
+        banner = QPolygonF([QPointF(8.0, 6.0), QPointF(25.0, 11.5), QPointF(8.0, 17.5)])
+        p.drawPolygon(banner)
+        p.setPen(QPen(QColor("#EF4444"), 2.8, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(5, 26, 27, 5)
+    else:  # unflagged
+        p.setPen(QPen(QColor("#94A3B8"), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(8, 5, 8, 27)
+        banner = QPolygonF([QPointF(8.0, 6.0), QPointF(25.0, 11.5), QPointF(8.0, 17.5)])
+        p.drawPolygon(banner)
+    p.end()
+    pm.setDevicePixelRatio(2.0)
+    return QIcon(pm)
 
 
 class _NoRowIndicatorStyle(QProxyStyle):
@@ -217,42 +270,26 @@ class _LeftNavTree(QTreeWidget):
         self._drag_expand_timer.setInterval(450)
         self._drag_expand_timer.timeout.connect(self._on_drag_expand_timeout)
 
-    def _apply_drag_badge_style(self, is_dark: bool = False) -> None:
+    def _apply_drag_badge_style(self, is_dark: bool = False, theme_name: str | None = None) -> None:
         self._is_dark = bool(is_dark)
-        if is_dark:
-            self._drag_badge.setStyleSheet(
-                """
-                QFrame#NavDragBadge {
-                    background-color: #1E293B;
-                    border: 1px solid #3B82F6;
-                    border-radius: 3px;
-                }
-                QFrame#NavDragBadge QLabel {
-                    background: transparent;
-                    color: #F8FAFC;
-                    font-family: 'Segoe UI';
-                    font-size: 8.5pt;
-                    font-weight: 600;
-                }
-                """
-            )
-        else:
-            self._drag_badge.setStyleSheet(
-                """
-                QFrame#NavDragBadge {
-                    background-color: #FFFFFF;
-                    border: 1px solid #0078D7;
-                    border-radius: 3px;
-                }
-                QFrame#NavDragBadge QLabel {
-                    background: transparent;
-                    color: #003399;
-                    font-family: 'Segoe UI';
-                    font-size: 8.5pt;
-                    font-weight: 600;
-                }
-                """
-            )
+        tok = get_theme_tokens(theme_name, is_dark=self._is_dark)
+        text_col = tok.text_primary if tok.is_dark else "#003399"
+        self._drag_badge.setStyleSheet(
+            f"""
+            QFrame#NavDragBadge {{
+                background-color: {tok.bg_elevated};
+                border: 1px solid {tok.accent};
+                border-radius: 3px;
+            }}
+            QFrame#NavDragBadge QLabel {{
+                background: transparent;
+                color: {text_col};
+                font-family: 'Segoe UI';
+                font-size: 8.5pt;
+                font-weight: 600;
+            }}
+            """
+        )
 
     def _set_drag_badge(self, text: str, icon_kind: str | None = None) -> None:
         self._drag_badge_text.setText(text)
@@ -303,8 +340,6 @@ class _LeftNavTree(QTreeWidget):
         super().keyPressEvent(event)
 
     def _apply_context_menu_style(self, menu: QMenu) -> None:
-        from src.ui.theme_tokens import menu_stylesheet
-
         menu.setStyleSheet(menu_stylesheet(is_dark=self._is_dark))
 
     def _show_right_drop_menu(self) -> str:
@@ -1177,7 +1212,7 @@ class LeftNavigationDock(QDockWidget):
             self._nav_delegate.set_tokens(tok)
         self.setStyleSheet(left_nav_qss(tok))
         if hasattr(self, "tree") and hasattr(self.tree, "_apply_drag_badge_style"):
-            self.tree._apply_drag_badge_style(tok.is_dark)
+            self.tree._apply_drag_badge_style(tok.is_dark, tok.name)
         self._sync_tree_item_colors()
         self.refresh_icons()
 
@@ -1196,8 +1231,8 @@ class LeftNavigationDock(QDockWidget):
         self.apply_theme_mode(target)
 
     def _sync_tree_item_colors(self) -> None:
-        is_dark = getattr(self, "_dark_mode", False)
-        sec_brush = QBrush(QColor("#93C5FD" if is_dark else "#1E395B"))
+        tok = get_theme_tokens(getattr(self, "_current_theme_mode", "wlpg_aero"))
+        sec_brush = QBrush(QColor("#93C5FD" if tok.is_dark else "#1E395B"))
         prev_updating = self._updating_tree
         self._updating_tree = True
         self.tree.blockSignals(True)
@@ -1206,6 +1241,16 @@ class LeftNavigationDock(QDockWidget):
                 top = self.tree.topLevelItem(i)
                 if top is not None:
                     top.setForeground(0, sec_brush)
+            for sub_root in (
+                getattr(self, "root_my_albums", None),
+                getattr(self, "root_smart_albums", None),
+            ):
+                if sub_root is not None:
+                    sub_root.setForeground(0, sec_brush)
+            for t_item in getattr(self, "_tag_items", {}).values():
+                if t_item is not None:
+                    state = t_item.data(0, _TAG_FILTER_STATE_ROLE) or "neutral"
+                    self._apply_tag_item_visual_state(t_item, state)
         finally:
             self.tree.blockSignals(False)
             self._updating_tree = prev_updating
@@ -2350,57 +2395,6 @@ class LeftNavigationDock(QDockWidget):
         rejected_cnt = int(counts.get("rejected", 0))
         unflagged_cnt = int(counts.get("unflagged", 0))
 
-        def _make_builtin_smart_icon(kind: str) -> QIcon:
-            from PySide6.QtCore import QPointF
-            from PySide6.QtGui import QLinearGradient, QPainterPath, QPolygonF
-
-            pm = QPixmap(32, 32)
-            pm.fill(Qt.transparent)
-            p = QPainter(pm)
-            p.setRenderHint(QPainter.Antialiasing, True)
-            if kind == "heart":
-                p.setPen(Qt.NoPen)
-                cx, cy, r = 16.0, 16.0, 8.6
-                grad = QLinearGradient(cx, cy - r, cx, cy + r)
-                grad.setColorAt(0.0, QColor("#FB7185"))
-                grad.setColorAt(1.0, QColor("#E11D48"))
-                p.setBrush(grad)
-                hpath = QPainterPath()
-                hpath.moveTo(cx, cy + 1.0 * r)
-                hpath.cubicTo(cx - 1.15 * r, cy + 0.30 * r, cx - 1.20 * r, cy - 0.72 * r, cx - 0.64 * r, cy - 0.96 * r)
-                hpath.cubicTo(cx - 0.28 * r, cy - 1.12 * r, cx - 0.06 * r, cy - 0.76 * r, cx, cy - 0.46 * r)
-                hpath.cubicTo(cx + 0.06 * r, cy - 0.76 * r, cx + 0.28 * r, cy - 1.12 * r, cx + 0.64 * r, cy - 0.96 * r)
-                hpath.cubicTo(cx + 1.20 * r, cy - 0.72 * r, cx + 1.15 * r, cy + 0.30 * r, cx, cy + 1.0 * r)
-                p.drawPath(hpath)
-            elif kind == "picked":
-                banner = QPolygonF([QPointF(9.0, 6.0), QPointF(26.0, 11.5), QPointF(9.0, 17.5)])
-                grad = QLinearGradient(9.0, 6.0, 9.0, 18.0)
-                grad.setColorAt(0.0, QColor("#F87171"))
-                grad.setColorAt(0.5, QColor("#DC2626"))
-                grad.setColorAt(1.0, QColor("#991B1B"))
-                p.setPen(QPen(QColor("#7F1D1D"), 1.2))
-                p.setBrush(grad)
-                p.drawPolygon(banner)
-                p.setPen(QPen(QColor("#94A3B8"), 2.4, Qt.SolidLine, Qt.RoundCap))
-                p.drawLine(8, 5, 8, 27)
-            elif kind == "rejected":
-                p.setPen(QPen(QColor("#94A3B8"), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-                p.setBrush(Qt.NoBrush)
-                p.drawLine(8, 5, 8, 27)
-                banner = QPolygonF([QPointF(8.0, 6.0), QPointF(25.0, 11.5), QPointF(8.0, 17.5)])
-                p.drawPolygon(banner)
-                p.setPen(QPen(QColor("#EF4444"), 2.8, Qt.SolidLine, Qt.RoundCap))
-                p.drawLine(5, 26, 27, 5)
-            else:  # unflagged
-                p.setPen(QPen(QColor("#94A3B8"), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-                p.setBrush(Qt.NoBrush)
-                p.drawLine(8, 5, 8, 27)
-                banner = QPolygonF([QPointF(8.0, 6.0), QPointF(25.0, 11.5), QPointF(8.0, 17.5)])
-                p.drawPolygon(banner)
-            p.end()
-            pm.setDevicePixelRatio(2.0)
-            return QIcon(pm)
-
         if getattr(self, "_show_smart_favourites", True):
             fav_item = QTreeWidgetItem([f"Favourites ({fav_cnt})"])
             fav_item.setData(0, _NODE_TYPE_ROLE, "favourites")
@@ -2577,6 +2571,7 @@ class LeftNavigationDock(QDockWidget):
     def _apply_tag_item_visual_state(
         self, item: QTreeWidgetItem, state: Literal["neutral", "include", "exclude"]
     ) -> None:
+        tok = get_theme_tokens(getattr(self, "_current_theme_mode", "wlpg_aero"))
         base_text = item.text(0)
         if base_text.startswith("[NOT] "):
             base_text = base_text[6:]
@@ -2586,20 +2581,22 @@ class LeftNavigationDock(QDockWidget):
             font.setStrikeOut(False)
             font.setBold(True)
             item.setFont(0, font)
-            item.setForeground(0, QBrush(QColor("#005A9E")))
+            inc_col = (tok.nav_sel_accent_bar or "#60A5FA") if tok.is_dark else "#005A9E"
+            item.setForeground(0, QBrush(QColor(inc_col)))
             item.setText(0, base_text)
             item.setSelected(True)
         elif state == "exclude":
             font.setStrikeOut(True)
             font.setBold(True)
             item.setFont(0, font)
-            item.setForeground(0, QBrush(QColor("#C50F1F")))
+            exc_col = "#F87171" if tok.is_dark else "#C50F1F"
+            item.setForeground(0, QBrush(QColor(exc_col)))
             item.setText(0, f"[NOT] {base_text}")
         else:
             font.setStrikeOut(False)
             font.setBold(False)
             item.setFont(0, font)
-            item.setForeground(0, QBrush(QColor("#1E395B")))
+            item.setForeground(0, QBrush(QColor(tok.text_primary)))
             item.setText(0, base_text)
 
     # -------------------------------------------------------------------------
@@ -3289,6 +3286,8 @@ class LeftNavigationDock(QDockWidget):
                 self._include_tag_ids.clear()
                 self._exclude_tag_ids.clear()
                 self._untagged_only = False
+                if hasattr(self, "item_untagged") and self.item_untagged is not None:
+                    self.item_untagged.setSelected(False)
                 for t_item in self._tag_items.values():
                     t_item.setSelected(False)
                     self._apply_tag_item_visual_state(t_item, "neutral")
@@ -3403,7 +3402,13 @@ class LeftNavigationDock(QDockWidget):
 
             # User committed a new name: finish editing
             old_path = self._editing_folder_old_path
+            is_priv = bool(
+                getattr(self, "_editing_folder_was_private", False)
+                or item.toolTip(0).endswith(" (Private)")
+            )
             self._editing_folder_item = None
+            self._editing_folder_was_private = False
+            restore_old_text = f"🔒 {old_name}" if is_priv and not old_name.startswith("🔒 ") else old_name
             self._updating_tree = True
             try:
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
@@ -3413,7 +3418,7 @@ class LeftNavigationDock(QDockWidget):
             if not new_name:
                 self._updating_tree = True
                 try:
-                    item.setText(0, old_name)
+                    item.setText(0, restore_old_text)
                 finally:
                     self._updating_tree = False
                 return
@@ -3422,7 +3427,7 @@ class LeftNavigationDock(QDockWidget):
             if any(c in invalid_chars for c in new_name):
                 self._updating_tree = True
                 try:
-                    item.setText(0, old_name)
+                    item.setText(0, restore_old_text)
                 finally:
                     self._updating_tree = False
                 QToolTip.showText(
@@ -3438,7 +3443,7 @@ class LeftNavigationDock(QDockWidget):
             if new_p.exists():
                 self._updating_tree = True
                 try:
-                    item.setText(0, old_name)
+                    item.setText(0, restore_old_text)
                 finally:
                     self._updating_tree = False
                 QToolTip.showText(
@@ -3466,7 +3471,7 @@ class LeftNavigationDock(QDockWidget):
                 logger.warning("Could not rename folder '%s' -> '%s': %s", old_p, new_p, rename_err)
                 self._updating_tree = True
                 try:
-                    item.setText(0, old_name)
+                    item.setText(0, restore_old_text)
                 finally:
                     self._updating_tree = False
                 QMessageBox.warning(
@@ -3476,10 +3481,12 @@ class LeftNavigationDock(QDockWidget):
                 )
                 return
 
+            display_name = f"🔒 {new_name}" if is_priv else new_name
+            tooltip_str = f"{new_p} (Private)" if is_priv else str(new_p)
             self._updating_tree = True
             try:
-                item.setText(0, new_name)
-                item.setToolTip(0, str(new_p))
+                item.setText(0, display_name)
+                item.setToolTip(0, tooltip_str)
                 item.setData(0, _OLD_NAME_ROLE, new_name)
                 item.setData(0, _OLD_PATH_ROLE, str(new_p))
             finally:
@@ -3530,68 +3537,12 @@ class LeftNavigationDock(QDockWidget):
 
     def _apply_context_menu_style(self, menu: QMenu) -> None:
         is_dark = bool(getattr(self, "_is_dark", False) or getattr(self, "_dark_mode", False))
-        if is_dark:
-            menu.setStyleSheet(
-                """
-                QMenu {
-                    background-color: #1F242D;
-                    border: 1px solid #3E4756;
-                    border-radius: 6px;
-                    padding: 4px;
-                    color: #E2E8F0;
-                    font-family: 'Segoe UI', sans-serif;
-                    font-size: 12px;
-                }
-                QMenu::item {
-                    color: #E2E8F0;
-                    padding: 6px 20px 6px 12px;
-                    border-radius: 4px;
-                }
-                QMenu::item:selected {
-                    background-color: #2D3748;
-                    color: #FFFFFF;
-                }
-                QMenu::item:disabled {
-                    color: #64748B;
-                }
-                QMenu::separator {
-                    height: 1px;
-                    background-color: #334155;
-                    margin: 4px 6px;
-                }
-                """
+        menu.setStyleSheet(
+            menu_stylesheet(
+                is_dark=is_dark,
+                theme_name=getattr(self, "_current_theme_mode", None),
             )
-        else:
-            menu.setStyleSheet(
-                """
-                QMenu {
-                    background-color: #FFFFFF;
-                    border: 1px solid #CBD5E1;
-                    border-radius: 6px;
-                    padding: 4px;
-                    color: #0F172A;
-                    font-family: 'Segoe UI', sans-serif;
-                    font-size: 12px;
-                }
-                QMenu::item {
-                    color: #0F172A;
-                    padding: 6px 20px 6px 12px;
-                    border-radius: 4px;
-                }
-                QMenu::item:selected {
-                    background-color: #F1F5F9;
-                    color: #0F172A;
-                }
-                QMenu::item:disabled {
-                    color: #94A3B8;
-                }
-                QMenu::separator {
-                    height: 1px;
-                    background-color: #E2E8F0;
-                    margin: 4px 6px;
-                }
-                """
-            )
+        )
 
     def _set_subtree_expanded(self, item: QTreeWidgetItem, expanded: bool) -> None:
         """Recursively expand or collapse ``item`` and its existing child items."""
@@ -3694,8 +3645,8 @@ class LeftNavigationDock(QDockWidget):
             act_clean.triggered.connect(self._on_delete_unused_tags)
             menu.addAction(act_clean)
         elif ntype == "folder":
-            folder_path = item.toolTip(0)
-            folder_name = item.text(0)
+            folder_path = str(item.data(0, _OLD_PATH_ROLE) or item.toolTip(0) or "")
+            folder_name = str(item.data(0, _OLD_NAME_ROLE) or item.text(0))
             fid = int(payload) if payload is not None else 0
 
             # 1. Expand / Collapse (matches WLPG folder context menu)
@@ -3759,12 +3710,6 @@ class LeftNavigationDock(QDockWidget):
             menu.addAction(act_new_folder)
 
             menu.addSeparator()
-
-            # Favourites & Remove from Library
-            if folder_path:
-                act_fav = QAction("Add to Favourites", menu)
-                act_fav.triggered.connect(lambda: self.add_favourite(folder_path))
-                menu.addAction(act_fav)
 
             act_rem = QAction("Remove from library", menu)
             act_rem.triggered.connect(
@@ -3844,7 +3789,7 @@ class LeftNavigationDock(QDockWidget):
                 lambda checked: self.set_builtin_smart_albums_visibility(unflagged=checked)
             )
             menu.addAction(act_show_unf)
-        if ntype in ("section_subjects", "subject_category", "subject_item"):
+        elif ntype in ("section_subjects", "subject_category", "subject_item"):
             from src.core.subject_catalog import load_subjects_grouped
 
             if ntype == "subject_item" and isinstance(payload, tuple):
@@ -3994,6 +3939,30 @@ class LeftNavigationDock(QDockWidget):
             return
         if self._renaming_item is not None:
             self._finalize_inline_entity_rename(committed=committed)
+            return
+        editing_folder = getattr(self, "_editing_folder_item", None)
+        if editing_folder is not None:
+            self._editing_folder_item = None
+            old_name = str(
+                getattr(self, "_editing_folder_old_name", "")
+                or editing_folder.data(0, _OLD_NAME_ROLE)
+                or editing_folder.text(0)
+            )
+            is_priv = bool(
+                getattr(self, "_editing_folder_was_private", False)
+                or editing_folder.toolTip(0).endswith(" (Private)")
+            )
+            self._editing_folder_was_private = False
+            restore_text = (
+                f"🔒 {old_name}" if is_priv and not old_name.startswith("🔒 ") else old_name
+            )
+            prev_updating = self._updating_tree
+            self._updating_tree = True
+            try:
+                editing_folder.setFlags(editing_folder.flags() & ~Qt.ItemIsEditable)
+                editing_folder.setText(0, restore_text)
+            finally:
+                self._updating_tree = prev_updating
 
     def _on_f2_rename_current_item(self) -> None:
         item = self.tree.currentItem()
@@ -4409,6 +4378,9 @@ class LeftNavigationDock(QDockWidget):
     def _start_inline_rename(self, item: QTreeWidgetItem) -> None:
         """Starts in-place inline renaming on the tree item, exactly like Windows File Explorer."""
         self._editing_folder_item = item
+        self._editing_folder_was_private = bool(
+            item.toolTip(0).endswith(" (Private)") or item.text(0).startswith("🔒 ")
+        )
         raw_name = item.data(0, _OLD_NAME_ROLE) or item.text(0)
         raw_path = item.data(0, _OLD_PATH_ROLE) or item.toolTip(0)
         self._editing_folder_old_name = str(raw_name)
@@ -4663,12 +4635,6 @@ class LeftNavigationDock(QDockWidget):
         self._location_state = None
         self._location_city = None
         self._locations = []
-        self._camera_model = None
-        self._camera_models = []
-        self._active_subject_key = None
-        self._active_subject_label = ""
-        self._active_subject_keys = []
-        self._active_subject_labels = []
         self._sync_tree_selection()
         self._update_summary_label()
         if emit_signal:

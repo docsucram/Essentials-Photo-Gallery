@@ -38,6 +38,9 @@ from PySide6.QtCore import (
 from src.ui.group_scrubber_rail import RAIL_WIDTH, GroupScrubberRail, ScrubberGroup
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from src.db.repository import MediaItemRecord
     from src.ui.search_scope_bar import SearchScopeBar
 from PySide6.QtGui import (
     QAction,
@@ -87,6 +90,16 @@ from PySide6.QtWidgets import (
 from src.utils.runtime_helpers import LruCache, format_file_size
 from src.db.repository import _epoch_to_datetime_utc
 from src.ui.grid_model import CatalogListModel, CatalogRoles
+from src.ui.theme_tokens import get_theme_tokens
+
+
+_OPEN_WITH_APPS_CACHE: dict[str, tuple[float, list[tuple[str, str]]]] = {}
+_OPEN_WITH_APPS_TTL_S = 60.0
+
+
+def clear_open_with_apps_cache() -> None:
+    """Clears the cached Windows 'Open with' application list."""
+    _OPEN_WITH_APPS_CACHE.clear()
 
 
 def _win_load_indirect_string(val: str) -> str:
@@ -124,9 +137,13 @@ def get_windows_open_with_apps(extension: str) -> list[tuple[str, str]]:
     """Returns list of (friendly_name, app_cmd) from Windows Registry for the extension."""
     if sys.platform != "win32":
         return []
+    clean_ext = ("." + extension.lstrip(".")).lower()
+    now = time.monotonic()
+    cached = _OPEN_WITH_APPS_CACHE.get(clean_ext)
+    if cached is not None and (now - cached[0]) < _OPEN_WITH_APPS_TTL_S:
+        return list(cached[1])
     try:
         import winreg
-        clean_ext = ("." + extension.lstrip(".")).lower()
         video_exts = {
             ".mp4", ".mov", ".m4v", ".avi", ".mkv", ".wmv", ".webm",
             ".flv", ".ts", ".mts", ".m2ts", ".3gp", ".3g2", ".mpg", ".mpeg", ".asf", ".mod",
@@ -309,6 +326,7 @@ def get_windows_open_with_apps(extension: str) -> list[tuple[str, str]]:
         _scan_open_with_list(winreg.HKEY_CLASSES_ROOT, f"SystemFileAssociations\\{media_kind}\\OpenWithList")
         _scan_open_with_progids(winreg.HKEY_CLASSES_ROOT, f"SystemFileAssociations\\{media_kind}\\OpenWithProgids")
 
+        _OPEN_WITH_APPS_CACHE[clean_ext] = (now, list(apps))
         return apps
     except Exception:
         return []
@@ -504,18 +522,28 @@ def get_windows_app_icon(app_name: str, app_cmd: str) -> QIcon:
     return fallback
 
 
-def _build_star_polygon(
-    center_x: float, center_y: float, outer_r: float, inner_r: float
-) -> QPolygonF:
+def _make_unit_star_polygon(outer_r: float, inner_r: float) -> QPolygonF:
     points: list[QPointF] = []
     for i in range(10):
         angle_deg = -90.0 + (i * 36.0)
         rad = math.radians(angle_deg)
         r = outer_r if i % 2 == 0 else inner_r
-        points.append(
-            QPointF(center_x + r * math.cos(rad), center_y + r * math.sin(rad))
-        )
+        points.append(QPointF(r * math.cos(rad), r * math.sin(rad)))
     return QPolygonF(points)
+
+
+_UNIT_STAR_POLY = _make_unit_star_polygon(5.2, 2.3)
+_UNIT_BADGE_STAR_POLY = _make_unit_star_polygon(5.8, 2.5)
+
+
+def _build_star_polygon(
+    center_x: float, center_y: float, outer_r: float, inner_r: float
+) -> QPolygonF:
+    if outer_r == 5.2 and inner_r == 2.3:
+        return _UNIT_STAR_POLY.translated(center_x, center_y)
+    if outer_r == 5.8 and inner_r == 2.5:
+        return _UNIT_BADGE_STAR_POLY.translated(center_x, center_y)
+    return _make_unit_star_polygon(outer_r, inner_r).translated(center_x, center_y)
 
 
 class MediaCardDelegate(QStyledItemDelegate):
@@ -560,11 +588,20 @@ class MediaCardDelegate(QStyledItemDelegate):
         self.show_geotag_badges: bool = False
         self.show_desc_tag_badges: bool = False
         self.show_people_tag_badges: bool = False
-        self._tag_badge_pixmaps: dict[str, QPixmap] = {}
         self._face_crop_cache: dict[tuple[int, int], QPixmap] = {}
         self._person_face_rects: dict[tuple[int, int], tuple[float, float, float, float]] = {}
-        self._scaled_pixmap_cache: dict[tuple[int, int, int], QPixmap] = {}
+        self._scaled_pixmap_cache = LruCache(max_size=512)
         self.cut_media_ids: set[int] = set()
+        self._font_header_title = QFont("Segoe UI", 14, QFont.Normal)
+        self._font_header_sub = QFont("Segoe UI", 9)
+        self._font_caption_italic = QFont("Segoe UI", 9)
+        self._font_caption_italic.setItalic(True)
+        self._font_card_title = QFont("Segoe UI", 9, QFont.Weight.Bold)
+        self._font_meta = QFont("Segoe UI", 8.5)
+        self._font_stack_badge = QFont("Segoe UI", 8.5, QFont.Weight.Bold)
+        self._font_stack_badge_sm = QFont("Segoe UI", 7.5, QFont.Weight.Bold)
+        self._font_detail = QFont("Segoe UI", 8)
+        self._font_offline_badge = QFont("Segoe UI", 7, QFont.Weight.Bold)
 
     def set_face_crop_person_id(self, person_id: int | None) -> None:
         self.face_crop_person_id = person_id
@@ -894,14 +931,14 @@ class MediaCardDelegate(QStyledItemDelegate):
                         painter.setBrush(Qt.NoBrush)
                     painter.drawPath(hpath)
                 elif has_num:
-                    poly = _build_star_polygon(icx, icy, outer_r=5.8, inner_r=2.5)
+                    poly = _UNIT_BADGE_STAR_POLY.translated(icx, icy)
                     painter.setPen(Qt.NoPen)
                     painter.setBrush(QColor("#FBBF24"))
                     painter.drawPolygon(poly)
 
                 if has_num:
                     painter.setPen(QColor("#F8FAFC"))
-                    painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+                    painter.setFont(self._font_card_title)
                     painter.drawText(
                         QRectF(rf.left() + 19.0, rf.top(), rf.width() - 22.0, rf.height()),
                         Qt.AlignCenter,
@@ -971,7 +1008,7 @@ class MediaCardDelegate(QStyledItemDelegate):
                 painter.setBrush(pill_bg)
                 painter.setPen(QPen(pill_bd, 1.0))
                 painter.drawRoundedRect(QRectF(st_rect).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0)
-                painter.setFont(QFont("Segoe UI", 8.5 if not is_rj else 7.5, QFont.Weight.Bold))
+                painter.setFont(self._font_stack_badge_sm if is_rj else self._font_stack_badge)
                 if stack_pos > 0:
                     self._draw_vector_stack_icon(painter, st_rect.left() + 6.5, st_rect.top() + 8.0, QColor("#E0F2FE"))
                     painter.setPen(QColor("#F8FAFC"))
@@ -991,7 +1028,7 @@ class MediaCardDelegate(QStyledItemDelegate):
                         Qt.AlignCenter,
                         str(stack_cnt),
                     )
-            painter.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
+            painter.setFont(self._font_offline_badge)
             if is_live:
                 lx = (group_rect.right() + 4) if group_rect is not None else (img_box.left() + 4)
                 live_rect = QRect(lx, img_box.bottom() - 30, 26, 26)
@@ -1158,8 +1195,7 @@ class MediaCardDelegate(QStyledItemDelegate):
         painter.restore()
 
         # WLPG Section Title (Segoe UI Light-style 14pt blue)
-        title_font = QFont("Segoe UI", 14, QFont.Normal)
-        painter.setFont(title_font)
+        painter.setFont(self._font_header_title)
         painter.setPen(QColor("#60A5FA") if self.dark_mode else QColor("#29588C"))
         fm_title = painter.fontMetrics()
         title_w = fm_title.horizontalAdvance(group_key) + 8
@@ -1173,8 +1209,7 @@ class MediaCardDelegate(QStyledItemDelegate):
         else:
             sub_text = f"({total_cnt} {item_word})"
 
-        sub_font = QFont("Segoe UI", 9)
-        painter.setFont(sub_font)
+        painter.setFont(self._font_header_sub)
         painter.setPen(QColor("#9CA3AF") if self.dark_mode else QColor("#6D6D6D"))
         fm_sub = painter.fontMetrics()
         sub_w = fm_sub.horizontalAdvance(sub_text) + 12
@@ -1222,6 +1257,49 @@ class MediaCardDelegate(QStyledItemDelegate):
             if self.face_crop_person_id is None or (int(media_id), int(self.face_crop_person_id)) not in self._person_face_rects:
                 pixmap = self.pixmap_cache.get(media_id)
         return pixmap
+
+    def _paint_star_bar(
+        self,
+        painter: QPainter,
+        card_rect: QRect,
+        row: int,
+        rating: int,
+        is_hovered: bool,
+        is_selected: bool,
+    ) -> None:
+        stars_rect = self.stars_bar_rect(card_rect)
+        star_slot_w = stars_rect.width() / 5.0
+        cy = stars_rect.center().y()
+        hovered_star_num = self._hover_star if (self._hover_row == row) else 0
+        if self.dark_mode:
+            muted_outline = QColor("#94A3B8") if (is_hovered or is_selected or rating > 0) else QColor("#475569")
+        else:
+            muted_outline = QColor("#B09B6B") if (is_hovered or is_selected or rating > 0) else QColor("#D5C9A8")
+
+        for s_idx in range(1, 6):
+            cx = stars_rect.left() + (s_idx - 0.5) * star_slot_w
+            poly = _UNIT_STAR_POLY.translated(cx, cy)
+            if hovered_star_num > 0:
+                if s_idx <= hovered_star_num and s_idx <= rating:
+                    painter.setBrush(QColor("#F5B800"))
+                    painter.setPen(QPen(QColor("#C68B00"), 0.8))
+                elif hovered_star_num < s_idx <= rating:
+                    painter.setBrush(QColor(245, 184, 0, 70))
+                    painter.setPen(QPen(QColor(198, 139, 0, 90), 0.8))
+                elif rating < s_idx <= hovered_star_num:
+                    painter.setBrush(Qt.NoBrush)
+                    painter.setPen(QPen(QColor("#4A90E2"), 1.2))
+                else:
+                    painter.setBrush(Qt.NoBrush)
+                    painter.setPen(QPen(muted_outline, 0.8))
+            else:
+                if s_idx <= rating:
+                    painter.setBrush(QColor("#F5B800"))
+                    painter.setPen(QPen(QColor("#C68B00"), 0.8))
+                else:
+                    painter.setBrush(Qt.NoBrush)
+                    painter.setPen(QPen(muted_outline, 0.8))
+            painter.drawPolygon(poly)
 
     def _paint_horizontal_media_card(
         self,
@@ -1297,8 +1375,6 @@ class MediaCardDelegate(QStyledItemDelegate):
             scaled_pix = self._scaled_pixmap_cache.get(s_key)
             if scaled_pix is None:
                 scaled_pix = pixmap.scaled(scaled_sz, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-                if len(self._scaled_pixmap_cache) >= 512:
-                    self._scaled_pixmap_cache.clear()
                 self._scaled_pixmap_cache[s_key] = scaled_pix
 
             painter.drawPixmap(target_rect.topLeft(), scaled_pix)
@@ -1340,7 +1416,7 @@ class MediaCardDelegate(QStyledItemDelegate):
         # A. Filename (highest / top)
         if "filename" in self._visible_details or "all" in self._visible_details:
             fname = str(index.data(CatalogRoles.FilenameRole) or "")
-            painter.setFont(QFont("Segoe UI", 9, QFont.Bold))
+            painter.setFont(self._font_card_title)
             painter.setPen(QColor("#60A5FA") if self.dark_mode else QColor("#1E395B"))
             elided = painter.fontMetrics().elidedText(fname, Qt.ElideMiddle, text_w)
             painter.drawText(QRect(text_left, cur_y, text_w, 18), Qt.AlignLeft | Qt.AlignVCenter, elided)
@@ -1351,7 +1427,7 @@ class MediaCardDelegate(QStyledItemDelegate):
             dt_epoch = index.data(CatalogRoles.DateTakenRole)
             if dt_epoch:
                 dt_str = _epoch_to_datetime_utc(int(dt_epoch)).strftime("%d/%m/%Y %H:%M")
-                painter.setFont(QFont("Segoe UI", 8.5))
+                painter.setFont(self._font_meta)
                 painter.setPen(QColor("#9CA3AF") if self.dark_mode else QColor("#555555"))
                 painter.drawText(QRect(text_left, cur_y, text_w, 16), Qt.AlignLeft | Qt.AlignVCenter, dt_str)
                 cur_y += 16
@@ -1359,14 +1435,14 @@ class MediaCardDelegate(QStyledItemDelegate):
         if "dimensions" in self._visible_details or "all" in self._visible_details:
             dims = str(index.data(CatalogRoles.DimensionsRole) or "")
             if dims:
-                painter.setFont(QFont("Segoe UI", 8.5))
+                painter.setFont(self._font_meta)
                 painter.setPen(QColor("#9CA3AF") if self.dark_mode else QColor("#555555"))
                 painter.drawText(QRect(text_left, cur_y, text_w, 16), Qt.AlignLeft | Qt.AlignVCenter, dims)
                 cur_y += 16
 
         if "size" in self._visible_details or "all" in self._visible_details:
             sz_str = format_file_size(int(index.data(CatalogRoles.FileSizeRole) or 0))
-            painter.setFont(QFont("Segoe UI", 8.5))
+            painter.setFont(self._font_meta)
             painter.setPen(QColor("#9CA3AF") if self.dark_mode else QColor("#555555"))
             painter.drawText(QRect(text_left, cur_y, text_w, 16), Qt.AlignLeft | Qt.AlignVCenter, sz_str)
             cur_y += 16
@@ -1375,45 +1451,14 @@ class MediaCardDelegate(QStyledItemDelegate):
             mtime = index.data(CatalogRoles.DateModifiedRole)
             if mtime:
                 m_str = _epoch_to_datetime_utc(int(mtime)).strftime("%d/%m/%Y %H:%M")
-                painter.setFont(QFont("Segoe UI", 8.5))
+                painter.setFont(self._font_meta)
                 painter.setPen(QColor("#9CA3AF") if self.dark_mode else QColor("#555555"))
                 painter.drawText(QRect(text_left, cur_y, text_w, 16), Qt.AlignLeft | Qt.AlignVCenter, m_str)
                 cur_y += 16
 
         # C. Rating (stars) (2nd lowest)
         if has_stars:
-            stars_rect = self.stars_bar_rect(card_rect)
-            star_slot_w = stars_rect.width() / 5.0
-            cy = stars_rect.center().y()
-            is_card_star_hovered = (self._hover_row == index.row())
-            hovered_star_num = self._hover_star if is_card_star_hovered else 0
-
-            for s_idx in range(1, 6):
-                cx = stars_rect.left() + (s_idx - 0.5) * star_slot_w
-                poly = _build_star_polygon(cx, cy, outer_r=5.2, inner_r=2.3)
-                if hovered_star_num > 0:
-                    if s_idx <= hovered_star_num and s_idx <= rating:
-                        painter.setBrush(QColor("#F5B800"))
-                        painter.setPen(QPen(QColor("#C68B00"), 0.8))
-                    elif hovered_star_num < s_idx <= rating:
-                        painter.setBrush(QColor(245, 184, 0, 70))
-                        painter.setPen(QPen(QColor(198, 139, 0, 90), 0.8))
-                    elif rating < s_idx <= hovered_star_num:
-                        painter.setBrush(Qt.NoBrush)
-                        painter.setPen(QPen(QColor("#4A90E2"), 1.2))
-                    else:
-                        painter.setBrush(Qt.NoBrush)
-                        outline_col = QColor("#B09B6B") if (is_hovered or is_selected or rating > 0) else QColor("#D5C9A8")
-                        painter.setPen(QPen(outline_col, 0.8))
-                else:
-                    if s_idx <= rating:
-                        painter.setBrush(QColor("#F5B800"))
-                        painter.setPen(QPen(QColor("#C68B00"), 0.8))
-                    else:
-                        painter.setBrush(Qt.NoBrush)
-                        outline_col = QColor("#B09B6B") if (is_hovered or is_selected or rating > 0) else QColor("#D5C9A8")
-                        painter.setPen(QPen(outline_col, 0.8))
-                painter.drawPolygon(poly)
+            self._paint_star_bar(painter, card_rect, index.row(), rating, is_hovered, is_selected)
             cur_y += 18
 
         # D. Caption (lowest / bottom)
@@ -1423,14 +1468,12 @@ class MediaCardDelegate(QStyledItemDelegate):
             painter.save()
             is_cap_hovered = (self._hover_row == index.row() and getattr(self, "_hover_caption", False))
             if cap_text:
-                painter.setFont(QFont("Segoe UI", 9))
+                painter.setFont(self._font_header_sub)
                 painter.setPen(QColor("#60A5FA" if self.dark_mode else "#2B74B9") if is_cap_hovered else (QColor("#E2E8F0") if self.dark_mode else QColor("#333333")))
                 elided = painter.fontMetrics().elidedText(cap_text, Qt.ElideMiddle, text_w)
                 painter.drawText(cap_rect, Qt.AlignLeft | Qt.AlignVCenter, elided)
             else:
-                cap_font = QFont("Segoe UI", 9)
-                cap_font.setItalic(True)
-                painter.setFont(cap_font)
+                painter.setFont(self._font_caption_italic)
                 painter.setPen(QColor("#60A5FA" if self.dark_mode else "#2B74B9") if is_cap_hovered else (QColor("#6B7280") if self.dark_mode else QColor("#888888")))
                 painter.drawText(cap_rect, Qt.AlignLeft | Qt.AlignVCenter, "Add caption")
             painter.restore()
@@ -1529,35 +1572,7 @@ class MediaCardDelegate(QStyledItemDelegate):
             img_box = card_rect.adjusted(10, 10, -10, -bottom_reserve)
 
         # 3. Draw Thumbnail Pixmap (from LruCache or non-blocking prefetched face crop) with WLPG Drop Shadow
-        pixmap: QPixmap | None = None
-        if self.face_crop_person_id is not None and media_id is not None:
-            key = (int(media_id), int(self.face_crop_person_id))
-            if key in self._face_crop_cache:
-                pixmap = self._face_crop_cache[key]
-
-            # If dedicated crop is not in memory cache yet, dynamically extract face crop from cached photo thumbnail!
-            if pixmap is None and key in self._person_face_rects:
-                full_pm = self.pixmap_cache.get(media_id)
-                if full_pm is not None and not full_pm.isNull() and full_pm.width() > 10 and full_pm.height() > 10:
-                    from src.workers.thumb_scheduler import compute_centered_face_crop_rect
-                    rx, ry, rw, rh = self._person_face_rects[key]
-                    cx0, cy0, cw, ch = compute_centered_face_crop_rect(full_pm.width(), full_pm.height(), rx, ry, rw, rh)
-                    if cw > 10 and ch > 10:
-                        crop_pm = full_pm.copy(cx0, cy0, cw, ch)
-                        self._face_crop_cache[key] = crop_pm
-                        pixmap = crop_pm
-
-        if pixmap is None and media_id is not None:
-            if (
-                self.face_crop_person_id is None
-                and self._hover_preview_media_id is not None
-                and int(media_id) == self._hover_preview_media_id
-                and self._hover_preview_pixmap is not None
-                and not self._hover_preview_pixmap.isNull()
-            ):
-                pixmap = self._hover_preview_pixmap
-            elif self.face_crop_person_id is None or (int(media_id), int(self.face_crop_person_id)) not in self._person_face_rects:
-                pixmap = self.pixmap_cache.get(media_id)
+        pixmap = self._resolve_pixmap(media_id)
 
         # In face crops mode, if the crop is still being decoded, show a clean face placeholder
         if pixmap is None and self.face_crop_person_id is not None and img_box.width() > 8 and img_box.height() > 8:
@@ -1652,8 +1667,6 @@ class MediaCardDelegate(QStyledItemDelegate):
                     scaled_pix = pixmap.scaled(
                         scaled_sz, Qt.IgnoreAspectRatio, Qt.SmoothTransformation
                     )
-                if len(self._scaled_pixmap_cache) >= 512:
-                    self._scaled_pixmap_cache.clear()
                 self._scaled_pixmap_cache[s_key] = scaled_pix
 
             if is_mosaic:
@@ -1776,8 +1789,7 @@ class MediaCardDelegate(QStyledItemDelegate):
         # 6. Extra detail lines (Filename, Size, Date, etc.)
         y_text = img_box.bottom() + 2
         if extra_lines:
-            detail_font = QFont("Segoe UI", 8)
-            painter.setFont(detail_font)
+            painter.setFont(self._font_detail)
             painter.setPen(QColor("#D1D5DB") if self.dark_mode else QColor("#333333"))
             fm = painter.fontMetrics()
             for line in extra_lines:
@@ -1796,58 +1808,20 @@ class MediaCardDelegate(QStyledItemDelegate):
             painter.save()
             is_cap_hovered = (self._hover_row == index.row() and getattr(self, "_hover_caption", False))
             if cap_text:
-                cap_font = QFont("Segoe UI", 9)
-                painter.setFont(cap_font)
+                painter.setFont(self._font_header_sub)
                 painter.setPen(QColor("#60A5FA" if self.dark_mode else "#2B74B9") if is_cap_hovered else (QColor("#E2E8F0") if self.dark_mode else QColor("#333333")))
                 fm = painter.fontMetrics()
                 elided = fm.elidedText(cap_text, Qt.ElideMiddle, cap_rect.width())
                 painter.drawText(cap_rect, Qt.AlignCenter, elided)
             else:
-                cap_font = QFont("Segoe UI", 9)
-                cap_font.setItalic(True)
-                painter.setFont(cap_font)
+                painter.setFont(self._font_caption_italic)
                 painter.setPen(QColor("#60A5FA" if self.dark_mode else "#2B74B9") if is_cap_hovered else (QColor("#6B7280") if self.dark_mode else QColor("#888888")))
                 painter.drawText(cap_rect, Qt.AlignCenter, "Add caption")
             painter.restore()
 
         # 7. Interactive 5-Star Rating Bar at Bottom of Card
-        if "rating" in self._visible_details or "all" in self._visible_details:
-            stars_rect = self.stars_bar_rect(card_rect)
-            star_slot_w = stars_rect.width() / 5.0
-            cy = stars_rect.center().y()
-            is_card_star_hovered = (self._hover_row == index.row())
-            hovered_star_num = self._hover_star if is_card_star_hovered else 0
-
-            for s_idx in range(1, 6):
-                cx = stars_rect.left() + (s_idx - 0.5) * star_slot_w
-                poly = _build_star_polygon(cx, cy, outer_r=5.2, inner_r=2.3)
-                if hovered_star_num > 0:
-                    if s_idx <= hovered_star_num and s_idx <= rating:
-                        # Stays rated: solid gold
-                        painter.setBrush(QColor("#F5B800"))
-                        painter.setPen(QPen(QColor("#C68B00"), 0.8))
-                    elif hovered_star_num < s_idx <= rating:
-                        # Would be removed: fade to translucent yellow to indicate removal
-                        painter.setBrush(QColor(245, 184, 0, 70))
-                        painter.setPen(QPen(QColor(198, 139, 0, 90), 0.8))
-                    elif rating < s_idx <= hovered_star_num:
-                        # Would be added: crisp hover outline preview
-                        painter.setBrush(Qt.NoBrush)
-                        painter.setPen(QPen(QColor("#4A90E2"), 1.2))
-                    else:
-                        # Inactive
-                        painter.setBrush(Qt.NoBrush)
-                        outline_col = QColor("#B09B6B") if (is_hovered or is_selected or rating > 0) else QColor("#D5C9A8")
-                        painter.setPen(QPen(outline_col, 0.8))
-                else:
-                    if s_idx <= rating:
-                        painter.setBrush(QColor("#F5B800"))
-                        painter.setPen(QPen(QColor("#C68B00"), 0.8))
-                    else:
-                        painter.setBrush(Qt.NoBrush)
-                        outline_col = QColor("#B09B6B") if (is_hovered or is_selected or rating > 0) else QColor("#D5C9A8")
-                        painter.setPen(QPen(outline_col, 0.8))
-                painter.drawPolygon(poly)
+        if has_stars:
+            self._paint_star_bar(painter, card_rect, index.row(), rating, is_hovered, is_selected)
 
         painter.restore()
 
@@ -1919,13 +1893,14 @@ class MediaCardDelegate(QStyledItemDelegate):
                         return True
 
                 # 3. Check bottom 5-star rating bar hit
-                stars_rect = self.stars_bar_rect(card_rect)
-                star_hit = self.star_index_at(stars_rect, pos)
-                if star_hit is not None:
-                    curr_rating = int(index.data(CatalogRoles.RatingRole) or 0)
-                    new_rating = 0 if curr_rating == star_hit else star_hit
-                    self.rating_clicked.emit(int(media_id), new_rating)
-                    return True
+                if (not is_mosaic) and ("rating" in self._visible_details or "all" in self._visible_details):
+                    stars_rect = self.stars_bar_rect(card_rect)
+                    star_hit = self.star_index_at(stars_rect, pos)
+                    if star_hit is not None:
+                        curr_rating = int(index.data(CatalogRoles.RatingRole) or 0)
+                        new_rating = 0 if curr_rating == star_hit else star_hit
+                        self.rating_clicked.emit(int(media_id), new_rating)
+                        return True
 
         return super().editorEvent(event, model, option, index)
 
@@ -2098,42 +2073,24 @@ class _ScrollGroupIndicator(QFrame):
         self._apply_theme()
 
     def _apply_theme(self) -> None:
-        if self._dark_mode:
-            self.setStyleSheet("""
-                QFrame#ScrollGroupIndicator {
-                    background-color: #2D2D2D;
-                    border: 1px solid #555555;
-                    border-radius: 3px;
-                }
-                QLabel#ScrollHeaderLabel {
-                    font-family: 'Segoe UI', sans-serif;
-                    font-size: 9pt;
-                    color: #A0A0A0;
-                }
-                QLabel#ScrollValLabel {
-                    font-family: 'Segoe UI', sans-serif;
-                    font-size: 9pt;
-                    color: #FFFFFF;
-                }
-            """)
-        else:
-            self.setStyleSheet("""
-                QFrame#ScrollGroupIndicator {
-                    background-color: #FFFFFF;
-                    border: 1px solid #C0C0C0;
-                    border-radius: 3px;
-                }
-                QLabel#ScrollHeaderLabel {
-                    font-family: 'Segoe UI', sans-serif;
-                    font-size: 9pt;
-                    color: #4A4A4A;
-                }
-                QLabel#ScrollValLabel {
-                    font-family: 'Segoe UI', sans-serif;
-                    font-size: 9pt;
-                    color: #1A1A1A;
-                }
-            """)
+        tok = get_theme_tokens(is_dark=self._dark_mode)
+        self.setStyleSheet(f"""
+            QFrame#ScrollGroupIndicator {{
+                background-color: {tok.bg_elevated};
+                border: 1px solid {tok.border_subtle};
+                border-radius: {tok.radius_sm}px;
+            }}
+            QLabel#ScrollHeaderLabel {{
+                font-family: 'Segoe UI', sans-serif;
+                font-size: 9pt;
+                color: {tok.text_secondary};
+            }}
+            QLabel#ScrollValLabel {{
+                font-family: 'Segoe UI', sans-serif;
+                font-size: 9pt;
+                color: {tok.text_primary};
+            }}
+        """)
 
     def set_info(self, group_name: str, item_str: str) -> None:
         self.lbl_group_val.setText(group_name)
@@ -2516,15 +2473,10 @@ class ThumbnailGridView(QListView):
     def updateGeometries(self) -> None:
         # Prevent QListView's internal layout engine from overwriting our custom 2D scrollbar range
         self._update_scrollbar_range()
-        total_top_h = 0
-        if getattr(self, "person_header_bar", None) is not None and self.person_header_bar.isVisible():
-            total_top_h += self.person_header_bar.height() + 8
-        if getattr(self, "scope_bar", None) is not None and self.scope_bar.isVisible():
-            total_top_h += 68
+        top_y = self.viewportMargins().top()
         sb = self.verticalScrollBar()
         if sb is not None:
             sb_w = sb.sizeHint().width() or sb.width() or 14
-            top_y = total_top_h
             avail_h = max(0, self.height() - top_y)
             p = sb.parentWidget()
             if p is not None and p is not self:
@@ -2931,19 +2883,31 @@ class ThumbnailGridView(QListView):
         current_caption = str(index.data(CatalogRoles.CaptionRole) or "")
         editor = QLineEdit(self.viewport())
         editor.setText(current_caption)
-        edit_w = min(card_rect.width() - 8, max(110, editor.fontMetrics().horizontalAdvance(current_caption or "Add caption") + 28))
-        edit_x = card_rect.center().x() - edit_w // 2
+        if self.card_delegate.is_horizontal_card:
+            edit_w = max(90, cap_rect.width())
+            edit_x = cap_rect.left()
+        else:
+            edit_w = min(
+                card_rect.width() - 8,
+                max(110, editor.fontMetrics().horizontalAdvance(current_caption or "Add caption") + 28),
+            )
+            edit_x = card_rect.center().x() - edit_w // 2
         editor.setGeometry(edit_x, cap_rect.top() - 2, edit_w, cap_rect.height() + 4)
-        editor.setStyleSheet("""
-            QLineEdit {
-                background: #FFFFFF;
-                border: 1px solid #3380CC;
-                border-radius: 2px;
-                color: #111111;
+        theme_name = str(
+            getattr(self.window(), "current_theme", "")
+            or ("dark" if getattr(self, "_dark_mode", False) else "wlpg_aero")
+        )
+        tok = get_theme_tokens(theme_name, is_dark=getattr(self, "_dark_mode", False))
+        editor.setStyleSheet(f"""
+            QLineEdit {{
+                background: {tok.bg_input};
+                border: 1px solid {tok.accent};
+                border-radius: {tok.radius_sm}px;
+                color: {tok.text_primary};
                 font-family: 'Segoe UI';
                 font-size: 8.5pt;
                 padding: 1px 3px;
-            }
+            }}
         """)
         editor.selectAll()
         editor.show()
@@ -3122,17 +3086,20 @@ class ThumbnailGridView(QListView):
                 return
 
         idx = self.indexAt(pos)
+        prev_hover = self._hover_vrow
         new_hover = idx.row() if idx.isValid() else -1
         star_hover = 0
         caption_hover = False
         if idx.isValid() and self.card_delegate is not None:
             vrect = self.visualRect(idx)
-            card_rect = vrect.adjusted(2, 2, -2, -2)
-            stars_rect = self.card_delegate.stars_bar_rect(card_rect)
-            if stars_rect.contains(pos):
-                star_hover = self.card_delegate.star_index_at(stars_rect, pos) or 0
-            has_stars = ("rating" in self.card_delegate._visible_details or "all" in self.card_delegate._visible_details)
-            has_caption = ("caption" in self.card_delegate._visible_details or "all" in self.card_delegate._visible_details)
+            is_mosaic = (self.card_delegate._layout_mode in ("tiles", "mosaic", "masonry"))
+            card_rect = vrect if is_mosaic else vrect.adjusted(2, 2, -2, -2)
+            has_stars = (not is_mosaic) and ("rating" in self.card_delegate._visible_details or "all" in self.card_delegate._visible_details)
+            has_caption = (not is_mosaic) and ("caption" in self.card_delegate._visible_details or "all" in self.card_delegate._visible_details)
+            if has_stars:
+                stars_rect = self.card_delegate.stars_bar_rect(card_rect)
+                if stars_rect.contains(pos):
+                    star_hover = self.card_delegate.star_index_at(stars_rect, pos) or 0
             if has_caption:
                 cap_rect = self.card_delegate.caption_rect(card_rect, has_stars=has_stars)
                 if cap_rect.contains(pos):
@@ -3153,7 +3120,18 @@ class ThumbnailGridView(QListView):
                 self.card_delegate._hover_caption = caption_hover
                 changed = True
         if changed:
-            self.viewport().update()
+            vp = self.viewport()
+            repainted = False
+            for row in {prev_hover, new_hover}:
+                if row >= 0 and self.catalog_model is not None:
+                    r_idx = self.catalog_model.index(row, 0)
+                    if r_idx.isValid():
+                        vr = self.visualRect(r_idx)
+                        if vr.isValid():
+                            vp.update(vr.adjusted(-4, -4, 4, 4))
+                            repainted = True
+            if not repainted:
+                vp.update()
         if hasattr(self, "hover_preview_controller"):
             if new_hover >= 0 and self.catalog_model is not None:
                 h_idx = self.catalog_model.index(new_hover, 0)
@@ -3982,11 +3960,13 @@ class ThumbnailGridView(QListView):
             return self._show_face_crop_context_menu(
                 global_pos, media_id, int(self.card_delegate.face_crop_person_id)
             )
-        if not is_video and self.catalog_model is not None:
-            for rec in getattr(self.catalog_model, "_records", []):
-                if rec.id == media_id and getattr(rec, "is_video", 0):
-                    is_video = True
-                    break
+        rec = (
+            self.catalog_model.record_by_id(int(media_id))
+            if self.catalog_model is not None
+            else None
+        )
+        if not is_video and rec is not None and getattr(rec, "is_video", 0):
+            is_video = True
 
         menu = QMenu(self)
         menu.setFont(QFont("Segoe UI", 9))
@@ -4095,13 +4075,10 @@ class ThumbnailGridView(QListView):
             open_with_menu.setFont(QFont("Segoe UI", 9))
 
             ext = "jpg"
-            if self.catalog_model is not None:
-                for rec in getattr(self.catalog_model, "_records", []):
-                    if rec.id == media_id:
-                        fname = getattr(rec, "filename", "")
-                        if "." in fname:
-                            ext = fname.rsplit(".", 1)[-1].lower()
-                        break
+            if rec is not None:
+                fname = getattr(rec, "filename", "")
+                if "." in fname:
+                    ext = fname.rsplit(".", 1)[-1].lower()
 
             act_default = open_with_menu.addAction(make_wlpg_icon("view_file", 16), "System default viewer")
             if is_mw:
@@ -4179,7 +4156,7 @@ class ThumbnailGridView(QListView):
                         else (lambda _k: make_wlpg_icon("flag", 16))
                     )
                     act_pick = flag_menu.addAction(_mk_ico("flag_picked"), "Pick")
-                    act_pick.setShortcut("P")
+                    act_pick.setShortcut("Z")
                     act_pick.triggered.connect(lambda: main_win.apply_flag_to_selection(1))
 
                     act_rej = flag_menu.addAction(_mk_ico("flag_rejected"), "Reject")
@@ -4466,7 +4443,7 @@ class ThumbnailGridView(QListView):
         view_grp = QActionGroup(view_menu)
         view_grp.setExclusive(True)
 
-        curr_layout = str(getattr(self, "_layout_mode", "wlpg_grid") or "wlpg_grid")
+        curr_layout = str(getattr(self.card_delegate, "_layout_mode", "wlpg_grid") or "wlpg_grid")
         ribbon_ref = getattr(main_win, "ribbon", None) if is_mw else None
         all_details_on = bool(
             ribbon_ref is not None
@@ -4516,9 +4493,12 @@ class ThumbnailGridView(QListView):
         curr_group = getattr(main_win, "_group_by", "month") if is_mw else "month"
         has_films = True
         repo = getattr(main_win, "catalog_repo", None) if is_mw else None
-        if repo is not None and hasattr(repo, "query_film_mode_counts"):
+        if repo is not None:
             try:
-                has_films = bool(repo.query_film_mode_counts())
+                if hasattr(repo, "has_any_film_mode"):
+                    has_films = bool(repo.has_any_film_mode())
+                elif hasattr(repo, "query_film_mode_counts"):
+                    has_films = bool(repo.query_film_mode_counts())
             except Exception:
                 has_films = True
         group_criteria = filter_group_by_criteria(GROUP_BY_CRITERIA, has_films, curr_group)
@@ -4544,9 +4524,6 @@ class ThumbnailGridView(QListView):
             act.setCheckable(True)
             grp_group.addAction(act)
             if mode_key == curr_group:
-                act.setChecked(True)
-                checked_any = True
-            elif curr_group == "month" and mode_key == "month":
                 act.setChecked(True)
                 checked_any = True
 
@@ -4679,21 +4656,6 @@ class ThumbnailGridView(QListView):
                 _mw_ref.ribbon._apply_menu_polish(menu)
             menu.exec(global_pos)
         return menu
-
-
-
-    def hideEvent(self, event: QEvent) -> None:
-        if hasattr(self, "hover_preview_controller"):
-            self.hover_preview_controller.clear()
-        super().hideEvent(event)
-
-    def leaveEvent(self, event: QEvent) -> None:
-        if hasattr(self, "hover_preview_controller"):
-            self.hover_preview_controller.clear()
-        if self._hover_vrow != -1:
-            self._hover_vrow = -1
-            self.viewport().update()
-        super().leaveEvent(event)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
         if event.modifiers() & Qt.ControlModifier:

@@ -108,30 +108,49 @@ def _apply_exif_orientation_pil(img: Any, orientation: int) -> Any:
     """Applies EXIF orientation (1..8) to a PIL Image if not already transposed."""
     from PIL import Image as _PILImage, ImageOps as _PILImageOps
 
+    # Read disk EXIF Orientation (tag 274) BEFORE exif_transpose, because
+    # ImageOps.exif_transpose strips tag 274 from the returned image.
+    disk_orient = 1
+    try:
+        exif = img.getexif()
+        if exif:
+            disk_orient = int(exif.get(274) or 1)
+    except Exception:
+        disk_orient = 1
+
     try:
         img = _PILImageOps.exif_transpose(img)
     except Exception:
         pass
-    # If file had no EXIF orientation tag (e.g. stripped) but catalog recorded orientation != 1, honor it
-    try:
-        exif = img.getexif()
-        has_tag = bool(exif and exif.get(274))
-    except Exception:
-        has_tag = False
-    if not has_tag and orientation and orientation != 1:
-        t = _PILImage.Transpose
-        ops = {
-            2: t.FLIP_LEFT_RIGHT,
-            3: t.ROTATE_180,
-            4: t.FLIP_TOP_BOTTOM,
-            5: t.TRANSPOSE,
-            6: t.ROTATE_270,
-            7: t.TRANSVERSE,
-            8: t.ROTATE_90,
-        }
-        op = ops.get(int(orientation))
-        if op is not None:
-            img = img.transpose(op)
+
+    target_orient = int(orientation or 1)
+    if target_orient != 1 and target_orient != disk_orient:
+        if disk_orient == 1:
+            t = _PILImage.Transpose
+            ops = {
+                2: t.FLIP_LEFT_RIGHT,
+                3: t.ROTATE_180,
+                4: t.FLIP_TOP_BOTTOM,
+                5: t.TRANSPOSE,
+                6: t.ROTATE_270,
+                7: t.TRANSVERSE,
+                8: t.ROTATE_90,
+            }
+            op = ops.get(target_orient)
+            if op is not None:
+                img = img.transpose(op)
+        else:
+            orient_to_angle = {1: 0, 6: 90, 3: 180, 8: 270}
+            delta_angle = (
+                orient_to_angle.get(target_orient, 0)
+                - orient_to_angle.get(disk_orient, 0)
+            ) % 360
+            if delta_angle == 90:
+                img = img.rotate(-90, expand=True)
+            elif delta_angle == 180:
+                img = img.rotate(180, expand=True)
+            elif delta_angle == 270:
+                img = img.rotate(90, expand=True)
     return img
 
 

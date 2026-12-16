@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import calendar
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from src.db.repository import CatalogRepository
 
 from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -41,7 +44,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.db.repository import GROUP_BY_CRITERIA, SORT_BY_CRITERIA, CatalogRepository
+from src.db.repository import GROUP_BY_CRITERIA, SORT_BY_CRITERIA
 from src.ui.theme_tokens import resolve_chevron_svg_url
 from src.ui.icon_provider import make_wlpg_icon
 
@@ -66,6 +69,7 @@ _GROUP_ICON_KIND: dict[str, str] = {
     "published": "published",
     "geotag": "geotag",
     "camera": "camera",
+    "film_mode": "camera",
     "iso": "camera",
     "aperture": "camera",
     "focal_length": "camera",
@@ -616,13 +620,6 @@ class SearchScopeBar(QFrame):
         self.slider_similarity.setFixedHeight(16)
         self.slider_similarity.setCursor(Qt.PointingHandCursor)
         self.slider_similarity.setToolTip("Adjust minimum visual similarity threshold (70%–98%)")
-        self.slider_similarity.setStyleSheet(
-            "QSlider::groove:horizontal { height: 4px; background: #D2DFEE; border-radius: 2px; }"
-            "QSlider::sub-page:horizontal { background: #3B82F6; border-radius: 2px; }"
-            "QSlider::handle:horizontal { width: 12px; height: 12px; margin: -4px 0; "
-            "border-radius: 6px; background: #FFFFFF; border: 2px solid #2563EB; }"
-            "QSlider::handle:horizontal:hover { background: #EFF6FF; border-color: #1D4ED8; }"
-        )
         self.slider_similarity.valueChanged.connect(self._on_similarity_slider_changed)
         self.slider_similarity.sliderReleased.connect(self._emit_similarity_threshold)
         sim_hbox.addWidget(self.slider_similarity)
@@ -640,25 +637,17 @@ class SearchScopeBar(QFrame):
         prog_hbox.setContentsMargins(6, 0, 0, 0)
         prog_hbox.setSpacing(6)
 
-        prog_sep = QFrame(self.similar_progress_widget)
-        prog_sep.setFrameShape(QFrame.VLine)
-        prog_sep.setFixedHeight(14)
-        prog_sep.setStyleSheet("color: #C7D7E8; background: #C7D7E8; max-width: 1px;")
-        prog_hbox.addWidget(prog_sep)
+        self.prog_sep = QFrame(self.similar_progress_widget)
+        self.prog_sep.setFrameShape(QFrame.VLine)
+        self.prog_sep.setFixedHeight(14)
+        prog_hbox.addWidget(self.prog_sep)
 
         self.prg_similar = QProgressBar(self.similar_progress_widget)
         self.prg_similar.setFixedSize(96, 6)
         self.prg_similar.setTextVisible(False)
-        self.prg_similar.setStyleSheet(
-            "QProgressBar { border: none; border-radius: 3px; background: #D8E4F0; min-height: 6px; max-height: 6px; }"
-            "QProgressBar::chunk { background-color: #2563EB; border-radius: 3px; }"
-        )
         prog_hbox.addWidget(self.prg_similar, 0, Qt.AlignVCenter)
 
         self.lbl_similar_progress = QLabel("", self.similar_progress_widget)
-        self.lbl_similar_progress.setStyleSheet(
-            "color: #55687C; font-family: 'Segoe UI'; font-size: 8pt;"
-        )
         prog_hbox.addWidget(self.lbl_similar_progress, 0, Qt.AlignVCenter)
 
         self.btn_stop_similar = QToolButton(self.similar_progress_widget)
@@ -666,12 +655,6 @@ class SearchScopeBar(QFrame):
         self.btn_stop_similar.setFixedHeight(19)
         self.btn_stop_similar.setCursor(Qt.PointingHandCursor)
         self.btn_stop_similar.setToolTip("Stop background indexing (keeps matches already found)")
-        self.btn_stop_similar.setStyleSheet(
-            "QToolButton { color: #334E68; background: #EBF2FA; border: 1px solid #C2D5E8; "
-            "border-radius: 9px; padding: 0px 8px; font-family: 'Segoe UI'; font-size: 7.5pt; font-weight: 600; }"
-            "QToolButton:hover { background: #DCEAF8; border-color: #6B9ED4; color: #102A43; }"
-            "QToolButton:pressed { background: #C9DFF5; }"
-        )
         self.btn_stop_similar.clicked.connect(self.similar_scan_stop_requested.emit)
         prog_hbox.addWidget(self.btn_stop_similar, 0, Qt.AlignVCenter)
 
@@ -702,6 +685,7 @@ class SearchScopeBar(QFrame):
         self._row2_host.setVisible(False)
         vbox.addWidget(self._row2_host)
         self._apply_smart_toggle_style(self._dark_mode)
+        self._apply_similar_controls_theme(self._dark_mode)
         self._sync_row2_and_height()
 
     def _apply_style(self) -> None:
@@ -897,12 +881,64 @@ class SearchScopeBar(QFrame):
                 """
             )
         self._apply_smart_toggle_style(self._dark_mode)
+        self._apply_similar_controls_theme(self._dark_mode)
         div_col = "#2E3542" if self._dark_mode else "#C9D8EA"
         if self._interp_divider is not None:
             self._interp_divider.setStyleSheet(f"background-color: {div_col}; border: none;")
         if hasattr(self, "_row2_vsep"):
             self._row2_vsep.setStyleSheet(f"background-color: {div_col}; border: none; max-width: 1px;")
         self._apply_chip_theme_styles()
+
+    def _apply_similar_controls_theme(self, is_dark: bool) -> None:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(getattr(self, "_theme_name", "dark" if is_dark else "wlpg_aero"))
+        if hasattr(self, "r2_scroll"):
+            self.r2_scroll.setStyleSheet(
+                "QScrollArea { background: transparent; border: none; }"
+                "QScrollBar:horizontal { height: 3px; background: transparent; margin: 0px; }"
+                f"QScrollBar::handle:horizontal {{ background: {tok.scrollbar_handle}; border-radius: 1px; min-width: 24px; }}"
+                f"QScrollBar::handle:horizontal:hover {{ background: {tok.scrollbar_handle_hover}; }}"
+                "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; height: 0px; }"
+                "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }"
+            )
+        if hasattr(self, "slider_similarity"):
+            groove_bg = tok.border_subtle if tok.is_dark else "#D2DFEE"
+            handle_bg = tok.bg_elevated if tok.is_dark else "#FFFFFF"
+            handle_hover = tok.bg_hover if tok.is_dark else "#EFF6FF"
+            self.slider_similarity.setStyleSheet(
+                f"QSlider::groove:horizontal {{ height: 4px; background: {groove_bg}; border-radius: 2px; }}"
+                f"QSlider::sub-page:horizontal {{ background: {tok.accent}; border-radius: 2px; }}"
+                f"QSlider::handle:horizontal {{ width: 12px; height: 12px; margin: -4px 0; "
+                f"border-radius: 6px; background: {handle_bg}; border: 2px solid {tok.accent}; }}"
+                f"QSlider::handle:horizontal:hover {{ background: {handle_hover}; border-color: {tok.accent_hover}; }}"
+            )
+        if hasattr(self, "prog_sep"):
+            sep_col = tok.border_subtle if tok.is_dark else "#C7D7E8"
+            self.prog_sep.setStyleSheet(f"color: {sep_col}; background: {sep_col}; max-width: 1px;")
+        if hasattr(self, "prg_similar"):
+            track_bg = tok.border_subtle if tok.is_dark else "#D8E4F0"
+            self.prg_similar.setStyleSheet(
+                f"QProgressBar {{ border: none; border-radius: 3px; background: {track_bg}; min-height: 6px; max-height: 6px; }}"
+                f"QProgressBar::chunk {{ background-color: {tok.accent}; border-radius: 3px; }}"
+            )
+        if hasattr(self, "lbl_similar_progress"):
+            self.lbl_similar_progress.setStyleSheet(
+                f"color: {tok.text_secondary}; font-family: 'Segoe UI'; font-size: 8pt; background: transparent;"
+            )
+        if hasattr(self, "btn_stop_similar"):
+            stop_bg = tok.bg_elevated if tok.is_dark else "#EBF2FA"
+            stop_fg = tok.text_primary if tok.is_dark else "#334E68"
+            stop_border = tok.border_strong if tok.is_dark else "#C2D5E8"
+            stop_hover_bg = tok.bg_hover if tok.is_dark else "#DCEAF8"
+            stop_hover_border = tok.accent if tok.is_dark else "#6B9ED4"
+            stop_pressed_bg = tok.selection_bg if tok.is_dark else "#C9DFF5"
+            self.btn_stop_similar.setStyleSheet(
+                f"QToolButton {{ color: {stop_fg}; background: {stop_bg}; border: 1px solid {stop_border}; "
+                "border-radius: 9px; padding: 0px 8px; font-family: 'Segoe UI'; font-size: 7.5pt; font-weight: 600; }"
+                f"QToolButton:hover {{ background: {stop_hover_bg}; border-color: {stop_hover_border}; color: {tok.text_primary}; }}"
+                f"QToolButton:pressed {{ background: {stop_pressed_bg}; }}"
+            )
 
     def _apply_smart_toggle_style(self, is_dark: bool) -> None:
         if not hasattr(self, "btn_smart_search"):
@@ -1610,6 +1646,8 @@ class SearchScopeBar(QFrame):
     def _rebuild_quick_filter_menu(self) -> None:
         menu = QMenu(self.btn_quick_filter)
         menu.setFont(QFont("Segoe UI", 9))
+        hdr = menu.addAction("Filter")
+        hdr.setEnabled(False)
         grp = QActionGroup(menu)
         grp.setExclusive(True)
 
@@ -1673,10 +1711,12 @@ class SearchScopeBar(QFrame):
     def _rebuild_quick_sort_menu(self) -> None:
         menu = QMenu(self.btn_quick_sort)
         menu.setFont(QFont("Segoe UI", 9))
+        hdr = menu.addAction("Sort by")
+        hdr.setEnabled(False)
         grp = QActionGroup(menu)
         grp.setExclusive(True)
         if getattr(self, "_ai_relevance_available", False):
-            act_rel = menu.addAction("✨ Relevance (AI)")
+            act_rel = menu.addAction(make_wlpg_icon("subjects", 16), "Relevance (AI)")
             act_rel.setCheckable(True)
             act_rel.setChecked(self._quick_sort_by == "relevance")
             grp.addAction(act_rel)
@@ -1714,6 +1754,8 @@ class SearchScopeBar(QFrame):
 
         menu = self._quick_group_menu
         menu.clear()
+        hdr = menu.addAction("Group by")
+        hdr.setEnabled(False)
         grp = QActionGroup(menu)
         grp.setExclusive(True)
         prov = getattr(self, "_has_film_modes_provider", None)
@@ -1780,7 +1822,7 @@ class SearchScopeBar(QFrame):
         self._quick_sort_by = str(sort_by or "date").lower()
         self._quick_sort_rev = bool(reverse)
         label_map = {k: lbl for lbl, k in SORT_BY_CRITERIA}
-        label_map["relevance"] = "✨ Relevance"
+        label_map["relevance"] = "Relevance"
         if hasattr(self, "btn_quick_sort"):
             self.btn_quick_sort.setText(label_map.get(self._quick_sort_by, "Date taken"))
             self._rebuild_quick_sort_menu()

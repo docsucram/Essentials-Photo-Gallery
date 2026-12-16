@@ -925,6 +925,67 @@ def completer_popup_qss(
     )
 
 
+def _build_tooltip_qss(tok: ThemeTokens) -> str:
+    brd = tok.border_strong or tok.border_subtle
+    return (
+        f"background-color: {tok.bg_elevated}; "
+        f"color: {tok.text_primary}; "
+        f"border: 1px solid {brd}; "
+        f"border-radius: {tok.radius_sm}px; "
+        f"padding: 4px 8px; "
+        f"font-family: 'Segoe UI', sans-serif; "
+        f"font-style: normal; "
+        f"font-weight: normal;"
+    )
+
+
+def _apply_tooltip_palette_roles(pal: Any, tok: ThemeTokens) -> Any:
+    from PySide6.QtGui import QColor, QPalette
+
+    bg = QColor(tok.bg_elevated)
+    fg = QColor(tok.text_primary)
+    for role in (
+        QPalette.ColorRole.ToolTipBase,
+        QPalette.ColorRole.Window,
+        QPalette.ColorRole.Base,
+    ):
+        pal.setColor(role, bg)
+    for role in (
+        QPalette.ColorRole.ToolTipText,
+        QPalette.ColorRole.WindowText,
+        QPalette.ColorRole.Text,
+    ):
+        pal.setColor(role, fg)
+    return pal
+
+
+def sync_app_tooltip_chrome(app: Any, tokens: ThemeTokens | None = None, *, theme_name: str | None = None) -> None:
+    """Syncs QApplication / QToolTip palette, stylesheet, and any existing QTipLabel instances."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication, QToolTip, QWidget
+
+    cur_app = app or QApplication.instance()
+    if cur_app is None:
+        return
+    tok = tokens or get_theme_tokens(theme_name or getattr(cur_app, "_active_theme_name", None))
+    cur_app._active_theme_name = tok.name
+    pal = _apply_tooltip_palette_roles(cur_app.palette(), tok)
+    QToolTip.setPalette(pal)
+    cur_app.setStyleSheet(popup_chrome_qss(tok))
+    tooltip_qss = _build_tooltip_qss(tok)
+    for w in cur_app.topLevelWidgets():
+        if getattr(w, "objectName", lambda: "")() == "qtooltip_label" or (
+            isinstance(w, QWidget) and w.windowType() == Qt.WindowType.ToolTip
+        ):
+            try:
+                w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+                w.setPalette(_apply_tooltip_palette_roles(w.palette(), tok))
+                w.setStyleSheet("")
+                w.setStyleSheet(tooltip_qss)
+            except Exception:
+                pass
+
+
 class UniversalToolTipFilter:
     """Placeholder marker for universal tooltip styling filter."""
 
@@ -937,12 +998,15 @@ def install_universal_tooltip_filter(app: object = None) -> object:
     """
     from PySide6.QtCore import QEvent, QObject, Qt
     from PySide6.QtGui import QColor, QPalette
-    from PySide6.QtWidgets import QAbstractItemView, QApplication, QMenu, QWidget
+    from PySide6.QtWidgets import QAbstractItemView, QApplication, QMenu, QToolTip, QWidget
 
     class _ToolTipFilter(QObject):
         def eventFilter(self, obj: QObject, event: QEvent) -> bool:
             ev_type = event.type()
             if ev_type not in (QEvent.Type.Show, QEvent.Type.Polish):
+                return False
+            cur_app = QApplication.instance()
+            if cur_app is None or cur_app.closingDown():
                 return False
             if isinstance(obj, QMenu):
                 if not obj.styleSheet() or getattr(obj, "_popup_chrome_managed", False):
@@ -986,27 +1050,15 @@ def install_universal_tooltip_filter(app: object = None) -> object:
                 cur_app = QApplication.instance()
                 t_name = getattr(cur_app, "_active_theme_name", None) if cur_app is not None else None
                 tok = get_theme_tokens(t_name)
-                brd = tok.border_strong or tok.border_subtle
-                tooltip_qss = (
-                    f"background-color: {tok.bg_elevated}; "
-                    f"color: {tok.text_primary}; "
-                    f"border: 1px solid {brd}; "
-                    f"border-radius: {tok.radius_sm}px; "
-                    f"padding: 4px 8px; "
-                    f"font-family: 'Segoe UI', sans-serif; "
-                    f"font-style: normal; "
-                    f"font-weight: normal;"
-                )
+                tooltip_qss = _build_tooltip_qss(tok)
                 try:
                     if isinstance(obj, QWidget):
                         obj.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-                    pal = obj.palette()
-                    pal.setColor(QPalette.ColorRole.Window, QColor(tok.bg_elevated))
-                    pal.setColor(QPalette.ColorRole.WindowText, QColor(tok.text_primary))
-                    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(tok.bg_elevated))
-                    pal.setColor(QPalette.ColorRole.ToolTipText, QColor(tok.text_primary))
+                    pal = _apply_tooltip_palette_roles(obj.palette(), tok)
                     obj.setPalette(pal)
+                    QToolTip.setPalette(pal)
                     if obj.styleSheet() != tooltip_qss:
+                        obj.setStyleSheet("")
                         obj.setStyleSheet(tooltip_qss)
                     if ev_type == QEvent.Type.Show and isinstance(obj, QWidget):
                         obj.adjustSize()

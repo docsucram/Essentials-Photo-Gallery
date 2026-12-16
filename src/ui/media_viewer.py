@@ -269,6 +269,7 @@ class _InlineFaceNamePopup(QFrame):
         layout.setSpacing(2)
 
         self.txt_name = QLineEdit(self)
+        self.txt_name.setObjectName("InlineFaceNameInput")
         self.txt_name.setPlaceholderText("Who is this?")
         self.completer = QCompleter(self)
         self.completer.setCaseSensitivity(Qt.CaseInsensitive)
@@ -306,44 +307,87 @@ class _InlineFaceNamePopup(QFrame):
 
         self.current_face_id: int | None = None
         self._target_badge: Any | None = None
+        self._is_dark: bool = False
+        self._theme_name: str | None = None
+        self.set_dark_mode(False)
         self.hide()
 
-    def set_dark_mode(self, is_dark: bool) -> None:
-        if is_dark:
-            self.setStyleSheet(
-                """
-                QFrame#InlineFaceNamePopup {
-                    background: #1E242C;
-                    border: 1.5px solid #3B82F6;
-                    border-radius: 3px;
-                }
-                QLineEdit {
-                    background: transparent;
-                    border: none;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    color: #F1F5F9;
-                    padding: 1px 4px;
-                }
-                """
+    def set_dark_mode(self, is_dark: bool, theme_name: str | None = None) -> None:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        self._is_dark = bool(is_dark)
+        if theme_name is not None:
+            self._theme_name = theme_name
+        tok = get_theme_tokens(self._theme_name, is_dark=self._is_dark)
+        text_col = tok.text_primary
+        bg_col = tok.bg_elevated if tok.is_dark else "#FFFFFF"
+        border_col = tok.accent if tok.is_dark else "#2979CC"
+        self.setStyleSheet(
+            f"""
+            QFrame#InlineFaceNamePopup {{
+                background: {bg_col};
+                border: 1.5px solid {border_col};
+                border-radius: {tok.radius_sm}px;
+            }}
+            QLineEdit#InlineFaceNameInput,
+            QLineEdit#InlineFaceNameInput:focus {{
+                background: transparent;
+                border: none;
+                font-family: 'Segoe UI';
+                font-size: 9pt;
+                color: {text_col};
+                selection-background-color: {tok.selection_bg};
+                selection-color: {tok.selection_text};
+                padding: 1px 4px;
+            }}
+            """
+        )
+        line_ss = (
+            f"QLineEdit#InlineFaceNameInput, QLineEdit#InlineFaceNameInput:focus {{"
+            f" background: transparent; border: none; font-family: 'Segoe UI';"
+            f" font-size: 9pt; color: {text_col};"
+            f" selection-background-color: {tok.selection_bg};"
+            f" selection-color: {tok.selection_text}; padding: 1px 4px; }}"
+        )
+        self.txt_name.setStyleSheet(line_ss)
+        pal = self.txt_name.palette()
+        pal.setColor(QPalette.ColorRole.Text, QColor(text_col))
+        pal.setColor(QPalette.ColorRole.WindowText, QColor(text_col))
+        pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(tok.text_secondary))
+        pal.setColor(QPalette.ColorRole.Base, QColor(bg_col))
+        self.txt_name.setPalette(pal)
+
+        if tok.is_dark:
+            self.btn_done.setStyleSheet(
+                f"QPushButton {{ background: transparent; border: 1px solid transparent; border-radius: 2px; }}"
+                f"QPushButton:hover {{ background: {tok.bg_hover}; border: 1px solid {tok.success}; }}"
+                f"QPushButton:pressed {{ background: {tok.selection_bg}; }}"
+            )
+            self.btn_cancel.setStyleSheet(
+                f"QPushButton {{ background: transparent; border: 1px solid transparent; border-radius: 2px; }}"
+                f"QPushButton:hover {{ background: {tok.bg_hover}; border: 1px solid {tok.danger}; }}"
+                f"QPushButton:pressed {{ background: {tok.selection_bg}; }}"
             )
         else:
-            self.setStyleSheet(
-                """
-                QFrame#InlineFaceNamePopup {
-                    background: #FFFFFF;
-                    border: 1.5px solid #2979CC;
-                    border-radius: 3px;
-                }
-                QLineEdit {
-                    background: transparent;
-                    border: none;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    color: #1E395B;
-                    padding: 1px 4px;
-                }
-                """
+            self.btn_done.setStyleSheet(
+                "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 2px; }"
+                "QPushButton:hover { background: #E8F5E9; border: 1px solid #A5D6A7; }"
+                "QPushButton:pressed { background: #C8E6C9; }"
+            )
+            self.btn_cancel.setStyleSheet(
+                "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 2px; }"
+                "QPushButton:hover { background: #FFEBEE; border: 1px solid #FFCDD2; }"
+                "QPushButton:pressed { background: #FFCDD2; }"
+            )
+
+        popup_view = self.completer.popup()
+        if popup_view is not None:
+            popup_view.setStyleSheet(
+                f"QAbstractItemView {{"
+                f" background: {bg_col}; color: {text_col};"
+                f" border: 1px solid {tok.border_subtle};"
+                f" selection-background-color: {tok.selection_bg};"
+                f" selection-color: {tok.selection_text}; }}"
             )
 
     def keyPressEvent(self, event) -> None:
@@ -379,27 +423,35 @@ class _InlineFaceNamePopup(QFrame):
 
         cands = [c.strip() for c in (unlinked_names or []) if c and c.strip()]
         if cands:
+            from src.ui.theme_tokens import get_theme_tokens
+
+            tok = get_theme_tokens(self._theme_name, is_dark=self._is_dark)
+            q_bg = tok.bg_card if tok.is_dark else "#E8F4FD"
+            q_bdr = tok.border_subtle if tok.is_dark else "#70A6E8"
+            q_fg = tok.text_primary if tok.is_dark else "#104C8A"
+            q_hover = tok.bg_hover if tok.is_dark else "#D0E8FC"
+            q_hover_bdr = tok.accent if tok.is_dark else "#2979CC"
             for cand in cands[:2]:
                 btn = QPushButton(f"Link {cand}", self)
                 btn.setFixedHeight(20)
                 btn.setCursor(Qt.PointingHandCursor)
                 btn.setToolTip(f"Link detected face to tagged person '{cand}'")
                 btn.setStyleSheet(
-                    """
-                    QPushButton {
-                        background: #E8F4FD;
-                        border: 1px solid #70A6E8;
+                    f"""
+                    QPushButton {{
+                        background: {q_bg};
+                        border: 1px solid {q_bdr};
                         border-radius: 2px;
-                        color: #104C8A;
+                        color: {q_fg};
                         font-family: 'Segoe UI';
                         font-size: 8pt;
                         font-weight: 600;
                         padding: 0 4px;
-                    }
-                    QPushButton:hover {
-                        background: #D0E8FC;
-                        border-color: #2979CC;
-                    }
+                    }}
+                    QPushButton:hover {{
+                        background: {q_hover};
+                        border-color: {q_hover_bdr};
+                    }}
                     """
                 )
                 btn.clicked.connect(lambda _, c=cand: self._on_quick_link(c))
@@ -3729,7 +3781,7 @@ class SingleMediaViewer(QWidget):
         self._applied_theme_state = theme_state
         self._is_dark = bool(is_dark)
         bg_col = "#14171C" if is_dark else "#FFFFFF"
-        self.graphics_view.setStyleSheet(f"background-color: {bg_col}; border: none;")
+        self.graphics_view.setStyleSheet(f"QGraphicsView {{ background-color: {bg_col}; border: none; }}")
         self.scene.setBackgroundBrush(QBrush(QColor(bg_col)))
         if hasattr(self, "_split_curtain_overlay"): self._split_curtain_overlay.set_dark_mode(is_dark)
         if hasattr(self, "_alpha_backdrop_item") and self._alpha_backdrop_item is not None:
@@ -3739,7 +3791,8 @@ class SingleMediaViewer(QWidget):
         pal = self.video_widget.palette()
         pal.setColor(QPalette.Window, QColor(bg_col))
         self.video_widget.setPalette(pal)
-        if hasattr(self, "_inline_name_popup") and hasattr(self._inline_name_popup, "set_dark_mode"): self._inline_name_popup.set_dark_mode(is_dark)
+        if hasattr(self, "_inline_name_popup") and hasattr(self._inline_name_popup, "set_dark_mode"):
+            self._inline_name_popup.set_dark_mode(is_dark, theme_name=getattr(self, "_theme_name", None))
         if hasattr(self, "markup_toolbar") and hasattr(self.markup_toolbar, "set_dark_mode"): self.markup_toolbar.set_dark_mode(is_dark)
         self._apply_floating_toolbar_theme(is_dark)
 

@@ -251,17 +251,18 @@ def _make_folder_row_icon(mode: str) -> QIcon:
     return icon
 
 
-def _make_feature_icon(kind: str, enabled: bool) -> QIcon:
-    """Paint compact 16x16 indicator icons for Faces, OCR, AI, and Private."""
-    key = (kind, bool(enabled))
+def _make_feature_icon(kind: str, enabled: bool, size: int = 16) -> QIcon:
+    """Paint crisp HiDPI indicator icons for Faces, OCR, AI, and Private."""
+    key = (kind, bool(enabled), int(size))
     cached = _FEATURE_ICON_CACHE.get(key)
     if cached is not None:
         return cached
-    size = 16
-    pm = QPixmap(size, size)
+    pm = QPixmap(size * 2, size * 2)
+    pm.setDevicePixelRatio(2.0)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing, True)
+    p.scale(size / 16.0, size / 16.0)
 
     if kind == "private":
         if enabled:

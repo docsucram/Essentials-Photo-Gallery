@@ -365,3 +365,45 @@ Tests step sequentially through a folder of JPEGs comparing pre-v0.31.0 synchron
 | **Smart Search v2 `query_media_records()` (`portrait chef`, `vertical`, `has_faces`, `Alex NOT Ava`, `Fujifilm`, `35mm`)** | `71.0–217.2 ms` | `76.5–251.9 ms` | `SCAN m USING INDEX idx_media_effective_date` + `SCAN media_ocr_fts` + `CREATE BLOOM FILTER` |
 | **Full-Metadata Literal SQL (`build_literal_term_sql('chef')`)** | `1,193.6 ms` | **`125.7 ms`** | **9.5× faster** (`LIST SUBQUERY` + `CREATE BLOOM FILTER` replacing 3× correlated scalar subqueries) |
 | **Info Pane `bind_selection()` + `FolderBreadcrumbWidget` (`20` steps)** | `NameError` fixed (`os`) | **`11.31 ms` median** (`0.09 ms` SQL + `4.29 ms` bind + `6.85 ms` paint) | Zero exceptions; sub-16 ms selection stepping |
+
+---
+
+## 10. v0.35.0 UI Cleanup, Lazy-View Hygiene & Grid Scroll Benchmarks
+
+*Measured: 2026-12-16 (`QT_QPA_PLATFORM=offscreen`, clean second-run subprocesses for empty-DB cold boot with `defer_initial_load=True`, real `525.46 MB` `db/catalog.db` via `tests/benchmark_startup_and_views.py` + unprofiled run, and warm grid scroll / context-menu micro-benchmarks)*
+
+### A. Empty-DB Cold Boot (`defer_initial_load=True`) vs. Section 9 (`v0.34.0`)
+
+| Measurement | v0.34.0 (`wlpg_aero`) | v0.35.0 (`wlpg_aero`) | v0.34.0 (`dark_modern`) | v0.35.0 (`dark_modern`) | Delta / Notes |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`import main` + UI modules** | `564.5 ms` | **`423.7 ms`** | `420.2 ms` | `425.4 ms` | **`-140.8 ms`** (`wlpg_aero`) |
+| **`create_app()`** | `43.1 ms` | **`29.8 ms`** | `33.4 ms` | `34.1 ms` | — |
+| **`DualDatabaseEngine` init (empty DB)** | `45.9 ms` | **`43.3 ms`** | `43.8 ms` | **`42.1 ms`** | — |
+| **`MainWindow(defer_initial_load=True).__init__`** | `1,084.5 ms` | **`750.4 ms`** | `1,349.4 ms` | **`851.9 ms`** | **`-334.1 ms`** (`wlpg_aero`) / **`-497.5 ms`** (`dark_modern`) |
+| **`show()` + initial events** | `326.6 ms` | **`218.5 ms`** | `202.3 ms` | `207.0 ms` | **`-108.1 ms`** (`wlpg_aero`) |
+| **Full Cold Boot / Hydrated Total** | `2,064.6` / `2,078.2 ms` | **`1,465.7 ms`** | `2,049.0` / `2,057.3 ms` | **`1,560.4 ms`** | **`-612.5 ms`** (`wlpg_aero`) / **`-496.9 ms`** (`dark_modern`) |
+| **Working-Set RSS (empty DB)** | `170.2 MB` | **`169.8 MB`** | `191.9 MB` | `192.1 MB` | Flat vs. `v0.34.0` |
+| **Loaded Modules Check (`sys.modules`)** | `[]` | `['PIL.Image', 'numpy', 'src.ui.dialogs']` | `[]` | `['PIL.Image', 'numpy', 'src.ui.dialogs', 'qtawesome']` | `cv2`, `skimage`, `onnxruntime`, `PIL.ImageCms`, `exiftool_service`, `media_viewer`, `timeline_view`, `opencv_engine`, `rawpy`, `QtWebEngineWidgets`, and `qtawesome` (under Aero) remain unloaded |
+
+### B. Populated Real-World Catalog Startup & View Switching (`525.46 MB` `db/catalog.db`)
+
+| Phase / Operation | v0.34.0 (After) | v0.35.0 | Delta / Notes |
+| :--- | :---: | :---: | :--- |
+| **`PhotoGalleryMainWindow.__init__()` (`cProfile`)** | `2,279.5 ms` | **`1,933.74 ms`** | **`-345.8 ms`** (`1,042,561` calls; `setStyleSheet`: `1,290/1,213` calls, `392 ms` tottime) |
+| **`PhotoGalleryMainWindow.__init__()` (unprofiled)** | `1,913.1 ms` | **`1,721.0 ms`** | **`-192.1 ms`** (`-10.0%`) |
+| **Unprofiled Startup Total (`import` → `show()`)** | — | **`2,532.2 ms`** | `import`: `503.1 ms`, `QApp`: `18.3 ms`, `DB`: `42.0 ms`, `init`: `1,721.0 ms`, `show`: `247.0 ms` |
+| **`query_media_records()` at startup** | `1×` (`90.7 ms`) | **`1×` (`92.5 ms`)** | Strictly single startup query preserved |
+| **Working-Set RSS (populated catalog)** | `504.5 MB` | `521.0 MB` | `+16.5 MB` |
+| **Lazy Views (`None` after startup + folder click + `get_active_target_ids()`)** | — | **All 6 `None`** | `_media_viewer`, `_compare_view`, `_duplicate_finder_view`, `_batch_people_view`, `_albums_view`, `_people_directory_view` all remain `None` |
+| **Gallery → People Directory View** | `470.8 ms` | **`303.68 ms`** | **`-35.5%`** (`256.99 ms` open + `46.69 ms` render) |
+| **Person Grid (`'Nansumay Robinson'`, `25,104` photos)** | `314.6 ms` | **`225.92 ms`** | **`-28.2%`** |
+| **Face Crops Toggle (`'crops'` / `'photos'`)** | `99.9` / `10.6 ms` | `147.37` / `19.97 ms` | — |
+| **People → Gallery** | `49.0 ms` | `63.47 ms` | — |
+| **Gallery → Albums → Gallery (unprofiled)** | `116.9` / `36.5 ms` | `147.6` / **`1.7 ms`** | Warm return to Gallery is `1.7 ms` |
+
+### C. Grid Scroll & Context-Menu Micro-Benchmarks
+
+| Micro-Benchmark | Measurement | Notes |
+| :--- | :---: | :--- |
+| **Warm Grid Scroll (`60` frames, `sb.maximum() = 59,055`)** | **`p50: 4.08 ms` / `p95: 9.16 ms` / `max: 13.36 ms`** | All `60` frames under `16.6 ms` (`60 FPS`) |
+| **`get_windows_open_with_apps("jpg")` (`16` apps) — Uncached / Cached** | **`16.911 ms`** / **`0.0009 ms`** (median, `100` calls) | **`~18,790×`** speedup on cached context-menu lookups |
