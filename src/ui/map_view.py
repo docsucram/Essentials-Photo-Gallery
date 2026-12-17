@@ -417,7 +417,7 @@ def generate_leaflet_html(
 <link rel="stylesheet" href="gallerythumb://leaflet/leaflet.css"/>
 <script src="gallerythumb://leaflet/leaflet.js"></script>
 <style>
-  html, body, #map {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #EBF3FA; font-family: 'Segoe UI', -apple-system, sans-serif; }}
+  html, body, #map {{ margin: 0; padding: 0; width: 100%; height: 100%; background: #D8E8F4; font-family: 'Segoe UI', -apple-system, sans-serif; }}
   .leaflet-tile-container img {{
     backface-visibility: hidden;
     -webkit-backface-visibility: hidden;
@@ -502,6 +502,74 @@ def generate_leaflet_html(
   .cluster-popup-btn:hover {{
     background: #004D99;
   }}
+  .cluster-popup-actions {{
+    display: flex;
+    gap: 6px;
+    align-items: stretch;
+  }}
+  .cluster-popup-actions .cluster-popup-btn {{
+    flex: 1;
+    width: auto;
+    padding: 5px 6px;
+  }}
+  .cluster-popup-btn-secondary {{
+    flex: 0 0 auto !important;
+    width: auto;
+    padding: 5px 10px !important;
+    background: #EEF3F8;
+    color: #1E395B;
+    border: 1px solid #C5D4E6;
+  }}
+  .cluster-popup-btn-secondary:hover {{
+    background: #DCE7F3;
+  }}
+  body.map-dark .leaflet-control-zoom a {{
+    background-color: #252932;
+    color: #E5E7EB;
+    border-color: #3A404D;
+  }}
+  body.map-dark .leaflet-control-zoom a:hover {{
+    background-color: #303642;
+    color: #FFFFFF;
+  }}
+  body.map-dark .leaflet-popup-content-wrapper,
+  body.map-dark .leaflet-popup-tip {{
+    background: #23272F;
+    color: #E5E7EB;
+  }}
+  body.map-dark .leaflet-popup-close-button {{
+    color: #9CA3AF;
+  }}
+  body.map-dark .leaflet-popup-close-button:hover {{
+    color: #F3F4F6;
+  }}
+  body.map-dark .cluster-popup-card {{
+    background: #23272F;
+  }}
+  body.map-dark .cluster-popup-thumb {{
+    background: #181B20;
+  }}
+  body.map-dark .cluster-popup-title {{
+    color: #F3F4F6;
+  }}
+  body.map-dark .cluster-popup-count {{
+    color: #9CA3AF;
+  }}
+  body.map-dark .cluster-popup-btn-secondary {{
+    background: #323844;
+    color: #E5E7EB;
+    border: 1px solid #454C5C;
+  }}
+  body.map-dark .cluster-popup-btn-secondary:hover {{
+    background: #3E4554;
+  }}
+  body.map-dark .leaflet-control-attribution {{
+    background: rgba(22, 26, 32, 0.85);
+    color: #9CA3AF;
+  }}
+  body.map-dark .leaflet-control-attribution a {{
+    color: #60A5FA;
+  }}
 </style>
 <script>
 {bridge_script}
@@ -514,6 +582,7 @@ def generate_leaflet_html(
   let clusterLayer = null;
   let isInternalMove = false;
   let currentBaseLayer = null;
+  let currentUnderlayLayer = null;
   let clusterWorker = null;
   let overviewPoints = null;
   let overviewVersion = 0;
@@ -525,49 +594,98 @@ def generate_leaflet_html(
   window.pendingClusters = {markers_json};
   window.pendingOverview = null;
 
-  const tileLayers = {{
-    'clean': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
-      maxZoom: 19,
+  const tileSpecs = {{
+    'clean': {{
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{{z}}/{{y}}/{{x}}',
       maxNativeZoom: 17,
-      keepBuffer: 2,
-      updateWhenZooming: false,
-      updateWhenIdle: true,
       attribution: 'Tiles &copy; Esri &mdash; Sources: Esri, DeLorme, NAVTEQ, USGS, Intermap, iPC, NRCAN, Esri Japan, METI, Esri China (Hong Kong), Esri (Thailand), TomTom'
-    }}),
-    'street': L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
-      maxZoom: 19,
+    }},
+    'street': {{
+      url: 'https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png',
       maxNativeZoom: 19,
-      keepBuffer: 2,
-      updateWhenZooming: false,
-      updateWhenIdle: true,
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-    }}),
-    'satellite': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
-      maxZoom: 19,
+    }},
+    'satellite': {{
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}',
       maxNativeZoom: 17,
-      keepBuffer: 2,
-      updateWhenZooming: false,
-      updateWhenIdle: true,
       attribution: 'Tiles &copy; Esri'
-    }}),
-    'terrain': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
-      maxZoom: 19,
+    }},
+    'dark': {{
+      url: 'https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png',
+      subdomains: 'abcd',
+      maxNativeZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+    }},
+    'terrain': {{
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{{z}}/{{y}}/{{x}}',
       maxNativeZoom: 17,
-      keepBuffer: 2,
-      updateWhenZooming: false,
-      updateWhenIdle: true,
       attribution: 'Tiles &copy; Esri &mdash; Sources: USGS, Esri, TCI, DeLorme, METI, NRCAN, GEBCO, NOAA, increment P Corp.'
-    }})
+    }}
   }};
+
+  const tileLayers = {{}};
+  const underlayLayers = {{}};
+  Object.keys(tileSpecs).forEach(function(key) {{
+    const spec = tileSpecs[key];
+    const baseOpts = {{
+      maxZoom: 19,
+      maxNativeZoom: spec.maxNativeZoom,
+      keepBuffer: 5,
+      updateWhenZooming: false,
+      updateWhenIdle: false,
+      zIndex: 1,
+      attribution: spec.attribution
+    }};
+    const underlayOpts = {{
+      maxZoom: 19,
+      maxNativeZoom: 4,
+      keepBuffer: 5,
+      updateWhenZooming: false,
+      updateWhenIdle: false,
+      zIndex: 0
+    }};
+    if (spec.subdomains) {{
+      baseOpts.subdomains = spec.subdomains;
+      underlayOpts.subdomains = spec.subdomains;
+    }}
+    tileLayers[key] = L.tileLayer(spec.url, baseOpts);
+    underlayLayers[key] = L.tileLayer(spec.url, underlayOpts);
+  }});
+
+  const styleBackgrounds = {{
+    'satellite': '#0B1D33',
+    'dark': '#161A20',
+    'clean': '#D8E8F4',
+    'street': '#D8E8F4',
+    'terrain': '#D8E8F4'
+  }};
+
+  function setMapTheme(isDark) {{
+    if (document.body) {{
+      document.body.classList.toggle('map-dark', Boolean(isDark));
+    }}
+  }}
 
   function switchBaseLayer(name) {{
     if (!map) return;
-    const target = tileLayers[name] || tileLayers['clean'];
+    const key = tileLayers[name] ? name : 'clean';
+    const target = tileLayers[key];
+    const targetUnderlay = underlayLayers[key];
     if (currentBaseLayer && map.hasLayer(currentBaseLayer)) {{
       map.removeLayer(currentBaseLayer);
     }}
+    if (currentUnderlayLayer && map.hasLayer(currentUnderlayLayer)) {{
+      map.removeLayer(currentUnderlayLayer);
+    }}
+    currentUnderlayLayer = targetUnderlay;
     currentBaseLayer = target;
+    currentUnderlayLayer.addTo(map);
     currentBaseLayer.addTo(map);
+    const bg = styleBackgrounds[key] || '#D8E8F4';
+    document.documentElement.style.backgroundColor = bg;
+    if (document.body) document.body.style.backgroundColor = bg;
+    const mapEl = document.getElementById('map');
+    if (mapEl) mapEl.style.backgroundColor = bg;
   }}
 
   function flyToLocation(lat, lon, zoom) {{
@@ -625,6 +743,8 @@ def generate_leaflet_html(
       boxZoom: true,
       minZoom: 2,
       maxZoom: 19,
+      maxBounds: [[-85, -200], [85, 200]],
+      maxBoundsViscosity: 0.8,
       zoomSnap: 1,
       zoomDelta: 1,
       zoomAnimation: true,
@@ -667,16 +787,24 @@ def generate_leaflet_html(
         boundsTimer = null;
       }}
     }});
+    function _syncWorkerViewportBounds() {{
+      if (window.qtBridge && typeof window.qtBridge.onViewportBoundsSynced === 'function') {{
+        const b = map.getBounds();
+        window.qtBridge.onViewportBoundsSynced(b.getSouth(), b.getNorth(), b.getWest(), b.getEast());
+      }}
+    }}
     map.on('moveend', function() {{
       if (isInternalMove) {{
         isInternalMove = false;
         if (overviewPoints && clusterWorker) {{
           scheduleWorkerClusters();
+          _syncWorkerViewportBounds();
         }}
         return;
       }}
       if (overviewPoints && clusterWorker) {{
         scheduleWorkerClusters();
+        _syncWorkerViewportBounds();
         return;
       }}
       if (boundsTimer) clearTimeout(boundsTimer);
@@ -817,12 +945,18 @@ def generate_leaflet_html(
 
     const imgTag = hasThumb ? `<img data-mid="${{repId}}" src="${{thumbSrc}}" class="cluster-popup-thumb"/>` : '';
     const actionText = (count === 1) ? 'View Photo' : `Show all ${{count}} photos in gallery`;
+    const actionsHtml = (count > 1)
+      ? `<div class="cluster-popup-actions">` +
+          `<button id="btn-cluster-open" class="cluster-popup-btn">${{actionText}}</button>` +
+          `<button id="btn-cluster-zoom" class="cluster-popup-btn cluster-popup-btn-secondary">Zoom in</button>` +
+        `</div>`
+      : `<button id="btn-cluster-open" class="cluster-popup-btn">${{actionText}}</button>`;
     const popupHtml = `<div class="cluster-popup-card">` +
       imgTag +
       `<div class="cluster-popup-body">` +
         `<div class="cluster-popup-title">📍 ${{label}}</div>` +
         `<div class="cluster-popup-count">${{count}} ${{count === 1 ? 'item' : 'items'}}</div>` +
-        `<button id="btn-cluster-open" class="cluster-popup-btn">${{actionText}}</button>` +
+        actionsHtml +
       `</div>` +
     `</div>`;
 
@@ -837,6 +971,15 @@ def generate_leaflet_html(
             }} else {{
               window.qtBridge.onClusterOpenRequested(clusterPayload);
             }}
+          }}
+        }};
+      }}
+      const zoomBtn = document.getElementById('btn-cluster-zoom');
+      if (zoomBtn) {{
+        zoomBtn.onclick = function() {{
+          if (map) {{
+            map.closePopup();
+            map.setView([c.lat, c.lon], Math.min(18, map.getZoom() + 3));
           }}
         }};
       }}
@@ -927,6 +1070,7 @@ class MapBridge(QObject):
     cluster_box_selected = Signal(dict)
     cluster_box_open_requested = Signal(dict)
     bounds_changed = Signal(float, float, float, float)
+    bounds_synced = Signal(float, float, float, float)
     map_background_clicked = Signal()
 
     @Slot(str)
@@ -1009,6 +1153,12 @@ class MapBridge(QObject):
     ) -> None:
         self.bounds_changed.emit(min_lat, max_lat, min_lon, max_lon)
 
+    @Slot(float, float, float, float)
+    def onViewportBoundsSynced(
+        self, min_lat: float, max_lat: float, min_lon: float, max_lon: float
+    ) -> None:
+        self.bounds_synced.emit(min_lat, max_lat, min_lon, max_lon)
+
 
 def geocode_place_nominatim(
     query: str,
@@ -1049,17 +1199,7 @@ class _MapLocationSearchBox(QLineEdit):
         self.setMinimumWidth(180)
         self.setMaximumWidth(280)
         self.setFixedHeight(26)
-        self.setStyleSheet(
-            "QLineEdit { "
-            "  background-color: #FFFFFF; "
-            "  border: 1px solid #7DA2CE; "
-            "  border-radius: 3px; "
-            "  padding: 2px 6px; "
-            "  font-family: 'Segoe UI', sans-serif; "
-            "  font-size: 9pt; "
-            "} "
-            "QLineEdit:focus { border: 1.5px solid #0066CC; }"
-        )
+        self.apply_theme_mode("wlpg_aero")
 
         self._model = QStandardItemModel(self)
         self._db_engine: Any = None
@@ -1079,6 +1219,23 @@ class _MapLocationSearchBox(QLineEdit):
         self._nominatim_timer.setInterval(450)
         self._nominatim_timer.timeout.connect(self._fetch_nominatim_async)
         self._nominatim_results_ready.connect(self._merge_nominatim_results)
+
+    def apply_theme_mode(self, theme_name: str) -> None:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        self.setStyleSheet(
+            f"QLineEdit {{ "
+            f"  background-color: {tok.bg_input}; "
+            f"  color: {tok.text_primary}; "
+            f"  border: 1px solid {tok.border_subtle}; "
+            f"  border-radius: 3px; "
+            f"  padding: 2px 6px; "
+            f"  font-family: 'Segoe UI', sans-serif; "
+            f"  font-size: 9pt; "
+            f"}} "
+            f"QLineEdit:focus {{ border: 1.5px solid {tok.accent}; }}"
+        )
 
     def set_bias_coords(self, lat: float | None, lon: float | None) -> None:
         if lat is not None and lon is not None:
@@ -1522,6 +1679,7 @@ class WorldMapView(QWidget):
         self._repo: CatalogRepository | None = None
         self._thumb_repo: Any = None
         self._web_loaded: bool = False
+        self._is_dark: bool = False
         self._current_style: str = "clean"
         self._pending_fit_bounds: tuple[float, float, float, float] | None = None
         self._filter_year: int | None = None
@@ -1605,6 +1763,7 @@ class WorldMapView(QWidget):
                     self.map_background_clicked.emit
                 )
                 self.bridge.bounds_changed.connect(self._on_web_bounds_changed)
+                self.bridge.bounds_synced.connect(self._on_web_bounds_synced)
 
                 self.channel = QWebChannel(self)
                 self.channel.registerObject("mapBridge", self.bridge)
@@ -2132,8 +2291,28 @@ class WorldMapView(QWidget):
     def set_map_style(self, style_name: str) -> None:
         """Switches base tile layer dynamically."""
         self._current_style = style_name
+        bg_hex = {
+            "satellite": "#0B1D33",
+            "dark": "#161A20",
+        }.get(str(style_name or "").lower(), "#D8E8F4")
+        if self.web_view is not None:
+            try:
+                self.web_view.page().setBackgroundColor(QColor(bg_hex))
+            except Exception:
+                pass
         if self._web_loaded and self.web_view is not None:
             self.web_view.page().runJavaScript(f"switchBaseLayer('{style_name}');")
+
+    def apply_theme_mode(self, theme_name: str) -> None:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        self._is_dark = bool(tok.is_dark)
+        if hasattr(self, "canvas") and self.canvas is not None and hasattr(self.canvas, "set_dark_mode"):
+            self.canvas.set_dark_mode(self._is_dark)
+        if self._web_loaded and self.web_view is not None:
+            js_flag = "true" if self._is_dark else "false"
+            self._run_web_js(f"if (typeof setMapTheme === 'function') setMapTheme({js_flag});")
 
     def view_area_in_grid(self) -> None:
         """Emits `filter_to_bbox_requested` for the currently visible map viewport bounds."""
@@ -2151,11 +2330,33 @@ class WorldMapView(QWidget):
             return False
         from src.core.geotag_resolver import search_places_offline
 
-        b_lat, b_lon = self._effective_bias()
+        engine = (
+            getattr(self._repo, "engine", None)
+            if self._repo is not None
+            else getattr(self, "_db_engine", None)
+        )
+        b_lat: float | None = None
+        b_lon: float | None = None
+        if engine is not None:
+            try:
+                from src.db.geotag_ops import get_library_home_centroid
+
+                centroid = get_library_home_centroid(engine)
+                if centroid is not None:
+                    b_lat, b_lon = centroid
+            except Exception:
+                pass
+        if (b_lat is None or b_lon is None) and (
+            -85.0 <= self._min_lat < self._max_lat <= 85.0
+            and -180.0 <= self._min_lon < self._max_lon <= 180.0
+        ):
+            b_lat = (self._min_lat + self._max_lat) / 2.0
+            b_lon = (self._min_lon + self._max_lon) / 2.0
+
         matches = search_places_offline(
             q,
             limit=1,
-            db_engine=getattr(self, "_db_engine", None),
+            db_engine=engine,
             bias_lat=b_lat,
             bias_lon=b_lon,
         )
@@ -2207,6 +2408,10 @@ class WorldMapView(QWidget):
     def _on_web_load_finished(self, ok: bool) -> None:
         self._web_loaded = ok
         if ok and self.web_view is not None:
+            js_flag = "true" if self._is_dark else "false"
+            self.web_view.page().runJavaScript(
+                f"if (typeof setMapTheme === 'function') setMapTheme({js_flag});"
+            )
             if self._pending_fit_bounds is not None:
                 min_la, max_la, min_lo, max_lo = self._pending_fit_bounds
                 self._pending_fit_bounds = None
@@ -2228,8 +2433,9 @@ class WorldMapView(QWidget):
                 )
 
     def _emit_map_stats(self) -> tuple[int, int, int]:
-        geotagged_count = sum(int(c.get("count", 0)) for c in self._current_clusters)
-        cluster_count = len(self._current_clusters)
+        source_cells = self._overview_cells if self._overview_cells else self._current_clusters
+        geotagged_count = sum(int(c.get("count", 0)) for c in source_cells)
+        cluster_count = len(source_cells)
         total_items = self._cached_total_items if self._cached_total_items is not None else geotagged_count
         if self._cached_total_items is None and self._repo is not None:
             try:
@@ -2319,6 +2525,18 @@ class WorldMapView(QWidget):
             return
         self._update_viewport_clusters(min_lat, max_lat, min_lon, max_lon)
 
+    def _on_web_bounds_synced(
+        self, min_lat: float, max_lat: float, min_lon: float, max_lon: float
+    ) -> None:
+        """Updates stored viewport bounds from Worker-mode pan/zoom without synchronous DB queries."""
+        coords = (min_lat, max_lat, min_lon, max_lon)
+        if any(math.isnan(c) or math.isinf(c) for c in coords):
+            return
+        self._min_lat = max(-85.0, min(float(min_lat), float(max_lat)))
+        self._max_lat = min(85.0, max(float(min_lat), float(max_lat)))
+        self._min_lon = max(-180.0, min(float(min_lon), float(max_lon)))
+        self._max_lon = min(180.0, max(float(min_lon), float(max_lon)))
+
     def _on_cluster_list_clicked(self, item: QListWidgetItem) -> None:
         data = item.data(Qt.UserRole)
         if isinstance(data, (tuple, list)) and len(data) >= 2 and isinstance(data[0], list):
@@ -2397,6 +2615,27 @@ class WorldMapView(QWidget):
 
     def fit_to_photos(self) -> None:
         """Fits map bounds snugly to valid plotted geotagged photos in the catalog."""
+        if self.web_view is not None and self._overview_cells:
+            min_la = min(float(c.get("min_lat", c.get("lat", 0.0))) for c in self._overview_cells)
+            max_la = max(float(c.get("max_lat", c.get("lat", 0.0))) for c in self._overview_cells)
+            min_lo = min(float(c.get("min_lon", c.get("lon", 0.0))) for c in self._overview_cells)
+            max_lo = max(float(c.get("max_lon", c.get("lon", 0.0))) for c in self._overview_cells)
+            lat_pad = max(0.015, (max_la - min_la) * 0.02)
+            lon_pad = max(0.015, (max_lo - min_lo) * 0.02)
+            min_la = max(-85.0, min_la - lat_pad)
+            max_la = min(85.0, max_la + lat_pad)
+            min_lo = max(-180.0, min_lo - lon_pad)
+            max_lo = min(180.0, max_lo + lon_pad)
+            self._min_lat, self._max_lat, self._min_lon, self._max_lon = min_la, max_la, min_lo, max_lo
+            if self._web_loaded:
+                self._pending_fit_bounds = None
+                self.web_view.page().runJavaScript(
+                    f"fitMapBounds({min_la}, {max_la}, {min_lo}, {max_lo});"
+                )
+            else:
+                self._pending_fit_bounds = (min_la, max_la, min_lo, max_lo)
+            return
+
         bounds = self._get_clean_geotag_bounds()
         if bounds:
             min_la, max_la, min_lo, max_lo = bounds
@@ -2488,6 +2727,7 @@ def _generate_adjust_pin_leaflet_html(
   let bridge = null;
   let pinMarker = null;
   let currentBaseLayer = null;
+  let currentUnderlayLayer = null;
 
   const tileLayers = {{
     'clean': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
@@ -2498,6 +2738,9 @@ def _generate_adjust_pin_leaflet_html(
     }}),
     'satellite': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
       maxZoom: 19, maxNativeZoom: 17, attribution: 'Tiles &copy; Esri'
+    }}),
+    'dark': L.tileLayer('https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png', {{
+      subdomains: 'abcd', maxZoom: 19, maxNativeZoom: 19, attribution: '&copy; OpenStreetMap &copy; CARTO'
     }}),
     'terrain': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
       maxZoom: 19, maxNativeZoom: 17, attribution: 'Tiles &copy; Esri'

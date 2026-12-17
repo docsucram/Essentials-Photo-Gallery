@@ -18,6 +18,7 @@ Matches Windows Live Photo Gallery's Slideshow themes and presentation:
 
 from __future__ import annotations
 
+import datetime
 import math
 import os
 import random
@@ -78,6 +79,7 @@ from PySide6.QtWidgets import (
 
 from src.db.repository import CatalogRepository, MediaItemRecord
 from src.ui.icon_provider import make_wlpg_icon
+from src.utils.paths import is_cloud_only_stat
 
 
 def make_slideshow_theme_icon(theme_id: str) -> QIcon:
@@ -260,15 +262,6 @@ class SlideshowHud(QFrame):
                 selection-color: #FFFFFF;
                 border: 1px solid #70A6E8;
             }
-            QToolTip {
-                background-color: #FFFFFF;
-                color: #1E293B;
-                border: 1px solid #767676;
-                border-radius: 2px;
-                padding: 3px 6px;
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
-            }
             """
         )
         layout = QHBoxLayout(self)
@@ -433,16 +426,29 @@ class _SlidePreloadWorker(QRunnable):
         signals: _SlidePreloadSignals,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.media_id = media_id
         self.file_path = file_path
         self.max_w = max_w
         self.max_h = max_h
         self.signals = signals
+        self.is_done = False
+
+    def _emit_preloaded(self, qimg: QImage) -> None:
+        try:
+            self.signals.preloaded.emit(self.media_id, qimg)
+        except RuntimeError:
+            pass
 
     def run(self) -> None:
         try:
             p = Path(self.file_path)
             if not p.exists():
+                return
+            try:
+                if is_cloud_only_stat(os.stat(p)):
+                    return
+            except OSError:
                 return
             max_w = max(1920, self.max_w)
             max_h = max(1080, self.max_h)
@@ -457,7 +463,7 @@ class _SlidePreloadWorker(QRunnable):
                     data = img.tobytes("raw", "RGB")
                     qimg = QImage(data, img.width, img.height, img.width * 3, QImage.Format_RGB888).copy()
                     if not qimg.isNull():
-                        self.signals.preloaded.emit(self.media_id, qimg)
+                        self._emit_preloaded(qimg)
                         return
             except Exception:
                 pass
@@ -483,7 +489,7 @@ class _SlidePreloadWorker(QRunnable):
                     h, w = rgb.shape[:2]
                     qimg = QImage(rgb.data, w, h, w * 3, QImage.Format_RGB888).copy()
                     if not qimg.isNull():
-                        self.signals.preloaded.emit(self.media_id, qimg)
+                        self._emit_preloaded(qimg)
                         return
             except Exception:
                 pass
@@ -494,11 +500,13 @@ class _SlidePreloadWorker(QRunnable):
                 if not qimg.isNull():
                     if qimg.width() > max_w or qimg.height() > max_h:
                         qimg = qimg.scaled(max_w, max_h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                    self.signals.preloaded.emit(self.media_id, qimg)
+                    self._emit_preloaded(qimg)
             except Exception:
                 pass
         except Exception:
             pass
+        finally:
+            self.is_done = True
 
 
 class FullscreenSlideshowDialog(QDialog):
@@ -544,10 +552,13 @@ class FullscreenSlideshowDialog(QDialog):
         self._slide_elapsed_ms: int = 0
 
         self._pending_preload: set[int] = set()
+        self._active_preload_workers: list[_SlidePreloadWorker] = []
         self._preload_pool = QThreadPool(self)
         self._preload_pool.setMaxThreadCount(2)
-        self._preload_signals = _SlidePreloadSignals()
-        self._preload_signals.preloaded.connect(self._on_slide_preloaded)
+        self._preload_signals = _SlidePreloadSignals(self)
+        self._preload_signals.preloaded.connect(
+            self._on_slide_preloaded, Qt.ConnectionType.QueuedConnection
+        )
 
         # Audio playback
         self.audio_output = QAudioOutput(self)
@@ -604,7 +615,7 @@ class FullscreenSlideshowDialog(QDialog):
         if self.records:
             self._load_slide(self.current_index)
             self.slide_timer.start()
-            self.anim_timer.start()
+            self._sync_anim_timer()
 
         self.hud_timer.start()
 
@@ -688,6 +699,21 @@ class FullscreenSlideshowDialog(QDialog):
             return
         super().keyPressEvent(event)
 
+    def _sync_anim_timer(self) -> None:
+        needs_anim = (
+            bool(self.records)
+            and self.is_playing
+            and self.current_theme not in ("static", "none", "classic")
+        )
+        if needs_anim:
+            if not self.anim_timer.isActive():
+                self._last_tick_time = None
+                self.anim_timer.start()
+        else:
+            if self.anim_timer.isActive():
+                self.anim_timer.stop()
+            self._last_tick_time = None
+
     def _on_anim_tick(self) -> None:
         now = time.perf_counter()
         last = getattr(self, "_last_tick_time", None)
@@ -699,11 +725,6 @@ class FullscreenSlideshowDialog(QDialog):
 
         if self.is_playing:
             self._slide_elapsed_ms += delta_ms
-            if self._slide_elapsed_ms >= self.interval_ms:
-                self._slide_elapsed_ms = 0.0
-                self._last_tick_time = None
-                self.next_slide()
-                return
         self.update()
 
     def _on_media_status_changed(self, status: QMediaPlayer.MediaStatus) -> None:
@@ -720,6 +741,7 @@ class FullscreenSlideshowDialog(QDialog):
         self.current_theme = t
         if self.hud is not None:
             self.hud.set_theme(self.current_theme)
+        self._sync_anim_timer()
         self.theme_changed.emit(self.current_theme)
         self.update()
 
@@ -770,6 +792,7 @@ class FullscreenSlideshowDialog(QDialog):
             self.slide_timer.stop()
             if self.music_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
                 self.music_player.pause()
+        self._sync_anim_timer()
 
     def next_slide(self) -> None:
         if not self.records:
@@ -853,7 +876,17 @@ class FullscreenSlideshowDialog(QDialog):
                 pass
 
         if date_taken:
-            d_str = str(date_taken).split("T")[0].split(" ")[0]
+            if isinstance(date_taken, (int, float)) and not isinstance(date_taken, bool) and date_taken > 0:
+                ts = float(date_taken)
+                if ts > 1e11:
+                    ts /= 1000.0
+                try:
+                    dt = datetime.datetime.fromtimestamp(ts)
+                    d_str = f"{dt.day} {dt.strftime('%b %Y')}"
+                except (OSError, OverflowError, ValueError):
+                    d_str = str(date_taken)
+            else:
+                d_str = str(date_taken).split("T")[0].split(" ")[0]
             if title and title != str(getattr(rec, "filename", "")):
                 return f"{title} — {d_str}"
             return d_str
@@ -982,9 +1015,11 @@ class FullscreenSlideshowDialog(QDialog):
         if not file_path:
             return
         self._pending_preload.add(mid)
+        self._active_preload_workers = [w for w in self._active_preload_workers if not w.is_done]
         max_w = max(1920, self.width())
         max_h = max(1080, self.height())
         worker = _SlidePreloadWorker(mid, file_path, max_w, max_h, self._preload_signals)
+        self._active_preload_workers.append(worker)
         self._preload_pool.start(worker)
 
     def _on_slide_preloaded(self, media_id: int, qimg: QImage) -> None:
@@ -992,34 +1027,35 @@ class FullscreenSlideshowDialog(QDialog):
         if not qimg.isNull() and media_id not in self._cache:
             self._cache[media_id] = QPixmap.fromImage(qimg)
 
-    def accept(self) -> None:
+    def _teardown_slideshow(self) -> None:
         self.anim_timer.stop()
         self.slide_timer.stop()
         self.music_player.stop()
         self.music_player.setSource(QUrl())
         self._preload_pool.waitForDone(300)
+        self._active_preload_workers.clear()
+
+    def accept(self) -> None:
+        self._teardown_slideshow()
         super().accept()
 
     def reject(self) -> None:
-        self.anim_timer.stop()
-        self.slide_timer.stop()
-        self.music_player.stop()
-        self.music_player.setSource(QUrl())
-        self._preload_pool.waitForDone(300)
+        self._teardown_slideshow()
         super().reject()
 
     def closeEvent(self, event: Any) -> None:
-        self.anim_timer.stop()
-        self.slide_timer.stop()
-        self.music_player.stop()
-        self.music_player.setSource(QUrl())
-        self._preload_pool.waitForDone(300)
+        self._teardown_slideshow()
         super().closeEvent(event)
 
     def _load_high_res_pixmap(self, file_path: str) -> QPixmap | None:
         try:
             p = Path(file_path)
             if not p.exists():
+                return None
+            try:
+                if is_cloud_only_stat(os.stat(p)):
+                    return None
+            except OSError:
                 return None
             max_w = max(1920, self.width())
             max_h = max(1080, self.height())

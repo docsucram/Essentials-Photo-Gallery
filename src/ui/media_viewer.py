@@ -784,52 +784,8 @@ class _FaceAdjustToolbar(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("FaceAdjustToolbar")
-        self.setStyleSheet(
-            """
-            QFrame#FaceAdjustToolbar {
-                background: rgba(255, 255, 255, 0.95);
-                border: 1px solid #84ACDD;
-                border-radius: 4px;
-            }
-            QLabel {
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
-                color: #1E395B;
-                font-weight: 600;
-            }
-            QPushButton#AdjustSaveBtn {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #2A79D6, stop:1 #1B58B0);
-                color: #FFFFFF;
-                border: 1px solid #14448C;
-                border-radius: 3px;
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
-                font-weight: bold;
-                padding: 2px 10px;
-                min-height: 22px;
-            }
-            QPushButton#AdjustSaveBtn:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #3D8CE8, stop:1 #2264C4);
-            }
-            QPushButton#AdjustCancelBtn {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #FDFDFD, stop:1 #EAEAEA);
-                color: #222222;
-                border: 1px solid #ACACAC;
-                border-radius: 3px;
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
-                padding: 2px 8px;
-                min-height: 22px;
-            }
-            QPushButton#AdjustCancelBtn:hover {
-                background: #E0E8F5;
-                border-color: #7DA2CE;
-            }
-            """
-        )
+        self._theme_name: str | None = None
+        self._is_dark: bool = False
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 4, 8, 4)
         layout.setSpacing(6)
@@ -850,7 +806,20 @@ class _FaceAdjustToolbar(QFrame):
         btn_cancel.setToolTip("Cancel adjustment (Esc)")
         btn_cancel.clicked.connect(self.cancelled.emit)
         layout.addWidget(btn_cancel)
+        self.apply_theme_mode(is_dark=False)
         self.adjustSize()
+
+    def apply_theme_mode(self, theme_name: str | None = None, *, is_dark: bool | None = None) -> None:
+        from src.ui.media_viewer_theme import face_adjust_toolbar_qss
+        from src.ui.theme_tokens import get_theme_tokens
+
+        if theme_name is not None:
+            self._theme_name = theme_name
+        if is_dark is not None:
+            self._is_dark = bool(is_dark)
+        tok = get_theme_tokens(self._theme_name, is_dark=self._is_dark)
+        self._is_dark = tok.is_dark
+        self.setStyleSheet(face_adjust_toolbar_qss(tok))
 
 
 class _FaceTagTargetBoxItem(QGraphicsItem):
@@ -1258,41 +1227,42 @@ class _PersonPopupRowButton(QPushButton):
 
     person_clicked = Signal(str)
 
-    def __init__(self, name: str, avatar_pixmap: QPixmap, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        avatar_pixmap: QPixmap,
+        parent: QWidget | None = None,
+        *,
+        theme_name: str | None = None,
+        is_dark: bool = False,
+    ) -> None:
         super().__init__(parent)
         self.person_name = name
         self.setFixedHeight(42)
         self.setCursor(Qt.PointingHandCursor)
-        self.setStyleSheet(
-            """
-            QPushButton {
-                background: #FFFFFF;
-                border: 1px solid transparent;
-                border-radius: 2px;
-                text-align: left;
-            }
-            QPushButton:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F2F8FE, stop:1 #DCEBFC);
-                border: 1px solid #7AC1FF;
-            }
-            """
-        )
         hbox = QHBoxLayout(self)
         hbox.setContentsMargins(4, 3, 6, 3)
         hbox.setSpacing(8)
 
-        lbl_icon = QLabel(self)
-        lbl_icon.setFixedSize(36, 36)
-        lbl_icon.setPixmap(avatar_pixmap.scaled(36, 36, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
-        lbl_icon.setStyleSheet("border: 1px solid #B8C8D8; background: #F0F4F8;")
-        hbox.addWidget(lbl_icon)
+        self.lbl_icon = QLabel(self)
+        self.lbl_icon.setFixedSize(36, 36)
+        self.lbl_icon.setPixmap(avatar_pixmap.scaled(36, 36, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
+        hbox.addWidget(self.lbl_icon)
 
-        lbl_name = QLabel(name, self)
-        lbl_name.setStyleSheet(
-            "color: #111111; font-family: 'Segoe UI'; font-size: 9pt; background: transparent; border: none;"
-        )
-        hbox.addWidget(lbl_name, 1)
+        self.lbl_name = QLabel(name, self)
+        hbox.addWidget(self.lbl_name, 1)
+        self.apply_theme_mode(theme_name, is_dark=is_dark)
         self.clicked.connect(lambda: self.person_clicked.emit(self.person_name))
+
+    def apply_theme_mode(self, theme_name: str | None = None, *, is_dark: bool | None = None) -> None:
+        from src.ui.media_viewer_theme import person_popup_row_qss
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name, is_dark=bool(is_dark) if is_dark is not None else False)
+        btn_qss, icon_qss, lbl_qss = person_popup_row_qss(tok)
+        self.setStyleSheet(btn_qss)
+        self.lbl_icon.setStyleSheet(icon_qss)
+        self.lbl_name.setStyleSheet(lbl_qss)
 
 
 class _TagSomeonePopup(QFrame):
@@ -1312,15 +1282,8 @@ class _TagSomeonePopup(QFrame):
         super().__init__(parent)
         self.setObjectName("TagSomeonePopup")
         self.setFixedSize(235, 280)
-        self.setStyleSheet(
-            """
-            QFrame#TagSomeonePopup {
-                background-color: #FFFFFF;
-                border: 1px solid #7A8A99;
-                border-radius: 3px;
-            }
-            """
-        )
+        self._theme_name: str | None = None
+        self._is_dark: bool = False
         self._people_data: list[dict] = []
         self._opacity_fx = QGraphicsOpacityEffect(self)
         self._opacity_fx.setOpacity(1.0)
@@ -1335,9 +1298,6 @@ class _TagSomeonePopup(QFrame):
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
         self.lbl_title = QLabel("Tag someone", self)
-        self.lbl_title.setStyleSheet(
-            "color: #1B64B0; font-family: 'Segoe UI'; font-size: 10pt; border: none; background: transparent;"
-        )
         hdr.addWidget(self.lbl_title)
         hdr.addStretch(1)
 
@@ -1345,80 +1305,71 @@ class _TagSomeonePopup(QFrame):
         self.btn_close.setText("✕")
         self.btn_close.setFixedSize(18, 18)
         self.btn_close.setCursor(Qt.PointingHandCursor)
-        self.btn_close.setStyleSheet(
-            """
-            QToolButton {
-                border: none;
-                background: transparent;
-                color: #666666;
-                font-family: 'Segoe UI';
-                font-size: 9pt;
-                font-weight: bold;
-            }
-            QToolButton:hover {
-                color: #C50F1F;
-                background: #F8D7DA;
-                border-radius: 2px;
-            }
-            """
-        )
         self.btn_close.clicked.connect(self.cancelled.emit)
         hdr.addWidget(self.btn_close)
         vbox.addLayout(hdr)
 
         # 2. Search input box with magnifying glass icon
-        search_frame = QFrame(self)
-        search_frame.setFixedHeight(24)
-        search_frame.setStyleSheet(
-            """
-            QFrame {
-                background: #FFFFFF;
-                border: 1px solid #3380CC;
-                border-radius: 2px;
-            }
-            """
-        )
-        s_hbox = QHBoxLayout(search_frame)
+        self._search_frame = QFrame(self)
+        self._search_frame.setObjectName("TagSomeoneSearchFrame")
+        self._search_frame.setFixedHeight(24)
+        s_hbox = QHBoxLayout(self._search_frame)
         s_hbox.setContentsMargins(4, 1, 4, 1)
         s_hbox.setSpacing(4)
 
-        self.txt_search = QLineEdit(search_frame)
+        self.txt_search = QLineEdit(self._search_frame)
         self.txt_search.setPlaceholderText("Type a name")
-        self.txt_search.setStyleSheet(
-            "border: none; background: transparent; color: #111111; font-family: 'Segoe UI'; font-size: 9pt;"
-        )
         self.txt_search.textChanged.connect(self._filter_list)
         self.txt_search.returnPressed.connect(self._on_return_pressed)
         s_hbox.addWidget(self.txt_search, 1)
 
-        lbl_mag = QLabel(search_frame)
+        lbl_mag = QLabel(self._search_frame)
         lbl_mag.setFixedSize(16, 16)
         lbl_mag.setPixmap(make_wlpg_icon("text_search", 14).pixmap(14, 14))
         lbl_mag.setStyleSheet("border: none; background: transparent;")
         s_hbox.addWidget(lbl_mag)
-        vbox.addWidget(search_frame)
+        vbox.addWidget(self._search_frame)
 
         # 3. Scrollable People List
         self.scroll_area = QScrollArea(self)
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QFrame.NoFrame)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll_area.setStyleSheet(
-            """
-            QScrollArea {
-                background: #FFFFFF;
-                border: 1px solid #D5E2F0;
-            }
-            """
-        )
         self.list_container = QWidget(self.scroll_area)
-        self.list_container.setStyleSheet("background: #FFFFFF;")
         self.list_layout = QVBoxLayout(self.list_container)
         self.list_layout.setContentsMargins(2, 2, 2, 2)
         self.list_layout.setSpacing(1)
         self.list_layout.addStretch(1)
         self.scroll_area.setWidget(self.list_container)
         vbox.addWidget(self.scroll_area, 1)
+        self.apply_theme_mode(is_dark=False)
+
+    def apply_theme_mode(self, theme_name: str | None = None, *, is_dark: bool | None = None) -> None:
+        from src.ui.media_viewer_theme import tag_someone_popup_qss
+        from src.ui.theme_tokens import get_theme_tokens
+
+        if theme_name is not None:
+            self._theme_name = theme_name
+        if is_dark is not None:
+            self._is_dark = bool(is_dark)
+        tok = get_theme_tokens(self._theme_name, is_dark=self._is_dark)
+        self._is_dark = tok.is_dark
+        styles = tag_someone_popup_qss(tok)
+        self.setStyleSheet(styles["frame"])
+        self.lbl_title.setStyleSheet(styles["title"])
+        self.btn_close.setStyleSheet(styles["close"])
+        self._search_frame.setStyleSheet(styles["search_frame"])
+        self.txt_search.setStyleSheet(styles["search_input"])
+        pal = self.txt_search.palette()
+        pal.setColor(QPalette.ColorRole.Text, QColor(tok.text_primary))
+        pal.setColor(QPalette.ColorRole.WindowText, QColor(tok.text_primary))
+        pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(tok.text_secondary))
+        pal.setColor(QPalette.ColorRole.Base, QColor(tok.bg_input))
+        self.txt_search.setPalette(pal)
+        self.scroll_area.setStyleSheet(styles["scroll"])
+        self.list_container.setStyleSheet(styles["container"])
+        for row_btn in self.list_container.findChildren(_PersonPopupRowButton):
+            row_btn.apply_theme_mode(tok.name, is_dark=tok.is_dark)
 
     def populate_people(self, people_list: list[dict]) -> None:
         self._people_data = list(people_list)
@@ -1459,27 +1410,30 @@ class _TagSomeonePopup(QFrame):
         self._rebuild_rows(text.strip())
 
     def _rebuild_rows(self, query: str) -> None:
+        from src.ui.people_autocomplete import rank_people_dicts
+
         while self.list_layout.count() > 0:
             item = self.list_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
 
         q_lower = query.lower()
-        matched = [
-            p for p in self._people_data
-            if not q_lower or q_lower in str(p.get("name", "")).lower()
-        ]
+        matched = rank_people_dicts(query, self._people_data)
         for p in matched:
             pname = str(p.get("name", ""))
             blob = p.get("thumbnail_blob")
             pix = make_person_avatar_pixmap(pname, blob, size=36)
-            row_btn = _PersonPopupRowButton(pname, pix, self.list_container)
+            row_btn = _PersonPopupRowButton(
+                pname, pix, self.list_container, theme_name=self._theme_name, is_dark=self._is_dark
+            )
             row_btn.person_clicked.connect(self.person_selected.emit)
             self.list_layout.addWidget(row_btn)
 
         if query and not any(str(p.get("name", "")).lower() == q_lower for p in matched):
             pix_new = make_person_avatar_pixmap(query, None, size=36)
-            row_new = _PersonPopupRowButton(query, pix_new, self.list_container)
+            row_new = _PersonPopupRowButton(
+                query, pix_new, self.list_container, theme_name=self._theme_name, is_dark=self._is_dark
+            )
             row_new.person_clicked.connect(self.person_selected.emit)
             self.list_layout.addWidget(row_new)
 
@@ -2692,7 +2646,7 @@ class SingleMediaViewer(QWidget):
         ultra_markup = gw < 760
         if hasattr(self, "markup_toolbar") and hasattr(self.markup_toolbar, "set_compact_mode"):
             self.markup_toolbar.set_compact_mode(compact_markup, ultra_compact=ultra_markup)
-        for tb in (self.crop_toolbar, self.retouch_toolbar, self.red_eye_toolbar, self.markup_toolbar):
+        for tb in (self.crop_toolbar, self.retouch_toolbar, self.markup_toolbar):
             if tb.isVisible():
                 tb.adjustSize()
                 sh = tb.sizeHint()
@@ -3199,6 +3153,7 @@ class SingleMediaViewer(QWidget):
         ):
             return
         from src.core.af_area_parser import get_af_areas
+        from src.ui.media_viewer_theme import build_af_bracket_path
 
         areas = get_af_areas(self.current_file_path)
         if not areas:
@@ -3206,29 +3161,25 @@ class SingleMediaViewer(QWidget):
         img_rect = self.pixmap_item.sceneBoundingRect()
         if img_rect.width() <= 0 or img_rect.height() <= 0:
             return
+        halo_pen = QPen(QColor(0, 0, 0, 185), 3.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
+        halo_pen.setCosmetic(True)
         for area in areas:
-            w = max(0.018, float(area.width)) * img_rect.width()
-            h = max(0.018, float(area.height)) * img_rect.height()
-            ax = img_rect.left() + float(area.x) * img_rect.width()
-            ay = img_rect.top() + float(area.y) * img_rect.height()
-            rect_item = self.scene.addRect(
-                QRectF(ax, ay, w, h),
-                QPen(QColor("#22C55E" if area.focused else "#F59E0B"), 2.0),
-                QBrush(QColor(34, 197, 94, 38) if area.focused else QColor(245, 158, 11, 20)),
-            )
-            pen = rect_item.pen()
-            pen.setCosmetic(True)
-            rect_item.setPen(pen)
-            rect_item.setZValue(950.0)
-            self._af_overlay_items.append(rect_item)
+            path = build_af_bracket_path(img_rect, area)
+            halo_item = self.scene.addPath(path, halo_pen, Qt.BrushStyle.NoBrush)
+            halo_item.setZValue(950.0)
+            self._af_overlay_items.append(halo_item)
 
-            if area.focused:
-                badge = self.scene.addSimpleText("AF")
-                badge.setBrush(QBrush(QColor("#22C55E")))
-                badge.setFlag(badge.GraphicsItemFlag.ItemIgnoresTransformations, True)
-                badge.setPos(ax, max(img_rect.top(), ay - 16.0))
-                badge.setZValue(951.0)
-                self._af_overlay_items.append(badge)
+            fg_pen = QPen(
+                QColor("#22C55E" if area.focused else "#F59E0B"),
+                1.7,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.SquareCap,
+                Qt.PenJoinStyle.MiterJoin,
+            )
+            fg_pen.setCosmetic(True)
+            fg_item = self.scene.addPath(path, fg_pen, Qt.BrushStyle.NoBrush)
+            fg_item.setZValue(951.0)
+            self._af_overlay_items.append(fg_item)
 
     def _should_play_animation(self) -> bool:
         try:
@@ -3560,12 +3511,14 @@ class SingleMediaViewer(QWidget):
 
             engine = get_depth_and_matte_engine()
             # Evaluate mask against the unadjusted proxy so slider scrubs hit _STROKE_MASK_CACHE 100%
-            src_rgb = (
-                self.preview_proxy_rgb
-                if getattr(self, "preview_proxy_rgb", None) is not None
-                and self.preview_proxy_rgb.shape[:2] == rendered_np.shape[:2]
-                else rendered_np
-            )
+            scrub = getattr(self, "scrub_proxy_rgb", None)
+            disp = getattr(self, "display_proxy_rgb", None)
+            if scrub is not None and scrub.shape[:2] == rendered_np.shape[:2]:
+                src_rgb = scrub
+            elif disp is not None and disp.shape[:2] == rendered_np.shape[:2]:
+                src_rgb = disp
+            else:
+                src_rgb = rendered_np
             raw_reg = engine.get_region_mask(
                 src_rgb, self._region_mask_preview, media_id=self.current_media_id
             )
@@ -3773,321 +3726,67 @@ class SingleMediaViewer(QWidget):
         """Legacy helper for test compatibility."""
         self._render_current_recipe()
 
+    def apply_theme_mode(self, theme_name: str) -> None:
+        """Apply a named theme across the viewer canvas, popups, and video transport."""
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        self._theme_name = tok.name
+        self.set_dark_mode(tok.is_dark)
+
     def set_dark_mode(self, is_dark: bool) -> None:
         """Toggles dark theme for canvas, background scene, video player, and popups."""
+        from src.ui.media_viewer_theme import video_transport_qss
+        from src.ui.theme_tokens import get_theme_tokens
+
         theme_state = (bool(is_dark), getattr(self, "_theme_name", None))
         if getattr(self, "_applied_theme_state", None) == theme_state:
             return
         self._applied_theme_state = theme_state
-        self._is_dark = bool(is_dark)
-        bg_col = "#14171C" if is_dark else "#FFFFFF"
+        tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=bool(is_dark))
+        self._is_dark = tok.is_dark
+        bg_col = "#14171C" if tok.is_dark else "#FFFFFF"
         self.graphics_view.setStyleSheet(f"QGraphicsView {{ background-color: {bg_col}; border: none; }}")
         self.scene.setBackgroundBrush(QBrush(QColor(bg_col)))
-        if hasattr(self, "_split_curtain_overlay"): self._split_curtain_overlay.set_dark_mode(is_dark)
+        if hasattr(self, "_split_curtain_overlay"): self._split_curtain_overlay.set_dark_mode(tok.is_dark)
         if hasattr(self, "_alpha_backdrop_item") and self._alpha_backdrop_item is not None:
-            self._alpha_backdrop_item.setBrush(self._make_checkerboard_brush(is_dark))
+            self._alpha_backdrop_item.setBrush(self._make_checkerboard_brush(tok.is_dark))
         self.video_container.setStyleSheet(f"background-color: {bg_col}; border: none;")
         self.video_widget.setStyleSheet(f"background-color: {bg_col}; border: none;")
         pal = self.video_widget.palette()
         pal.setColor(QPalette.Window, QColor(bg_col))
         self.video_widget.setPalette(pal)
         if hasattr(self, "_inline_name_popup") and hasattr(self._inline_name_popup, "set_dark_mode"):
-            self._inline_name_popup.set_dark_mode(is_dark, theme_name=getattr(self, "_theme_name", None))
-        if hasattr(self, "markup_toolbar") and hasattr(self.markup_toolbar, "set_dark_mode"): self.markup_toolbar.set_dark_mode(is_dark)
-        self._apply_floating_toolbar_theme(is_dark)
+            self._inline_name_popup.set_dark_mode(tok.is_dark, theme_name=tok.name)
+        if hasattr(self, "_tag_someone_popup") and hasattr(self._tag_someone_popup, "apply_theme_mode"):
+            self._tag_someone_popup.apply_theme_mode(tok.name, is_dark=tok.is_dark)
+        if hasattr(self, "_adjust_toolbar") and hasattr(self._adjust_toolbar, "apply_theme_mode"):
+            self._adjust_toolbar.apply_theme_mode(tok.name, is_dark=tok.is_dark)
+        if hasattr(self, "markup_toolbar") and hasattr(self.markup_toolbar, "set_dark_mode"):
+            self.markup_toolbar.set_dark_mode(tok.is_dark)
+        self._apply_floating_toolbar_theme(tok.is_dark, theme_name=tok.name)
 
         if hasattr(self, "video_transport"):
-            if is_dark:
-                self.video_transport.setStyleSheet(
-                    """
-                    QFrame {
-                        background: #171A20;
-                        border-top: 1px solid #2A2E37;
-                        color: #CBD5E1;
-                    }
-                    QPushButton {
-                        background: #20242B;
-                        border: 1px solid #333A45;
-                        border-radius: 3px;
-                        padding: 2px 10px;
-                        color: #CBD5E1;
-                        font-family: 'Segoe UI';
-                        font-size: 8.5pt;
-                    }
-                    QPushButton:hover {
-                        background: #2E3642;
-                        border: 1px solid #60A5FA;
-                    }
-                    """
-                )
-                if hasattr(self, "lbl_video_time"):
-                    self.lbl_video_time.setStyleSheet(
-                        "font-size: 11px; color: #E2E8F0; margin: 0 4px; background: transparent;"
-                    )
-            else:
-                self.video_transport.setStyleSheet(
-                    """
-                    QFrame {
-                        background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F5F8FC, stop:1 #E4ECF5);
-                        border-top: 1px solid #B8CDE3;
-                        color: #1E395B;
-                    }
-                    QPushButton {
-                        background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FFFFFF, stop:1 #EBF1F8);
-                        border: 1px solid #B6C7DC;
-                        border-radius: 3px;
-                        padding: 2px 10px;
-                        color: #1E395B;
-                        font-family: 'Segoe UI';
-                        font-size: 8.5pt;
-                    }
-                    QPushButton:hover {
-                        background: #EBF4FD;
-                        border: 1px solid #7AC1FF;
-                    }
-                    """
-                )
-                if hasattr(self, "lbl_video_time"):
-                    self.lbl_video_time.setStyleSheet(
-                        "font-size: 11px; color: #1E395B; margin: 0 4px; background: transparent;"
-                    )
+            transport_ss, time_ss = video_transport_qss(tok)
+            self.video_transport.setStyleSheet(transport_ss)
+            if hasattr(self, "lbl_video_time"):
+                self.lbl_video_time.setStyleSheet(time_ss)
 
-    def _apply_floating_toolbar_theme(self, is_dark: bool) -> None:
-        if getattr(self, "_applied_toolbar_dark_mode", None) == bool(is_dark):
+    def _apply_floating_toolbar_theme(self, is_dark: bool, theme_name: str | None = None) -> None:
+        from src.ui.media_viewer_theme import floating_toolbar_qss
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name or getattr(self, "_theme_name", None), is_dark=bool(is_dark))
+        theme_key = (tok.name, tok.is_dark)
+        if getattr(self, "_applied_toolbar_theme_key", None) == theme_key:
             return
-        self._applied_toolbar_dark_mode = bool(is_dark)
-        if is_dark:
-            tb_style = """
-                _DraggableFloatingToolbar, #crop_toolbar {
-                    background: #1E242C;
-                    border: 1px solid #3B4252;
-                    border-radius: 6px;
-                }
-                _DraggableGripHandle, #DraggableGripHandle {
-                    background: transparent;
-                    border: none;
-                    padding: 0px;
-                    margin: 0px;
-                }
-                QLabel {
-                    color: #E2E8F0;
-                    background: transparent;
-                    font-size: 11px;
-                    font-weight: 600;
-                }
-                QCheckBox {
-                    color: #E2E8F0;
-                    background: transparent;
-                    font-size: 11px;
-                }
-                QComboBox, QLineEdit {
-                    background: #14171C;
-                    border: 1px solid #3B4252;
-                    border-radius: 4px;
-                    padding: 2px 6px;
-                    color: #E2E8F0;
-                    font-size: 11px;
-                }
-                QLineEdit:focus {
-                    border-color: #60A5FA;
-                    background: #14171C;
-                }
-                QComboBox#crop_ratio_combo {
-                    padding: 2px 20px 2px 6px;
-                    min-width: 78px;
-                }
-                QComboBox#crop_ratio_combo:hover {
-                    border-color: #60A5FA;
-                }
-                QComboBox#crop_ratio_combo::drop-down {
-                    subcontrol-origin: padding;
-                    subcontrol-position: top right;
-                    width: 18px;
-                    border: none;
-                    background: transparent;
-                }
-                QComboBox#crop_ratio_combo::down-arrow {
-                    image: none;
-                    width: 0px;
-                    height: 0px;
-                }
-                QComboBox QAbstractItemView {
-                    background: #1E242C;
-                    color: #E2E8F0;
-                    border: 1px solid #3B4252;
-                    selection-background-color: #1E3A5F;
-                    selection-color: #FFFFFF;
-                }
-                QPushButton {
-                    background: #262B34;
-                    border: 1px solid #3B4252;
-                    border-radius: 4px;
-                    color: #E2E8F0;
-                    padding: 3px 8px;
-                    font-size: 11px;
-                    font-weight: 600;
-                }
-                QPushButton:hover {
-                    background: #2E3440;
-                    border: 1px solid #60A5FA;
-                }
-                QPushButton:pressed {
-                    background: #1E242C;
-                }
-                QPushButton:checked {
-                    background: #1E3A5F;
-                    border: 1px solid #3B82F6;
-                    color: #FFFFFF;
-                    font-weight: bold;
-                }
-            """
-            spot_btn_style = """
-                QPushButton {
-                    background: #262B34;
-                    border: 1px solid #3B4252;
-                    border-radius: 3px;
-                    padding: 2px 8px;
-                    font-size: 8.5pt;
-                    font-weight: bold;
-                    color: #E2E8F0;
-                }
-                QPushButton:hover {
-                    background: #2E3440;
-                    border-color: #60A5FA;
-                }
-                QPushButton:checked {
-                    background: #1E3A5F;
-                    border: 1px solid #3B82F6;
-                    color: #FFFFFF;
-                }
-            """
-            delete_ratio_style = """
-                QPushButton {
-                    border: 1px solid #3B4252;
-                    border-radius: 4px;
-                    background: #262B34;
-                    color: #F87171;
-                    font-size: 11px;
-                    padding: 0px;
-                }
-                QPushButton:hover { background: #451A1A; border-color: #EF4444; }
-            """
-            sep_style = "color: #3B4252; margin: 2px 2px;"
-            combo_text_color = QColor("#E2E8F0")
-        else:
-            tb_style = """
-                _DraggableFloatingToolbar, #crop_toolbar {
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FBFDFF, stop:1 #E8F1FA);
-                    border: 1px solid #7DA2CE;
-                    border-radius: 6px;
-                }
-                _DraggableGripHandle, #DraggableGripHandle {
-                    background: transparent;
-                    border: none;
-                    padding: 0px;
-                    margin: 0px;
-                }
-                QLabel {
-                    color: #1E395B;
-                    background: transparent;
-                    font-size: 11px;
-                    font-weight: 600;
-                }
-                QCheckBox {
-                    color: #1E395B;
-                    background: transparent;
-                    font-size: 11px;
-                }
-                QComboBox, QLineEdit {
-                    background: #FFFFFF;
-                    border: 1px solid #CBD5E1;
-                    border-radius: 4px;
-                    padding: 2px 6px;
-                    color: #1E293B;
-                    font-size: 11px;
-                }
-                QLineEdit:focus {
-                    border-color: #2563EB;
-                    background: #FFFFFF;
-                }
-                QComboBox#crop_ratio_combo {
-                    padding: 2px 20px 2px 6px;
-                    min-width: 78px;
-                }
-                QComboBox#crop_ratio_combo:hover {
-                    border-color: #94A3B8;
-                }
-                QComboBox#crop_ratio_combo::drop-down {
-                    subcontrol-origin: padding;
-                    subcontrol-position: top right;
-                    width: 18px;
-                    border: none;
-                    background: transparent;
-                }
-                QComboBox#crop_ratio_combo::down-arrow {
-                    image: none;
-                    width: 0px;
-                    height: 0px;
-                }
-                QComboBox QAbstractItemView {
-                    background: #FFFFFF;
-                    color: #1E293B;
-                    border: 1px solid #CBD5E1;
-                    selection-background-color: #DBEAFE;
-                    selection-color: #1D4ED8;
-                }
-                QPushButton {
-                    background: #F8FAFC;
-                    border: 1px solid #CBD5E1;
-                    border-radius: 4px;
-                    color: #1E293B;
-                    padding: 3px 8px;
-                    font-size: 11px;
-                    font-weight: 600;
-                }
-                QPushButton:hover {
-                    background: #E2E8F0;
-                    border: 1px solid #94A3B8;
-                }
-                QPushButton:pressed {
-                    background: #CBD5E1;
-                }
-                QPushButton:checked {
-                    background: #DBEAFE;
-                    border: 1px solid #2563EB;
-                    color: #1D4ED8;
-                    font-weight: bold;
-                }
-            """
-            spot_btn_style = """
-                QPushButton {
-                    background: #F0F4F9;
-                    border: 1px solid #70A6E8;
-                    border-radius: 3px;
-                    padding: 2px 8px;
-                    font-size: 8.5pt;
-                    font-weight: bold;
-                    color: #1E395B;
-                }
-                QPushButton:checked {
-                    background: #CBE2F8;
-                    border: 1px solid #3388E8;
-                    color: #0E294B;
-                }
-            """
-            delete_ratio_style = """
-                QPushButton {
-                    border: 1px solid #CBD5E1;
-                    border-radius: 4px;
-                    background: #F8FAFC;
-                    color: #B91C1C;
-                    font-size: 11px;
-                    padding: 0px;
-                }
-                QPushButton:hover { background: #FEE2E2; border-color: #EF4444; }
-            """
-            sep_style = "color: #CBD5E1; margin: 2px 2px;"
-            combo_text_color = QColor("#1E293B")
+        self._applied_toolbar_theme_key = theme_key
+        styles = floating_toolbar_qss(tok)
+        tb_style = styles["toolbar"]
+        spot_btn_style = styles["spot_btn"]
+        delete_ratio_style = styles["delete_ratio"]
+        sep_style = styles["sep"]
+        combo_text_color = QColor(styles["combo_text_color"])
 
         if hasattr(self, "crop_toolbar"):
             self.crop_toolbar.setStyleSheet(tb_style)
@@ -4478,7 +4177,7 @@ class SingleMediaViewer(QWidget):
         if hasattr(self, "txt_crop_w") and hasattr(self, "txt_crop_h"):
             self.txt_crop_w.setText(f"{w:g}")
             self.txt_crop_h.setText(f"{h:g}")
-            self._on_crop_custom_input_changed()
+            self._on_crop_custom_text_edited()
         self.crop_ui_state_changed.emit()
 
     def set_crop_straighten_deg(self, deg: float) -> None:
@@ -5127,17 +4826,23 @@ class SingleMediaViewer(QWidget):
             self._ai_expand_workers.add(worker)
 
             def _on_done(res_rgb: Any, err: Any, w: Any = worker, s: Any = sig) -> None:
-                self._ai_expand_workers.discard(w)
+                try:
+                    self._ai_expand_workers.discard(w)
+                except RuntimeError:
+                    return
                 try:
                     s.deleteLater()
                 except RuntimeError:
                     pass
-                if self.current_media_id != req_media_id or self._master_render_gen != req_gen:
-                    self._ai_expand_in_progress = False
+                try:
+                    if self.current_media_id != req_media_id or self._master_render_gen != req_gen:
+                        self._ai_expand_in_progress = False
+                        return
+                    _apply_ai_expand_result(res_rgb, err)
+                except RuntimeError:
                     return
-                _apply_ai_expand_result(res_rgb, err)
 
-            sig.done.connect(_on_done)
+            sig.done.connect(_on_done, Qt.ConnectionType.QueuedConnection)
             pool.start(worker)
             return True
 
@@ -6875,12 +6580,15 @@ class SingleMediaViewer(QWidget):
                 label = dt_val.strip()[:10]
             if not label and getattr(self, "current_file_path", None):
                 try:
-                    with Image.open(self.current_file_path) as im_dt:
-                        exif = im_dt.getexif()
-                        dt_raw = str(exif.get(0x9003) or exif.get(0x0132) or "").strip()
-                        if len(dt_raw) >= 10:
-                            parsed = datetime.datetime.strptime(dt_raw[:10], "%Y:%m:%d")
-                            label = parsed.strftime("%d %b %Y")
+                    from src.utils.paths import is_cloud_only_stat
+
+                    if not is_cloud_only_stat(os.stat(self.current_file_path)):
+                        with Image.open(self.current_file_path) as im_dt:
+                            exif = im_dt.getexif()
+                            dt_raw = str(exif.get(0x9003) or exif.get(0x0132) or "").strip()
+                            if len(dt_raw) >= 10:
+                                parsed = datetime.datetime.strptime(dt_raw[:10], "%Y:%m:%d")
+                                label = parsed.strftime("%d %b %Y")
                 except Exception:
                     pass
             return label or datetime.date.today().strftime("%d %b %Y")
@@ -7867,18 +7575,24 @@ class SingleMediaViewer(QWidget):
         def _worker() -> None:
             rgb_full = None
             try:
-                rgb_full = decode_raw_to_srgb(target_path)
+                from src.utils.paths import is_cloud_only_stat
+
+                if not is_cloud_only_stat(os.stat(target_path)):
+                    rgb_full = decode_raw_to_srgb(target_path)
             except Exception:
                 rgb_full = None
 
             def _apply_on_ui() -> None:
-                self._raw_upgrade_in_progress = False
-                if rgb_full is not None and self.current_file_path == target_path:
-                    self.master_np_rgb = rgb_full
-                    self.master_pil_image = Image.fromarray(rgb_full)
-                    self._raw_needs_full_demosaic = False
-                    self._update_display_proxy()
-                    self._render_current_recipe()
+                try:
+                    self._raw_upgrade_in_progress = False
+                    if rgb_full is not None and self.current_file_path == target_path:
+                        self.master_np_rgb = rgb_full
+                        self.master_pil_image = Image.fromarray(rgb_full)
+                        self._raw_needs_full_demosaic = False
+                        self._update_display_proxy()
+                        self._render_current_recipe()
+                except RuntimeError:
+                    return
 
             QTimer.singleShot(0, _apply_on_ui)
 
@@ -8211,8 +7925,8 @@ class SingleMediaViewer(QWidget):
         self._sync_virtual_light_gizmos()
         if hasattr(self, "scene") and self.scene is not None:
             self.scene.update()
-        if hasattr(self, "view") and self.view is not None and self.view.viewport() is not None:
-            self.view.viewport().update()
+        if hasattr(self, "graphics_view") and self.graphics_view is not None and self.graphics_view.viewport() is not None:
+            self.graphics_view.viewport().update()
 
     def set_selected_virtual_light(self, idx: int) -> None:
         self._selected_virtual_light_idx = max(0, int(idx))
@@ -8260,8 +7974,8 @@ class SingleMediaViewer(QWidget):
         self._dragging_virtual_light = False
         if hasattr(self, "scene") and self.scene is not None:
             self.scene.update()
-        if hasattr(self, "view") and self.view is not None and self.view.viewport() is not None:
-            self.view.viewport().update()
+        if hasattr(self, "graphics_view") and self.graphics_view is not None and self.graphics_view.viewport() is not None:
+            self.graphics_view.viewport().update()
 
     def _on_gizmo_press(self, idx: int, _part: str) -> None:
         self._dragging_virtual_light = True
@@ -8353,8 +8067,8 @@ class SingleMediaViewer(QWidget):
             self._virtual_light_gizmo_items.append(item)
         if hasattr(self, "scene") and self.scene is not None:
             self.scene.update()
-        if hasattr(self, "view") and self.view is not None and self.view.viewport() is not None:
-            self.view.viewport().update()
+        if hasattr(self, "graphics_view") and self.graphics_view is not None and self.graphics_view.viewport() is not None:
+            self.graphics_view.viewport().update()
 
     def clear_relight_only(self) -> None:
         """Resets 3D Relight controls and virtual lights while preserving Bokeh, Cutout, and Haze."""

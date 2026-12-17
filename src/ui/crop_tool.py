@@ -914,14 +914,18 @@ class CropScene(QGraphicsScene):
             # Rotate crop / straighten angle
             center = self.crop_rect_item.rect().center()
             current_angle = math.degrees(math.atan2(pos.y() - center.y(), pos.x() - center.x()))
-            angle_delta = current_angle - self._drag_start_angle
+            angle_delta = ((current_angle - self._drag_start_angle + 180.0) % 360.0) - 180.0
             # Clamp between -45.0 and +45.0 degrees
             rot = max(-45.0, min(self._drag_initial_rot + angle_delta, 45.0))
             self.crop_rotation_deg = rot
             self.crop_rect_item.set_rotation_deg(rot, badge_pos=pos)
 
             # Live hardware rotation on the background pixmap item (matches OpenCV CW direction for +rot)
-            if self.pixmap_item is not None and self.sceneRect().isValid():
+            if (
+                self.pixmap_item is not None
+                and self.sceneRect().isValid()
+                and not getattr(self, "perspective_preview_active", False)
+            ):
                 s_center = self.sceneRect().center()
                 self.pixmap_item.setTransformOriginPoint(s_center)
                 self.pixmap_item.setRotation(rot)

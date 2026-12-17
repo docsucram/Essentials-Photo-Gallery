@@ -23,7 +23,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QScrollArea,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -41,6 +40,7 @@ from src.ui.create_studio.shared_widgets import (
     CreateStudioZoomBar,
     StudioCardGroup,
     ZoomablePreviewCanvas,
+    _HorizontalWheelScrollArea,
     _cv2_to_qpixmap,
     build_studio_panel_qss,
     prompt_save_new_file,
@@ -497,7 +497,7 @@ class PhotoFuseWorkspace(CreateWorkspaceBase):
         lay.setContentsMargins(6, 4, 6, 4)
         lay.setSpacing(8)
 
-        self.base_strip_scroll = QScrollArea(self._tray_root)
+        self.base_strip_scroll = _HorizontalWheelScrollArea(self._tray_root)
         self.base_strip_scroll.setObjectName("StudioTrayScroll")
         self.base_strip_scroll.setWidgetResizable(True)
         self.base_strip_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -517,7 +517,7 @@ class PhotoFuseWorkspace(CreateWorkspaceBase):
         self.btn_add_shots = QPushButton("+ Add Shots...", self._tray_root)
         self.btn_add_shots.setIcon(make_wlpg_icon("folder_add", 16))
         self.btn_add_shots.setFixedHeight(32)
-        self.btn_add_shots.setToolTip("Add more burst photos (up to 6 shots total)")
+        self.btn_add_shots.setToolTip("Add more burst photos (up to 8 shots total)")
         self.btn_add_shots.clicked.connect(self._on_add_shots_clicked)
         lay.addWidget(self.btn_add_shots)
 
@@ -549,6 +549,11 @@ class PhotoFuseWorkspace(CreateWorkspaceBase):
                     self._rubber_rect_item = None
                     self._finish_custom_region_draw(rect)
                     return True
+            elif event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                if self.candidate_popover.isVisible():
+                    item = self.view.itemAt(event.pos())
+                    if not isinstance(item, _InteractiveFaceItem):
+                        self.candidate_popover.hide()
             if event.type() == QEvent.Type.Resize:
                 if self._is_fit_mode and self.scene.sceneRect().isValid() and self.scene.sceneRect().width() > 0:
                     self.view.fitInView(self.scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
@@ -602,8 +607,8 @@ class PhotoFuseWorkspace(CreateWorkspaceBase):
         self._rebuild_from_base(0)
 
     def _on_add_shots_clicked(self) -> None:
-        if len(self.photo_paths) >= 6:
-            QMessageBox.information(self, "Photo Fuse", "Photo Fuse supports up to 6 burst shots.")
+        if len(self.photo_paths) >= 8:
+            QMessageBox.information(self, "Photo Fuse", "Photo Fuse supports up to 8 burst shots.")
             return
         files, _ = QFileDialog.getOpenFileNames(
             self,
@@ -615,7 +620,7 @@ class PhotoFuseWorkspace(CreateWorkspaceBase):
         existing = {str(p.resolve()) for p in self.photo_paths if p.exists()}
         for f in files:
             p = Path(f)
-            if str(p.resolve()) not in existing and len(self.photo_paths) < 6:
+            if str(p.resolve()) not in existing and len(self.photo_paths) < 8:
                 self.photo_paths.append(p)
                 img = load_bgr_exif_safe(p)
                 if img is not None:
@@ -644,10 +649,10 @@ class PhotoFuseWorkspace(CreateWorkspaceBase):
 
             btn = QToolButton(self.base_strip_widget)
             btn.setIcon(QIcon(pm))
-            btn.setIconSize(QSize(56, 56))
+            btn.setIconSize(QSize(52, 48))
             btn.setText(f"Shot {idx + 1}" + (" (Base)" if idx == self.base_shot_idx else ""))
             btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            btn.setFixedSize(82, 86)
+            btn.setFixedSize(84, 80)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             name = self.photo_paths[idx].name if idx < len(self.photo_paths) else f"Shot {idx + 1}"
             btn.setToolTip(f"Use Shot {idx + 1} ({name}) as Base Photo")

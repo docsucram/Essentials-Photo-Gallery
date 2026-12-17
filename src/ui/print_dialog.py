@@ -18,12 +18,13 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, QSizeF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
     QIcon,
     QImage,
+    QImageReader,
     QKeySequence,
     QPageLayout,
     QPageSize,
@@ -53,6 +54,32 @@ from PySide6.QtWidgets import (
 )
 
 import src.ui.icon_provider as icon_provider
+from src.ui.theme_tokens import (
+    ThemeTokens,
+    build_combobox_qss,
+    button_qss,
+    dialog_base_qss,
+    get_theme_tokens,
+    menu_stylesheet,
+    scrollbar_qss,
+)
+from src.ui.win32_frame import apply_windows_dark_titlebar
+from src.utils.paths import is_cloud_only_file
+
+
+def _resolve_theme_tokens(parent: QWidget | None = None) -> ThemeTokens:
+    for cand in (parent, parent.window() if parent is not None else None):
+        if cand is not None:
+            tname = getattr(cand, "current_theme", None)
+            if isinstance(tname, str) and tname:
+                return get_theme_tokens(tname)
+            tname = getattr(cand, "_theme_name", None)
+            if isinstance(tname, str) and tname:
+                return get_theme_tokens(tname)
+            if hasattr(cand, "_is_dark"):
+                return get_theme_tokens(is_dark=bool(cand._is_dark))
+    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    return get_theme_tokens(str(settings.value("theme", "wlpg_aero") or "wlpg_aero"))
 
 
 class _PrintPreviewCanvas(QWidget):
@@ -116,35 +143,38 @@ class _LayoutCardButton(QPushButton):
         layout_id: str,
         title: str,
         parent: QWidget | None = None,
+        *,
+        tokens: ThemeTokens | None = None,
     ) -> None:
         super().__init__(parent)
+        tok = tokens or get_theme_tokens()
         self.layout_id = layout_id
         self.title_text = title
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedSize(140, 92)
         self.setStyleSheet(
-            """
-            QPushButton {
-                background: #FFFFFF;
-                border: 1px solid #C4D5E8;
-                border-radius: 3px;
+            f"""
+            QPushButton {{
+                background: {tok.bg_elevated};
+                border: 1px solid {tok.border_subtle};
+                border-radius: {tok.radius_sm}px;
                 padding: 4px;
-                color: #1E395B;
+                color: {tok.text_primary};
                 font-family: 'Segoe UI';
                 font-size: 8pt;
                 text-align: center;
-            }
-            QPushButton:hover {
-                background: #F0F6FE;
-                border: 1px solid #70A6E8;
-            }
-            QPushButton:checked {
-                background: #DCECFB;
-                border: 2px solid #2874BA;
+            }}
+            QPushButton:hover {{
+                background: {tok.bg_hover};
+                border: 1px solid {tok.accent};
+            }}
+            QPushButton:checked {{
+                background: {tok.selection_bg};
+                border: 2px solid {tok.accent};
                 font-weight: bold;
-                color: #0E294B;
-            }
+                color: {tok.selection_text};
+            }}
             """
         )
 
@@ -155,12 +185,12 @@ class _LayoutCardButton(QPushButton):
         self.lbl_thumb = QLabel(self)
         self.lbl_thumb.setAlignment(Qt.AlignCenter)
         self.lbl_thumb.setFixedSize(120, 60)
-        self.lbl_thumb.setStyleSheet("border: 1px solid #D5E1EE; background: #FFFFFF;")
+        self.lbl_thumb.setStyleSheet(f"border: 1px solid {tok.border_subtle}; background: {tok.bg_card};")
         vbox.addWidget(self.lbl_thumb, 0, Qt.AlignCenter)
 
         self.lbl_title = QLabel(title, self)
         self.lbl_title.setAlignment(Qt.AlignCenter)
-        self.lbl_title.setStyleSheet("border: none; background: transparent;")
+        self.lbl_title.setStyleSheet(f"border: none; background: transparent; color: {tok.text_primary};")
         vbox.addWidget(self.lbl_title)
 
     def set_thumbnail(self, pixmap: QPixmap) -> None:
@@ -180,6 +210,7 @@ class PrintPicturesDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._tokens: ThemeTokens = _resolve_theme_tokens(parent)
         self.images_raw = list(images)
         self._loaded_images: list[tuple[str, QImage]] = []
         self._load_image_cache()
@@ -193,6 +224,7 @@ class PrintPicturesDialog(QDialog):
         self.setWindowIcon(icon_provider.get_icon("print", 16))
         self.resize(820, 620)
         self.setMinimumSize(740, 520)
+        self.setStyleSheet(dialog_base_qss(theme_name=self._tokens.name, is_dark=self._tokens.is_dark))
 
         # Printer state
         self.printer = QPrinter(QPrinter.PrinterMode.HighResolution)
@@ -202,6 +234,10 @@ class PrintPicturesDialog(QDialog):
         self._populate_printers()
         self._update_template_thumbnails()
         self._recalculate_pages()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        apply_windows_dark_titlebar(self, bool(self._tokens.is_dark))
 
     def _load_image_cache(self) -> None:
         """Normalizes all input items into (filename, QImage) pairs."""
@@ -220,8 +256,10 @@ class PrintPicturesDialog(QDialog):
                 self._loaded_images.append((str(name), qimg))
             else:
                 p = Path(item)
-                if p.is_file():
-                    qimg = QImage(str(p))
+                if p.is_file() and not is_cloud_only_file(p):
+                    reader = QImageReader(str(p))
+                    reader.setAutoTransform(True)
+                    qimg = reader.read()
                     if not qimg.isNull():
                         self._loaded_images.append((p.name, qimg))
 
@@ -232,29 +270,30 @@ class PrintPicturesDialog(QDialog):
             self._loaded_images.append(("Sample Picture", dummy))
 
     def _setup_ui(self) -> None:
+        tok = self._tokens
         main_vbox = QVBoxLayout(self)
         main_vbox.setContentsMargins(0, 0, 0, 0)
         main_vbox.setSpacing(0)
 
         # ---------------------------------------------------------------------
-        # 1. Light Blue Aero Header Banner
+        # 1. Header Banner
         # ---------------------------------------------------------------------
         header_banner = QFrame(self)
         header_banner.setFixedHeight(50)
+        header_bg = tok.bg_header or tok.bg_elevated
         header_banner.setStyleSheet(
-            """
-            QFrame {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #EBF4FD, stop:0.5 #DFEDFA, stop:1 #D2E4F6);
-                border-bottom: 1px solid #B4CBE2;
-            }
+            f"""
+            QFrame {{
+                background: {header_bg};
+                border-bottom: 1px solid {tok.border_subtle};
+            }}
             """
         )
         h_layout = QHBoxLayout(header_banner)
         h_layout.setContentsMargins(16, 0, 16, 0)
         lbl_header = QLabel("How do you want to print your pictures?", header_banner)
         lbl_header.setFont(QFont("Segoe UI", 12))
-        lbl_header.setStyleSheet("color: #1A3E6B; font-weight: 500; border: none; background: transparent;")
+        lbl_header.setStyleSheet(f"color: {tok.text_primary}; font-weight: 500; border: none; background: transparent;")
         h_layout.addWidget(lbl_header)
         main_vbox.addWidget(header_banner)
 
@@ -263,32 +302,20 @@ class PrintPicturesDialog(QDialog):
         # ---------------------------------------------------------------------
         top_ctrl = QFrame(self)
         top_ctrl.setStyleSheet(
-            """
-            QFrame {
-                background: #F7FAFD;
-                border-bottom: 1px solid #D5E1EE;
-            }
-            QLabel {
+            f"""
+            QFrame {{
+                background: {tok.bg_card};
+                border-bottom: 1px solid {tok.border_subtle};
+            }}
+            QLabel {{
                 font-family: 'Segoe UI';
                 font-size: 8.5pt;
-                color: #1E395B;
+                color: {tok.text_primary};
                 border: none;
                 background: transparent;
-            }
-            QComboBox {
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
-                color: #1E395B;
-                background: #FFFFFF;
-                border: 1px solid #A6B9D0;
-                border-radius: 2px;
-                padding: 2px 6px;
-                min-height: 20px;
-            }
-            QComboBox:hover {
-                border-color: #3399FF;
-            }
+            }}
             """
+            + build_combobox_qss(tok.is_dark, compact=True)
         )
         t_hbox = QHBoxLayout(top_ctrl)
         t_hbox.setContentsMargins(16, 8, 16, 8)
@@ -339,7 +366,7 @@ class PrintPicturesDialog(QDialog):
         # 3. Center Section: Left Canvas + Right Layout Templates
         # ---------------------------------------------------------------------
         center_widget = QWidget(self)
-        center_widget.setStyleSheet("background: #EBF2F9;")
+        center_widget.setStyleSheet(f"background: {tok.bg_surface};")
         c_hbox = QHBoxLayout(center_widget)
         c_hbox.setContentsMargins(12, 12, 12, 8)
         c_hbox.setSpacing(10)
@@ -358,15 +385,15 @@ class PrintPicturesDialog(QDialog):
         nav_box.setSpacing(8)
 
         self.lbl_page_counter = QLabel("1 of 1 page", center_widget)
-        self.lbl_page_counter.setStyleSheet("color: #1E395B; font-size: 8.5pt; font-family: 'Segoe UI';")
+        self.lbl_page_counter.setStyleSheet(f"color: {tok.text_primary}; font-size: 8.5pt; font-family: 'Segoe UI';")
 
         self.btn_prev_page = QPushButton("◀", center_widget)
         self.btn_prev_page.setFixedSize(24, 22)
         self.btn_prev_page.setCursor(Qt.PointingHandCursor)
         self.btn_prev_page.setStyleSheet(
-            "QPushButton { border-radius: 11px; background: #FFFFFF; border: 1px solid #A6B9D0; font-size: 8pt; color: #1E395B; }"
-            "QPushButton:hover { background: #E5F1FB; border-color: #3399FF; }"
-            "QPushButton:disabled { color: #A0B0C0; border-color: #D0D8E0; background: #F0F4F8; }"
+            f"QPushButton {{ border-radius: 11px; background: {tok.bg_elevated}; border: 1px solid {tok.border_subtle}; font-size: 8pt; color: {tok.text_primary}; }}"
+            f"QPushButton:hover {{ background: {tok.bg_hover}; border-color: {tok.accent}; }}"
+            f"QPushButton:disabled {{ color: {tok.text_secondary}; border-color: {tok.border_subtle}; background: {tok.bg_card}; }}"
         )
         self.btn_prev_page.clicked.connect(self._prev_page)
 
@@ -389,13 +416,14 @@ class PrintPicturesDialog(QDialog):
         scroll_layouts.setWidgetResizable(True)
         scroll_layouts.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll_layouts.setStyleSheet(
+            f"""
+            QScrollArea {{
+                border: 1px solid {tok.border_subtle};
+                background: {tok.bg_card};
+                border-radius: {tok.radius_sm}px;
+            }}
             """
-            QScrollArea {
-                border: 1px solid #C4D5E8;
-                background: #F7FAFD;
-                border-radius: 2px;
-            }
-            """
+            + scrollbar_qss(theme_name=tok.name, is_dark=tok.is_dark)
         )
 
         holder_layouts = QWidget()
@@ -419,7 +447,7 @@ class PrintPicturesDialog(QDialog):
         self.template_cards: dict[str, _LayoutCardButton] = {}
 
         for tid, title in self.templates_data:
-            card = _LayoutCardButton(tid, title, holder_layouts)
+            card = _LayoutCardButton(tid, title, holder_layouts, tokens=tok)
             if tid == "full_page":
                 card.setChecked(True)
             card.clicked.connect(lambda _, l_id=tid: self._select_layout(l_id))
@@ -439,11 +467,11 @@ class PrintPicturesDialog(QDialog):
         bottom_bar = QFrame(self)
         bottom_bar.setFixedHeight(48)
         bottom_bar.setStyleSheet(
-            """
-            QFrame {
-                background: #F0F4F9;
-                border-top: 1px solid #D5E1EE;
-            }
+            f"""
+            QFrame {{
+                background: {tok.bg_card};
+                border-top: 1px solid {tok.border_subtle};
+            }}
             """
         )
         b_hbox = QHBoxLayout(bottom_bar)
@@ -452,13 +480,14 @@ class PrintPicturesDialog(QDialog):
 
         # Copies spinbox
         lbl_copies = QLabel("Copies of each picture:", bottom_bar)
-        lbl_copies.setStyleSheet("color: #1E395B; font-size: 8.5pt; font-family: 'Segoe UI';")
+        lbl_copies.setStyleSheet(f"color: {tok.text_primary}; font-size: 8.5pt; font-family: 'Segoe UI';")
         self.spn_copies = QSpinBox(bottom_bar)
         self.spn_copies.setRange(1, 99)
         self.spn_copies.setValue(1)
         self.spn_copies.setFixedWidth(54)
         self.spn_copies.setStyleSheet(
-            "font-family: 'Segoe UI'; font-size: 8.5pt; border: 1px solid #A6B9D0; background: #FFFFFF; border-radius: 2px;"
+            f"font-family: 'Segoe UI'; font-size: 8.5pt; color: {tok.text_primary}; "
+            f"border: 1px solid {tok.border_subtle}; background: {tok.bg_input}; border-radius: {tok.radius_sm}px; padding: 1px 4px;"
         )
         self.spn_copies.valueChanged.connect(self._on_copies_changed)
 
@@ -466,7 +495,7 @@ class PrintPicturesDialog(QDialog):
         self.chk_fit = QCheckBox("Fit picture to frame", bottom_bar)
         self.chk_fit.setChecked(True)
         self.chk_fit.setStyleSheet(
-            "QCheckBox { color: #1E395B; font-size: 8.5pt; font-family: 'Segoe UI'; }"
+            f"QCheckBox {{ color: {tok.text_primary}; font-size: 8.5pt; font-family: 'Segoe UI'; }}"
             "QCheckBox::indicator { width: 13px; height: 13px; }"
         )
         self.chk_fit.toggled.connect(self._on_fit_toggled)
@@ -480,8 +509,8 @@ class PrintPicturesDialog(QDialog):
         self.btn_options.setFlat(True)
         self.btn_options.setCursor(Qt.PointingHandCursor)
         self.btn_options.setStyleSheet(
-            "QPushButton { color: #0066CC; border: none; background: transparent; font-family: 'Segoe UI'; font-size: 8.5pt; text-decoration: underline; }"
-            "QPushButton:hover { color: #003399; }"
+            f"QPushButton {{ color: {tok.accent}; border: none; background: transparent; font-family: 'Segoe UI'; font-size: 8.5pt; text-decoration: underline; }}"
+            f"QPushButton:hover {{ color: {tok.accent_hover}; }}"
         )
         self.btn_options.clicked.connect(self._show_options_menu)
         b_hbox.addWidget(self.btn_options)
@@ -494,25 +523,7 @@ class PrintPicturesDialog(QDialog):
         self.btn_print.setFixedSize(86, 26)
         self.btn_print.setCursor(Qt.PointingHandCursor)
         self.btn_print.setStyleSheet(
-            """
-            QPushButton {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F4F9FE, stop:1 #D6E8F8);
-                border: 1px solid #70A6E8;
-                border-radius: 2px;
-                color: #0F2D59;
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FFFFFF, stop:1 #BCE0FD);
-                border-color: #3399FF;
-            }
-            QPushButton:pressed {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #CCE4F7, stop:1 #A8D3F5);
-                border-color: #2468A8;
-            }
-            """
+            button_qss("primary", theme_name=tok.name, is_dark=tok.is_dark, compact=True)
         )
         self.btn_print.clicked.connect(self._execute_print)
 
@@ -520,20 +531,7 @@ class PrintPicturesDialog(QDialog):
         self.btn_cancel.setFixedSize(86, 26)
         self.btn_cancel.setCursor(Qt.PointingHandCursor)
         self.btn_cancel.setStyleSheet(
-            """
-            QPushButton {
-                background: #FFFFFF;
-                border: 1px solid #A6B9D0;
-                border-radius: 2px;
-                color: #1E395B;
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
-            }
-            QPushButton:hover {
-                background: #F0F6FE;
-                border-color: #70A6E8;
-            }
-            """
+            button_qss("secondary", theme_name=tok.name, is_dark=tok.is_dark, compact=True)
         )
         self.btn_cancel.clicked.connect(self.reject)
 
@@ -566,16 +564,23 @@ class PrintPicturesDialog(QDialog):
 
     def _on_paper_size_changed(self, index: int) -> None:
         size_name = self.cmb_paper_size.currentText()
-        size_map = {
-            "Letter": QPageSize.PageSizeId.Letter,
-            "A4": QPageSize.PageSizeId.A4,
-            "4 x 6 in": QPageSize.PageSizeId.Custom,
-            "5 x 7 in": QPageSize.PageSizeId.Custom,
-            "8 x 10 in": QPageSize.PageSizeId.Custom,
-            "Legal": QPageSize.PageSizeId.Legal,
+        custom_inches = {
+            "4 x 6 in": (4.0, 6.0),
+            "5 x 7 in": (5.0, 7.0),
+            "8 x 10 in": (8.0, 10.0),
         }
-        pid = size_map.get(size_name, QPageSize.PageSizeId.Letter)
-        if pid != QPageSize.PageSizeId.Custom:
+        if size_name in custom_inches:
+            w_in, h_in = custom_inches[size_name]
+            self.printer.setPageSize(
+                QPageSize(QSizeF(w_in, h_in), QPageSize.Unit.Inch, size_name)
+            )
+        else:
+            size_map = {
+                "Letter": QPageSize.PageSizeId.Letter,
+                "A4": QPageSize.PageSizeId.A4,
+                "Legal": QPageSize.PageSizeId.Legal,
+            }
+            pid = size_map.get(size_name, QPageSize.PageSizeId.Letter)
             self.printer.setPageSize(QPageSize(pid))
         self.canvas.update()
 
@@ -657,7 +662,7 @@ class PrintPicturesDialog(QDialog):
 
         for tid, card in self.template_cards.items():
             pm = QPixmap(120, 60)
-            pm.fill(QColor("#FFFFFF"))
+            pm.fill(QColor(self._tokens.bg_card))
             p = QPainter(pm)
             p.setRenderHint(QPainter.Antialiasing, True)
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
@@ -827,7 +832,7 @@ class PrintPicturesDialog(QDialog):
     def _show_options_menu(self) -> None:
         """Shows the Options menu offering Printer Properties and native Windows Print Wizard."""
         menu = QMenu(self.btn_options)
-        menu.setStyleSheet("QMenu { background: #FFFFFF; border: 1px solid #70A6E8; }")
+        menu.setStyleSheet(menu_stylesheet(theme_name=self._tokens.name, is_dark=self._tokens.is_dark))
         act_props = menu.addAction("Printer Properties...")
         act_wizard = menu.addAction("Print with Windows Photo Wizard...")
 

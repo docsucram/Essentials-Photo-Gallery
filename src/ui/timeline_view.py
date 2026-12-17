@@ -20,6 +20,7 @@ from typing import Any
 
 from PySide6.QtCore import (
     QBuffer,
+    QEvent,
     QIODevice,
     QObject,
     QPoint,
@@ -71,8 +72,8 @@ QUIET_YEAR_ITEM_THRESHOLD = 60
 _MIN_CARD_W = 220
 _GRID_GAP = 12
 _DARK_COVER_LUMINANCE_THRESHOLD = 14.0
-_DECODE_W = 320
-_DECODE_H = 200
+_DECODE_W = 384
+_DECODE_H = 240
 _SETTINGS_GROUP = "ui/timeline_covers"
 
 
@@ -146,6 +147,7 @@ def _blend_hex(base_hex: str, overlay_hex: str, alpha: float) -> str:
 
 class _TimelineDataSig(QObject):
     ready = Signal(int, object)
+    finished = Signal(int)
 
 
 class _TimelineDataWorker(QRunnable):
@@ -282,10 +284,25 @@ class _TimelineDataWorker(QRunnable):
                 "prefix": prefix,
             }
             if not self._cancel.is_set():
-                self._sig.ready.emit(self._gen, payload)
+                try:
+                    self._sig.ready.emit(self._gen, payload)
+                except RuntimeError:
+                    pass
         except Exception:
             if not self._cancel.is_set():
-                self._sig.ready.emit(self._gen, {"year": self._year, "error": True})
+                try:
+                    self._sig.ready.emit(self._gen, {"year": self._year, "error": True})
+                except RuntimeError:
+                    pass
+        finally:
+            try:
+                self._engine.close_thread_connections()
+            except Exception:
+                pass
+            try:
+                self._sig.finished.emit(self._gen)
+            except RuntimeError:
+                pass
 
 
 class _TimelineCoverSig(QObject):
@@ -355,7 +372,7 @@ class _TimelineCoverWorker(QRunnable):
                         buf.open(QIODevice.OpenModeFlag.WriteOnly)
                         if thumb_img.save(buf, "WEBP", 82):
                             thumb_repo.put_webp_blobs_batch(
-                                [(mid, bytes(buf.data()), 0, thumb_img.width(), thumb_img.height())]
+                                [(mid, bytes(buf.data()), int(st.st_mtime), thumb_img.width(), thumb_img.height())]
                             )
                     except Exception:
                         pass
@@ -371,8 +388,15 @@ class _TimelineCoverWorker(QRunnable):
 
                 final_pair = chosen or dark_fallback
                 if final_pair is not None and not self._cancel.is_set():
-                    self._sig.cover_ready.emit(self._gen, int(bucket), int(final_pair[0]), final_pair[1])
+                    try:
+                        self._sig.cover_ready.emit(self._gen, int(bucket), int(final_pair[0]), final_pair[1])
+                    except RuntimeError:
+                        pass
         finally:
+            try:
+                self._engine.close_thread_connections()
+            except Exception:
+                pass
             try:
                 self._sig.finished.emit(self._gen)
             except RuntimeError:
@@ -387,8 +411,8 @@ class _YearHeatmapStrip(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setMouseTracking(True)
-        self.setMinimumHeight(108)
-        self.setMaximumHeight(114)
+        self.setMinimumHeight(120)
+        self.setMaximumHeight(126)
         self._year: int = datetime.date.today().year
         self._daily_counts: dict[str, int] = {}
         self._max_count: int = 0
@@ -414,6 +438,14 @@ class _YearHeatmapStrip(QWidget):
         alphas = {1: 0.24, 2: 0.46, 3: 0.72, 4: 0.96}
         return QColor(_blend_hex(self._tokens.bg_card, self._tokens.accent, alphas.get(level, 0.5)))
 
+    def _compute_step(self) -> int:
+        left_pad = 12
+        top_pad = 20
+        avail_w = max(200, self.width() - left_pad * 2)
+        step_w = max(4, min(14, avail_w // 54))
+        max_step_h = max(4, (self.height() - top_pad - 22) // 7)
+        return min(step_w, max_step_h)
+
     def paintEvent(self, _event: Any) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -427,7 +459,7 @@ class _YearHeatmapStrip(QWidget):
         left_pad = 12
         top_pad = 20
         avail_w = max(200, self.width() - left_pad * 2)
-        step = max(4, min(14, avail_w // 54))
+        step = self._compute_step()
         cell_sz = max(3, step - 2)
         grid_w = step * 53
         x0 = left_pad + max(0, (avail_w - grid_w) // 2)
@@ -639,12 +671,18 @@ class _TimelineCoverTile(QFrame):
 class TimelineView(QWidget):
     """Mylio-style Visual Timeline View (Level 1: Decade/Years -> Level 2: Months + 365-day heatmap)."""
 
+    MIN_CARD_SIZE = 160
+    MAX_CARD_SIZE = 340
+    DEFAULT_CARD_SIZE = 220
+
     open_year_in_gallery_requested = Signal(int)
     open_month_in_gallery_requested = Signal(int, int)
     open_day_in_gallery_requested = Signal(str)
     open_year_in_review_requested = Signal(int)
     back_to_gallery_requested = Signal()
     timeline_state_changed = Signal(object)  # None (Years) or int (Year Months)
+    card_size_changed = Signal(int)
+    data_loaded = Signal()
 
     def __init__(
         self,
@@ -667,9 +705,15 @@ class TimelineView(QWidget):
         self._level: str = "years"
         self._active_year: int | None = None
         self._years_scroll_pos: int = 0
+        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        try:
+            raw_sz = int(settings.value("ui/timeline_card_size", self.DEFAULT_CARD_SIZE))
+        except (TypeError, ValueError):
+            raw_sz = self.DEFAULT_CARD_SIZE
+        self._card_size: int = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, raw_sz))
         self._cols: int = 4
-        self._card_w: int = 240
-        self._card_h: int = 150
+        self._card_w: int = self._card_size
+        self._card_h: int = max(100, round(self._card_size * 10 / 16))
 
         self._year_counts: list[tuple[int, int]] = []
         self._month_counts: dict[tuple[int, int], int] = {}
@@ -734,12 +778,36 @@ class TimelineView(QWidget):
         self.back_to_gallery_requested.emit()
         return True
 
+    def card_size(self) -> int:
+        return int(self._card_size)
+
+    def set_card_size(self, size_px: int) -> None:
+        clamped = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, int(size_px)))
+        changed = clamped != self._card_size
+        self._card_size = clamped
+        QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/timeline_card_size", clamped)
+        self._relayout_responsive_grid()
+        if changed:
+            self.card_size_changed.emit(clamped)
+
+    def eventFilter(self, obj: Any, event: Any) -> bool:
+        if hasattr(self, "scroll_area") and obj is self.scroll_area.viewport() and event.type() == QEvent.Type.Wheel:
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                dy = event.angleDelta().y()
+                if dy != 0:
+                    step = 16 if dy > 0 else -16
+                    self.set_card_size(self._card_size + step)
+                event.accept()
+                return True
+        return super().eventFilter(obj, event)
+
     def _compute_grid_metrics(self) -> tuple[int, int, int]:
         vp_w = self.scroll_area.viewport().width() if hasattr(self, "scroll_area") else self.width()
         avail_w = max(320, (vp_w if vp_w > 40 else max(320, self.width() - 32)) - 20)
-        cols = max(2, int((avail_w + _GRID_GAP) // (_MIN_CARD_W + _GRID_GAP)))
-        card_w = max(_MIN_CARD_W, (avail_w - _GRID_GAP * (cols - 1)) // cols)
-        card_h = max(140, round(card_w * 10 / 16))
+        min_w = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, self._card_size))
+        cols = max(1, int((avail_w + _GRID_GAP) // (min_w + _GRID_GAP)))
+        card_w = max(min_w, (avail_w - _GRID_GAP * (cols - 1)) // cols)
+        card_h = max(100, round(card_w * 10 / 16))
         return cols, card_w, card_h
 
     def resizeEvent(self, event: Any) -> None:
@@ -747,9 +815,10 @@ class TimelineView(QWidget):
         self._relayout_responsive_grid()
 
     def _relayout_responsive_grid(self) -> None:
-        if not self._section_grids:
-            return
         cols, card_w, card_h = self._compute_grid_metrics()
+        if not self._section_grids:
+            self._cols, self._card_w, self._card_h = cols, card_w, card_h
+            return
         size_changed = abs(card_w - self._card_w) >= 2 or abs(card_h - self._card_h) >= 2
         cols_changed = cols != self._cols
         if not size_changed and not cols_changed:
@@ -796,6 +865,24 @@ class TimelineView(QWidget):
         self.lbl_title.setObjectName("TimelineTitle")
         hdr.addWidget(self.lbl_title)
 
+        self.btn_prev_year = QPushButton("‹", self._header_frame)
+        self.btn_prev_year.setObjectName("TimelineYearNavBtn")
+        self.btn_prev_year.setFixedSize(26, 26)
+        self.btn_prev_year.setCursor(Qt.PointingHandCursor)
+        self.btn_prev_year.setToolTip("Previous populated year")
+        self.btn_prev_year.setVisible(False)
+        self.btn_prev_year.clicked.connect(lambda: self._step_year(-1))
+        hdr.addWidget(self.btn_prev_year)
+
+        self.btn_next_year = QPushButton("›", self._header_frame)
+        self.btn_next_year.setObjectName("TimelineYearNavBtn")
+        self.btn_next_year.setFixedSize(26, 26)
+        self.btn_next_year.setCursor(Qt.PointingHandCursor)
+        self.btn_next_year.setToolTip("Next populated year")
+        self.btn_next_year.setVisible(False)
+        self.btn_next_year.clicked.connect(lambda: self._step_year(1))
+        hdr.addWidget(self.btn_next_year)
+
         self.lbl_summary = QLabel("", self._header_frame)
         self.lbl_summary.setObjectName("TimelineSummary")
         hdr.addWidget(self.lbl_summary)
@@ -815,6 +902,7 @@ class TimelineView(QWidget):
         hdr.addWidget(self.btn_view_all)
 
         self.btn_year_in_review = QPushButton("Year in Review", self._header_frame)
+        self.btn_year_in_review.setObjectName("TimelineGhostActionBtn")
         self.btn_year_in_review.setCursor(Qt.PointingHandCursor)
         self.btn_year_in_review.setVisible(False)
         self.btn_year_in_review.clicked.connect(self._on_year_in_review_clicked)
@@ -836,6 +924,7 @@ class TimelineView(QWidget):
         self.scroll_area = QScrollArea(body)
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QFrame.NoFrame)
+        self.scroll_area.viewport().installEventFilter(self)
         self.scroll_area.verticalScrollBar().valueChanged.connect(self._update_active_decade_pill)
         self._content = QWidget(self.scroll_area)
         self._content_lay = QVBoxLayout(self._content)
@@ -883,6 +972,8 @@ class TimelineView(QWidget):
         if self._level == "years":
             self.btn_back_timeline.setVisible(False)
             self.lbl_crumb_sep.setVisible(False)
+            self.btn_prev_year.setVisible(False)
+            self.btn_next_year.setVisible(False)
             self.lbl_title.setVisible(True)
             self.lbl_title.setText("Timeline")
         if not self._tiles:
@@ -901,6 +992,7 @@ class TimelineView(QWidget):
         cancel_flag = threading.Event()
         sig = _TimelineDataSig(self)
         sig.ready.connect(self._on_data_ready, Qt.ConnectionType.QueuedConnection)
+        sig.finished.connect(sig.deleteLater, Qt.ConnectionType.QueuedConnection)
 
         include_private = bool(getattr(self.catalog_repo, "include_private", False))
         worker = _TimelineDataWorker(
@@ -938,9 +1030,12 @@ class TimelineView(QWidget):
             sig = _TimelineCoverSig(self)
             sig.cover_ready.connect(self._on_cover_ready, Qt.ConnectionType.QueuedConnection)
             sig.finished.connect(lambda g: self._active_workers.pop(g, None), Qt.ConnectionType.QueuedConnection)
+            sig.finished.connect(sig.deleteLater, Qt.ConnectionType.QueuedConnection)
             cw = _TimelineCoverWorker(self.engine, gen, missing, cancel_flag, sig)
             self._active_workers[gen] = (cw, cancel_flag)
             self._pool.start(cw)
+
+        self.data_loaded.emit()
 
     def _on_cover_ready(self, gen: int, bucket: int, media_id: int, img: QImage) -> None:
         if gen != self._gen or img.isNull():
@@ -997,6 +1092,8 @@ class TimelineView(QWidget):
         self._clear_content()
         self.btn_back_timeline.setVisible(False)
         self.lbl_crumb_sep.setVisible(False)
+        self.btn_prev_year.setVisible(False)
+        self.btn_next_year.setVisible(False)
         self.lbl_title.setVisible(True)
         self.lbl_title.setText("Timeline")
         self.heatmap_strip.setVisible(False)
@@ -1071,6 +1168,9 @@ class TimelineView(QWidget):
         self.lbl_crumb_sep.setVisible(True)
         self.lbl_title.setVisible(True)
         self.lbl_title.setText(str(yr))
+        self.btn_prev_year.setVisible(True)
+        self.btn_next_year.setVisible(True)
+        self._update_year_nav_buttons()
         self._decade_bar.setVisible(False)
 
         yr_total = sum(cnt for (_y, _m), cnt in self._month_counts.items())
@@ -1149,6 +1249,74 @@ class TimelineView(QWidget):
         if self._active_year is not None:
             self.open_year_in_review_requested.emit(self._active_year)
 
+    def _adjacent_populated_years(self) -> tuple[int | None, int | None]:
+        if self._active_year is None or not self._year_counts:
+            return None, None
+        years_asc = sorted(y for y, _ in self._year_counts)
+        yr = self._active_year
+        prev_yr = max((y for y in years_asc if y < yr), default=None)
+        next_yr = min((y for y in years_asc if y > yr), default=None)
+        return prev_yr, next_yr
+
+    def _update_year_nav_buttons(self) -> None:
+        prev_yr, next_yr = self._adjacent_populated_years()
+        self.btn_prev_year.setEnabled(prev_yr is not None)
+        self.btn_next_year.setEnabled(next_yr is not None)
+        self.btn_prev_year.setToolTip(f"Previous year ({prev_yr})" if prev_yr is not None else "No older year")
+        self.btn_next_year.setToolTip(f"Next year ({next_yr})" if next_yr is not None else "No newer year")
+
+    def _step_year(self, direction: int) -> None:
+        prev_yr, next_yr = self._adjacent_populated_years()
+        target = prev_yr if direction < 0 else next_yr
+        if target is not None:
+            self.show_year_months(target, emit_state=True)
+
+    def _apply_cover_candidate_in_place(self, bucket: int, cand_ids: list[int], *, skip_dark: bool = False) -> None:
+        if not cand_ids:
+            return
+        blobs = self.thumb_repo.get_webp_blobs_batch(cand_ids)
+        face_boxes = get_timeline_cover_face_boxes(self.catalog_repo, cand_ids)
+        dark_fallback: tuple[int, QImage] | None = None
+        for mid in cand_ids:
+            raw = blobs.get(mid)
+            if not raw:
+                continue
+            img = QImage.fromData(_strip_thumb_header(raw))
+            if img.isNull():
+                continue
+            cropped = _crop_cover_qimage(img, _DECODE_W, _DECODE_H, face_boxes.get(mid))
+            if cropped.isNull():
+                continue
+            if skip_dark and _mean_qimage_luminance(cropped) < _DARK_COVER_LUMINANCE_THRESHOLD:
+                if dark_fallback is None:
+                    dark_fallback = (mid, cropped)
+                continue
+            self._chosen_ids[bucket] = mid
+            tile = self._tiles.get(bucket)
+            if tile is not None:
+                tile.set_cover_pixmap(QPixmap.fromImage(cropped))
+            return
+        if dark_fallback is not None and not any(m not in blobs for m in cand_ids):
+            self._chosen_ids[bucket] = dark_fallback[0]
+            tile = self._tiles.get(bucket)
+            if tile is not None:
+                tile.set_cover_pixmap(QPixmap.fromImage(dark_fallback[1]))
+            return
+        # Queue single-bucket cover worker when uncached
+        gen = self._gen
+        worker_key = (gen, int(bucket))
+        prev = self._active_workers.pop(worker_key, None)
+        if prev is not None:
+            prev[1].set()
+        cancel_flag = threading.Event()
+        sig = _TimelineCoverSig(self)
+        sig.cover_ready.connect(self._on_cover_ready, Qt.ConnectionType.QueuedConnection)
+        sig.finished.connect(lambda _g, wk=worker_key: self._active_workers.pop(wk, None), Qt.ConnectionType.QueuedConnection)
+        sig.finished.connect(sig.deleteLater, Qt.ConnectionType.QueuedConnection)
+        cw = _TimelineCoverWorker(self.engine, gen, {int(bucket): list(cand_ids)}, cancel_flag, sig)
+        self._active_workers[worker_key] = (cw, cancel_flag)
+        self._pool.start(cw)
+
     def _cycle_cover(self, bucket: int, settings_key: str) -> None:
         cands = self._candidates.get(bucket) or []
         if len(cands) < 2:
@@ -1156,12 +1324,19 @@ class TimelineView(QWidget):
         cur = self._chosen_ids.get(bucket)
         idx = cands.index(cur) if cur in cands else 0
         nxt = cands[(idx + 1) % len(cands)]
+        self._chosen_ids[bucket] = nxt
         self._save_custom_cover(settings_key, nxt)
-        self.refresh(force=True)
+        self._apply_cover_candidate_in_place(bucket, [nxt], skip_dark=False)
 
-    def _reset_cover(self, settings_key: str) -> None:
+    def _reset_cover(self, bucket_or_key: int | str, settings_key: str | None = None) -> None:
+        if settings_key is None:
+            self._save_custom_cover(str(bucket_or_key), None)
+            self.refresh(force=True)
+            return
         self._save_custom_cover(settings_key, None)
-        self.refresh(force=True)
+        cands = self._candidates.get(int(bucket_or_key)) or []
+        if cands:
+            self._apply_cover_candidate_in_place(int(bucket_or_key), list(cands), skip_dark=True)
 
     def _show_year_context_menu(self, year: int, global_pos: QPoint) -> None:
         menu = QMenu(self)
@@ -1180,7 +1355,7 @@ class TimelineView(QWidget):
         act_next.triggered.connect(lambda: self._cycle_cover(year, s_key))
         if s_key in self._load_custom_covers():
             act_rst = menu.addAction("Reset cover")
-            act_rst.triggered.connect(lambda: self._reset_cover(s_key))
+            act_rst.triggered.connect(lambda: self._reset_cover(year, s_key))
         menu.exec(global_pos)
 
     def _show_month_context_menu(self, year: int, month: int, global_pos: QPoint) -> None:
@@ -1194,7 +1369,7 @@ class TimelineView(QWidget):
         act_next.triggered.connect(lambda: self._cycle_cover(month, s_key))
         if s_key in self._load_custom_covers():
             act_rst = menu.addAction("Reset cover")
-            act_rst.triggered.connect(lambda: self._reset_cover(s_key))
+            act_rst.triggered.connect(lambda: self._reset_cover(month, s_key))
         menu.exec(global_pos)
 
     def apply_theme(self, theme_name: str | None = None, *, is_dark: bool | None = None) -> None:
@@ -1210,6 +1385,24 @@ class TimelineView(QWidget):
             f" border: none; background: transparent; color: {tok.accent}; font-size: 15pt; font-weight: 600; padding: 0px 2px;"
             f"}}"
             f"QPushButton#TimelineBreadcrumbBtn:hover {{ text-decoration: underline; }}"
+            f"QPushButton#TimelineYearNavBtn {{"
+            f" background-color: transparent; color: {tok.text_primary};"
+            f" border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px;"
+            f" padding: 0px; font-size: 15px; font-weight: 600;"
+            f"}}"
+            f"QPushButton#TimelineYearNavBtn:hover:enabled {{"
+            f" background-color: {tok.bg_hover}; border-color: {tok.accent}; color: {tok.accent};"
+            f"}}"
+            f"QPushButton#TimelineYearNavBtn:disabled {{"
+            f" color: {tok.text_secondary}; border-color: transparent;"
+            f"}}"
+            f"QPushButton#TimelineGhostActionBtn {{"
+            f" background: transparent; border: none; border-radius: {tok.radius_sm}px;"
+            f" color: {tok.text_secondary}; padding: 4px 10px; font-size: 12px; font-weight: 500;"
+            f"}}"
+            f"QPushButton#TimelineGhostActionBtn:hover {{"
+            f" background-color: {tok.bg_hover}; color: {tok.accent}; border: none;"
+            f"}}"
             f"QPushButton#DecadeJumpPill {{"
             f" background-color: {tok.bg_card}; color: {tok.text_primary};"
             f" border: 1px solid {tok.border_subtle}; border-radius: 13px; padding: 0px 12px; height: 26px; font-size: 11px; font-weight: 600;"

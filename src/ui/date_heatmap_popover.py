@@ -38,7 +38,13 @@ from src.db.timeline_queries import (
     get_timeline_month_counts,
     get_timeline_year_counts,
 )
-from src.ui.theme_tokens import ThemeTokens, contrast_ratio, get_theme_tokens
+from src.ui.theme_tokens import (
+    ThemeTokens,
+    build_combobox_qss,
+    contrast_ratio,
+    get_theme_tokens,
+    scrollbar_qss,
+)
 
 
 _PRESET_ITEMS: tuple[tuple[str, str], ...] = (
@@ -836,9 +842,10 @@ class DateHeatmapPopover(QFrame):
             f" border: none; background: transparent; color: {tok.accent}; font-size: 11px; font-weight: 600; padding: 2px 4px;"
             f"}}"
             f"QPushButton#TimelineLinkBtn:hover {{ color: {tok.accent_hover}; text-decoration: underline; }}"
-            f"QComboBox {{ background-color: {tok.bg_input}; color: {tok.text_primary}; border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; padding: 2px 6px; font-size: 11px; }}"
             f"QScrollArea {{ background: transparent; }}"
             f"QScrollArea > QWidget > QWidget {{ background: transparent; }}"
+            + build_combobox_qss(tok.is_dark, compact=True)
+            + scrollbar_qss(theme_name=tok.name, is_dark=tok.is_dark)
         )
 
         self._presets_title.setStyleSheet(f"color: {tok.text_secondary}; font-size: 11px; font-weight: 600; padding: 2px 6px;")

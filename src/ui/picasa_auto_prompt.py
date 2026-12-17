@@ -1,9 +1,10 @@
 """
-Non-blocking Picasa `.picasa.ini` folder scan & import prompt controller (v0.27.0).
+Non-blocking, coalesced Picasa `.picasa.ini` folder scan & import prompt controller.
 
-Extracted from `PhotoGalleryMainWindow._maybe_prompt_picasa_import()` after
-`freeze_traces.log` showed synchronous `os.walk` / `scan_picasa_tree` (up to 13.4s)
-and `apply_picasa_import` (up to 15.1s) stalls blocking the GUI thread.
+Coalesces multiple newly discovered unimported `.picasa.ini` folders during a scan
+with a short settle debounce so the user is never interrupted by repeated
+folder-by-folder popups, and honours the persistent `picasa/auto_import_policy`
+setting (`"ask"`, `"auto"`, `"never"`).
 """
 
 from __future__ import annotations
@@ -13,10 +14,75 @@ import os
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QRunnable, QSettings, QThreadPool, Signal, Slot
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 logger = logging.getLogger(__name__)
+
+PICASA_AUTO_IMPORT_POLICY_KEY = "picasa/auto_import_policy"
+PICASA_POLICY_ASK = "ask"
+PICASA_POLICY_AUTO = "auto"
+PICASA_POLICY_NEVER = "never"
+_VALID_PICASA_POLICIES = {PICASA_POLICY_ASK, PICASA_POLICY_AUTO, PICASA_POLICY_NEVER}
+
+
+def get_picasa_auto_import_policy() -> str:
+    """Return the persisted Picasa auto-import policy ('ask', 'auto', or 'never')."""
+    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    val = str(settings.value(PICASA_AUTO_IMPORT_POLICY_KEY, PICASA_POLICY_ASK) or "").strip().lower()
+    return val if val in _VALID_PICASA_POLICIES else PICASA_POLICY_ASK
+
+
+def set_picasa_auto_import_policy(policy: str) -> str:
+    """Persist the Picasa auto-import policy and return the normalized value."""
+    norm = str(policy or "").strip().lower()
+    if norm not in _VALID_PICASA_POLICIES:
+        norm = PICASA_POLICY_ASK
+    QSettings("PhotoGallery64", "PhotoGallery64").setValue(PICASA_AUTO_IMPORT_POLICY_KEY, norm)
+    return norm
+
+
+def _load_prompted_roots() -> list[str]:
+    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    raw_seen = settings.value("picasa_prompted_roots", [])
+    if isinstance(raw_seen, (list, tuple)):
+        return [str(x) for x in raw_seen if x]
+    return [str(raw_seen)] if raw_seen else []
+
+
+def _record_prompted_roots(norms: list[str] | set[str]) -> None:
+    if not norms:
+        return
+    seen = _load_prompted_roots()
+    seen_set = set(seen)
+    changed = False
+    for n in norms:
+        if n and n not in seen_set:
+            seen.append(n)
+            seen_set.add(n)
+            changed = True
+    if changed:
+        QSettings("PhotoGallery64", "PhotoGallery64").setValue("picasa_prompted_roots", seen)
+
+
+def _elide_folder_label(path: Path, max_chars: int = 58) -> str:
+    text = str(path)
+    if len(text) <= max_chars:
+        return text
+    name = path.name or text
+    if len(name) >= max_chars - 4:
+        return f"…{name[-(max_chars - 1):]}"
+    head_len = max(12, max_chars - len(name) - 4)
+    return f"{text[:head_len]}…\\{name}"
 
 
 class _FnRunnable(QRunnable):
@@ -38,38 +104,191 @@ class _FnRunnable(QRunnable):
                 pass
 
 
-class PicasaAutoPromptController(QObject):
-    """Deduplicated async scanner and importer for newly watched Picasa folders."""
+class PicasaAutoPromptDialog(QDialog):
+    """Coalesced summary prompt for newly discovered unimported Picasa folders."""
 
-    _scan_done = Signal(str, str, object, object)    # root_path, norm, plan, err
-    _import_done = Signal(str, object, object, object)  # root_path, plan, stats, err
+    def __init__(
+        self,
+        batches: list[tuple[Path, str, Any]],
+        *,
+        theme_name: str = "wlpg_aero",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("PicasaAutoPromptDialog")
+        self.setWindowTitle("Google Picasa Metadata Found")
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+        self.setMinimumWidth(480)
+        self.setMaximumWidth(560)
+
+        self.choice: str = "dismiss"
+        self._batches = list(batches)
+
+        from src.ui.theme_tokens import button_qss, get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        self._is_dark = bool(tok.is_dark)
+
+        total_folders = len(self._batches)
+        total_photos = sum(len(getattr(p, "entries", []) or []) for _, _, p in self._batches)
+        stars = sum(int(getattr(p, "stars_count", 0) or 0) for _, _, p in self._batches)
+        captions = sum(int(getattr(p, "captions_count", 0) or 0) for _, _, p in self._batches)
+        tags = sum(int(getattr(p, "tags_count", 0) or 0) for _, _, p in self._batches)
+        faces = sum(int(getattr(p, "faces_count", 0) or 0) for _, _, p in self._batches)
+        albums = sum(len(getattr(p, "albums", []) or []) for _, _, p in self._batches)
+
+        vbox = QVBoxLayout(self)
+        vbox.setContentsMargins(20, 18, 20, 16)
+        vbox.setSpacing(12)
+
+        if total_folders == 1:
+            rp0 = self._batches[0][0]
+            headline = f"Found Google Picasa metadata for {total_photos} photo(s) in '{rp0.name}'"
+        else:
+            headline = f"Found Google Picasa metadata in {total_folders} folders ({total_photos} photo(s))"
+
+        self.lbl_title = QLabel(headline, self)
+        self.lbl_title.setWordWrap(True)
+        self.lbl_title.setStyleSheet(
+            f"font-family: 'Segoe UI', sans-serif; font-size: 11pt; font-weight: 600; "
+            f"color: {tok.text_primary}; background: transparent;"
+        )
+        vbox.addWidget(self.lbl_title)
+
+        # Summary card: folder preview + detected metadata breakdown
+        summary_card = QFrame(self)
+        summary_card.setObjectName("PicasaSummaryCard")
+        card_lay = QVBoxLayout(summary_card)
+        card_lay.setContentsMargins(12, 10, 12, 10)
+        card_lay.setSpacing(6)
+
+        preview_lines = [f"• {_elide_folder_label(rp)}" for rp, _, _ in self._batches[:4]]
+        if total_folders > 4:
+            preview_lines.append(f"• …and {total_folders - 4} more folder(s)")
+        self.lbl_folders = QLabel("\n".join(preview_lines), summary_card)
+        self.lbl_folders.setWordWrap(True)
+        self.lbl_folders.setStyleSheet(
+            f"font-family: 'Segoe UI', sans-serif; font-size: 8.5pt; color: {tok.text_secondary}; background: transparent;"
+        )
+        card_lay.addWidget(self.lbl_folders)
+
+        parts: list[str] = []
+        if stars:
+            parts.append(f"{stars} starred")
+        if captions:
+            parts.append(f"{captions} captions")
+        if tags:
+            parts.append(f"{tags} tags")
+        if faces:
+            parts.append(f"{faces} face regions")
+        if albums:
+            parts.append(f"{albums} album(s)")
+        detail_line = ", ".join(parts) if parts else "metadata entries"
+
+        self.lbl_details = QLabel(f"Includes: {detail_line}.", summary_card)
+        self.lbl_details.setWordWrap(True)
+        self.lbl_details.setStyleSheet(
+            f"font-family: 'Segoe UI', sans-serif; font-size: 9pt; color: {tok.text_primary}; background: transparent;"
+        )
+        card_lay.addWidget(self.lbl_details)
+        vbox.addWidget(summary_card)
+
+        self.chk_remember = QCheckBox("Remember this choice", self)
+        self.chk_remember.setToolTip(
+            "When checked with Import All, future Picasa folders import automatically. "
+            "When checked with Not Now, automatic prompts are turned off (change anytime in Options → Import)."
+        )
+        vbox.addWidget(self.chk_remember)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        self.btn_review = QPushButton("Review Folders…", self)
+        self.btn_review.setStyleSheet(button_qss("secondary", theme_name=tok.name))
+        self.btn_review.clicked.connect(lambda: self._finish("review"))
+        btn_row.addWidget(self.btn_review)
+
+        btn_row.addStretch(1)
+
+        self.btn_not_now = QPushButton("Not Now", self)
+        self.btn_not_now.setStyleSheet(button_qss("secondary", theme_name=tok.name))
+        self.btn_not_now.clicked.connect(lambda: self._finish("dismiss"))
+        btn_row.addWidget(self.btn_not_now)
+
+        self.btn_import_all = QPushButton("Import All", self)
+        self.btn_import_all.setDefault(True)
+        self.btn_import_all.setStyleSheet(button_qss("primary", theme_name=tok.name))
+        self.btn_import_all.clicked.connect(lambda: self._finish("import"))
+        btn_row.addWidget(self.btn_import_all)
+
+        vbox.addLayout(btn_row)
+
+        self.setStyleSheet(
+            f"QDialog#PicasaAutoPromptDialog {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }}"
+            f"QFrame#PicasaSummaryCard {{ background-color: {tok.bg_card}; border: 1px solid {tok.border_subtle}; border-radius: 6px; }}"
+            f"QDialog#PicasaAutoPromptDialog QCheckBox {{ color: {tok.text_primary}; background: transparent; font-family: 'Segoe UI', sans-serif; font-size: 9pt; }}"
+        )
+
+    def _finish(self, choice: str) -> None:
+        self.choice = choice
+        if choice == "dismiss":
+            self.reject()
+        else:
+            self.accept()
+
+    @property
+    def remember_choice(self) -> bool:
+        return self.chk_remember.isChecked()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        try:
+            from src.ui.win32_frame import apply_windows_dark_titlebar
+
+            apply_windows_dark_titlebar(self, self._is_dark)
+            QTimer.singleShot(0, lambda d=self, dark=self._is_dark: apply_windows_dark_titlebar(d, dark))
+        except Exception:
+            pass
+
+
+class PicasaAutoPromptController(QObject):
+    """Deduplicated, coalescing async scanner and importer for newly watched Picasa folders."""
+
+    _scan_done = Signal(str, str, object, object)        # root_path, norm, plan, err
+    _import_done = Signal(int, object, object, object)   # folder_count, imported_dirs, stats, err
 
     def __init__(self, win: Any) -> None:
         super().__init__(win if isinstance(win, QObject) else None)
         self._win = win
         self._inflight_roots: set[str] = set()
+        self._pending_discoveries: dict[str, tuple[Path, str, Any]] = {}
         self._prompt_open: bool = False
+        self._debounce_ms: int = 1200
+
+        self._coalesce_timer = QTimer(self)
+        self._coalesce_timer.setSingleShot(True)
+        self._coalesce_timer.timeout.connect(self._flush_pending_discoveries)
+
         self._scan_done.connect(self._on_scan_done)
         self._import_done.connect(self._on_import_done)
 
     def maybe_prompt(self, root_path: str | Path) -> None:
         if getattr(self._win, "_is_shutting_down", False) or self._prompt_open:
             return
+        if get_picasa_auto_import_policy() == PICASA_POLICY_NEVER:
+            return
         try:
             rp = Path(root_path)
             if not rp.is_dir():
                 return
             norm = os.path.normcase(os.path.normpath(str(rp)))
-            if norm in self._inflight_roots:
+            if norm in self._inflight_roots or norm in self._pending_discoveries:
                 return
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
-            raw_seen = settings.value("picasa_prompted_roots", [])
-            seen: list[str] = (
-                list(raw_seen)
-                if isinstance(raw_seen, (list, tuple))
-                else ([str(raw_seen)] if raw_seen else [])
-            )
-            if norm in seen:
+            if norm in _load_prompted_roots():
+                return
+            from src.ui.picasa_import_dialog import get_imported_picasa_folders
+
+            if norm in get_imported_picasa_folders():
                 return
             self._inflight_roots.add(norm)
         except Exception:
@@ -104,97 +323,124 @@ class PicasaAutoPromptController(QObject):
             return
         if getattr(plan, "ini_files", 0) == 0 or not getattr(plan, "entries", None):
             return
-        if self._prompt_open:
+        if norm in _load_prompted_roots():
             return
 
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
-        raw_seen = settings.value("picasa_prompted_roots", [])
-        seen: list[str] = (
-            list(raw_seen)
-            if isinstance(raw_seen, (list, tuple))
-            else ([str(raw_seen)] if raw_seen else [])
-        )
-        if norm in seen:
+        self._pending_discoveries[norm] = (rp, norm, plan)
+        self._coalesce_timer.start(max(0, int(self._debounce_ms)))
+
+    @Slot()
+    def _flush_pending_discoveries(self) -> None:
+        if getattr(self._win, "_is_shutting_down", False):
+            self._pending_discoveries.clear()
             return
-        seen.append(norm)
-        settings.setValue("picasa_prompted_roots", seen)
+        if self._inflight_roots or self._prompt_open:
+            if self._pending_discoveries:
+                self._coalesce_timer.start(min(300, max(50, int(self._debounce_ms))))
+            return
+        if not self._pending_discoveries:
+            return
+
+        batch = list(self._pending_discoveries.values())
+        self._pending_discoveries.clear()
+
+        policy = get_picasa_auto_import_policy()
+        if policy == PICASA_POLICY_NEVER:
+            return
+
+        norms = [norm for _, norm, _ in batch]
+        if policy == PICASA_POLICY_AUTO:
+            _record_prompted_roots(norms)
+            self._start_async_batch_import(batch, auto_mode=True)
+            return
 
         self._prompt_open = True
         try:
-            from src.ui.theme_tokens import get_theme_tokens
-
-            parts: list[str] = []
-            if plan.stars_count:
-                parts.append(f"{plan.stars_count} starred")
-            if plan.captions_count:
-                parts.append(f"{plan.captions_count} captions")
-            if plan.tags_count:
-                parts.append(f"{plan.tags_count} tags")
-            if plan.faces_count:
-                parts.append(f"{plan.faces_count} face regions")
-            if plan.albums:
-                parts.append(f"{len(plan.albums)} album(s)")
-            detail_line = ", ".join(parts) if parts else "metadata entries"
-
-            tok = get_theme_tokens(getattr(self._win, "current_theme", "wlpg_aero"))
-            msg = QMessageBox(self._win)
-            msg.setWindowTitle("Google Picasa Metadata Found")
-            msg.setIcon(QMessageBox.Information)
-            msg.setText(f"Found Google Picasa metadata for {len(plan.entries)} photo(s) in folder '{rp.name}'.")
-            msg.setInformativeText(f"Includes: {detail_line}.\n\nImport into your library now?")
-            msg.setStyleSheet(
-                f"QMessageBox {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }} "
-                f"QMessageBox QLabel {{ color: {tok.text_primary}; background: transparent; }} "
-                f"QMessageBox QPushButton {{ background-color: {tok.bg_elevated}; color: {tok.text_primary}; "
-                f"border: 1px solid {tok.border_subtle}; border-radius: 4px; padding: 5px 14px; min-width: 76px; }} "
-                f"QMessageBox QPushButton:hover {{ background-color: {tok.bg_hover}; border-color: {tok.accent}; }}"
+            dlg = PicasaAutoPromptDialog(
+                batch,
+                theme_name=str(getattr(self._win, "current_theme", "wlpg_aero") or "wlpg_aero"),
+                parent=self._win if isinstance(self._win, QWidget) else None,
             )
-            btn_import = msg.addButton("Import Now", QMessageBox.AcceptRole)
-            btn_custom = msg.addButton("Customize...", QMessageBox.ActionRole)
-            msg.addButton("Not Now", QMessageBox.RejectRole)
-            msg.exec()
+            dlg.exec()
+            _record_prompted_roots(norms)
 
-            clicked = msg.clickedButton()
-            if clicked == btn_import:
-                self._start_async_import(rp, plan)
-            elif clicked == btn_custom:
-                self._win.open_picasa_import_dialog(initial_dir=str(rp))
+            if dlg.choice == "import":
+                if dlg.remember_choice:
+                    set_picasa_auto_import_policy(PICASA_POLICY_AUTO)
+                self._start_async_batch_import(batch, auto_mode=False)
+            elif dlg.choice == "review":
+                if hasattr(self._win, "open_picasa_folders_dialog"):
+                    self._win.open_picasa_folders_dialog()
+            else:
+                if dlg.remember_choice:
+                    set_picasa_auto_import_policy(PICASA_POLICY_NEVER)
         except Exception:
-            logger.debug("Picasa prompt failed for %s", rp, exc_info=True)
+            logger.debug("Picasa coalesced prompt failed", exc_info=True)
         finally:
             self._prompt_open = False
 
-    def _start_async_import(self, rp: Path, plan: Any) -> None:
+    def _start_async_batch_import(
+        self,
+        batch: list[tuple[Path, str, Any]],
+        *,
+        auto_mode: bool = False,
+    ) -> None:
+        folder_count = len(batch)
         if hasattr(self._win, "show_status_message"):
-            self._win.show_status_message(f"Importing Picasa metadata from '{rp.name}'...", 4000)
+            if folder_count == 1:
+                self._win.show_status_message(
+                    f"Importing Picasa metadata from '{batch[0][0].name}'...",
+                    4000,
+                )
+            else:
+                self._win.show_status_message(
+                    f"Importing Picasa metadata from {folder_count} folders...",
+                    4000,
+                )
 
         engine = getattr(self._win, "engine", None)
         fallback_repo = getattr(self._win, "catalog_repo", None)
 
-        def _apply() -> dict[str, Any]:
+        def _apply() -> tuple[set[Path], dict[str, int]]:
             from src.core.picasa_importer import apply_picasa_import
             from src.db.repository import CatalogRepository
 
+            totals: dict[str, int] = {
+                "matched": 0,
+                "stars": 0,
+                "tags": 0,
+                "faces": 0,
+                "albums": 0,
+            }
+            imported_dirs: set[Path] = set()
             repo = CatalogRepository(engine) if engine is not None else fallback_repo
             try:
-                return apply_picasa_import(repo, plan)
+                for rp, _, plan in batch:
+                    st = apply_picasa_import(repo, plan)
+                    for k in totals:
+                        totals[k] += int(st.get(k, 0) or 0)
+                    imported_dirs.update(e.folder_path for e in getattr(plan, "entries", []) or [])
+                    imported_dirs.add(rp)
+                return imported_dirs, totals
             finally:
                 if engine is not None:
                     engine.close_thread_connections()
 
-        rp_str = str(rp)
-        QThreadPool.globalInstance().start(
-            _FnRunnable(
-                _apply,
-                lambda stats, err, s=rp_str, p=plan: self._import_done.emit(s, p, stats, err),
-            )
-        )
+        def _emit_res(res: Any, err: Any) -> None:
+            if err or not isinstance(res, tuple):
+                self._import_done.emit(folder_count, None, {"auto_mode": auto_mode}, err)
+                return
+            dirs, totals = res
+            totals["auto_mode"] = 1 if auto_mode else 0
+            self._import_done.emit(folder_count, dirs, totals, None)
 
-    @Slot(str, object, object, object)
+        QThreadPool.globalInstance().start(_FnRunnable(_apply, _emit_res))
+
+    @Slot(int, object, object, object)
     def _on_import_done(
         self,
-        rp_str: str,
-        plan: Any,
+        folder_count: int,
+        imported_dirs: Any,
         stats: Any,
         err: Any,
     ) -> None:
@@ -202,13 +448,21 @@ class PicasaAutoPromptController(QObject):
             return
         from src.ui.picasa_import_dialog import mark_picasa_folders_imported
 
-        rp = Path(rp_str)
-        mark_picasa_folders_imported({e.folder_path for e in plan.entries} | {rp})
-        self._win.refresh_navigation_and_autocomplete()
-        self._win.rebuild_and_run_query()
+        if imported_dirs:
+            mark_picasa_folders_imported(imported_dirs)
+        if hasattr(self._win, "refresh_navigation_and_autocomplete"):
+            self._win.refresh_navigation_and_autocomplete()
+        if hasattr(self._win, "rebuild_and_run_query"):
+            self._win.rebuild_and_run_query()
         if hasattr(self._win, "show_status_message"):
-            self._win.show_status_message(
-                f"✓ Picasa import: {stats['matched']} matched "
-                f"({stats['stars']} ♥, {stats['tags']} tags, {stats['faces']} faces, {stats['albums']} albums)",
-                6000,
-            )
+            if stats.get("auto_mode"):
+                self._win.show_status_message(
+                    f"✓ Auto-imported Picasa metadata from {folder_count} folder(s)",
+                    6000,
+                )
+            else:
+                self._win.show_status_message(
+                    f"✓ Picasa import: {stats['matched']} matched "
+                    f"({stats['stars']} ♥, {stats['tags']} tags, {stats['faces']} faces, {stats['albums']} albums)",
+                    6000,
+                )

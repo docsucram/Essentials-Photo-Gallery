@@ -34,7 +34,7 @@ Gallery/
 │   ├── CODE_HEALTH_AUDIT.md                     # Read-only AST maintainability, coupling & complexity audit baseline
 │   ├── editing_engine.md                        # Unified Edit & Create engine spec (math, LUTs, Depth & Light, markup UX)
 │   ├── BENCHMARKS.md                            # Verified 100k & 500k synthetic catalog benchmark report
-│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.36 backlog & feature concepts)
+│   ├── futureideas.md                           # Forward-looking roadmap (post-v0.37 backlog & feature concepts)
 │   └── images/                                  # Screenshots referenced by README.md (excluded from PyInstaller dist)
 ├── db/
 │   └── schema.sql                               # Complete SQLite DDL: WAL, R*Tree, closure tables, albums, indexes, triggers
@@ -105,6 +105,7 @@ Gallery/
 │   │   ├── best_shots_helper.py                 # BestShotsController, async _BestShotsWorker, inline Top 15/30/10% scope controls & Save as Album helper
 │   │   ├── bottom_filmstrip_dock.py             # Animated bottom Filmstrip dock with attached pull-tab, skip-reset navigation fast path, batched `get_filmstrip_records_by_ids()`, cached override records & async visible + ±6 thumbnail backfill into `thumbnails.db`
 │   │   ├── compare_view.py                      # CompareMediaView: Multi-photo Light Table (2-Up, 3-Up, Quad, Wipe slider, Sync zoom, Minimap, Lens/Film EXIF diff & AF overlay)
+│   │   ├── compare_widgets.py                   # Extracted Compare helpers: async decode/overlay workers, EVF AF bracket & mini RGB histogram painters, virtualized CompareFilmstripBar
 │   │   ├── create_studio/                       # Integrated full-window Create Studio workspaces (base, panorama, collage, photo_fuse, colour_pop, cinematic, year_in_review, shared_widgets, workers)
 │   │   ├── crop_tool.py                         # Interactive Rule-of-Thirds CropOverlayItem with Guided Upright 4-line perspective, fixed-ratio bounds & Uncrop
 │   │   ├── customize_subjects_dialog.py         # Searchable categorized checklist & inline custom-topic dialog for AI Subjects
@@ -112,6 +113,7 @@ Gallery/
 │   │   ├── date_heatmap_popover.py              # Consolidated Find -> Date taken two-column calendar density heatmap popover (presets, Days/Months/Years, Shift+Click range, Any year)
 │   │   ├── dialogs.py                           # FirstRunSetupWizard, UnsavedChangesDialog, PasteAdjustmentsDialog, Export/Resize, UpdateAvailableDialog, About, Options & Time Shift
 │   │   ├── duplicate_finder_dialog.py           # Side-by-side comparison workspace, auto-select & preferred-folder rules, Recycle Bin delete
+│   │   ├── duplicate_finder_widgets.py          # Extracted Duplicate Finder card/cluster widgets (`_FlowLayout`, `_ImageComparisonCard`, `DupGroupCluster`, `_WLPGSectionHeader`)
 │   │   ├── exiftool_enrichment_helper.py        # 150ms debounced photo/video ExifTool enrichment, automatic new-import RAW/video worker & pausable library backfill
 │   │   ├── external_open_helper.py              # Standalone external "Open with" sibling-navigation mode without polluting catalog.db
 │   │   ├── face_crop_async_helper.py            # Off-thread `_FaceCropRunnable` / `_SaveFaceThumbRunnable` workers for right-pane face crop decoding & caching
@@ -137,6 +139,7 @@ Gallery/
 │   │   ├── markup_assets.py                     # Pure-vector QPainter geometry & sticker painters (extended 16 stickers & 12 shapes)
 │   │   ├── markup_overlay.py                    # MarkupOverlayView: Select/move/rotate, Pen, WYSIWYG Text (incl. step_badge), 12 Shapes, Lines, Obscure, 16 Stickers, Magnify & Stamp
 │   │   ├── media_viewer.py                      # SingleMediaViewer: Async proxy/master studio, ±2 neighbor prefetch hits, Lock zoom & double-click 1:1↔Fit, ROI markup, video, Live/Motion, AF overlay, Minimap (delegates save & Spot Fix to helper modules)
+│   │   ├── media_viewer_theme.py                # Extracted ThemeTokens QSS & EVF AF bracket path helpers for SingleMediaViewer popups & floating toolbars
 │   │   ├── options_dialog.py                    # Options dialog tab builders (Add-ons lifecycle, Database stats/backups/maintenance, ElidedPathField & FaceRecognitionOptionsTab)
 │   │   ├── people_autocomplete.py               # `RankedPeopleCompleter`: prefix-first, photo-count-weighted autocomplete for people tagging
 │   │   ├── people_directory_view.py             # PeopleDirectoryView: hosts `VirtualizedPeopleGridCanvas` + `_AvatarDecodeWorker`, dirty-flag repeat-visit cache & unnamed clusters
@@ -199,7 +202,7 @@ Gallery/
 │       ├── thumb_scheduler.py                   # Two-tier viewport-center priority scheduler & ThumbnailWriteCoalescer
 │       ├── win32_dir_watcher.py                 # Minimal-root Windows ReadDirectoryChangesW subtree watcher (zero subfolder handles)
 │       └── xmp_sync_worker.py                   # MetadataSyncDaemon: Tier-1 lossless JPEG/PNG/WebP XMP, optional Tier-2 ExifTool HEIC/AVIF/JXL/TIFF/DNG/MP4/MOV + video lock deferral, opt-in RAW sidecars
-└── tests/                                       # Automated pytest regression suites (224 suites incl. test_architecture_boundaries.py) & scale benchmark harness
+└── tests/                                       # Automated pytest regression suites (236 suites incl. test_architecture_boundaries.py) & scale benchmark harness
 ```
 
 ---

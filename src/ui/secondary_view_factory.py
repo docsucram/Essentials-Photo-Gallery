@@ -282,8 +282,10 @@ def ensure_people_directory_view(mw: Any) -> Any:
 
     v = PeopleDirectoryView(mw.engine, mw.central_stack)
     v.person_selected.connect(mw._on_directory_person_selected)
+    v.person_suggestions_requested.connect(mw.open_batch_people_view)
     v.unnamed_selected.connect(mw._on_directory_unnamed_selected)
     v.review_suggestions_requested.connect(mw.open_batch_people_view)
+    v.data_loaded.connect(mw._update_status_counts)
     v.directory_updated.connect(mw.refresh_people_navigation_and_autocomplete)
     v.face_models_downloaded.connect(mw._maybe_start_startup_face_scan)
     mw.central_stack.addWidget(v)
@@ -301,8 +303,11 @@ def ensure_albums_view(mw: Any) -> Any:
     from src.ui.albums_view import AlbumsView
 
     v = AlbumsView(mw.engine, mw.central_stack)
+    v.repo.set_include_private(bool(getattr(mw.catalog_repo, "include_private", False)))
     v.album_selected.connect(mw._on_albums_view_album_selected)
     v.smart_album_selected.connect(mw._on_albums_view_smart_album_selected)
+    v.builtin_smart_album_selected.connect(mw._on_albums_view_builtin_smart_album_selected)
+    v.data_loaded.connect(mw._update_status_counts)
     v.new_album_requested.connect(mw._on_new_album_requested)
     v.set_album_cover_requested.connect(mw._on_set_album_cover_requested)
     v.rename_album_requested.connect(mw._on_rename_album_requested)
@@ -330,6 +335,7 @@ def ensure_duplicate_finder_view(mw: Any) -> Any:
         engine=mw.engine,
         parent=mw.central_stack,
         is_dark=getattr(mw, "_dark_mode", False),
+        theme_name=getattr(mw, "current_theme", None),
     )
     v.back_to_gallery_requested.connect(mw.show_grid_view)
     v.duplicates_cleaned.connect(mw._on_duplicates_cleaned)
@@ -345,6 +351,57 @@ def ensure_duplicate_finder_view(mw: Any) -> Any:
     return v
 
 
+def sync_compare_ribbon_controls(mw: Any) -> None:
+    """Sync Compare Ribbon button enabled/checked states from CompareMediaView."""
+    v = getattr(mw, "_compare_view", None)
+    r = getattr(mw, "ribbon", None)
+    if v is None or r is None:
+        return
+    if hasattr(r, "btn_cmp_3up"):
+        r.btn_cmp_3up.setEnabled(v.can_three_up())
+    if hasattr(r, "btn_cmp_quad"):
+        r.btn_cmp_quad.setEnabled(v.can_quad())
+    if hasattr(r, "btn_cmp_auto_advance"):
+        r.btn_cmp_auto_advance.setEnabled(v.can_auto_advance())
+    if hasattr(r, "btn_cmp_histogram"):
+        r.btn_cmp_histogram.blockSignals(True)
+        r.btn_cmp_histogram.setChecked(v.histogram_visible)
+        r.btn_cmp_histogram.blockSignals(False)
+    if hasattr(r, "btn_cmp_dark_bg"):
+        app_dark = v.is_app_theme_dark()
+        r.btn_cmp_dark_bg.blockSignals(True)
+        r.btn_cmp_dark_bg.setChecked(True if app_dark else v.dark_backdrop)
+        r.btn_cmp_dark_bg.setEnabled(not app_dark)
+        r.btn_cmp_dark_bg.setToolTip(
+            "Already active in dark themes"
+            if app_dark
+            else "Dark Backdrop (Compare Only)\nToggle a neutral dark studio backdrop without changing the rest of the app's theme."
+        )
+        r.btn_cmp_dark_bg.blockSignals(False)
+
+
+def _handle_compare_delete(mw: Any, v: Any, media_id: int) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    mid = int(media_id)
+    det = mw.catalog_repo.get_media_detail(mid) if getattr(mw, "catalog_repo", None) else None
+    fname = str((det or {}).get("filename") or f"Media #{mid}")
+    reply = QMessageBox.question(
+        mw,
+        "Delete Photo",
+        f"Move '{fname}' to the Recycle Bin?",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    if reply != QMessageBox.StandardButton.Yes:
+        return
+    if hasattr(mw, "grid_view"):
+        mw.grid_view.set_selected_media_ids([mid])
+    deleted = mw.delete_selection_to_recycle_bin() if hasattr(mw, "delete_selection_to_recycle_bin") else 0
+    if deleted > 0:
+        v.on_external_media_deleted(mid)
+
+
 def ensure_compare_view(mw: Any) -> Any:
     """Lazy-construct CompareMediaView and connect signals once."""
     v = getattr(mw, "_compare_view", None)
@@ -358,9 +415,12 @@ def ensure_compare_view(mw: Any) -> Any:
     v.close_requested.connect(mw._on_compare_closed)
     v.rating_changed.connect(lambda _mid, _r: mw.rebuild_and_run_query())
     v.flag_toggled.connect(lambda _mid, _f: mw.rebuild_and_run_query())
+    v.favourite_changed.connect(lambda _mid, _fav: mw.rebuild_and_run_query())
     v.media_deleted.connect(lambda _mid: mw.rebuild_and_run_query())
+    v.delete_requested.connect(lambda mid: _handle_compare_delete(mw, v, mid))
     v.open_in_editor_requested.connect(mw._on_compare_open_editor)
     v.focused_media_changed.connect(mw._on_compare_focused_media_changed)
+    v.controls_state_changed.connect(lambda: sync_compare_ribbon_controls(mw))
     mw.central_stack.addWidget(v)
     mw._compare_view = v
     _sync_view_theme(mw, v)
@@ -381,6 +441,10 @@ def ensure_timeline_view(mw: Any) -> Any:
     v.open_day_in_gallery_requested.connect(lambda iso: _open_day_from_timeline(mw, iso))
     v.open_year_in_review_requested.connect(lambda y: open_year_in_review_workspace(mw, initial_year=int(y)))
     v.back_to_gallery_requested.connect(mw.show_grid_view)
+    v.data_loaded.connect(mw._update_status_counts)
+    v.timeline_state_changed.connect(
+        lambda _yr: (mw._update_status_counts(), mw._sync_window_title_for_current_view())
+    )
     mw.central_stack.addWidget(v)
     mw._timeline_view = v
     _sync_view_theme(mw, v)
@@ -430,6 +494,9 @@ def open_timeline_view(mw: Any, *, year: int | None = None, push_history: bool =
     mw.grid_view.set_person_header(None)
     mw.card_delegate.set_face_crop_person_id(None)
     mw.central_stack.setCurrentWidget(v)
+    from src.ui.batch_people_zoom_helpers import enter_timeline_zoom
+
+    enter_timeline_zoom(mw)
     if year is not None:
         v.open_year_months(int(year))
     elif v.current_level() == "months":
@@ -439,8 +506,10 @@ def open_timeline_view(mw: Any, *, year: int | None = None, push_history: bool =
     mw.scope_bar.set_scope_label("Timeline")
     mw.ribbon.set_scope_label("Timeline")
     mw._update_status_counts()
+    if hasattr(mw, "_sync_window_title_for_current_view"):
+        mw._sync_window_title_for_current_view()
     if push_history and not getattr(mw, "_is_navigating_history", False):
-        mw._push_nav_state({"view": "timeline", "year": year})
+        mw._push_nav_state({"view": "timeline", "timeline_year": year})
     return v
 
 

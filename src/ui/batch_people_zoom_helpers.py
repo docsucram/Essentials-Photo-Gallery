@@ -33,8 +33,120 @@ def sync_batch_people_zoom_slider(win: Any, size_px: int) -> None:
     slider.blockSignals(False)
 
 
+def enter_albums_zoom(win: Any) -> None:
+    """Backs up gallery zoom slider and configures it for AlbumsView card sizes."""
+    av = getattr(win, "_albums_view", None)
+    slider = getattr(win, "slider_status_zoom", None)
+    if av is None or slider is None:
+        return
+    if getattr(win, "_gallery_zoom_val_backup", None) is None:
+        win._gallery_zoom_val_backup = int(slider.value())
+    slider.blockSignals(True)
+    slider.setRange(av.MIN_CARD_SIZE, av.MAX_CARD_SIZE)
+    slider.setValue(av.card_size())
+    slider.blockSignals(False)
+    if not getattr(win, "_av_zoom_connected", False):
+        win._av_zoom_connected = True
+        av.card_size_changed.connect(lambda sz: sync_albums_zoom_slider(win, sz))
+
+
+def sync_albums_zoom_slider(win: Any, size_px: int) -> None:
+    """Syncs status-bar zoom slider when AlbumsView card size changes."""
+    av = getattr(win, "_albums_view", None)
+    slider = getattr(win, "slider_status_zoom", None)
+    if av is None or slider is None or win.central_stack.currentWidget() != av:
+        return
+    slider.blockSignals(True)
+    slider.setValue(int(size_px))
+    slider.blockSignals(False)
+
+
+def enter_people_directory_zoom(win: Any) -> None:
+    """Backs up gallery zoom slider and configures it for PeopleDirectoryView card sizes."""
+    pdv = getattr(win, "_people_directory_view", None)
+    slider = getattr(win, "slider_status_zoom", None)
+    if pdv is None or slider is None:
+        return
+    if getattr(win, "_gallery_zoom_val_backup", None) is None:
+        win._gallery_zoom_val_backup = int(slider.value())
+    slider.blockSignals(True)
+    slider.setRange(pdv.MIN_CARD_SIZE, pdv.MAX_CARD_SIZE)
+    slider.setValue(pdv.card_size())
+    slider.blockSignals(False)
+    if not getattr(win, "_pdv_zoom_connected", False):
+        win._pdv_zoom_connected = True
+        pdv.card_size_changed.connect(lambda sz: sync_people_directory_zoom_slider(win, sz))
+
+
+def sync_people_directory_zoom_slider(win: Any, size_px: int) -> None:
+    """Syncs status-bar zoom slider when PeopleDirectoryView card size changes."""
+    pdv = getattr(win, "_people_directory_view", None)
+    slider = getattr(win, "slider_status_zoom", None)
+    if pdv is None or slider is None or win.central_stack.currentWidget() != pdv:
+        return
+    slider.blockSignals(True)
+    slider.setValue(int(size_px))
+    slider.blockSignals(False)
+
+
+def enter_timeline_zoom(win: Any) -> None:
+    """Backs up gallery zoom slider and configures it for TimelineView card sizes."""
+    tv = getattr(win, "_timeline_view", None)
+    slider = getattr(win, "slider_status_zoom", None)
+    if tv is None or slider is None:
+        return
+    if getattr(win, "_gallery_zoom_val_backup", None) is None:
+        win._gallery_zoom_val_backup = int(slider.value())
+    slider.blockSignals(True)
+    slider.setRange(tv.MIN_CARD_SIZE, tv.MAX_CARD_SIZE)
+    slider.setValue(tv.card_size())
+    slider.blockSignals(False)
+    if not getattr(win, "_tv_zoom_connected", False):
+        win._tv_zoom_connected = True
+        tv.card_size_changed.connect(lambda sz: sync_timeline_zoom_slider(win, sz))
+
+
+def sync_timeline_zoom_slider(win: Any, size_px: int) -> None:
+    """Syncs status-bar zoom slider when TimelineView card size changes."""
+    tv = getattr(win, "_timeline_view", None)
+    slider = getattr(win, "slider_status_zoom", None)
+    if tv is None or slider is None or win.central_stack.currentWidget() != tv:
+        return
+    slider.blockSignals(True)
+    slider.setValue(int(size_px))
+    slider.blockSignals(False)
+
+
+def enter_duplicates_zoom(win: Any) -> None:
+    """Backs up gallery zoom slider and configures it for DuplicateFinderView card sizes."""
+    dfv = getattr(win, "_duplicate_finder_view", None)
+    slider = getattr(win, "slider_status_zoom", None)
+    if dfv is None or slider is None:
+        return
+    if getattr(win, "_gallery_zoom_val_backup", None) is None:
+        win._gallery_zoom_val_backup = int(slider.value())
+    slider.blockSignals(True)
+    slider.setRange(dfv.MIN_CARD_SIZE, dfv.MAX_CARD_SIZE)
+    slider.setValue(dfv.card_size())
+    slider.blockSignals(False)
+    if not getattr(win, "_dfv_zoom_connected", False):
+        win._dfv_zoom_connected = True
+        dfv.card_size_changed.connect(lambda sz: sync_duplicates_zoom_slider(win, sz))
+
+
+def sync_duplicates_zoom_slider(win: Any, size_px: int) -> None:
+    """Syncs status-bar zoom slider when DuplicateFinderView card size changes."""
+    dfv = getattr(win, "_duplicate_finder_view", None)
+    slider = getattr(win, "slider_status_zoom", None)
+    if dfv is None or slider is None or win.central_stack.currentWidget() != dfv:
+        return
+    slider.blockSignals(True)
+    slider.setValue(int(size_px))
+    slider.blockSignals(False)
+
+
 def restore_gallery_zoom_slider(win: Any) -> None:
-    """Restores gallery zoom slider range and value after leaving BatchPeopleView."""
+    """Restores gallery zoom slider range and value after leaving secondary views."""
     slider = getattr(win, "slider_status_zoom", None)
     if slider is None:
         return
@@ -50,29 +162,92 @@ def restore_gallery_zoom_slider(win: Any) -> None:
 
 
 def step_batch_people_zoom(win: Any, delta: int) -> bool:
-    """Steps BatchPeopleView card size if active; returns True if handled."""
+    """Steps BatchPeopleView, AlbumsView, or PeopleDirectoryView card size if active; returns True if handled."""
+    cur = win.central_stack.currentWidget()
     bpv = getattr(win, "_batch_people_view", None)
-    if bpv is None or win.central_stack.currentWidget() != bpv:
-        return False
-    new_sz = max(bpv.MIN_CARD_SIZE, min(bpv.MAX_CARD_SIZE, bpv.card_size() + delta))
-    bpv.set_card_size(new_sz)
-    sync_batch_people_zoom_slider(win, new_sz)
-    return True
+    if bpv is not None and cur == bpv:
+        new_sz = max(bpv.MIN_CARD_SIZE, min(bpv.MAX_CARD_SIZE, bpv.card_size() + delta))
+        bpv.set_card_size(new_sz)
+        sync_batch_people_zoom_slider(win, new_sz)
+        return True
+    av = getattr(win, "_albums_view", None)
+    if av is not None and cur == av:
+        new_sz = max(av.MIN_CARD_SIZE, min(av.MAX_CARD_SIZE, av.card_size() + delta))
+        av.set_card_size(new_sz)
+        sync_albums_zoom_slider(win, new_sz)
+        return True
+    pdv = getattr(win, "_people_directory_view", None)
+    if pdv is not None and cur == pdv:
+        new_sz = max(pdv.MIN_CARD_SIZE, min(pdv.MAX_CARD_SIZE, pdv.card_size() + delta))
+        pdv.set_card_size(new_sz)
+        sync_people_directory_zoom_slider(win, new_sz)
+        return True
+    tv = getattr(win, "_timeline_view", None)
+    if tv is not None and cur == tv:
+        new_sz = max(tv.MIN_CARD_SIZE, min(tv.MAX_CARD_SIZE, tv.card_size() + delta))
+        tv.set_card_size(new_sz)
+        sync_timeline_zoom_slider(win, new_sz)
+        return True
+    dfv = getattr(win, "_duplicate_finder_view", None)
+    if dfv is not None and cur == dfv:
+        new_sz = max(dfv.MIN_CARD_SIZE, min(dfv.MAX_CARD_SIZE, dfv.card_size() + delta))
+        dfv.set_card_size(new_sz)
+        sync_duplicates_zoom_slider(win, new_sz)
+        return True
+    return False
 
 
 def handle_ribbon_zoom_changed(win: Any, size_px: int) -> bool:
+    cur = win.central_stack.currentWidget()
     bpv = getattr(win, "_batch_people_view", None)
-    if bpv is not None and win.central_stack.currentWidget() == bpv:
+    if bpv is not None and cur == bpv:
         bpv.set_card_size(size_px)
         sync_batch_people_zoom_slider(win, bpv.card_size())
+        return True
+    av = getattr(win, "_albums_view", None)
+    if av is not None and cur == av:
+        av.set_card_size(size_px)
+        sync_albums_zoom_slider(win, av.card_size())
+        return True
+    pdv = getattr(win, "_people_directory_view", None)
+    if pdv is not None and cur == pdv:
+        pdv.set_card_size(size_px)
+        sync_people_directory_zoom_slider(win, pdv.card_size())
+        return True
+    tv = getattr(win, "_timeline_view", None)
+    if tv is not None and cur == tv:
+        tv.set_card_size(size_px)
+        sync_timeline_zoom_slider(win, tv.card_size())
+        return True
+    dfv = getattr(win, "_duplicate_finder_view", None)
+    if dfv is not None and cur == dfv:
+        dfv.set_card_size(size_px)
+        sync_duplicates_zoom_slider(win, dfv.card_size())
         return True
     return False
 
 
 def handle_status_zoom_changed(win: Any, size_px: int) -> bool:
+    cur = win.central_stack.currentWidget()
     bpv = getattr(win, "_batch_people_view", None)
-    if bpv is not None and win.central_stack.currentWidget() == bpv:
+    if bpv is not None and cur == bpv:
         bpv.set_card_size(size_px)
+        return True
+    av = getattr(win, "_albums_view", None)
+    if av is not None and cur == av:
+        av.set_card_size(size_px)
+        return True
+    pdv = getattr(win, "_people_directory_view", None)
+    if pdv is not None and cur == pdv:
+        pdv.set_card_size(size_px)
+        return True
+    tv = getattr(win, "_timeline_view", None)
+    if tv is not None and cur == tv:
+        tv.set_card_size(size_px)
+        return True
+    dfv = getattr(win, "_duplicate_finder_view", None)
+    if dfv is not None and cur == dfv:
+        dfv.set_card_size(size_px)
         return True
     return False
 

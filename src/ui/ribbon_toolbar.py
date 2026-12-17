@@ -5188,11 +5188,48 @@ class RibbonToolbar(QWidget):
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(r)
         elif kind == "auto_advance":
-            p.drawRoundedRect(m, m + 3, w - 4, h - 6, 2, 2)
+            p.drawRoundedRect(m, m + 3, w - 7, h - 6, 2, 2)
             p.setPen(QPen(QColor("#0F6CBD"), 2.0))
-            p.drawLine(m + 5, size // 2, m + w - 3, size // 2)
-            p.drawLine(m + w - 8, size // 2 - 4, m + w - 3, size // 2)
-            p.drawLine(m + w - 8, size // 2 + 4, m + w - 3, size // 2)
+            p.drawLine(m + 4, size // 2, m + w - 2, size // 2)
+            p.drawLine(m + w - 7, size // 2 - 4, m + w - 2, size // 2)
+            p.drawLine(m + w - 7, size // 2 + 4, m + w - 2, size // 2)
+            p.drawLine(m + w - 1, m + 5, m + w - 1, m + h - 5)
+        elif kind == "swap_panes":
+            p.setPen(QPen(QColor("#0F6CBD"), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            # Top arrow right ->
+            y1 = m + h * 0.34
+            p.drawLine(QPointF(m + 2, y1), QPointF(m + w - 2, y1))
+            p.drawLine(QPointF(m + w - 7, y1 - 4), QPointF(m + w - 2, y1))
+            p.drawLine(QPointF(m + w - 7, y1 + 4), QPointF(m + w - 2, y1))
+            # Bottom arrow left <-
+            y2 = m + h * 0.68
+            p.drawLine(QPointF(m + 2, y2), QPointF(m + w - 2, y2))
+            p.drawLine(QPointF(m + 7, y2 - 4), QPointF(m + 2, y2))
+            p.drawLine(QPointF(m + 7, y2 + 4), QPointF(m + 2, y2))
+        elif kind == "open_editor":
+            p.drawRoundedRect(m, m + 2, w, h - 4, 2, 2)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#60A5FA"))
+            p.drawEllipse(QPointF(m + w * 0.3, m + h * 0.42), 2.5, 2.5)
+            p.setBrush(QColor("#0F6CBD"))
+            p.drawPolygon(QPolygonF([
+                QPointF(m + 2, m + h - 3),
+                QPointF(m + w * 0.42, m + h * 0.52),
+                QPointF(m + w * 0.65, m + h * 0.70),
+                QPointF(m + w * 0.80, m + h * 0.48),
+                QPointF(m + w - 2, m + h - 3),
+            ]))
+        elif kind == "histogram":
+            p.drawRoundedRect(m, m + 2, w, h - 4, 2, 2)
+            base_y = m + h - 4
+            bars = [0.25, 0.55, 0.85, 0.70, 0.90, 0.45, 0.25]
+            bw = max(2.0, (w - 6.0) / len(bars))
+            cols = ("#EF4444", "#EF4444", "#22C55E", "#22C55E", "#3B82F6", "#3B82F6", "#94A3B8")
+            p.setPen(Qt.NoPen)
+            for idx_b, (bh_ratio, col_hex) in enumerate(zip(bars, cols)):
+                bh = max(2.0, (h - 9.0) * bh_ratio)
+                p.setBrush(QColor(col_hex))
+                p.drawRect(QRectF(m + 3 + idx_b * bw, base_y - bh, max(1.5, bw - 0.8), bh))
         p.end()
         return QIcon(pm)
 
@@ -5238,7 +5275,9 @@ class RibbonToolbar(QWidget):
         self.btn_cmp_wipe.clicked.connect(lambda: self.action_triggered.emit("compare_layout_wipe"))
 
         self.btn_cmp_swap = self._make_btn("Swap\nPanes", "rotate_cw", self.grp_cmp_layout, large=True)
-        self.btn_cmp_swap.setToolTip("Swap Panes\nSwap the photos in the first two panes (left ↔ right or top ↔ bottom).")
+        self.btn_cmp_swap.setProperty("_compare_icon_kind", "swap_panes")
+        self.btn_cmp_swap.setIcon(self._make_compare_icon("swap_panes"))
+        self.btn_cmp_swap.setToolTip("Swap Panes\nSwap the photos in the active panes (A ↔ B, or focused ↔ next in 3-Up/Quad).")
         self.btn_cmp_swap.clicked.connect(lambda: self.action_triggered.emit("compare_swap_panes"))
 
         for b in (
@@ -5267,10 +5306,10 @@ class RibbonToolbar(QWidget):
             lambda checked: self.action_triggered.emit(f"compare_lock_sync:{1 if checked else 0}")
         )
 
-        self.btn_cmp_zoom_face = self._make_btn("Zoom to\nFace (F)", "people_tag", self.grp_cmp_inspect, large=True)
+        self.btn_cmp_zoom_face = self._make_btn("Zoom to\nFace (Shift+F)", "people_tag", self.grp_cmp_inspect, large=True)
         self.btn_cmp_zoom_face.setToolTip(
-            "Zoom to Face (F)\nZoom all panes onto the primary detected face (~45% viewport height).\n"
-            "Press F again to cycle through multiple detected faces."
+            "Zoom to Face (Shift+F)\nZoom all panes onto the primary detected face (~45% viewport height).\n"
+            "Press Shift+F again to cycle through multiple detected faces."
         )
         self.btn_cmp_zoom_face.clicked.connect(lambda: self.action_triggered.emit("compare_zoom_face"))
 
@@ -5308,14 +5347,14 @@ class RibbonToolbar(QWidget):
             lambda checked: self.action_triggered.emit(f"compare_clipping_warnings:{1 if checked else 0}")
         )
 
-        self.btn_cmp_dark_bg = self._make_btn("Dark\nBackdrop", "fit_window", self.grp_cmp_inspect, large=True, checkable=True)
-        self.btn_cmp_dark_bg.setProperty("_compare_icon_kind", "dark_backdrop")
-        self.btn_cmp_dark_bg.setIcon(self._make_compare_icon("dark_backdrop"))
-        self.btn_cmp_dark_bg.setToolTip(
-            "Dark Backdrop (Compare Only)\nToggle a dark studio backdrop for Compare mode without changing the rest of the app's theme."
+        self.btn_cmp_histogram = self._make_btn("Histogram", "auto_adjust", self.grp_cmp_inspect, large=True, checkable=True)
+        self.btn_cmp_histogram.setProperty("_compare_icon_kind", "histogram")
+        self.btn_cmp_histogram.setIcon(self._make_compare_icon("histogram"))
+        self.btn_cmp_histogram.setToolTip(
+            "Mini RGB Histogram\nShow a compact translucent RGB histogram in the bottom-left corner of each pane."
         )
-        self.btn_cmp_dark_bg.clicked.connect(
-            lambda checked: self.action_triggered.emit(f"compare_dark_backdrop:{1 if checked else 0}")
+        self.btn_cmp_histogram.clicked.connect(
+            lambda checked: self.action_triggered.emit(f"compare_histogram:{1 if checked else 0}")
         )
 
         for b in (
@@ -5326,7 +5365,7 @@ class RibbonToolbar(QWidget):
             self.btn_cmp_peaking,
             self.btn_cmp_af_points,
             self.btn_cmp_clipping,
-            self.btn_cmp_dark_bg,
+            self.btn_cmp_histogram,
         ):
             self.grp_cmp_inspect.content_layout.addWidget(b)
         self.grp_cmp_inspect.adjust_to_content()
@@ -5338,13 +5377,15 @@ class RibbonToolbar(QWidget):
         self.btn_cmp_auto_advance.setProperty("_compare_icon_kind", "auto_advance")
         self.btn_cmp_auto_advance.setIcon(self._make_compare_icon("auto_advance"))
         self.btn_cmp_auto_advance.setToolTip(
-            "Auto-Advance Challenger\nWhen a pane is Pinned, rating (1-5) or flagging (Z) the other pane automatically advances it to the next candidate."
+            "Auto-Advance Challenger\nWhen a pane is Pinned, rating (1-5) or flagging (Z/X) the other pane automatically advances it to the next candidate."
         )
         self.btn_cmp_auto_advance.clicked.connect(
             lambda checked: self.action_triggered.emit(f"compare_auto_advance:{1 if checked else 0}")
         )
 
         self.btn_cmp_edit = self._make_btn("Open Selected\nin Editor", "fine_tune", self.grp_cmp_cull, large=True)
+        self.btn_cmp_edit.setProperty("_compare_icon_kind", "open_editor")
+        self.btn_cmp_edit.setIcon(self._make_compare_icon("open_editor"))
         self.btn_cmp_edit.setToolTip("Open Selected in Editor\nOpen the focused (or pinned) photo directly in the Photo Editor.")
         self.btn_cmp_edit.clicked.connect(lambda: self.action_triggered.emit("compare_open_editor"))
 
@@ -5355,7 +5396,17 @@ class RibbonToolbar(QWidget):
             lambda checked: self.action_triggered.emit(f"compare_toggle_tag_pane:{1 if checked else 0}")
         )
 
-        for b in (self.btn_cmp_auto_advance, self.btn_cmp_edit, self.btn_cmp_tag_pane):
+        self.btn_cmp_dark_bg = self._make_btn("Dark\nBackdrop", "fit_window", self.grp_cmp_cull, large=True, checkable=True)
+        self.btn_cmp_dark_bg.setProperty("_compare_icon_kind", "dark_backdrop")
+        self.btn_cmp_dark_bg.setIcon(self._make_compare_icon("dark_backdrop"))
+        self.btn_cmp_dark_bg.setToolTip(
+            "Dark Backdrop (Compare Only)\nToggle a neutral dark studio backdrop for Compare mode without changing the rest of the app's theme."
+        )
+        self.btn_cmp_dark_bg.clicked.connect(
+            lambda checked: self.action_triggered.emit(f"compare_dark_backdrop:{1 if checked else 0}")
+        )
+
+        for b in (self.btn_cmp_auto_advance, self.btn_cmp_edit, self.btn_cmp_tag_pane, self.btn_cmp_dark_bg):
             self.grp_cmp_cull.content_layout.addWidget(b)
         self.grp_cmp_cull.adjust_to_content()
         hbox.addWidget(self.grp_cmp_cull)
@@ -5765,10 +5816,19 @@ class RibbonToolbar(QWidget):
             lambda: self.action_triggered.emit("map_style_satellite")
         )
 
+        self.btn_map_style_dark = self._make_btn(
+            "Dark", "map_dark", self.grp_map_style, large=True, checkable=True
+        )
+        self.btn_map_style_dark.setToolTip("Dark map style (Carto DarkMatter)")
+        self.btn_map_style_dark.clicked.connect(
+            lambda: self.action_triggered.emit("map_style_dark")
+        )
+
         for btn in (
             self.btn_map_style_light,
             self.btn_map_style_street,
             self.btn_map_style_satellite,
+            self.btn_map_style_dark,
         ):
             self.map_style_btn_group.addButton(btn)
             self.grp_map_style.content_layout.addWidget(btn)
@@ -6114,6 +6174,7 @@ class RibbonToolbar(QWidget):
             "light": getattr(self, "btn_map_style_light", None),
             "street": getattr(self, "btn_map_style_street", None),
             "satellite": getattr(self, "btn_map_style_satellite", None),
+            "dark": getattr(self, "btn_map_style_dark", None),
         }
         btn = mapping.get((style_name or "").lower())
         if btn is not None:
@@ -9118,6 +9179,8 @@ class RibbonToolbar(QWidget):
         self._has_applied_theme_once = True
         if hasattr(self, "tab_widget") and self.tab_widget.tabBar():
             self.tab_widget.tabBar().update()
+        if hasattr(self, "map_search_box") and hasattr(self.map_search_box, "apply_theme_mode"):
+            self.map_search_box.apply_theme_mode(tok.name)
 
     def _apply_fluent_stylesheet(self) -> None:
         self._dark_mode = False

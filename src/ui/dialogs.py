@@ -59,7 +59,7 @@ from PySide6.QtWidgets import (
 
 from src.db.repository import _EPOCH_UTC, _epoch_to_datetime_utc
 from src.ui.icon_provider import make_wlpg_icon
-from src.ui.theme_tokens import get_theme_tokens, is_dark_theme, get_theme_tokens
+from src.ui.theme_tokens import build_combobox_qss, button_qss, get_theme_tokens, is_dark_theme, scrollbar_qss
 
 
 def _resolve_dialog_is_dark(parent: QWidget | None = None, is_dark: bool | None = None) -> bool:
@@ -73,6 +73,17 @@ def _resolve_dialog_is_dark(parent: QWidget | None = None, is_dark: bool | None 
                 return is_dark_theme(cand.current_theme)
     settings = QSettings("PhotoGallery64", "PhotoGallery64")
     return is_dark_theme(str(settings.value("theme", "wlpg_aero") or ""))
+
+
+def _apply_dialog_dark_titlebar(dlg: QWidget, is_dark: bool) -> None:
+    """Apply Windows DWM dark titlebar immediately and on the next event-loop tick."""
+    try:
+        from src.ui.win32_frame import apply_windows_dark_titlebar
+
+        apply_windows_dark_titlebar(dlg, bool(is_dark))
+        QTimer.singleShot(0, lambda d=dlg, dark=bool(is_dark): apply_windows_dark_titlebar(d, dark))
+    except Exception:
+        pass
 
 
 def style_progress_dialog(
@@ -158,37 +169,50 @@ class TagMergeConfirmDialog(QDialog):
         self.setWindowTitle("Photo Gallery")
         self.setFixedSize(410, 160)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+
+        theme_name = getattr(parent, "current_theme", None)
+        is_dark = _resolve_dialog_is_dark(parent)
+        tok = get_theme_tokens(theme_name, is_dark=is_dark)
+        self._is_dark = bool(tok.is_dark)
+
+        btn_bg = tok.bg_elevated if tok.is_dark else "#E1E1E1"
+        btn_border = tok.border_subtle if tok.is_dark else "#707070"
+        title_color = "#60A5FA" if tok.is_dark else "#003399"
         self.setStyleSheet(
-            """
-            QDialog {
-                background-color: #FFFFFF;
-            }
-            QPushButton {
+            f"""
+            QDialog {{
+                background-color: {tok.bg_surface};
+                color: {tok.text_primary};
+            }}
+            QPushButton {{
                 min-width: 75px;
                 height: 23px;
                 font-family: 'Segoe UI';
                 font-size: 9pt;
-                border: 1px solid #707070;
+                color: {tok.text_primary};
+                border: 1px solid {btn_border};
                 border-radius: 2px;
-                background-color: #E1E1E1;
-            }
-            QPushButton:hover {
-                background-color: #E5F1FB;
-                border: 1px solid #0078D7;
-            }
-            QPushButton:pressed {
-                background-color: #CCE4F7;
-                border: 1px solid #005499;
-            }
-            QPushButton:focus {
-                border: 1px solid #0078D7;
-            }
-            QCheckBox {
+                background-color: {btn_bg};
+            }}
+            QPushButton:hover {{
+                background-color: {tok.bg_hover};
+                border: 1px solid {tok.accent};
+            }}
+            QPushButton:pressed {{
+                background-color: {tok.bg_elevated if tok.is_dark else '#CCE4F7'};
+                border: 1px solid {tok.accent};
+            }}
+            QPushButton:focus {{
+                border: 1px solid {tok.accent};
+            }}
+            QCheckBox {{
                 font-family: 'Segoe UI';
                 font-size: 9pt;
-                color: #000000;
-            }
+                color: {tok.text_primary};
+                background: transparent;
+            }}
             """
+            + build_combobox_qss(tok.is_dark)
         )
 
         main_vbox = QVBoxLayout(self)
@@ -202,6 +226,7 @@ class TagMergeConfirmDialog(QDialog):
 
         lbl_icon = QLabel(self)
         lbl_icon.setFixedSize(36, 36)
+        lbl_icon.setStyleSheet("background: transparent;")
         lbl_icon.setPixmap(self._make_question_pixmap(36))
         top_hbox.addWidget(lbl_icon, 0, Qt.AlignTop)
 
@@ -209,12 +234,16 @@ class TagMergeConfirmDialog(QDialog):
         text_vbox.setSpacing(6)
 
         self.lbl_title = QLabel("A tag with the same name already exists here", self)
-        self.lbl_title.setStyleSheet("color: #003399; font-family: 'Segoe UI'; font-size: 11pt; font-weight: normal;")
+        self.lbl_title.setStyleSheet(
+            f"color: {title_color}; font-family: 'Segoe UI'; font-size: 11pt; font-weight: normal; background: transparent;"
+        )
         self.lbl_title.setWordWrap(True)
         text_vbox.addWidget(self.lbl_title)
 
         self.lbl_msg = QLabel("These tags are about to be merged. Do you want to continue?", self)
-        self.lbl_msg.setStyleSheet("color: #000000; font-family: 'Segoe UI'; font-size: 9pt;")
+        self.lbl_msg.setStyleSheet(
+            f"color: {tok.text_primary}; font-family: 'Segoe UI'; font-size: 9pt; background: transparent;"
+        )
         self.lbl_msg.setWordWrap(True)
         text_vbox.addWidget(self.lbl_msg)
 
@@ -263,6 +292,10 @@ class TagMergeConfirmDialog(QDialog):
     @property
     def dont_show_again(self) -> bool:
         return self.chk_dont_show.isChecked()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        _apply_dialog_dark_titlebar(self, self._is_dark)
 
 
 class AppSettingsDialog(QDialog):
@@ -416,7 +449,7 @@ class AppSettingsDialog(QDialog):
         self.chk_show_subjects = QCheckBox("Show Subjects", grp_nav)
         self.chk_show_subjects.setChecked(show_subjects)
         self.chk_show_subjects.setToolTip(
-            "Adds a Subjects section to the sidebar to browse photos by scene or topic, like pets, food, or landscapes (requires the optional MobileCLIP-S1 add-on)."
+            "Adds a Subjects section to the sidebar to browse photos by scene or topic, like pets, food, or landscapes (requires the optional MobileCLIP2-S2 add-on)."
         )
         self._semantic_prompted_in_dialog: bool = False
         self.chk_show_subjects.clicked.connect(self._on_show_subjects_clicked)
@@ -772,6 +805,23 @@ class AppSettingsDialog(QDialog):
         )
         lbl_picasa.setWordWrap(True)
         picasa_lay.addWidget(lbl_picasa)
+
+        picasa_policy_row = QHBoxLayout()
+        picasa_policy_row.setSpacing(8)
+        lbl_picasa_policy = QLabel("When Picasa metadata is found:", picasa_group)
+        picasa_policy_row.addWidget(lbl_picasa_policy)
+        self.cmb_picasa_policy = QComboBox(picasa_group)
+        self.cmb_picasa_policy.addItem("Ask once", "ask")
+        self.cmb_picasa_policy.addItem("Import automatically", "auto")
+        self.cmb_picasa_policy.addItem("Don't ask automatically (manual only)", "never")
+        from src.ui.picasa_auto_prompt import get_picasa_auto_import_policy
+
+        _cur_picasa_policy = get_picasa_auto_import_policy()
+        _pol_idx = self.cmb_picasa_policy.findData(_cur_picasa_policy)
+        self.cmb_picasa_policy.setCurrentIndex(_pol_idx if _pol_idx >= 0 else 0)
+        picasa_policy_row.addWidget(self.cmb_picasa_policy, 1)
+        picasa_lay.addLayout(picasa_policy_row)
+
         picasa_btn_row = QHBoxLayout()
         picasa_btn_row.setSpacing(8)
         self.btn_import_picasa = QPushButton("Import Picasa Metadata...", picasa_group)
@@ -805,7 +855,11 @@ class AppSettingsDialog(QDialog):
         tab_save_scroll = QScrollArea()
         tab_save_scroll.setFrameShape(QFrame.NoFrame)
         tab_save_scroll.setWidgetResizable(True)
-        tab_save_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        tab_save_scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }"
+            + scrollbar_qss(theme_name=getattr(self, "_theme_name", None) or ("dark" if self._is_dark else "wlpg_aero"))
+        )
+        self._tab_save_scroll = tab_save_scroll
 
         tab_edit = QWidget()
         tab_edit.setObjectName("saveScrollContent")
@@ -983,6 +1037,11 @@ class AppSettingsDialog(QDialog):
         from src.ui.options_dialog import build_addons_tab, build_database_tab
 
         tab_ai_scroll = build_addons_tab(self)
+        tab_ai_scroll.setStyleSheet(
+            (tab_ai_scroll.styleSheet() or "QScrollArea { background: transparent; border: none; }")
+            + scrollbar_qss(theme_name=getattr(self, "_theme_name", None) or ("dark" if self._is_dark else "wlpg_aero"))
+        )
+        self._tab_ai_scroll = tab_ai_scroll
         self.addons_tab = tab_ai_scroll
         self.tab_widget.addTab(tab_ai_scroll, "Add-ons")
         self.ai_downloads_tab = tab_ai_scroll
@@ -1054,6 +1113,11 @@ class AppSettingsDialog(QDialog):
         from src.ui.theme_tokens import build_combobox_qss, get_theme_tokens
 
         tok = get_theme_tokens(getattr(self, "_theme_name", None) or ("dark" if self._is_dark else "wlpg_aero"))
+        sb_qss = scrollbar_qss(theme_name=tok.name)
+        if hasattr(self, "_tab_save_scroll") and self._tab_save_scroll is not None:
+            self._tab_save_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + sb_qss)
+        if hasattr(self, "_tab_ai_scroll") and self._tab_ai_scroll is not None:
+            self._tab_ai_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + sb_qss)
         disabled_qss = (
             f"QLabel:disabled {{ color: {tok.text_secondary}; }}"
             f"QLineEdit:disabled, QSpinBox:disabled {{ background: {tok.bg_card}; color: {tok.text_secondary}; border-color: {tok.border_subtle}; }}"
@@ -1234,6 +1298,10 @@ class AppSettingsDialog(QDialog):
                 self._start_ai_downloads_probe_async()
         if hasattr(self, "face_tab") and hasattr(self.face_tab, "apply_theme"):
             self.face_tab.apply_theme(self._is_dark)
+        if hasattr(self, "cmb_picasa_policy"):
+            from src.ui.picasa_auto_prompt import set_picasa_auto_import_policy
+
+            set_picasa_auto_import_policy(str(self.cmb_picasa_policy.currentData() or "ask"))
         if hasattr(self, "scheduled_backup_group"):
             self.scheduled_backup_group.apply_theme(self._is_dark)
 
@@ -1739,7 +1807,8 @@ class AppSettingsDialog(QDialog):
             self.face_tab.save_settings()
         self._save_copy_preferences()
         self.settings_applied.emit()
-        self._apply_dialog_theme(is_dark_theme(self.selected_theme()))
+        self._theme_name = self.selected_theme()
+        self._apply_dialog_theme(is_dark_theme(self._theme_name))
 
     def accept(self) -> None:
         if hasattr(self, "face_tab") and self.face_tab:
@@ -1772,6 +1841,10 @@ class AppSettingsDialog(QDialog):
         if hasattr(self, "cmb_update_frequency"):
             settings.setValue(AUTO_UPDATE_FREQ_KEY, self.update_check_frequency())
 
+        if hasattr(self, "cmb_picasa_policy"):
+            from src.ui.picasa_auto_prompt import set_picasa_auto_import_policy
+
+            set_picasa_auto_import_policy(str(self.cmb_picasa_policy.currentData() or "ask"))
         if hasattr(self, "scheduled_backup_group"):
             self.scheduled_backup_group.save_settings()
         # Persist Import Wizard defaults so Options -> Import directly drives ImportFromDeviceDialog
@@ -1881,47 +1954,92 @@ class AppSettingsDialog(QDialog):
         if self.engine is None:
             self.lbl_integrity_badge.setText("Database engine unavailable")
             return
+        if getattr(self, "_integrity_running", False):
+            return
+        self._integrity_running = True
         self.btn_check_integrity.setEnabled(False)
         self.lbl_integrity_badge.setText("Checking catalog.db and thumbnails.db...")
-        from PySide6.QtWidgets import QApplication
 
-        QApplication.processEvents()
-        try:
-            cat_ok, cat_msg = self.engine.quick_check_catalog()
-            th_ok, th_msg = self.engine.quick_check_thumbnails()
-            QSettings("PhotoGallery64", "PhotoGallery64").setValue(
-                "db/last_thumb_quick_check_ts",
-                int(datetime.datetime.now(datetime.timezone.utc).timestamp()),
-            )
-            ok_col = "#34D399" if self._is_dark else "#15803D"
-            warn_col = "#FCA5A5" if self._is_dark else "#B91C1C"
-            if cat_ok and th_ok:
-                self.lbl_integrity_badge.setStyleSheet(f"font-size: 8.5pt; font-weight: 600; color: {ok_col};")
-                self.lbl_integrity_badge.setText("✓ OK — catalog.db & thumbnails.db healthy")
-            elif cat_ok and not th_ok:
-                self.lbl_integrity_badge.setStyleSheet(f"font-size: 8.5pt; font-weight: 600; color: {warn_col};")
-                self.lbl_integrity_badge.setText(f"⚠ thumbnails.db error: {th_msg}")
-                ans = QMessageBox.warning(
-                    self,
-                    "Thumbnail Cache Issue",
-                    f"thumbnails.db reported an integrity issue:\n{th_msg}\n\n"
-                    "Because thumbnails are purely cached previews, you can safely rebuild the thumbnail cache now.",
-                    QMessageBox.Yes | QMessageBox.No,
-                    QMessageBox.Yes,
+        from PySide6.QtCore import QRunnable, QThreadPool
+
+        class _IntegrityCheckSignals(QObject):
+            finished = Signal(bool, str, bool, str, str)
+
+        class _IntegrityCheckRunnable(QRunnable):
+            def __init__(self, engine: Any, sig: _IntegrityCheckSignals) -> None:
+                super().__init__()
+                self.setAutoDelete(False)
+                self._engine = engine
+                self._sig = sig
+
+            @Slot()
+            def run(self) -> None:
+                try:
+                    cat_ok, cat_msg = self._engine.quick_check_catalog()
+                    th_ok, th_msg = self._engine.quick_check_thumbnails()
+                    self._sig.finished.emit(bool(cat_ok), str(cat_msg), bool(th_ok), str(th_msg), "")
+                except Exception as exc:
+                    try:
+                        self._sig.finished.emit(False, str(exc), False, str(exc), str(exc))
+                    except RuntimeError:
+                        pass
+                finally:
+                    try:
+                        self._engine.close_thread_connections()
+                    except Exception:
+                        pass
+
+        sig = _IntegrityCheckSignals(self)
+        worker = _IntegrityCheckRunnable(self.engine, sig)
+        self._integrity_signals = sig
+        self._integrity_worker = worker
+
+        def _on_done(cat_ok: bool, cat_msg: str, th_ok: bool, th_msg: str, err: str) -> None:
+            self._integrity_running = False
+            self._integrity_worker = None
+            try:
+                self.btn_check_integrity.setEnabled(True)
+                if err:
+                    warn_col = "#FCA5A5" if self._is_dark else "#B91C1C"
+                    self.lbl_integrity_badge.setStyleSheet(f"font-size: 8.5pt; font-weight: 600; color: {warn_col};")
+                    self.lbl_integrity_badge.setText(f"⚠ Check failed: {err}")
+                    return
+                QSettings("PhotoGallery64", "PhotoGallery64").setValue(
+                    "db/last_thumb_quick_check_ts",
+                    int(datetime.datetime.now(datetime.timezone.utc).timestamp()),
                 )
-                if ans == QMessageBox.Yes:
-                    self._on_rebuild_thumbs_clicked()
-            else:
-                self.lbl_integrity_badge.setStyleSheet(f"font-size: 8.5pt; font-weight: 600; color: {warn_col};")
-                self.lbl_integrity_badge.setText(f"⚠ catalog.db error: {cat_msg}")
-                QMessageBox.critical(
-                    self,
-                    "Catalog Integrity Warning",
-                    f"catalog.db reported an integrity issue:\n{cat_msg}\n\n"
-                    "Use 'Backup Catalog...' or restore a recent backup before continuing.",
-                )
-        finally:
-            self.btn_check_integrity.setEnabled(True)
+                ok_col = "#34D399" if self._is_dark else "#15803D"
+                warn_col = "#FCA5A5" if self._is_dark else "#B91C1C"
+                if cat_ok and th_ok:
+                    self.lbl_integrity_badge.setStyleSheet(f"font-size: 8.5pt; font-weight: 600; color: {ok_col};")
+                    self.lbl_integrity_badge.setText("✓ OK — catalog.db & thumbnails.db healthy")
+                elif cat_ok and not th_ok:
+                    self.lbl_integrity_badge.setStyleSheet(f"font-size: 8.5pt; font-weight: 600; color: {warn_col};")
+                    self.lbl_integrity_badge.setText(f"⚠ thumbnails.db error: {th_msg}")
+                    ans = QMessageBox.warning(
+                        self,
+                        "Thumbnail Cache Issue",
+                        f"thumbnails.db reported an integrity issue:\n{th_msg}\n\n"
+                        "Because thumbnails are purely cached previews, you can safely rebuild the thumbnail cache now.",
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.Yes,
+                    )
+                    if ans == QMessageBox.Yes:
+                        self._on_rebuild_thumbs_clicked()
+                else:
+                    self.lbl_integrity_badge.setStyleSheet(f"font-size: 8.5pt; font-weight: 600; color: {warn_col};")
+                    self.lbl_integrity_badge.setText(f"⚠ catalog.db error: {cat_msg}")
+                    QMessageBox.critical(
+                        self,
+                        "Catalog Integrity Warning",
+                        f"catalog.db reported an integrity issue:\n{cat_msg}\n\n"
+                        "Use 'Backup Catalog...' or restore a recent backup before continuing.",
+                    )
+            except RuntimeError:
+                pass
+
+        sig.finished.connect(_on_done, Qt.QueuedConnection)
+        QThreadPool.globalInstance().start(worker)
 
     def _on_relocate_db_clicked(self, *, use_default: bool = False) -> None:
         import sys
@@ -1984,6 +2102,7 @@ class AppSettingsDialog(QDialog):
         prog.setWindowModality(Qt.WindowModal)
         prog.setMinimumDuration(0)
         prog.setValue(0)
+        style_progress_dialog(prog, self)
         QApplication.processEvents()
 
         try:
@@ -2295,17 +2414,25 @@ def _process_single_resize(
     in_memory_image: Image.Image | None = None,
 ) -> Path | None:
     """Resizes/exports one image (or in-memory rendered image) and writes a non-destructive copy."""
+    from src.utils.paths import is_cloud_only_stat
+
     exif_bytes: bytes | None = None
     if in_memory_image is not None:
         img = in_memory_image.copy()
         if not strip_metadata and src.exists():
             try:
-                with Image.open(src) as disk_img:
-                    exif_bytes = disk_img.info.get("exif")
+                if not is_cloud_only_stat(src.stat()):
+                    with Image.open(src) as disk_img:
+                        exif_bytes = disk_img.info.get("exif")
             except Exception:
                 exif_bytes = None
     else:
         if not src.exists():
+            return None
+        try:
+            if is_cloud_only_stat(src.stat()):
+                return None
+        except OSError:
             return None
         with Image.open(src) as opened:
             exif_bytes = None if strip_metadata else opened.info.get("exif")
@@ -2485,9 +2612,12 @@ class ResizePhotoDialog(QDialog):
                 self._single_src_size = self._in_memory_image.size
             elif self.file_paths[0].exists():
                 try:
-                    with Image.open(self.file_paths[0]) as im:
-                        im_t = ImageOps.exif_transpose(im)
-                        self._single_src_size = im_t.size
+                    from src.utils.paths import is_cloud_only_stat
+
+                    if not is_cloud_only_stat(self.file_paths[0].stat()):
+                        with Image.open(self.file_paths[0]) as im:
+                            im_t = ImageOps.exif_transpose(im)
+                            self._single_src_size = im_t.size
                 except Exception:
                     self._single_src_size = None
 
@@ -2505,11 +2635,82 @@ class ResizePhotoDialog(QDialog):
 
         from src.ui.theme_tokens import get_theme_tokens
 
-        is_dark = bool(
-            is_dark_theme(getattr(parent, "current_theme", ""))
-            or (self.palette().window().color().lightness() < 128)
-        )
+        is_dark = _resolve_dialog_is_dark(parent)
         tok = get_theme_tokens(getattr(parent, "current_theme", None), is_dark=is_dark)
+        self._is_dark = bool(tok.is_dark)
+        self.setObjectName("ResizePhotoDialog")
+        inp_bg = tok.bg_card if tok.is_dark else "#FFFFFF"
+        btn_bg = tok.bg_elevated if tok.is_dark else "#FFFFFF"
+        self.setStyleSheet(
+            f"""
+            QDialog#ResizePhotoDialog {{
+                background-color: {tok.bg_surface};
+                color: {tok.text_primary};
+            }}
+            QDialog#ResizePhotoDialog QGroupBox {{
+                border: 1px solid {tok.border_subtle};
+                border-radius: 6px;
+                margin-top: 9px;
+                padding-top: 10px;
+                color: {tok.text_primary};
+                background: transparent;
+                font-weight: 600;
+            }}
+            QDialog#ResizePhotoDialog QGroupBox::title {{
+                subcontrol-origin: margin;
+                subcontrol-position: top left;
+                left: 10px;
+                padding: 0 5px;
+                color: {tok.text_primary};
+            }}
+            QDialog#ResizePhotoDialog QLabel,
+            QDialog#ResizePhotoDialog QCheckBox,
+            QDialog#ResizePhotoDialog QRadioButton {{
+                color: {tok.text_primary};
+                background: transparent;
+            }}
+            QDialog#ResizePhotoDialog QLineEdit,
+            QDialog#ResizePhotoDialog QSpinBox {{
+                background-color: {inp_bg};
+                color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle};
+                border-radius: 4px;
+                padding: 3px 6px;
+            }}
+            QDialog#ResizePhotoDialog QLineEdit:disabled,
+            QDialog#ResizePhotoDialog QSpinBox:disabled,
+            QDialog#ResizePhotoDialog QLabel:disabled,
+            QDialog#ResizePhotoDialog QCheckBox:disabled,
+            QDialog#ResizePhotoDialog QRadioButton:disabled {{
+                color: {tok.text_secondary};
+            }}
+            QDialog#ResizePhotoDialog QPushButton {{
+                background-color: {btn_bg};
+                color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle};
+                border-radius: 4px;
+                padding: 4px 12px;
+            }}
+            QDialog#ResizePhotoDialog QPushButton:hover {{
+                background-color: {tok.bg_hover};
+                border-color: {tok.accent};
+            }}
+            QDialog#ResizePhotoDialog QProgressBar {{
+                border: 1px solid {tok.border_subtle};
+                border-radius: 5px;
+                background-color: {tok.bg_card};
+                color: {tok.text_primary};
+                text-align: center;
+                min-height: 18px;
+            }}
+            QDialog#ResizePhotoDialog QProgressBar::chunk {{
+                background-color: {tok.accent};
+                border-radius: 4px;
+            }}
+            """
+            + build_combobox_qss(tok.is_dark)
+            + scrollbar_qss(theme_name=tok.name)
+        )
 
         # 1. Header + Friendly Subtitle
         lbl_title = QLabel("Export / Resize", self)
@@ -3309,6 +3510,25 @@ class ResizePhotoDialog(QDialog):
         self.generated_files = generated
         self.accept()
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        _apply_dialog_dark_titlebar(self, self._is_dark)
+
+    def _stop_resize_worker(self) -> None:
+        if self._worker is not None:
+            from src.ui.create_studio.shared_widgets import stop_qthread_safely
+
+            stop_qthread_safely(self._worker, timeout_ms=2000)
+            self._worker = None
+
+    def reject(self) -> None:
+        self._stop_resize_worker()
+        super().reject()
+
+    def closeEvent(self, event: Any) -> None:
+        self._stop_resize_worker()
+        super().closeEvent(event)
+
     def execute_resize(self) -> list[Path]:
         """Synchronously resizes all input photos using the current dialog configuration."""
         self._save_session_state()
@@ -3373,6 +3593,7 @@ class UpdateAvailableDialog(QDialog):
         )
         tok = get_theme_tokens(theme_name, is_dark=is_dark)
         self._tok = tok
+        self._is_dark = bool(tok.is_dark)
 
         latest_ver = str(self._info.get("version") or "").strip().lstrip("vV")
         installer_url = str(self._info.get("installer_url") or "")
@@ -3429,6 +3650,7 @@ class UpdateAvailableDialog(QDialog):
             f"QTextBrowser {{ background-color: {card_bg}; color: {tok.text_primary}; "
             f"border: 1px solid {tok.border_subtle}; border-radius: 5px; padding: 8px; "
             f"font-family: 'Segoe UI', sans-serif; font-size: 9.5pt; }}"
+            + scrollbar_qss(theme_name=tok.name)
         )
         vbox.addWidget(self.txt_notes, 1)
 
@@ -3445,7 +3667,11 @@ class UpdateAvailableDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
 
+        sec_btn_qss = button_qss("secondary", theme_name=tok.name)
+        pri_btn_qss = button_qss("primary", theme_name=tok.name)
+
         self.btn_skip = QPushButton("Skip This Version", self)
+        self.btn_skip.setStyleSheet(sec_btn_qss)
         self.btn_skip.clicked.connect(
             lambda: (set_skipped_update_version(latest_ver), setattr(self, "skipped_this_version", True), self.reject())
         )
@@ -3453,6 +3679,7 @@ class UpdateAvailableDialog(QDialog):
 
         if html_url:
             self.btn_web = QPushButton("Open Release Page", self)
+            self.btn_web.setStyleSheet(sec_btn_qss)
             self.btn_web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(html_url)))
             btn_row.addWidget(self.btn_web)
 
@@ -3460,11 +3687,13 @@ class UpdateAvailableDialog(QDialog):
 
         if installer_url:
             self.btn_dl = QPushButton("Download && Install", self)
+            self.btn_dl.setStyleSheet(pri_btn_qss)
             self.btn_dl.setDefault(True)
             self.btn_dl.clicked.connect(self._on_download_and_install)
             btn_row.addWidget(self.btn_dl)
 
         self.btn_later = QPushButton("Later", self)
+        self.btn_later.setStyleSheet(sec_btn_qss)
         self.btn_later.clicked.connect(self.reject)
         btn_row.addWidget(self.btn_later)
         vbox.addLayout(btn_row)
@@ -3558,6 +3787,25 @@ class UpdateAvailableDialog(QDialog):
         self._dl_thread = dl_w
         dl_w.start()
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        _apply_dialog_dark_titlebar(self, self._is_dark)
+
+    def _stop_dl_thread(self) -> None:
+        if self._dl_thread is not None:
+            from src.ui.create_studio.shared_widgets import stop_qthread_safely
+
+            stop_qthread_safely(self._dl_thread, timeout_ms=2000)
+            self._dl_thread = None
+
+    def reject(self) -> None:
+        self._stop_dl_thread()
+        super().reject()
+
+    def closeEvent(self, event: Any) -> None:
+        self._stop_dl_thread()
+        super().closeEvent(event)
+
 
 class UnsavedChangesDialog(QDialog):
     """Clean, themed unsaved-edits prompt with clear separation between Don't Save and Keep Editing."""
@@ -3639,26 +3887,37 @@ class UnsavedChangesDialog(QDialog):
         vbox.addLayout(hdr)
 
         # Subtle backup reassurance note
+        from src.core.originals_vault import (
+            ORIGINALS_STORAGE_MODE_KEY,
+            STORAGE_MODE_PER_FOLDER,
+            normalize_storage_mode,
+        )
+
+        _orig_mode = normalize_storage_mode(
+            QSettings("PhotoGallery64", "PhotoGallery64").value(ORIGINALS_STORAGE_MODE_KEY)
+        )
+        _backup_loc = ".OriginalFiles/" if _orig_mode == STORAGE_MODE_PER_FOLDER else "Original Images"
+
         hint_frame = QFrame(self)
         hint_frame.setObjectName("UnsavedBackupHint")
         hint_lay = QHBoxLayout(hint_frame)
         hint_lay.setContentsMargins(12, 8, 12, 8)
-        lbl_hint = QLabel(
-            "Saving overwrites the file and keeps an automatic backup in .OriginalFiles/ "
+        self.lbl_backup_hint = QLabel(
+            f"Saving overwrites the file and keeps an automatic backup in {_backup_loc} "
             "so you can Revert to original anytime.",
             hint_frame,
         )
-        lbl_hint.setWordWrap(True)
-        lbl_hint.setStyleSheet(
+        self.lbl_backup_hint.setWordWrap(True)
+        self.lbl_backup_hint.setStyleSheet(
             f"font-family: 'Segoe UI', sans-serif; font-size: 8.5pt; "
             f"color: {'#94A3B8' if self._is_dark else '#475569'}; background: transparent; border: none;"
         )
-        hint_lay.addWidget(lbl_hint)
+        hint_lay.addWidget(self.lbl_backup_hint)
         vbox.addWidget(hint_frame)
 
         # Remember preference checkbox (applies only to Save / Save as Copy)
         self.chk_remember = QCheckBox(
-            "Use Save / Save as Copy as default next time (change in Options → Edit)", self
+            "Use Save / Save as Copy as default next time (change in Options → Save && Originals)", self
         )
         self.chk_remember.setStyleSheet(
             f"font-family: 'Segoe UI', sans-serif; font-size: 8.5pt; "
@@ -3705,7 +3964,7 @@ class UnsavedChangesDialog(QDialog):
         self.btn_save = QPushButton("Save", self)
         self.btn_save.setObjectName("btnSavePrimary")
         self.btn_save.setCursor(Qt.PointingHandCursor)
-        self.btn_save.setToolTip("Overwrite original photo (safely backed up in .OriginalFiles/)")
+        self.btn_save.setToolTip(f"Overwrite original photo (safely backed up in {_backup_loc})")
         self.btn_save.setDefault(True)
         self.btn_save.setAutoDefault(True)
         self.btn_save.clicked.connect(lambda: self._finish("save"))
@@ -3821,6 +4080,10 @@ class UnsavedChangesDialog(QDialog):
     def _finish(self, choice: str) -> None:
         self.choice = choice
         self.accept()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        _apply_dialog_dark_titlebar(self, self._is_dark)
 
 
 class FirstRunSetupWizard(QDialog):
@@ -4176,6 +4439,10 @@ class FirstRunSetupWizard(QDialog):
         chk = getattr(self, "chk_download_lama_model", None)
         return (not self._lama_model_installed) and bool(chk is not None and chk.isChecked())
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        _apply_dialog_dark_titlebar(self, is_dark_theme(self._theme))
+
 
 class PasteAdjustmentsDialog(QDialog):
     """Selective checkmark dialog for pasting copied PhotoAdjustmentRecipe groups."""
@@ -4188,6 +4455,7 @@ class PasteAdjustmentsDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._is_dark = bool(is_dark)
         self.setObjectName("PasteAdjustmentsDialog")
         self.setWindowTitle("Paste Edit Adjustments")
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
@@ -4263,6 +4531,10 @@ class PasteAdjustmentsDialog(QDialog):
             "detail": self.chk_detail.isChecked(),
             "geometry": self.chk_geometry.isChecked(),
         }
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        _apply_dialog_dark_titlebar(self, self._is_dark)
 
 
 class AboutDialog(QDialog):
@@ -4380,6 +4652,7 @@ class AboutDialog(QDialog):
             f"QTextBrowser {{ background-color: {card_bg}; color: {tok.text_primary}; "
             f"border: 1px solid {tok.border_subtle}; border-radius: 5px; padding: 6px; "
             f"font-family: 'Segoe UI', sans-serif; font-size: 9pt; }}"
+            + scrollbar_qss(theme_name=tok.name)
         )
         an_v.addWidget(self.txt_release_notes, 1)
         self.chk_about_tech = QCheckBox("Show full technical changelog", self._about_notes_wrap)
@@ -4403,15 +4676,20 @@ class AboutDialog(QDialog):
         self.lbl_update_status.setWordWrap(True)
         vbox.addWidget(self.lbl_update_status)
 
+        sec_btn_qss = button_qss("secondary", theme_name=tok.name, compact=True) if tok.is_dark else ""
         btn_box = QHBoxLayout()
         self.btn_check_updates = QPushButton("Check for Updates...", self)
         self.btn_check_updates.setFixedHeight(26)
+        if sec_btn_qss:
+            self.btn_check_updates.setStyleSheet(sec_btn_qss)
         self.btn_check_updates.clicked.connect(self._on_check_updates)
         btn_box.addWidget(self.btn_check_updates)
 
         self.btn_toggle_notes = QPushButton("Release Notes ▾", self)
         self.btn_toggle_notes.setFixedHeight(26)
         self.btn_toggle_notes.setCheckable(True)
+        if sec_btn_qss:
+            self.btn_toggle_notes.setStyleSheet(sec_btn_qss)
         self.btn_toggle_notes.setVisible(bool(clean_notes))
         def _toggle_about_notes(checked: bool) -> None:
             self._about_notes_wrap.setVisible(checked)
@@ -4517,6 +4795,25 @@ class AboutDialog(QDialog):
         worker.result_ready.connect(_on_result)
         self._update_thread = worker
         worker.start()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        _apply_dialog_dark_titlebar(self, self._is_dark)
+
+    def _stop_update_thread(self) -> None:
+        if self._update_thread is not None:
+            from src.ui.create_studio.shared_widgets import stop_qthread_safely
+
+            stop_qthread_safely(self._update_thread, timeout_ms=2000)
+            self._update_thread = None
+
+    def reject(self) -> None:
+        self._stop_update_thread()
+        super().reject()
+
+    def closeEvent(self, event: Any) -> None:
+        self._stop_update_thread()
+        super().closeEvent(event)
 
 
 def prompt_and_download_lama_addon(

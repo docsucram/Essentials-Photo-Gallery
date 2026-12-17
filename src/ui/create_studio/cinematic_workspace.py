@@ -34,6 +34,7 @@ from src.ui.create_studio.shared_widgets import (
     StudioCardGroup,
     _cv2_to_qpixmap,
     build_studio_panel_qss,
+    configure_studio_combobox,
     prompt_save_new_file,
     stop_qthread_safely,
 )
@@ -99,6 +100,11 @@ class CinematicWorkspace(CreateWorkspaceBase):
         self._timer = QTimer(self)
         self._timer.setInterval(33)
         self._timer.timeout.connect(self._advance_preview_frame)
+
+        self._intensity_debounce_timer = QTimer(self)
+        self._intensity_debounce_timer.setSingleShot(True)
+        self._intensity_debounce_timer.setInterval(90)
+        self._intensity_debounce_timer.timeout.connect(self._mark_dirty_and_rebuild)
 
         h, w = self.original_bgr.shape[:2]
         pw, ph = compute_target_dimensions(w, h, max_long_edge=520)
@@ -179,6 +185,7 @@ class CinematicWorkspace(CreateWorkspaceBase):
 
     def cleanup(self) -> None:
         self._timer.stop()
+        self._intensity_debounce_timer.stop()
         stop_qthread_safely(self._worker, timeout_ms=3000)
         self._worker = None
 
@@ -228,7 +235,7 @@ class CinematicWorkspace(CreateWorkspaceBase):
 
         # 1. Camera Trajectory card
         grp_motion = StudioCardGroup("Camera & Motion", self._inspector_root)
-        self.cmb_motion = QComboBox(grp_motion)
+        self.cmb_motion = configure_studio_combobox(QComboBox(grp_motion))
         for label, _ in _MOTION_STYLES:
             self.cmb_motion.addItem(label)
         self.cmb_motion.setCurrentIndex(2)
@@ -256,7 +263,7 @@ class CinematicWorkspace(CreateWorkspaceBase):
         # 2. Export Settings card
         grp_export = StudioCardGroup("Export Settings", self._inspector_root)
         grp_export.add_widget(QLabel("Format:", grp_export))
-        self.cmb_format = QComboBox(grp_export)
+        self.cmb_format = configure_studio_combobox(QComboBox(grp_export))
         self.cmb_format.addItems(["MP4 Video (H.264)", "Animated GIF", "Animated WebP"])
         self.cmb_format.currentIndexChanged.connect(self._update_res_summary)
         grp_export.add_widget(self.cmb_format)
@@ -269,7 +276,7 @@ class CinematicWorkspace(CreateWorkspaceBase):
         grp_export.add_widget(self.cmb_duration)
 
         grp_export.add_widget(QLabel("Max Resolution:", grp_export))
-        self.cmb_max_res = QComboBox(grp_export)
+        self.cmb_max_res = configure_studio_combobox(QComboBox(grp_export))
         self.cmb_max_res.addItem("Full HD (1920 px)", 1920)
         self.cmb_max_res.addItem("HD (1280 px)", 1280)
         self.cmb_max_res.addItem("Web Share (800 px)", 800)
@@ -278,7 +285,7 @@ class CinematicWorkspace(CreateWorkspaceBase):
 
         if len(self.multi_images) > 1:
             grp_export.add_widget(QLabel("Target:", grp_export))
-            self.cmb_export_mode = QComboBox(grp_export)
+            self.cmb_export_mode = configure_studio_combobox(QComboBox(grp_export))
             self.cmb_export_mode.addItem("Current Photo")
             self.cmb_export_mode.addItem(f"3D Memories Reel ({len(self.multi_images)} Photos)")
             self.cmb_export_mode.setCurrentIndex(1)
@@ -349,7 +356,20 @@ class CinematicWorkspace(CreateWorkspaceBase):
 
     def _on_intensity_changed(self, val: int) -> None:
         self.lbl_intensity_val.setText(f"{val}%")
-        self._mark_dirty_and_rebuild()
+        self._dirty = True
+        if self._preview_frames and 0 <= self._current_frame_idx < len(self._preview_frames):
+            num_frames = len(self._preview_frames)
+            frame = render_3d_cinematic_motion_frame(
+                foreground_bgr=self._proxy_layers,
+                t=self._current_frame_idx / float(num_frames),
+                canvas_size=self._proxy_size,
+                motion_style=self._active_style_key(),
+                intensity=val / 100.0,
+                enable_bokeh=self.chk_bokeh.isChecked(),
+            )
+            self._preview_frames[self._current_frame_idx] = _cv2_to_qpixmap(frame)
+            self._update_current_pixmap()
+        self._intensity_debounce_timer.start()
 
     def _update_res_summary(self) -> None:
         h_orig, w_orig = self.original_bgr.shape[:2]
@@ -518,8 +538,11 @@ class CinematicWorkspace(CreateWorkspaceBase):
             enable_bokeh=enable_bokeh,
             is_reel=is_reel,
         )
-        self._worker.progress.connect(self._on_progress)
-        self._worker.finished.connect(lambda ok, msg: self._on_finished(ok, msg, out_path))
+        self._worker.progress.connect(self._on_progress, Qt.ConnectionType.QueuedConnection)
+        self._worker.finished.connect(
+            lambda ok, msg: self._on_finished(ok, msg, out_path),
+            Qt.ConnectionType.QueuedConnection,
+        )
         self._worker.start()
 
     def _on_progress(self, val: int) -> None:

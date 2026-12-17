@@ -2897,7 +2897,33 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.setBrush(QColor("#DCE4EC"))
         p.drawRect(QRectF(s * 0.66, s * 0.16, s * 0.14, s * 0.14))
 
-    elif kind in ("view_area_grid", "all_media"):
+    elif kind == "map_dark":
+        for idx, (x0, x1, top_c, bot_c) in enumerate((
+            (0.10, 0.36, "#2A303C", "#1E222B"),
+            (0.36, 0.64, "#232834", "#181C24"),
+            (0.64, 0.90, "#2A303C", "#1E222B"),
+        )):
+            y_off = 0.04 if idx == 1 else 0.0
+            poly = QPolygonF([
+                QPointF(s * x0, s * (0.20 + (0.04 if idx == 2 else 0.0))),
+                QPointF(s * x1, s * (0.20 + y_off)),
+                QPointF(s * x1, s * (0.80 + y_off)),
+                QPointF(s * x0, s * (0.80 + (0.04 if idx == 2 else 0.0))),
+            ])
+            grad = QLinearGradient(0, s * 0.2, 0, s * 0.84)
+            grad.setColorAt(0.0, QColor(top_c))
+            grad.setColorAt(1.0, QColor(bot_c))
+            p.setPen(QPen(QColor("#4B5565"), 1.1))
+            p.setBrush(grad)
+            p.drawPolygon(poly)
+        p.setPen(QPen(QColor("#4B6484"), 1.3, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(s * 0.16, s * 0.56), QPointF(s * 0.84, s * 0.44))
+        p.drawLine(QPointF(s * 0.44, s * 0.28), QPointF(s * 0.56, s * 0.76))
+        p.setPen(QPen(QColor("#161A20"), 1.2))
+        p.setBrush(QColor("#60A5FA"))
+        p.drawEllipse(QPointF(s * 0.62, s * 0.42), s * 0.10, s * 0.10)
+
+    elif kind == "view_area_grid":
         # 2x2 photo thumbnail grid with a crisp geotag accent
         p.setPen(QPen(QColor("#2B6CB0"), 1.1))
         for rx, ry, fc in (
@@ -2909,7 +2935,7 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
             p.setBrush(QColor(fc))
             p.drawRoundedRect(QRectF(s * rx, s * ry, s * 0.30, s * 0.30), 2.0, 2.0)
 
-    elif kind in ("sort", "reverse_sort"):
+    elif kind == "sort":
         # Up / down Aero sort arrows
         p.setPen(QPen(QColor("#1E63B5"), max(1.5, s * 0.08), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.drawLine(QPointF(s * 0.34, s * 0.78), QPointF(s * 0.34, s * 0.22))
@@ -2926,24 +2952,6 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         for ry, fc in ((0.20, "#6BB3EB"), (0.46, "#89C4F4"), (0.72, "#AED7FA")):
             p.setBrush(QColor(fc))
             p.drawRoundedRect(QRectF(s * 0.14, s * ry, s * 0.72, s * 0.16), 2.0, 2.0)
-
-    elif kind == "eyedropper":
-        p.setPen(QPen(QColor("#1E63B5"), max(1.3, s * 0.08), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.setBrush(QColor("#DCECFB"))
-        p.drawPolygon(QPolygonF([
-            QPointF(s * 0.22, s * 0.78),
-            QPointF(s * 0.30, s * 0.62),
-            QPointF(s * 0.64, s * 0.28),
-            QPointF(s * 0.72, s * 0.36),
-            QPointF(s * 0.38, s * 0.70),
-        ]))
-        p.setBrush(QColor("#3B82F6"))
-        p.drawEllipse(QRectF(s * 0.58, s * 0.14, s * 0.28, s * 0.28))
-
-    elif kind == "equals":
-        p.setPen(QPen(QColor("#1E63B5"), max(2.0, s * 0.11), Qt.SolidLine, Qt.RoundCap))
-        p.drawLine(QPointF(s * 0.22, s * 0.38), QPointF(s * 0.78, s * 0.38))
-        p.drawLine(QPointF(s * 0.22, s * 0.62), QPointF(s * 0.78, s * 0.62))
 
     elif kind in ("pane_bottom", "filmstrip"):
         # Window frame with blue title bar and bottom thumbnail filmstrip
@@ -2999,45 +3007,6 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawRoundedRect(QRectF(s * 0.16, s * 0.14, s * 0.48, s * 0.54), 2.0, 2.0)
         p.setBrush(QColor("#FFFFFF"))
         p.drawRoundedRect(QRectF(s * 0.34, s * 0.30, s * 0.50, s * 0.56), 2.0, 2.0)
-
-    elif kind == "compare":
-        # Split before/after comparison card
-        p.setPen(QPen(QColor("#2B6CB0"), 1.1))
-        p.setBrush(QColor("#F8FBFF"))
-        p.drawRoundedRect(QRectF(s * 0.12, s * 0.18, s * 0.76, s * 0.64), 2.0, 2.0)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#6BB3EB"))
-        p.drawRect(QRectF(s * 0.14, s * 0.20, s * 0.36, s * 0.60))
-        p.setBrush(QColor("#94A3B8"))
-        p.drawRect(QRectF(s * 0.50, s * 0.20, s * 0.36, s * 0.60))
-        p.setPen(QPen(QColor("#1E3A8A"), max(1.5, s * 0.08)))
-        p.drawLine(QPointF(s * 0.50, s * 0.14), QPointF(s * 0.50, s * 0.86))
-
-    elif kind == "brush":
-        # Diagonal paintbrush
-        p.setPen(QPen(QColor("#78350F"), max(1.4, s * 0.08), Qt.SolidLine, Qt.RoundCap))
-        p.setBrush(QColor("#D97706"))
-        p.drawPolygon(QPolygonF([
-            QPointF(s * 0.26, s * 0.74), QPointF(s * 0.36, s * 0.84),
-            QPointF(s * 0.84, s * 0.26), QPointF(s * 0.74, s * 0.16),
-        ]))
-        p.setPen(QPen(QColor("#1E63B5"), 1.0))
-        p.setBrush(QColor("#3B82F6"))
-        p.drawEllipse(QRectF(s * 0.14, s * 0.64, s * 0.22, s * 0.22))
-
-    elif kind == "eraser":
-        # Angled two-tone eraser block
-        p.setPen(QPen(QColor("#9A3412"), 1.2))
-        p.setBrush(QColor("#FDBA74"))
-        p.drawPolygon(QPolygonF([
-            QPointF(s * 0.18, s * 0.64), QPointF(s * 0.56, s * 0.22),
-            QPointF(s * 0.84, s * 0.44), QPointF(s * 0.46, s * 0.84),
-        ]))
-        p.setBrush(QColor("#F97316"))
-        p.drawPolygon(QPolygonF([
-            QPointF(s * 0.18, s * 0.64), QPointF(s * 0.36, s * 0.44),
-            QPointF(s * 0.64, s * 0.66), QPointF(s * 0.46, s * 0.84),
-        ]))
 
     elif kind == "invert":
         # Half-dark / half-light contrast circle

@@ -1,9 +1,10 @@
 """
-PhotoGallery 64 — Multi-Photo Compare / Light Table View (`CompareMediaView`).
-Supports 2-Up (Side-by-Side / Top-Bottom), 3-Up, and 2x2 Quad layouts,
+Essentials Photo Gallery — Multi-Photo Compare / Light Table View (`CompareMediaView`).
+Supports 2-Up (Side-by-Side / Top-Bottom), 3-Up, 2x2 Quad, and Split-Wipe layouts,
 normalized [0.0..1.0] pan/zoom synchronization with Shift-nudge override,
-1-click multi-face "Zoom to Face", Laplacian sharpness scoring + Focus Peaking,
-Pin Champion & Cycle Challengers filmstrip, and inline culling controls.
+1-click multi-face "Zoom to Face", async decode + Laplacian sharpness + Focus Peaking +
+Clipping + Mini RGB Histogram + EVF AF brackets, virtualized Candidate Filmstrip,
+Solo mode, drag-to-swap headers, and inline culling controls.
 """
 
 from __future__ import annotations
@@ -13,19 +14,20 @@ import os
 from pathlib import Path
 from typing import Any, Sequence
 
-import cv2
-import numpy as np
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QMimeData, QPointF, QRectF, QSettings, QSize, Qt, QThreadPool, Signal
 from PySide6.QtGui import (
     QColor,
+    QDrag,
     QFont,
+    QIcon,
     QImage,
-    QImageReader,
     QKeyEvent,
     QMouseEvent,
     QPainter,
     QPen,
     QPixmap,
+    QPolygonF,
+    QTransform,
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
@@ -33,385 +35,126 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QScrollArea,
     QSplitter,
     QVBoxLayout,
     QWidget,
 )
 
+from src.ui.compare_widgets import (
+    COMPARE_MIME_MEDIA_ID,
+    COMPARE_MIME_SLOT_SWAP,
+    CompareFilmstripBar,
+    _CompareLoadWorker,
+    _CompareOverlayWorker,
+    _decode_media_image,
+    _format_exif_summary,
+    _is_cloud_only_file,
+    compute_clipping_overlay,
+    compute_focus_peaking_overlay,
+    compute_laplacian_sharpness,
+    detect_faces_fallback,
+    paint_af_brackets,
+    paint_mini_histogram,
+)
+from src.ui.split_curtain import SplitCurtainState, paint_split_curtain_chrome
+from src.ui.theme_tokens import get_theme_tokens
+
 logger = logging.getLogger(__name__)
 
-from src.ui.split_curtain import SplitCurtainState, paint_split_curtain_chrome
 
-try:
-    from src.imaging.image_loader import JXR_EXT_SET, RAW_EXT_SET, decode_wic_to_srgb, register_nextgen_codecs
-
-    register_nextgen_codecs()
-    _RAW_EXTS = set(RAW_EXT_SET) | {
-        "arw", "cr2", "cr3", "crw", "nef", "dng", "raf", "rw2", "orf", "ori", "pef",
-        "srw", "sr2", "srf", "mrw", "kdc", "dcr", "erf", "mef", "mos",
-        "nrw", "raw", "rwl", "x3f", "3fr", "fff", "iiq", "gpr",
-    }
-except Exception:
-    JXR_EXT_SET = frozenset({"jxr", "wdp", "hdp"})
-    decode_wic_to_srgb = None  # type: ignore[assignment]
-    _RAW_EXTS = {
-        "arw", "cr2", "cr3", "crw", "nef", "dng", "raf", "rw2", "orf", "ori", "pef",
-        "srw", "sr2", "srf", "mrw", "kdc", "dcr", "erf", "mef", "mos",
-        "nrw", "raw", "rwl", "x3f", "3fr", "fff", "iiq", "gpr",
-    }
+def _make_vector_pin_icon(color: str, pinned: bool = False) -> QIcon:
+    pm = QPixmap(14, 14)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    col = QColor(color)
+    p.setPen(QPen(col, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(col if pinned else Qt.BrushStyle.NoBrush)
+    # Tilted pushpin
+    p.drawPolygon(QPolygonF([QPointF(5, 2), QPointF(11, 4), QPointF(9, 8), QPointF(3, 6)]))
+    p.drawLine(QPointF(6, 7), QPointF(2.5, 11.5))
+    p.end()
+    return QIcon(pm)
 
 
-def _decode_media_image(file_path: Path | str, max_dim: int = 2400) -> QImage:
-    """Decode an image (including camera RAW, raw-in-TIFF, next-gen, and WIC formats) with EXIF auto-orientation."""
-    path_str = str(file_path)
-    if not path_str or not os.path.exists(path_str):
-        return QImage()
-
-    def _scale_if_needed(img: QImage) -> QImage:
-        if not img.isNull() and max_dim > 0 and max(img.width(), img.height()) > max_dim:
-            return img.scaled(
-                max_dim,
-                max_dim,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        return img
-
-    ext = Path(path_str).suffix.lstrip(".").lower()
-
-    # 0. JPEG XR / HD Photo (.jxr, .wdp, .hdp) via native Windows WIC (with HDR tone mapping)
-    if ext in JXR_EXT_SET and decode_wic_to_srgb is not None:
-        try:
-            rgb_wic = decode_wic_to_srgb(path_str)
-            if rgb_wic is not None:
-                rh, rw, ch = rgb_wic.shape
-                qimg = QImage(rgb_wic.data, rw, rh, ch * rw, QImage.Format.Format_RGB888).copy()
-                if not qimg.isNull():
-                    return _scale_if_needed(qimg)
-        except Exception:
-            pass
-        return QImage()
-
-    # 1. Direct rawpy path for known camera RAW extensions
-    if ext in _RAW_EXTS:
-        try:
-            import rawpy
-            from PySide6.QtCore import QBuffer, QByteArray, QIODevice
-
-            with rawpy.imread(path_str) as raw:
-                qimg: QImage | None = None
-                try:
-                    thumb = raw.extract_thumb()
-                    if thumb.format == rawpy.ThumbFormat.JPEG:
-                        ba = QByteArray(thumb.data)
-                        buf = QBuffer(ba)
-                        buf.open(QIODevice.OpenModeFlag.ReadOnly)
-                        t_reader = QImageReader(buf)
-                        t_reader.setAutoTransform(True)
-                        qimg = t_reader.read()
-                        buf.close()
-                    elif thumb.format == rawpy.ThumbFormat.BITMAP:
-                        th, tw, ch = thumb.data.shape
-                        qimg = QImage(thumb.data.data, tw, th, ch * tw, QImage.Format.Format_RGB888).copy()
-                except Exception:
-                    qimg = None
-
-                if qimg is None or qimg.isNull():
-                    try:
-                        rgb = raw.postprocess(half_size=True, use_camera_wb=True)
-                    except Exception:
-                        rgb = raw.postprocess(half_size=True, use_auto_wb=True)
-                    rh, rw, ch = rgb.shape
-                    qimg = QImage(rgb.data, rw, rh, ch * rw, QImage.Format.Format_RGB888).copy()
-
-                if qimg is not None and not qimg.isNull():
-                    return _scale_if_needed(qimg)
-        except Exception as exc:
-            logger.debug("rawpy direct decode failed for %s: %s", path_str, exc)
-
-    # 2. QImageReader with EXIF auto-orientation
-    try:
-        reader = QImageReader(path_str)
-        reader.setAutoTransform(True)
-        orig_size = reader.size()
-        if orig_size.isValid() and max_dim > 0:
-            max_side = max(orig_size.width(), orig_size.height())
-            if max_side > max_dim:
-                scale = max_dim / float(max_side)
-                reader.setScaledSize(
-                    QSize(max(1, int(orig_size.width() * scale)), max(1, int(orig_size.height() * scale)))
-                )
-        img = reader.read()
-        if not img.isNull():
-            return img
-    except Exception:
-        pass
-
-    # 3. Pillow with next-gen codec plugins and EXIF transpose
-    try:
-        from PIL import Image, ImageOps
-
-        with Image.open(path_str) as pil_img:
-            pil_img = ImageOps.exif_transpose(pil_img).convert("RGBA")
-            if max(pil_img.width, pil_img.height) > max_dim > 0:
-                pil_img.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
-            data = pil_img.tobytes("raw", "RGBA")
-            qimg = QImage(data, pil_img.width, pil_img.height, QImage.Format.Format_RGBA8888).copy()
-            if not qimg.isNull():
-                return qimg
-    except Exception:
-        pass
-
-    # 4. Fallback for camera RAW files named as .tiff / .tif or unhandled formats via rawpy
-    try:
-        import rawpy
-
-        with rawpy.imread(path_str) as raw:
-            try:
-                rgb = raw.postprocess(half_size=True, use_camera_wb=True)
-            except Exception:
-                rgb = raw.postprocess(half_size=True, use_auto_wb=True)
-            rh, rw, ch = rgb.shape
-            qimg = QImage(rgb.data, rw, rh, ch * rw, QImage.Format.Format_RGB888).copy()
-            if not qimg.isNull():
-                return _scale_if_needed(qimg)
-    except Exception:
-        pass
-
-    # 5. Native Windows Imaging Component (WIC) fallback
-    if decode_wic_to_srgb is not None:
-        try:
-            rgb_wic = decode_wic_to_srgb(path_str)
-            if rgb_wic is not None:
-                rh, rw, ch = rgb_wic.shape
-                qimg = QImage(rgb_wic.data, rw, rh, ch * rw, QImage.Format.Format_RGB888).copy()
-                if not qimg.isNull():
-                    return _scale_if_needed(qimg)
-        except Exception:
-            pass
-
-    return QImage()
+def _make_vector_trash_icon(color: str, size: int = 15) -> QIcon:
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    s = size / 14.0
+    p.setPen(QPen(QColor(color), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawLine(QPointF(2.5 * s, 4.0 * s), QPointF(11.5 * s, 4.0 * s))
+    p.drawRect(QRectF(5.0 * s, 2.0 * s, 4.0 * s, 2.0 * s))
+    p.drawRect(QRectF(3.5 * s, 4.0 * s, 7.0 * s, 8.0 * s))
+    p.drawLine(QPointF(5.7 * s, 6.0 * s), QPointF(5.7 * s, 10.0 * s))
+    p.drawLine(QPointF(8.3 * s, 6.0 * s), QPointF(8.3 * s, 10.0 * s))
+    p.end()
+    return QIcon(pm)
 
 
-def _qimage_to_rgb_array(qimg: QImage) -> np.ndarray | None:
-    if qimg.isNull():
-        return None
-    conv = qimg.convertToFormat(QImage.Format.Format_RGB888)
-    w, h = conv.width(), conv.height()
-    if w <= 0 or h <= 0:
-        return None
-    bpl = conv.bytesPerLine()
-    ptr = conv.constBits()
-    arr = np.frombuffer(ptr, dtype=np.uint8, count=bpl * h).reshape((h, bpl))
-    return np.array(arr[:, : w * 3].reshape((h, w, 3)), copy=True, order="C")
-
-
-def compute_laplacian_sharpness(
-    qimg: QImage,
-    face_boxes: Sequence[tuple[float, float, float, float]] | None = None,
-) -> float:
-    """
-    Compute Laplacian variance sharpness score on the primary face region if present,
-    otherwise on the central 50% crop.
-    """
-    rgb = _qimage_to_rgb_array(qimg)
-    if rgb is None or rgb.size == 0:
-        return 0.0
-
-    h, w, _ = rgb.shape
-    if h < 4 or w < 4:
-        return 0.0
-
-    if face_boxes:
-        rx, ry, rw, rh = face_boxes[0]
-        x0 = max(0, min(w - 2, int(rx * w)))
-        y0 = max(0, min(h - 2, int(ry * h)))
-        x1 = max(x0 + 2, min(w, int((rx + rw) * w)))
-        y1 = max(y0 + 2, min(h, int((ry + rh) * h)))
-        crop = rgb[y0:y1, x0:x1]
-    else:
-        x0, x1 = w // 4, max(w // 4 + 2, (3 * w) // 4)
-        y0, y1 = h // 4, max(h // 4 + 2, (3 * h) // 4)
-        crop = rgb[y0:y1, x0:x1]
-
-    if crop.size == 0 or crop.ndim != 3 or crop.shape[0] < 2 or crop.shape[1] < 2:
-        return 0.0
-
-    try:
-        crop = np.ascontiguousarray(crop)
-        gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
-        # Normalize analysis width so scores are comparable across different resolutions
-        if max(gray.shape) > 512:
-            scale = 512.0 / float(max(gray.shape))
-            gray = cv2.resize(
-                gray,
-                (max(2, int(gray.shape[1] * scale)), max(2, int(gray.shape[0] * scale))),
-                interpolation=cv2.INTER_AREA,
-            )
-        score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-        return round(score, 1)
-    except Exception:
-        return 0.0
-
-
-def compute_focus_peaking_overlay(qimg: QImage) -> QImage:
-    """Generate a transparent RGBA overlay highlighting high-frequency in-focus edges in neon cyan-green."""
-    rgb = _qimage_to_rgb_array(qimg)
-    if rgb is None or rgb.size == 0:
-        return QImage()
-
-    try:
-        h, w, _ = rgb.shape
-        max_side = max(h, w)
-        work = rgb
-        if max_side > 1200:
-            scale = 1200.0 / float(max_side)
-            work = cv2.resize(
-                rgb,
-                (max(4, int(w * scale)), max(4, int(h * scale))),
-                interpolation=cv2.INTER_AREA,
-            )
-
-        gray = cv2.cvtColor(np.ascontiguousarray(work), cv2.COLOR_RGB2GRAY)
-        lap = np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=3))
-        p95 = float(np.percentile(lap, 96.5))
-        thresh = max(18.0, p95)
-        mask = lap >= thresh
-
-        overlay = np.zeros((work.shape[0], work.shape[1], 4), dtype=np.uint8)
-        overlay[mask] = (0, 255, 170, 225)
-        out = QImage(
-            overlay.data,
-            overlay.shape[1],
-            overlay.shape[0],
-            overlay.shape[1] * 4,
-            QImage.Format.Format_RGBA8888,
-        )
-        return out.copy()
-    except Exception:
-        return QImage()
-
-
-def compute_clipping_overlay(qimg: QImage, high_thresh: int = 250, low_thresh: int = 5) -> QImage:
-    """Return an RGBA overlay highlighting clipped highlights (red) and crushed shadows (blue)."""
-    rgb = _qimage_to_rgb_array(qimg)
-    if rgb is None or rgb.size == 0:
-        return QImage()
-    try:
-        h, w, _ = rgb.shape
-        work = rgb
-        if max(w, h) > 1024:
-            scale = 1024.0 / float(max(w, h))
-            work = cv2.resize(
-                rgb,
-                (max(16, int(w * scale)), max(16, int(h * scale))),
-                interpolation=cv2.INTER_AREA,
-            )
-        overlay = np.zeros((work.shape[0], work.shape[1], 4), dtype=np.uint8)
-        hi_mask = np.max(work, axis=2) >= int(high_thresh)
-        lo_mask = np.all(work <= int(low_thresh), axis=2)
-        overlay[lo_mask] = (40, 125, 255, 195)
-        overlay[hi_mask] = (255, 45, 45, 200)
-        out = QImage(
-            overlay.data,
-            overlay.shape[1],
-            overlay.shape[0],
-            overlay.shape[1] * 4,
-            QImage.Format.Format_RGBA8888,
-        )
-        return out.copy()
-    except Exception:
-        return QImage()
-
-
-def detect_faces_fallback(qimg: QImage) -> list[tuple[float, float, float, float]]:
-    """Fast OpenCV Haar cascade fallback returning normalized (rx, ry, rw, rh) boxes."""
-    rgb = _qimage_to_rgb_array(qimg)
-    if rgb is None or rgb.size == 0:
-        return []
-    try:
-        cascade_path = os.path.join(cv2.data.haarcascades, "haarcascade_frontalface_default.xml")
-        if not os.path.exists(cascade_path):
-            return []
-        clf = cv2.CascadeClassifier(cascade_path)
-        if clf.empty():
-            return []
-        h, w, _ = rgb.shape
-        scale = 1.0
-        work = rgb
-        if max(w, h) > 640:
-            scale = 640.0 / float(max(w, h))
-            work = cv2.resize(rgb, (max(16, int(w * scale)), max(16, int(h * scale))))
-        gray = cv2.cvtColor(work, cv2.COLOR_RGB2GRAY)
-        rects = clf.detectMultiScale(gray, scaleFactor=1.15, minNeighbors=5, minSize=(24, 24))
-        wh, ww = gray.shape
-        boxes = [
-            (float(x) / ww, float(y) / wh, float(bw) / ww, float(bh) / wh)
-            for (x, y, bw, bh) in rects
-        ]
-        boxes.sort(key=lambda b: b[0])
-        return boxes
-    except Exception:
-        return []
-
-
-def _format_exif_summary(detail: dict[str, Any]) -> dict[str, str]:
-    """Return structured EXIF parts for difference highlighting."""
-    make = str(detail.get("camera_make") or "").strip()
-    model = str(detail.get("camera_model") or "").strip()
-    if make and model:
-        camera = model if model.lower().startswith(make.lower()) else f"{make} {model}"
-    else:
-        camera = model or make
-    exp = str(detail.get("exposure_time") or "").strip()
-    if exp and not exp.endswith("s"):
-        exp = f"{exp}s"
-    fnum = detail.get("f_number")
-    ap = f"f/{float(fnum):g}" if fnum not in (None, "", 0, 0.0) else ""
-    iso_val = detail.get("iso")
-    iso = f"ISO {int(iso_val)}" if iso_val not in (None, "", 0) else ""
-    fl = detail.get("focal_length")
-    focal = f"{float(fl):g}mm" if fl not in (None, "", 0, 0.0) else ""
-    lens = str(detail.get("lens_model") or "").strip()
-    film_mode = str(detail.get("film_mode") or "").strip()
+def _resolve_theme_palette(theme_name: str, dark_backdrop: bool) -> dict[str, str]:
+    tok = get_theme_tokens(theme_name)
+    if not tok.is_dark and dark_backdrop:
+        return {
+            "is_dark": "1",
+            "canvas_bg": "#121212",
+            "chrome_bg": "#1B1D21",
+            "card_bg": "#23262C",
+            "text_primary": "#F1F5F9",
+            "text_secondary": "#9CA3AF",
+            "border_subtle": "#2E323A",
+            "accent": tok.accent,
+            "warning": "#FBBF24",
+            "danger": "#EF4444",
+            "success": "#16A34A",
+        }
     return {
-        "camera": camera,
-        "lens": lens,
-        "film_mode": film_mode,
-        "exposure": exp,
-        "aperture": ap,
-        "iso": iso,
-        "focal": focal,
+        "is_dark": "1" if tok.is_dark else "0",
+        "canvas_bg": "#111317" if tok.is_dark else "#E5E9F0",
+        "chrome_bg": tok.bg_surface,
+        "card_bg": tok.bg_elevated,
+        "text_primary": tok.text_primary,
+        "text_secondary": tok.text_secondary,
+        "border_subtle": tok.border_subtle,
+        "accent": tok.accent,
+        "warning": tok.warning,
+        "danger": tok.danger,
+        "success": tok.success,
     }
 
 
 class _CompareCanvas(QWidget):
-    """
-    Zoomable, pannable image canvas with normalized [0.0..1.0] viewport coordinates,
-    Shift-nudge override, Focus Peaking overlay, and face-box zoom support.
-    """
+    """Zoomable, pannable single-image canvas with normalized [0..1] viewport coordinates."""
 
     viewport_changed = Signal(float, float, float)  # cx_norm, cy_norm, zoom_factor
+    zoom_display_changed = Signal(int)               # live zoom percentage
     focused = Signal()
 
     def __init__(self, is_dark: bool = True, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._is_dark = is_dark
+        self._canvas_bg = "#121212" if is_dark else "#E5E9F0"
+        self._muted_fg = "#9CA3AF" if is_dark else "#475569"
         self._raw_qimg: QImage = QImage()
         self._qimg: QImage = QImage()
         self._pixmap: QPixmap = QPixmap()
         self._rotation_deg: int = 0
+        self._status_text: str = "No image loaded"
         self._peaking_pixmap: QPixmap | None = None
         self._focus_peaking: bool = False
         self._clipping_pixmap: QPixmap | None = None
         self._clipping_warnings: bool = False
+        self._histogram_visible: bool = False
+        self._hist_rgb: tuple[Sequence[float], Sequence[float], Sequence[float]] | None = None
         self._af_overlay: bool = False
         self._af_areas: list[Any] = []
         self._cx_norm: float = 0.5
         self._cy_norm: float = 0.5
-        self._zoom_factor: float = 1.0  # 1.0 = fit to pane
+        self._zoom_factor: float = 1.0
         self._fit_mode: bool = True
+        self._minimap_allowed: bool = True
         self._dragging: bool = False
         self._drag_last_pos = QPointF()
         self._drag_shift: bool = False
@@ -429,14 +172,28 @@ class _CompareCanvas(QWidget):
         self._minimap.zoom_requested.connect(self._on_minimap_zoom)
         self._minimap.hide()
 
+    def set_palette_colors(self, is_dark: bool, canvas_bg: str, muted_fg: str) -> None:
+        self._is_dark = bool(is_dark)
+        self._canvas_bg = canvas_bg
+        self._muted_fg = muted_fg
+        self.update()
+
+    def set_dark_mode(self, is_dark: bool) -> None:
+        self.set_palette_colors(is_dark, "#121212" if is_dark else "#E5E9F0", "#9CA3AF" if is_dark else "#475569")
+
+    def set_minimap_allowed(self, allowed: bool) -> None:
+        self._minimap_allowed = bool(allowed)
+        self._sync_minimap()
+
     def _sync_minimap(self) -> None:
         mm = getattr(self, "_minimap", None)
         if mm is None:
             return
         if (
-            self._pixmap.isNull()
+            not self._minimap_allowed
+            or self._pixmap.isNull()
             or self._fit_mode
-            or self._zoom_factor <= 1.05
+            or self._zoom_factor <= 1.15
             or self.width() < 240
             or self.height() < 180
         ):
@@ -476,15 +233,29 @@ class _CompareCanvas(QWidget):
             self._zoom_factor = max(0.25, min(24.0, self._zoom_factor * factor))
             self.update()
             self._sync_minimap()
+            self.zoom_display_changed.emit(self.current_zoom_percent())
             cx, cy, z = (self._cx_norm, self._cy_norm, self._zoom_factor)
         self.viewport_changed.emit(cx, cy, z)
 
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
         self._sync_minimap()
+        self.zoom_display_changed.emit(self.current_zoom_percent())
 
-    def set_dark_mode(self, is_dark: bool) -> None:
-        self._is_dark = is_dark
+    def set_status_text(self, text: str) -> None:
+        self._status_text = text or "No image loaded"
+        if self._pixmap.isNull():
+            self.update()
+
+    def clear_media(self, status_text: str = "No image loaded") -> None:
+        self._raw_qimg = QImage()
+        self._qimg = QImage()
+        self._pixmap = QPixmap()
+        self._peaking_pixmap = None
+        self._clipping_pixmap = None
+        self._hist_rgb = None
+        self._status_text = status_text
+        self._sync_minimap()
         self.update()
 
     def set_image(
@@ -492,22 +263,20 @@ class _CompareCanvas(QWidget):
         qimg: QImage,
         face_boxes: Sequence[tuple[float, float, float, float]] = (),
         rotation_deg: int = 0,
+        status_text: str = "No image loaded",
     ) -> None:
         self._raw_qimg = qimg
         self._rotation_deg = int(rotation_deg) % 360
-        self._rebuild_rotated_pixmap()
         self._face_boxes = list(face_boxes)
         self._active_face_idx = -1
-        self.update()
-        self._sync_minimap()
+        self._status_text = status_text
+        self._rebuild_rotated_pixmap()
 
     def _rebuild_rotated_pixmap(self) -> None:
         if self._raw_qimg.isNull():
             self._qimg = QImage()
             self._pixmap = QPixmap()
-        elif self._rotation_deg:
-            from PySide6.QtGui import QTransform
-
+        elif self._rotation_deg % 360:
             self._qimg = self._raw_qimg.transformed(
                 QTransform().rotate(self._rotation_deg),
                 Qt.TransformationMode.SmoothTransformation,
@@ -516,19 +285,31 @@ class _CompareCanvas(QWidget):
         else:
             self._qimg = self._raw_qimg
             self._pixmap = QPixmap.fromImage(self._qimg)
+
         self._peaking_pixmap = None
         self._clipping_pixmap = None
-        if self._focus_peaking and not self._qimg.isNull():
-            ov = compute_focus_peaking_overlay(self._qimg)
-            self._peaking_pixmap = QPixmap.fromImage(ov) if not ov.isNull() else QPixmap()
-        if self._clipping_warnings and not self._qimg.isNull():
-            ov = compute_clipping_overlay(self._qimg)
-            self._clipping_pixmap = QPixmap.fromImage(ov) if not ov.isNull() else QPixmap()
+        self._hist_rgb = None
+        self.update()
+        self._sync_minimap()
+        self.zoom_display_changed.emit(self.current_zoom_percent())
+
+    def set_overlay_results(
+        self,
+        peaking_qimg: QImage | None = None,
+        clipping_qimg: QImage | None = None,
+        hist_rgb: Any = None,
+    ) -> None:
+        if peaking_qimg is not None and not peaking_qimg.isNull():
+            self._peaking_pixmap = QPixmap.fromImage(peaking_qimg)
+        if clipping_qimg is not None and not clipping_qimg.isNull():
+            self._clipping_pixmap = QPixmap.fromImage(clipping_qimg)
+        if hist_rgb is not None:
+            self._hist_rgb = hist_rgb
+        self.update()
 
     def rotate_by(self, delta_deg: int) -> int:
-        self._rotation_deg = (self._rotation_deg + int(delta_deg)) % 360
+        self._rotation_deg = (self._rotation_deg + delta_deg) % 360
         self._rebuild_rotated_pixmap()
-        self.update()
         return self._rotation_deg
 
     def set_face_boxes(self, face_boxes: Sequence[tuple[float, float, float, float]]) -> None:
@@ -537,44 +318,44 @@ class _CompareCanvas(QWidget):
 
     def set_focus_peaking(self, enabled: bool) -> None:
         self._focus_peaking = bool(enabled)
-        if self._focus_peaking and self._peaking_pixmap is None and not self._qimg.isNull():
-            ov = compute_focus_peaking_overlay(self._qimg)
-            self._peaking_pixmap = QPixmap.fromImage(ov) if not ov.isNull() else QPixmap()
         self.update()
 
     def set_clipping_warnings(self, enabled: bool) -> None:
         self._clipping_warnings = bool(enabled)
-        if self._clipping_warnings and self._clipping_pixmap is None and not self._qimg.isNull():
-            ov = compute_clipping_overlay(self._qimg)
-            self._clipping_pixmap = QPixmap.fromImage(ov) if not ov.isNull() else QPixmap()
+        self.update()
+
+    def set_histogram_visible(self, enabled: bool) -> None:
+        self._histogram_visible = bool(enabled)
         self.update()
 
     def set_af_overlay(self, enabled: bool, areas: Sequence[Any] | None = None) -> None:
         self._af_overlay = bool(enabled)
-        if areas is not None:
-            self._af_areas = list(areas)
+        self._af_areas = list(areas) if areas else []
         self.update()
+
+    def current_zoom_percent(self) -> int:
+        if self._pixmap.isNull():
+            return 100
+        fit = self._compute_fit_scale()
+        scale = fit if self._fit_mode else fit * self._zoom_factor
+        return max(1, int(round(scale * 100.0)))
 
     def viewport_state(self) -> tuple[float, float, float, bool]:
         return (self._cx_norm, self._cy_norm, self._zoom_factor, self._fit_mode)
 
     def set_normalized_viewport(
-        self,
-        cx_norm: float,
-        cy_norm: float,
-        zoom_factor: float,
-        *,
-        fit_mode: bool | None = None,
+        self, cx_norm: float, cy_norm: float, zoom_factor: float, *, fit_mode: bool | None = None
     ) -> None:
         self._cx_norm = max(0.0, min(1.0, float(cx_norm)))
         self._cy_norm = max(0.0, min(1.0, float(cy_norm)))
         self._zoom_factor = max(0.25, min(24.0, float(zoom_factor)))
         if fit_mode is not None:
-            self._fit_mode = fit_mode
+            self._fit_mode = bool(fit_mode)
         else:
-            self._fit_mode = self._zoom_factor <= 1.001 and abs(self._cx_norm - 0.5) < 1e-3 and abs(self._cy_norm - 0.5) < 1e-3
+            self._fit_mode = False
         self.update()
         self._sync_minimap()
+        self.zoom_display_changed.emit(self.current_zoom_percent())
 
     def zoom_fit(self) -> tuple[float, float, float]:
         self._cx_norm = 0.5
@@ -584,53 +365,56 @@ class _CompareCanvas(QWidget):
         self._active_face_idx = -1
         self.update()
         self._sync_minimap()
+        self.zoom_display_changed.emit(self.current_zoom_percent())
         return (self._cx_norm, self._cy_norm, self._zoom_factor)
 
     def zoom_actual_1_to_1(self) -> tuple[float, float, float]:
         if self._pixmap.isNull():
             return (0.5, 0.5, 1.0)
         fit_scale = self._compute_fit_scale()
-        target_zoom = max(1.0, 1.0 / max(1e-4, fit_scale))
-        self._zoom_factor = min(24.0, target_zoom)
+        if fit_scale > 1e-4:
+            self._zoom_factor = max(0.25, min(24.0, 1.0 / fit_scale))
         self._fit_mode = False
         self.update()
         self._sync_minimap()
+        self.zoom_display_changed.emit(self.current_zoom_percent())
         return (self._cx_norm, self._cy_norm, self._zoom_factor)
 
     def zoom_to_face_index(self, face_idx: int) -> bool:
-        if not self._face_boxes:
+        if not self._face_boxes or self._pixmap.isNull():
             return False
         idx = face_idx % len(self._face_boxes)
         self._active_face_idx = idx
         rx, ry, rw, rh = self._face_boxes[idx]
-        cx = max(0.0, min(1.0, rx + rw * 0.5))
-        cy = max(0.0, min(1.0, ry + rh * 0.5))
-        # Comfortable ~1.8x head/eyes framing margin relative to fit viewport
-        box_span = max(0.04, max(rw, rh) * 1.8)
-        target_zoom = max(1.5, min(12.0, 1.0 / box_span))
-        self.set_normalized_viewport(cx, cy, target_zoom, fit_mode=False)
+        self._cx_norm = max(0.0, min(1.0, rx + rw * 0.5))
+        self._cy_norm = max(0.0, min(1.0, ry + rh * 0.5))
+        self._zoom_factor = max(1.5, min(12.0, 0.45 / max(0.05, rh)))
+        self._fit_mode = False
+        self.update()
+        self._sync_minimap()
+        self.zoom_display_changed.emit(self.current_zoom_percent())
         return True
 
     def _compute_fit_scale(self) -> float:
         if self._pixmap.isNull():
             return 1.0
-        pw = max(1, self._pixmap.width())
-        ph = max(1, self._pixmap.height())
-        vw = max(1, self.width())
-        vh = max(1, self.height())
-        return min(vw / pw, vh / ph)
+        vw = max(1.0, float(self.width()))
+        vh = max(1.0, float(self.height()))
+        iw = max(1.0, float(self._pixmap.width()))
+        ih = max(1.0, float(self._pixmap.height()))
+        return min(vw / iw, vh / ih)
 
     def _target_draw_rect(self) -> QRectF:
         if self._pixmap.isNull():
             return QRectF()
-        pw = float(self._pixmap.width())
-        ph = float(self._pixmap.height())
         vw = float(self.width())
         vh = float(self.height())
+        iw = float(self._pixmap.width())
+        ih = float(self._pixmap.height())
         fit_scale = self._compute_fit_scale()
         scale = fit_scale if self._fit_mode else fit_scale * self._zoom_factor
-        dw = pw * scale
-        dh = ph * scale
+        dw = iw * scale
+        dh = ih * scale
         left = (vw * 0.5) - (self._cx_norm * dw)
         top = (vh * 0.5) - (self._cy_norm * dh)
         return QRectF(left, top, dw, dh)
@@ -638,12 +422,11 @@ class _CompareCanvas(QWidget):
     def paintEvent(self, event: Any) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        bg = QColor("#0F1318") if self._is_dark else QColor("#E2E8F0")
-        painter.fillRect(self.rect(), bg)
+        painter.fillRect(self.rect(), QColor(self._canvas_bg))
 
         if self._pixmap.isNull():
-            painter.setPen(QColor("#94A3B8") if self._is_dark else QColor("#475569"))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No image loaded")
+            painter.setPen(QColor(self._muted_fg))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._status_text)
             painter.end()
             return
 
@@ -660,18 +443,8 @@ class _CompareCanvas(QWidget):
             painter.drawPixmap(target_rect, self._clipping_pixmap, cl_src)
 
         if self._af_overlay and self._af_areas:
-            for area in self._af_areas:
-                w = max(0.018, float(area.width)) * target_rect.width()
-                h = max(0.018, float(area.height)) * target_rect.height()
-                ax = target_rect.left() + float(area.x) * target_rect.width()
-                ay = target_rect.top() + float(area.y) * target_rect.height()
-                col = QColor("#22C55E" if area.focused else "#F59E0B")
-                fill = QColor(34, 197, 94, 38) if area.focused else QColor(245, 158, 11, 20)
-                painter.setPen(QPen(col, 2.0))
-                painter.setBrush(fill)
-                painter.drawRect(QRectF(ax, ay, w, h))
+            paint_af_brackets(painter, target_rect, self._af_areas, rotation_deg=self._rotation_deg)
 
-        # Subtle highlight box on active zoomed face
         if 0 <= self._active_face_idx < len(self._face_boxes) and not self._fit_mode:
             rx, ry, rw, rh = self._face_boxes[self._active_face_idx]
             face_rect = QRectF(
@@ -683,6 +456,9 @@ class _CompareCanvas(QWidget):
             painter.setPen(QPen(QColor("#38BDF8"), 1.5, Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(face_rect)
+
+        if self._histogram_visible and self._hist_rgb is not None:
+            paint_mini_histogram(painter, QRectF(self.rect()), self._hist_rgb)
 
         painter.end()
 
@@ -736,30 +512,38 @@ class _CompareCanvas(QWidget):
         self._zoom_factor = new_zoom
         self.update()
         self._sync_minimap()
+        self.zoom_display_changed.emit(self.current_zoom_percent())
         if not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
             self.viewport_changed.emit(self._cx_norm, self._cy_norm, self._zoom_factor)
         event.accept()
 
 
 class _CompareWipeCanvas(QWidget):
-    """
-    Before/After Split-Wipe curtain canvas comparing Slot A (left) and Slot B (right)
-    with a draggable vertical divider and synchronized pan/zoom.
-    """
+    """Before/After Split-Wipe curtain canvas comparing Slot A (left) and Slot B (right)."""
+
+    zoom_display_changed = Signal(int)
 
     def __init__(self, is_dark: bool = True, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._is_dark = is_dark
+        self._canvas_bg = "#121212" if is_dark else "#E5E9F0"
         self._qimg_a = QImage()
         self._qimg_b = QImage()
         self._pix_a = QPixmap()
         self._pix_b = QPixmap()
         self._name_a = "A"
         self._name_b = "B"
+        self._rot_a = 0
+        self._rot_b = 0
         self._peak_a: QPixmap | None = None
         self._peak_b: QPixmap | None = None
         self._clip_a: QPixmap | None = None
         self._clip_b: QPixmap | None = None
+        self._af_overlay = False
+        self._af_areas_a: list[Any] = []
+        self._af_areas_b: list[Any] = []
+        self._histogram_visible = False
+        self._hist_a: tuple[Sequence[float], Sequence[float], Sequence[float]] | None = None
         self._focus_peaking = False
         self._clipping_warnings = False
         self._cx_norm = 0.5
@@ -772,9 +556,13 @@ class _CompareWipeCanvas(QWidget):
         self.setMouseTracking(True)
         self.setMinimumSize(200, 160)
 
-    def set_dark_mode(self, is_dark: bool) -> None:
+    def set_palette_colors(self, is_dark: bool, canvas_bg: str) -> None:
         self._is_dark = bool(is_dark)
+        self._canvas_bg = canvas_bg
         self.update()
+
+    def set_dark_mode(self, is_dark: bool) -> None:
+        self.set_palette_colors(is_dark, "#121212" if is_dark else "#E5E9F0")
 
     def set_images(
         self,
@@ -785,12 +573,12 @@ class _CompareWipeCanvas(QWidget):
         rot_a: int = 0,
         rot_b: int = 0,
     ) -> None:
-        from PySide6.QtGui import QTransform
-
-        if rot_a % 360 and not qimg_a.isNull():
-            qimg_a = qimg_a.transformed(QTransform().rotate(rot_a % 360), Qt.TransformationMode.SmoothTransformation)
-        if rot_b % 360 and not qimg_b.isNull():
-            qimg_b = qimg_b.transformed(QTransform().rotate(rot_b % 360), Qt.TransformationMode.SmoothTransformation)
+        self._rot_a = int(rot_a) % 360
+        self._rot_b = int(rot_b) % 360
+        if self._rot_a and not qimg_a.isNull():
+            qimg_a = qimg_a.transformed(QTransform().rotate(self._rot_a), Qt.TransformationMode.SmoothTransformation)
+        if self._rot_b and not qimg_b.isNull():
+            qimg_b = qimg_b.transformed(QTransform().rotate(self._rot_b), Qt.TransformationMode.SmoothTransformation)
         self._qimg_a = qimg_a
         self._qimg_b = qimg_b
         self._pix_a = QPixmap.fromImage(qimg_a) if not qimg_a.isNull() else QPixmap()
@@ -801,34 +589,58 @@ class _CompareWipeCanvas(QWidget):
         self._peak_b = None
         self._clip_a = None
         self._clip_b = None
-        self._refresh_overlays()
+        self._hist_a = None
         self.update()
+        self.zoom_display_changed.emit(self.current_zoom_percent())
 
-    def _refresh_overlays(self) -> None:
-        if self._focus_peaking:
-            if self._peak_a is None and not self._qimg_a.isNull():
-                ov = compute_focus_peaking_overlay(self._qimg_a)
-                self._peak_a = QPixmap.fromImage(ov) if not ov.isNull() else QPixmap()
-            if self._peak_b is None and not self._qimg_b.isNull():
-                ov = compute_focus_peaking_overlay(self._qimg_b)
-                self._peak_b = QPixmap.fromImage(ov) if not ov.isNull() else QPixmap()
-        if self._clipping_warnings:
-            if self._clip_a is None and not self._qimg_a.isNull():
-                ov = compute_clipping_overlay(self._qimg_a)
-                self._clip_a = QPixmap.fromImage(ov) if not ov.isNull() else QPixmap()
-            if self._clip_b is None and not self._qimg_b.isNull():
-                ov = compute_clipping_overlay(self._qimg_b)
-                self._clip_b = QPixmap.fromImage(ov) if not ov.isNull() else QPixmap()
+    def set_overlay_results(
+        self,
+        slot: int,
+        peaking_qimg: QImage | None = None,
+        clipping_qimg: QImage | None = None,
+        hist_rgb: Any = None,
+    ) -> None:
+        if slot == 0:
+            if peaking_qimg is not None and not peaking_qimg.isNull():
+                self._peak_a = QPixmap.fromImage(peaking_qimg)
+            if clipping_qimg is not None and not clipping_qimg.isNull():
+                self._clip_a = QPixmap.fromImage(clipping_qimg)
+            if hist_rgb is not None:
+                self._hist_a = hist_rgb
+        else:
+            if peaking_qimg is not None and not peaking_qimg.isNull():
+                self._peak_b = QPixmap.fromImage(peaking_qimg)
+            if clipping_qimg is not None and not clipping_qimg.isNull():
+                self._clip_b = QPixmap.fromImage(clipping_qimg)
+        self.update()
 
     def set_focus_peaking(self, enabled: bool) -> None:
         self._focus_peaking = bool(enabled)
-        self._refresh_overlays()
         self.update()
 
     def set_clipping_warnings(self, enabled: bool) -> None:
         self._clipping_warnings = bool(enabled)
-        self._refresh_overlays()
         self.update()
+
+    def set_histogram_visible(self, enabled: bool) -> None:
+        self._histogram_visible = bool(enabled)
+        self.update()
+
+    def set_af_overlay(self, enabled: bool, areas_a: Sequence[Any] = (), areas_b: Sequence[Any] = ()) -> None:
+        self._af_overlay = bool(enabled)
+        self._af_areas_a = list(areas_a)
+        self._af_areas_b = list(areas_b)
+        self.update()
+
+    def current_zoom_percent(self) -> int:
+        ref = self._pix_a if not self._pix_a.isNull() else self._pix_b
+        if ref.isNull():
+            return 100
+        vw = max(1.0, float(self.width()))
+        vh = max(1.0, float(self.height()))
+        fit = min(vw / max(1.0, float(ref.width())), vh / max(1.0, float(ref.height())))
+        scale = fit if self._fit_mode else fit * self._zoom_factor
+        return max(1, int(round(scale * 100.0)))
 
     def zoom_fit(self) -> None:
         self._cx_norm = 0.5
@@ -836,6 +648,7 @@ class _CompareWipeCanvas(QWidget):
         self._zoom_factor = 1.0
         self._fit_mode = True
         self.update()
+        self.zoom_display_changed.emit(self.current_zoom_percent())
 
     def zoom_actual_1_to_1(self) -> None:
         ref = self._pix_a if not self._pix_a.isNull() else self._pix_b
@@ -845,6 +658,7 @@ class _CompareWipeCanvas(QWidget):
         self._zoom_factor = max(0.25, min(24.0, 1.0 / max(1e-4, fit)))
         self._fit_mode = False
         self.update()
+        self.zoom_display_changed.emit(self.current_zoom_percent())
 
     def zoom_to_face(self, face_box: tuple[float, float, float, float]) -> None:
         rx, ry, rw, rh = face_box
@@ -853,6 +667,7 @@ class _CompareWipeCanvas(QWidget):
         self._zoom_factor = max(1.5, min(12.0, 0.45 / max(0.05, rh)))
         self._fit_mode = False
         self.update()
+        self.zoom_display_changed.emit(self.current_zoom_percent())
 
     def _target_rect_for(self, pix: QPixmap) -> QRectF:
         if pix.isNull():
@@ -879,15 +694,14 @@ class _CompareWipeCanvas(QWidget):
         clipped = union.intersected(bounds)
         return clipped if clipped.width() >= 16.0 and clipped.height() >= 16.0 else bounds
 
-    def paintEvent(self, event) -> None:
+    def paintEvent(self, event: Any) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        painter.fillRect(self.rect(), QColor("#14171D" if self._is_dark else "#E8ECF1"))
+        painter.fillRect(self.rect(), QColor(self._canvas_bg))
 
         img_rect = self._visible_image_rect()
         split_x = self._curtain.split_x_in_rect(img_rect)
 
-        # Left side: A
         if not self._pix_a.isNull():
             painter.save()
             painter.setClipRect(QRectF(0, 0, split_x, float(self.height())))
@@ -897,9 +711,10 @@ class _CompareWipeCanvas(QWidget):
                 painter.drawPixmap(ra, self._peak_a, QRectF(0, 0, self._peak_a.width(), self._peak_a.height()))
             if self._clipping_warnings and self._clip_a and not self._clip_a.isNull():
                 painter.drawPixmap(ra, self._clip_a, QRectF(0, 0, self._clip_a.width(), self._clip_a.height()))
+            if self._af_overlay and self._af_areas_a:
+                paint_af_brackets(painter, ra, self._af_areas_a, rotation_deg=self._rot_a)
             painter.restore()
 
-        # Right side: B
         if not self._pix_b.isNull():
             painter.save()
             painter.setClipRect(QRectF(split_x, 0, float(self.width()) - split_x, float(self.height())))
@@ -909,6 +724,8 @@ class _CompareWipeCanvas(QWidget):
                 painter.drawPixmap(rb, self._peak_b, QRectF(0, 0, self._peak_b.width(), self._peak_b.height()))
             if self._clipping_warnings and self._clip_b and not self._clip_b.isNull():
                 painter.drawPixmap(rb, self._clip_b, QRectF(0, 0, self._clip_b.width(), self._clip_b.height()))
+            if self._af_overlay and self._af_areas_b:
+                paint_af_brackets(painter, rb, self._af_areas_b, rotation_deg=self._rot_b)
             painter.restore()
 
         paint_split_curtain_chrome(
@@ -919,7 +736,8 @@ class _CompareWipeCanvas(QWidget):
             right_label=f"B: {self._name_b}",
             is_dark=self._is_dark,
         )
-
+        if self._histogram_visible and self._hist_a is not None:
+            paint_mini_histogram(painter, QRectF(self.rect()), self._hist_a)
         painter.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -985,25 +803,77 @@ class _CompareWipeCanvas(QWidget):
         self._fit_mode = False
         self._zoom_factor = max(0.25, min(24.0, self._zoom_factor * factor))
         self.update()
+        self.zoom_display_changed.emit(self.current_zoom_percent())
         event.accept()
 
 
-class _ComparePane(QFrame):
-    """Single photo comparison pane with translucent header, canvas, sharpness badge, and culling footer."""
+class _PaneHeaderBar(QWidget):
+    """Slim 26px top header supporting drag-to-swap and double-click Solo mode."""
 
-    focused = Signal(int)                # slot_index
-    pin_toggled = Signal(int, bool)      # slot_index, is_pinned
-    rating_changed = Signal(int, int)    # media_id, rating
-    flag_toggled = Signal(int, int)      # media_id, new_flag
-    dismiss_requested = Signal(int)      # slot_index
-    delete_requested = Signal(int)       # slot_index
-    rotate_requested = Signal(int, int)  # slot_index, delta_deg
-    viewport_changed = Signal(int, float, float, float)  # slot_index, cx, cy, zoom
+    swap_drag_started = Signal(int)
+    double_clicked = Signal(int)
 
-    def __init__(self, slot_index: int, is_dark: bool = True, parent: QWidget | None = None) -> None:
+    def __init__(self, slot_index: int, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.slot_index = slot_index
-        self._is_dark = is_dark
+        self._press_pos = QPointF()
+        self._drag_started = False
+        self.setFixedHeight(26)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_pos = event.position()
+            self._drag_started = False
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if (
+            not self._drag_started
+            and (event.buttons() & Qt.MouseButton.LeftButton)
+            and (event.position() - self._press_pos).manhattanLength() >= 10
+        ):
+            self._drag_started = True
+            drag = QDrag(self)
+            mime = QMimeData()
+            mime.setData(COMPARE_MIME_SLOT_SWAP, str(self.slot_index).encode("utf-8"))
+            drag.setMimeData(mime)
+            drag.exec(Qt.DropAction.MoveAction)
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.double_clicked.emit(self.slot_index)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
+class _ComparePane(QFrame):
+    """Single photo comparison pane with slim 26px header, canvas, and calm 28px culling footer."""
+
+    focused = Signal(int)
+    pin_toggled = Signal(int, bool)
+    rating_changed = Signal(int, int)
+    flag_toggled = Signal(int, int)
+    favourite_toggled = Signal(int, bool)
+    dismiss_requested = Signal(int)
+    delete_requested = Signal(int)
+    rotate_requested = Signal(int, int)
+    viewport_changed = Signal(int, float, float, float)
+    zoom_display_changed = Signal(int, int)
+    swap_drop_requested = Signal(int, int)      # source_slot, target_slot
+    media_drop_requested = Signal(int, int)     # media_id, target_slot
+    header_double_clicked = Signal(int)         # slot_index
+
+    def __init__(self, slot_index: int, theme_name: str = "wlpg_aero", dark_backdrop: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.slot_index = slot_index
+        self._theme_name = theme_name
+        self._dark_backdrop = dark_backdrop
+        self._palette = _resolve_theme_palette(theme_name, dark_backdrop)
+        self._is_dark = self._palette["is_dark"] == "1"
+
         self.media_id: int | None = None
         self.detail: dict[str, Any] = {}
         self.exif_parts: dict[str, str] = {}
@@ -1012,58 +882,65 @@ class _ComparePane(QFrame):
         self.is_focused: bool = False
         self._rating: int = 0
         self._flag: int = 0
+        self._is_fav: bool = False
 
         self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setAcceptDrops(True)
         self._build_ui()
-        self.set_dark_mode(is_dark)
+        self._refresh_chrome_style()
+
+    def _slot_letter(self) -> str:
+        return ("A", "B", "C", "D")[self.slot_index] if self.slot_index < 4 else str(self.slot_index + 1)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # Top translucent header bar
-        self.header = QWidget(self)
-        self.header.setFixedHeight(34)
+        # Slim 26px top header
+        self.header = _PaneHeaderBar(self.slot_index, self)
+        self.header.double_clicked.connect(self.header_double_clicked.emit)
         h_lay = QHBoxLayout(self.header)
-        h_lay.setContentsMargins(8, 3, 8, 3)
-        h_lay.setSpacing(6)
+        h_lay.setContentsMargins(6, 2, 6, 2)
+        h_lay.setSpacing(5)
 
-        self.btn_pin = QPushButton("📌 Pin", self.header)
+        self.btn_pin = QPushButton("", self.header)
         self.btn_pin.setCheckable(True)
-        self.btn_pin.setFixedHeight(24)
+        self.btn_pin.setFixedSize(22, 20)
+        self.btn_pin.setIconSize(QSize(13, 13))
         self.btn_pin.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_pin.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_pin.setToolTip(
             "Pin this pane as your reference ('champion') photo.\n"
-            "While pinned, Left/Right arrow keys or clicking the filmstrip cycles the other pane through remaining candidates."
+            "While pinned, Left/Right or clicking the filmstrip cycles the other pane."
         )
         self.btn_pin.clicked.connect(lambda checked: self.pin_toggled.emit(self.slot_index, checked))
         h_lay.addWidget(self.btn_pin)
 
+        self.lbl_slot_badge = QLabel(self._slot_letter(), self.header)
+        self.lbl_slot_badge.setFixedSize(18, 18)
+        self.lbl_slot_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_slot_badge.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        h_lay.addWidget(self.lbl_slot_badge)
+
         self.lbl_title = QLabel("Empty Slot", self.header)
         self.lbl_title.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
+        self.lbl_title.setMinimumWidth(40)
         h_lay.addWidget(self.lbl_title, 1)
 
         self.lbl_exif = QLabel("", self.header)
         self.lbl_exif.setFont(QFont("Segoe UI", 8))
-        self.lbl_exif.setToolTip("Camera & exposure details (highlighted in amber where panes differ)")
+        self.lbl_exif.setToolTip("Compact exposure details (amber where 2+ panes differ)")
         h_lay.addWidget(self.lbl_exif)
 
         self.lbl_sharpest = QLabel("★ Sharpest", self.header)
-        self.lbl_sharpest.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
+        self.lbl_sharpest.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
         self.lbl_sharpest.setVisible(False)
-        self.lbl_sharpest.setToolTip(
-            "Highest Laplacian sharpness score among visible panes (face-weighted when faces are detected)."
-        )
+        self.lbl_sharpest.setToolTip("Highest Laplacian sharpness score among visible panes")
         self.lbl_sharpest.setStyleSheet(
-            "background-color: #16A34A; color: #FFFFFF; border-radius: 9px; padding: 2px 8px;"
+            "background-color: #16A34A; color: #FFFFFF; border-radius: 8px; padding: 1px 6px;"
         )
         h_lay.addWidget(self.lbl_sharpest)
-
-        self.lbl_sharp_score = QLabel("", self.header)
-        self.lbl_sharp_score.setFont(QFont("Segoe UI", 8))
-        self.lbl_sharp_score.setToolTip("Relative Laplacian sharpness score (higher = crisper focus / detail)")
-        h_lay.addWidget(self.lbl_sharp_score)
 
         root.addWidget(self.header)
 
@@ -1073,69 +950,131 @@ class _ComparePane(QFrame):
         self.canvas.viewport_changed.connect(
             lambda cx, cy, z: self.viewport_changed.emit(self.slot_index, cx, cy, z)
         )
+        self.canvas.zoom_display_changed.connect(
+            lambda pct: self.zoom_display_changed.emit(self.slot_index, pct)
+        )
         root.addWidget(self.canvas, 1)
 
-        # Bottom culling bar
+        # Calm 30px bottom culling bar
         self.footer = QWidget(self)
-        self.footer.setFixedHeight(34)
+        self.footer.setFixedHeight(30)
         f_lay = QHBoxLayout(self.footer)
-        f_lay.setContentsMargins(8, 3, 8, 3)
+        f_lay.setContentsMargins(8, 2, 8, 2)
         f_lay.setSpacing(4)
 
         self.star_btns: list[QPushButton] = []
         for s in range(1, 6):
             b = QPushButton("☆", self.footer)
-            b.setFixedSize(22, 22)
+            b.setFixedSize(24, 24)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setToolTip(f"Rate {s} star{'s' if s > 1 else ''} (Key {s}; click active to clear)")
             b.clicked.connect(lambda _chk=False, star=s: self._on_star_clicked(star))
             self.star_btns.append(b)
             f_lay.addWidget(b)
 
+        self.btn_fav = QPushButton("♥", self.footer)
+        self.btn_fav.setCheckable(True)
+        self.btn_fav.setFixedSize(25, 24)
+        self.btn_fav.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_fav.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_fav.setToolTip("Toggle Favourite (F)")
+        self.btn_fav.clicked.connect(self._on_fav_clicked)
+        f_lay.addWidget(self.btn_fav)
+
         self.btn_flag = QPushButton("⚑", self.footer)
         self.btn_flag.setCheckable(True)
-        self.btn_flag.setFixedSize(26, 22)
+        self.btn_flag.setFixedSize(25, 24)
+        self.btn_flag.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_flag.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_flag.setToolTip("Flag / Pick photo (Z / Insert)")
-        self.btn_flag.clicked.connect(self._on_flag_clicked)
+        self.btn_flag.setToolTip("Pick / Flag photo (Z)")
+        self.btn_flag.clicked.connect(self._on_pick_clicked)
         f_lay.addWidget(self.btn_flag)
 
+        self.btn_reject = QPushButton("✕", self.footer)
+        self.btn_reject.setCheckable(True)
+        self.btn_reject.setFixedSize(25, 24)
+        self.btn_reject.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_reject.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reject.setToolTip("Reject photo (X)")
+        self.btn_reject.clicked.connect(self._on_reject_clicked)
+        f_lay.addWidget(self.btn_reject)
+
         self.btn_rot_ccw = QPushButton("⟲", self.footer)
-        self.btn_rot_ccw.setFixedSize(24, 22)
+        self.btn_rot_ccw.setFixedSize(25, 24)
+        self.btn_rot_ccw.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_rot_ccw.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_rot_ccw.setToolTip("Quick rotate left 90° (view only)")
+        self.btn_rot_ccw.setToolTip("Rotate left 90° (view only)")
         self.btn_rot_ccw.clicked.connect(lambda: self.rotate_requested.emit(self.slot_index, -90))
         f_lay.addWidget(self.btn_rot_ccw)
 
         self.btn_rot_cw = QPushButton("⟳", self.footer)
-        self.btn_rot_cw.setFixedSize(24, 22)
+        self.btn_rot_cw.setFixedSize(25, 24)
+        self.btn_rot_cw.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_rot_cw.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_rot_cw.setToolTip("Quick rotate right 90° (view only)")
+        self.btn_rot_cw.setToolTip("Rotate right 90° (view only)")
         self.btn_rot_cw.clicked.connect(lambda: self.rotate_requested.emit(self.slot_index, 90))
         f_lay.addWidget(self.btn_rot_cw)
 
         f_lay.addStretch(1)
 
-        self.btn_dismiss = QPushButton("✕ Dismiss", self.footer)
-        self.btn_dismiss.setFixedHeight(24)
+        self.btn_dismiss = QPushButton("×", self.footer)
+        self.btn_dismiss.setFixedSize(25, 24)
+        self.btn_dismiss.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_dismiss.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_dismiss.setToolTip("Remove from comparison without deleting (X)")
+        self.btn_dismiss.setToolTip("Dismiss from Compare (Backspace)")
         self.btn_dismiss.clicked.connect(lambda: self.dismiss_requested.emit(self.slot_index))
         f_lay.addWidget(self.btn_dismiss)
 
-        self.btn_delete = QPushButton("🗑 Delete", self.footer)
-        self.btn_delete.setFixedHeight(24)
+        self.btn_delete = QPushButton("", self.footer)
+        self.btn_delete.setFixedSize(25, 24)
+        self.btn_delete.setIconSize(QSize(15, 15))
+        self.btn_delete.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btn_delete.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_delete.setToolTip("Move file to Recycle Bin (Del)")
+        self.btn_delete.setToolTip("Delete photo (Del)")
         self.btn_delete.clicked.connect(lambda: self.delete_requested.emit(self.slot_index))
         f_lay.addWidget(self.btn_delete)
 
         root.addWidget(self.footer)
 
-    def set_dark_mode(self, is_dark: bool) -> None:
-        self._is_dark = is_dark
-        self.canvas.set_dark_mode(is_dark)
+    def dragEnterEvent(self, event: Any) -> None:
+        md = event.mimeData()
+        if md and (md.hasFormat(COMPARE_MIME_MEDIA_ID) or md.hasFormat(COMPARE_MIME_SLOT_SWAP)):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event: Any) -> None:
+        md = event.mimeData()
+        if md and md.hasFormat(COMPARE_MIME_SLOT_SWAP):
+            try:
+                src_slot = int(bytes(md.data(COMPARE_MIME_SLOT_SWAP)).decode("utf-8"))
+                if src_slot != self.slot_index:
+                    self.swap_drop_requested.emit(src_slot, self.slot_index)
+                event.acceptProposedAction()
+                return
+            except Exception:
+                pass
+        if md and md.hasFormat(COMPARE_MIME_MEDIA_ID):
+            try:
+                mid = int(bytes(md.data(COMPARE_MIME_MEDIA_ID)).decode("utf-8"))
+                self.media_drop_requested.emit(mid, self.slot_index)
+                event.acceptProposedAction()
+                return
+            except Exception:
+                pass
+        super().dropEvent(event)
+
+    def apply_theme(self, theme_name: str, dark_backdrop: bool) -> None:
+        self._theme_name = theme_name
+        self._dark_backdrop = dark_backdrop
+        self._palette = _resolve_theme_palette(theme_name, dark_backdrop)
+        self._is_dark = self._palette["is_dark"] == "1"
+        self.canvas.set_palette_colors(self._is_dark, self._palette["canvas_bg"], self._palette["text_secondary"])
         self._refresh_chrome_style()
+
+    def set_dark_mode(self, is_dark: bool) -> None:
+        self.apply_theme("dark" if is_dark else "wlpg_aero", is_dark)
 
     def set_focused(self, focused: bool) -> None:
         self.is_focused = focused
@@ -1145,61 +1084,93 @@ class _ComparePane(QFrame):
         self.is_pinned = pinned
         self.btn_pin.blockSignals(True)
         self.btn_pin.setChecked(pinned)
-        self.btn_pin.setText("📌 Pinned" if pinned else "📌 Pin")
         self.btn_pin.blockSignals(False)
         self._refresh_chrome_style()
 
     def _refresh_chrome_style(self) -> None:
-        border_col = "#3B82F6" if self.is_focused else ("#2A3240" if self._is_dark else "#CBD5E1")
+        pal = self._palette
+        accent = pal["accent"]
+        border_col = accent if self.is_focused else pal["border_subtle"]
         border_w = 2 if self.is_focused else 1
-        bar_bg = "#171C24" if self._is_dark else "#F8FAFC"
-        bar_fg = "#F1F5F9" if self._is_dark else "#1E293B"
-        muted = "#94A3B8" if self._is_dark else "#64748B"
+        bar_bg = pal["chrome_bg"]
+        bar_fg = pal["text_primary"] if self.is_focused else pal["text_secondary"]
+        muted = pal["text_secondary"]
+        card_bg = pal["card_bg"]
 
         self.setStyleSheet(f"_ComparePane {{ border: {border_w}px solid {border_col}; background: {bar_bg}; }}")
-        self.header.setStyleSheet(f"background-color: {bar_bg}; color: {bar_fg}; border-bottom: 1px solid {border_col};")
-        self.footer.setStyleSheet(f"background-color: {bar_bg}; color: {bar_fg}; border-top: 1px solid {border_col};")
-        self.lbl_title.setStyleSheet(f"color: {bar_fg}; border: none; background: transparent;")
-        self.lbl_sharp_score.setStyleSheet(f"color: {muted}; border: none; background: transparent;")
+        self.header.setStyleSheet(f"background-color: {bar_bg}; color: {bar_fg}; border-bottom: 1px solid {pal['border_subtle']};")
+        self.footer.setStyleSheet(f"background-color: {bar_bg}; color: {bar_fg}; border-top: 1px solid {pal['border_subtle']};")
+        self.lbl_title.setStyleSheet(f"color: {pal['text_primary']}; border: none; background: transparent;")
 
-        pin_style = (
-            "QPushButton { background-color: #2563EB; color: #FFFFFF; border: 1px solid #3B82F6; border-radius: 3px; padding: 1px 7px; font-weight: bold; }"
+        self.lbl_slot_badge.setStyleSheet(
+            f"background-color: {accent if self.is_focused else card_bg}; "
+            f"color: {'#FFFFFF' if self.is_focused else muted}; "
+            f"border: 1px solid {accent if self.is_focused else pal['border_subtle']}; border-radius: 4px;"
+        )
+
+        self.btn_pin.setIcon(_make_vector_pin_icon("#FFFFFF" if self.is_pinned else muted, pinned=self.is_pinned))
+        self.btn_pin.setStyleSheet(
+            f"QPushButton {{ background-color: {accent}; border: 1px solid {accent}; border-radius: 4px; }}"
             if self.is_pinned
-            else f"QPushButton {{ background-color: {'#232A36' if self._is_dark else '#E2E8F0'}; color: {bar_fg}; border: 1px solid {'#3E4B5B' if self._is_dark else '#CBD5E1'}; border-radius: 3px; padding: 1px 7px; }}"
+            else f"QPushButton {{ background: transparent; border: 1px solid transparent; border-radius: 4px; }}"
+            f"QPushButton:hover {{ background: {card_bg}; border-color: {pal['border_subtle']}; }}"
         )
-        self.btn_pin.setStyleSheet(pin_style)
 
-        btn_bg = "#232A36" if self._is_dark else "#F1F5F9"
-        btn_bd = "#3E4B5B" if self._is_dark else "#CBD5E1"
-        rot_style = (
-            f"QPushButton {{ background-color: {btn_bg}; color: {bar_fg}; border: 1px solid {btn_bd}; border-radius: 3px; font-size: 12px; padding: 0; }}"
-            f"QPushButton:hover {{ border-color: #3B82F6; }}"
+        idle_fg = ("#94A3B8" if self.is_focused else "#7B899D") if self._is_dark else ("#475569" if self.is_focused else "#64748B")
+        hover_fg = "#F8FAFC" if self._is_dark else "#0F172A"
+        subtle_btn = (
+            f"QPushButton {{ background: transparent; color: {idle_fg}; border: 1px solid transparent; border-radius: 4px; font-size: 14px; padding: 0; }}"
+            f"QPushButton:hover {{ background: {card_bg}; border-color: {pal['border_subtle']}; color: {hover_fg}; }}"
         )
-        self.btn_rot_ccw.setStyleSheet(rot_style)
-        self.btn_rot_cw.setStyleSheet(rot_style)
-        self.btn_dismiss.setStyleSheet(
-            f"QPushButton {{ background-color: {btn_bg}; color: {bar_fg}; border: 1px solid {btn_bd}; border-radius: 3px; padding: 1px 8px; }}"
-        )
+        self.btn_rot_ccw.setStyleSheet(subtle_btn)
+        self.btn_rot_cw.setStyleSheet(subtle_btn)
+        self.btn_dismiss.setStyleSheet(subtle_btn)
+
+        self.btn_delete.setIcon(_make_vector_trash_icon(idle_fg, size=15))
         self.btn_delete.setStyleSheet(
-            "QPushButton { background-color: #B91C1C; color: #FFFFFF; border: 1px solid #DC2626; border-radius: 3px; padding: 1px 8px; }"
+            f"QPushButton {{ background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 0; }}"
+            f"QPushButton:hover {{ background: #EF4444; border-color: #EF4444; }}"
         )
         self._refresh_rating_flag_buttons()
 
     def _refresh_rating_flag_buttons(self) -> None:
-        star_off = "#64748B" if self._is_dark else "#94A3B8"
+        pal = self._palette
+        idle_fg = ("#94A3B8" if self.is_focused else "#7B899D") if self._is_dark else ("#475569" if self.is_focused else "#64748B")
+        hover_fg = "#F8FAFC" if self._is_dark else "#0F172A"
         for idx, b in enumerate(self.star_btns, start=1):
             filled = idx <= self._rating
             b.setText("★" if filled else "☆")
             b.setStyleSheet(
-                f"QPushButton {{ background: transparent; border: none; color: {'#F59E0B' if filled else star_off}; font-size: 13px; padding: 0; }}"
+                f"QPushButton {{ background: transparent; border: none; color: {'#F59E0B' if filled else idle_fg}; font-size: 14px; padding: 0; }}"
+                f"QPushButton:hover {{ color: {'#F59E0B' if filled else hover_fg}; }}"
             )
+
+        self.btn_fav.blockSignals(True)
+        self.btn_fav.setChecked(self._is_fav)
+        self.btn_fav.blockSignals(False)
+        self.btn_fav.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none; color: {'#FB7185' if self._is_fav else idle_fg}; font-size: 14px; padding: 0; }}"
+            f"QPushButton:hover {{ color: {'#FB7185' if self._is_fav else hover_fg}; }}"
+        )
+
         self.btn_flag.blockSignals(True)
-        self.btn_flag.setChecked(bool(self._flag))
+        self.btn_flag.setChecked(self._flag == 1)
         self.btn_flag.blockSignals(False)
         self.btn_flag.setStyleSheet(
-            "QPushButton { background-color: #DC2626; color: #FFFFFF; border: 1px solid #EF4444; border-radius: 3px; padding: 0; }"
-            if self._flag
-            else f"QPushButton {{ background: transparent; color: {star_off}; border: 1px solid {'#334155' if self._is_dark else '#CBD5E1'}; border-radius: 3px; padding: 0; }}"
+            "QPushButton { background-color: #22C55E; color: #FFFFFF; border: 1px solid #22C55E; border-radius: 4px; font-size: 13px; padding: 0; }"
+            if self._flag == 1
+            else f"QPushButton {{ background: transparent; color: {idle_fg}; border: 1px solid transparent; border-radius: 4px; font-size: 13px; padding: 0; }}"
+            f"QPushButton:hover {{ border-color: {pal['border_subtle']}; color: {hover_fg}; }}"
+        )
+
+        self.btn_reject.blockSignals(True)
+        self.btn_reject.setChecked(self._flag == -1)
+        self.btn_reject.blockSignals(False)
+        self.btn_reject.setStyleSheet(
+            "QPushButton { background-color: #EF4444; color: #FFFFFF; border: 1px solid #EF4444; border-radius: 4px; font-size: 13px; padding: 0; }"
+            if self._flag == -1
+            else f"QPushButton {{ background: transparent; color: {idle_fg}; border: 1px solid transparent; border-radius: 4px; font-size: 13px; padding: 0; }}"
+            f"QPushButton:hover {{ border-color: {pal['border_subtle']}; color: {hover_fg}; }}"
         )
 
     def _on_star_clicked(self, star: int) -> None:
@@ -1209,10 +1180,23 @@ class _ComparePane(QFrame):
         self.set_rating_ui(new_rating)
         self.rating_changed.emit(self.media_id, new_rating)
 
-    def _on_flag_clicked(self, checked: bool) -> None:
+    def _on_fav_clicked(self, checked: bool) -> None:
+        if self.media_id is None:
+            return
+        self.set_favourite_ui(checked)
+        self.favourite_toggled.emit(self.media_id, bool(checked))
+
+    def _on_pick_clicked(self, checked: bool) -> None:
         if self.media_id is None:
             return
         new_flag = 1 if checked else 0
+        self.set_flag_ui(new_flag)
+        self.flag_toggled.emit(self.media_id, new_flag)
+
+    def _on_reject_clicked(self, checked: bool) -> None:
+        if self.media_id is None:
+            return
+        new_flag = -1 if checked else 0
         self.set_flag_ui(new_flag)
         self.flag_toggled.emit(self.media_id, new_flag)
 
@@ -1221,7 +1205,32 @@ class _ComparePane(QFrame):
         self._refresh_rating_flag_buttons()
 
     def set_flag_ui(self, flag: int) -> None:
-        self._flag = 1 if flag else 0
+        ival = int(flag or 0)
+        self._flag = 1 if ival > 0 else (-1 if ival < 0 else 0)
+        self._refresh_rating_flag_buttons()
+
+    def set_favourite_ui(self, is_fav: bool) -> None:
+        self._is_fav = bool(is_fav)
+        self._refresh_rating_flag_buttons()
+
+    def load_metadata_only(self, media_id: int, detail: dict[str, Any], status_text: str = "Loading…") -> None:
+        self.media_id = int(media_id)
+        self.detail = dict(detail)
+        self.exif_parts = _format_exif_summary(detail)
+        self.sharpness_score = 0.0
+        self._rating = int(detail.get("rating") or 0)
+        if int(detail.get("is_rejected") or 0) == 1:
+            self._flag = -1
+        else:
+            self._flag = 1 if int(detail.get("flag") or 0) > 0 else 0
+        self._is_fav = bool(detail.get("is_favourite") or 0)
+
+        fname = str(detail.get("filename") or f"Media #{media_id}")
+        fm = self.lbl_title.fontMetrics()
+        self.lbl_title.setText(fm.elidedText(fname, Qt.TextElideMode.ElideMiddle, 220))
+        self.lbl_title.setToolTip(fname)
+        self.lbl_sharpest.setVisible(False)
+        self.canvas.clear_media(status_text)
         self._refresh_rating_flag_buttons()
 
     def load_media(
@@ -1231,28 +1240,34 @@ class _ComparePane(QFrame):
         qimg: QImage,
         face_boxes: Sequence[tuple[float, float, float, float]],
         sharpness: float,
+        *,
+        rotation_deg: int = 0,
+        cloud_only: bool = False,
     ) -> None:
         self.media_id = int(media_id)
         self.detail = dict(detail)
         self.exif_parts = _format_exif_summary(detail)
         self.sharpness_score = float(sharpness)
         self._rating = int(detail.get("rating") or 0)
-        self._flag = int(detail.get("flag") or 0)
+        if int(detail.get("is_rejected") or 0) == 1:
+            self._flag = -1
+        else:
+            self._flag = 1 if int(detail.get("flag") or 0) > 0 else 0
+        self._is_fav = bool(detail.get("is_favourite") or 0)
 
         fname = str(detail.get("filename") or f"Media #{media_id}")
-        w = int(detail.get("width") or qimg.width() or 0)
-        h = int(detail.get("height") or qimg.height() or 0)
-        dims = f"  ({w}×{h})" if w > 0 and h > 0 else ""
-        self.lbl_title.setText(f"{fname}{dims}")
-        self.lbl_sharp_score.setText(f"Sharp: {sharpness:.0f}")
-        self.canvas.set_image(qimg, face_boxes=face_boxes)
+        fm = self.lbl_title.fontMetrics()
+        self.lbl_title.setText(fm.elidedText(fname, Qt.TextElideMode.ElideMiddle, 220))
+        self.lbl_title.setToolTip(fname)
+        status = "Online-only file" if cloud_only else ("Unable to load image" if qimg.isNull() else "No image loaded")
+        self.canvas.set_image(qimg, face_boxes=face_boxes, rotation_deg=rotation_deg, status_text=status)
         self._refresh_rating_flag_buttons()
 
     def update_exif_html(self, differing_keys: set[str]) -> None:
-        hl_color = "#FBBF24" if self._is_dark else "#B45309"
-        muted = "#CBD5E1" if self._is_dark else "#475569"
+        hl_color = self._palette["warning"]
+        muted = self._palette["text_secondary"]
         spans: list[str] = []
-        for k in ("camera", "lens", "film_mode", "exposure", "aperture", "iso", "focal"):
+        for k in ("exposure", "aperture", "iso", "focal"):
             val = self.exif_parts.get(k, "")
             if not val:
                 continue
@@ -1260,21 +1275,24 @@ class _ComparePane(QFrame):
                 spans.append(f"<span style='color:{hl_color}; font-weight:bold;'>{val}</span>")
             else:
                 spans.append(f"<span style='color:{muted};'>{val}</span>")
-        self.lbl_exif.setText(" &nbsp; ".join(spans))
+        self.lbl_exif.setText(" · ".join(spans))
 
 
 class CompareMediaView(QWidget):
-    """
-    Multi-Photo Compare / Light Table View integrated into MainWindow's central_stack.
-    """
+    """Multi-Photo Compare / Light Table View integrated into MainWindow's central_stack."""
 
-    close_requested = Signal(object)            # last_winner_media_id | None
-    rating_changed = Signal(int, int)           # media_id, rating
-    flag_toggled = Signal(int, int)             # media_id, flag
-    media_deleted = Signal(int)                 # media_id
-    open_in_editor_requested = Signal(int)      # media_id
-    keep_winner_requested = Signal(int)         # media_id
-    focused_media_changed = Signal(object)      # media_id | None
+    close_requested = Signal(object)
+    rating_changed = Signal(int, int)
+    flag_toggled = Signal(int, int)
+    favourite_changed = Signal(int, bool)
+    media_deleted = Signal(int)
+    delete_requested = Signal(int)
+    open_in_editor_requested = Signal(int)
+    keep_winner_requested = Signal(int)
+    focused_media_changed = Signal(object)
+    controls_state_changed = Signal()
+
+    _SETTINGS_DARK_BACKDROP = "ui/compare_dark_backdrop"
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1283,14 +1301,20 @@ class CompareMediaView(QWidget):
 
         self._repo: Any = None
         self._thumb_repo: Any = None
-        self._is_dark: bool = True
+        self._theme_name: str = "wlpg_aero"
+        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        self._dark_backdrop: bool = bool(settings.value(self._SETTINGS_DARK_BACKDROP, False, type=bool))
+        self._is_dark: bool = False
+
         self._lock_sync: bool = True
         self._focus_peaking: bool = False
         self._clipping_warnings: bool = False
+        self._histogram_visible: bool = False
         self._af_overlay: bool = False
-        self._af_areas: list[Any] = []
         self._auto_advance: bool = False
-        self._layout_mode: str = "side_by_side"  # side_by_side | top_bottom | three_up | quad | wipe
+        self._solo_mode: bool = False
+        self._layout_mode: str = "side_by_side"
+        self._all_grid_ids: list[int] = []
         self._candidate_ids: list[int] = []
         self._active_ids: list[int] = []
         self._pinned_slot: int | None = None
@@ -1298,55 +1322,53 @@ class CompareMediaView(QWidget):
         self._face_cycle_index: int = -1
         self._sync_guard: bool = False
 
+        self._load_gen: int = 0
+        self._overlay_gen: int = 0
+        self._pool = QThreadPool.globalInstance()
+        self._inflight_loads: set[int] = set()
+
         self._detail_cache: dict[int, dict[str, Any]] = {}
         self._image_cache: dict[int, QImage] = {}
+        self._cloud_only_ids: set[int] = set()
         self._faces_cache: dict[int, list[tuple[float, float, float, float]]] = {}
         self._sharpness_cache: dict[int, float] = {}
+        self._overlay_cache: dict[tuple[int, int], tuple[QImage, QImage, Any]] = {}
         self._rotation_map: dict[int, int] = {}
 
         self._panes: list[_ComparePane] = []
         self._wipe_canvas: _CompareWipeCanvas | None = None
-        self._filmstrip_buttons: dict[int, QPushButton] = {}
-        self._filmstrip_base_pixmaps: dict[int, QPixmap] = {}
 
         self._build_ui()
-        self.set_dark_mode(False)
+        self.apply_theme_mode("wlpg_aero")
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # Workspace area for splitters
         self.workspace_host = QWidget(self)
         self.workspace_layout = QVBoxLayout(self.workspace_host)
         self.workspace_layout.setContentsMargins(0, 0, 0, 0)
         self.workspace_layout.setSpacing(0)
         root.addWidget(self.workspace_host, 1)
 
-        # Bottom Candidate Filmstrip (shown for 5+ items or whenever candidates > active panes)
-        self.filmstrip_bar = QFrame(self)
-        self.filmstrip_bar.setFixedHeight(86)
-        fb_lay = QVBoxLayout(self.filmstrip_bar)
-        fb_lay.setContentsMargins(8, 4, 8, 4)
-        fb_lay.setSpacing(2)
+        # Shared Bottom Info Strip (between workspace and filmstrip)
+        self.info_strip = QFrame(self)
+        self.info_strip.setFixedHeight(24)
+        is_lay = QHBoxLayout(self.info_strip)
+        is_lay.setContentsMargins(10, 0, 10, 0)
+        is_lay.setSpacing(8)
+        self.lbl_info_strip = QLabel("", self.info_strip)
+        self.lbl_info_strip.setFont(QFont("Segoe UI", 8))
+        is_lay.addWidget(self.lbl_info_strip, 1)
+        self.lbl_zoom_strip = QLabel("Zoom: 100%", self.info_strip)
+        self.lbl_zoom_strip.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
+        is_lay.addWidget(self.lbl_zoom_strip)
+        root.addWidget(self.info_strip)
 
-        self.lbl_filmstrip = QLabel("Candidates (Click to load challenger, Left/Right arrows to cycle)", self.filmstrip_bar)
-        self.lbl_filmstrip.setFont(QFont("Segoe UI", 8))
-        fb_lay.addWidget(self.lbl_filmstrip)
-
-        self.filmstrip_scroll = QScrollArea(self.filmstrip_bar)
-        self.filmstrip_scroll.setWidgetResizable(True)
-        self.filmstrip_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.filmstrip_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.filmstrip_host = QWidget(self.filmstrip_scroll)
-        self.filmstrip_row = QHBoxLayout(self.filmstrip_host)
-        self.filmstrip_row.setContentsMargins(0, 0, 0, 0)
-        self.filmstrip_row.setSpacing(6)
-        self.filmstrip_row.addStretch(1)
-        self.filmstrip_scroll.setWidget(self.filmstrip_host)
-        fb_lay.addWidget(self.filmstrip_scroll, 1)
-
+        # Virtualized Candidate Filmstrip
+        self.filmstrip_bar = CompareFilmstripBar(self)
+        self.filmstrip_bar.media_clicked.connect(self._on_filmstrip_clicked)
         self.filmstrip_bar.setVisible(False)
         root.addWidget(self.filmstrip_bar)
 
@@ -1354,24 +1376,51 @@ class CompareMediaView(QWidget):
         self._repo = repo
         self._thumb_repo = thumb_repo
 
+    def apply_theme_mode(self, theme_name: str) -> None:
+        self._theme_name = theme_name or "wlpg_aero"
+        self._apply_effective_theme()
+
     def set_dark_mode(self, is_dark: bool) -> None:
-        self._is_dark = bool(is_dark)
-        bg = "#11151B" if is_dark else "#F1F5F9"
-        fg = "#CBD5E1" if is_dark else "#334155"
-        bd = "#2A3240" if is_dark else "#CBD5E1"
+        tok = get_theme_tokens(self._theme_name)
+        if not tok.is_dark:
+            self._dark_backdrop = bool(is_dark)
+        self._apply_effective_theme()
+
+    def set_dark_backdrop(self, enabled: bool) -> None:
+        self._dark_backdrop = bool(enabled)
+        QSettings("PhotoGallery64", "PhotoGallery64").setValue(self._SETTINGS_DARK_BACKDROP, self._dark_backdrop)
+        self._apply_effective_theme()
+        self.controls_state_changed.emit()
+
+    @property
+    def dark_backdrop(self) -> bool:
+        return self._dark_backdrop
+
+    def is_app_theme_dark(self) -> bool:
+        return bool(get_theme_tokens(self._theme_name).is_dark)
+
+    def _apply_effective_theme(self) -> None:
+        pal = _resolve_theme_palette(self._theme_name, self._dark_backdrop)
+        self._is_dark = pal["is_dark"] == "1"
+        dark_override = not self.is_app_theme_dark() and self._dark_backdrop
+        bg = pal["chrome_bg"]
+        bd = pal["border_subtle"]
         self.setStyleSheet(
-            f"#CompareMediaView {{ background-color: {bg}; }}\n"
-            f"#CompareMediaView QSplitter {{ background-color: {bg}; }}\n"
+            f"#CompareMediaView {{ background-color: {pal['canvas_bg']}; }}\n"
+            f"#CompareMediaView QSplitter {{ background-color: {pal['canvas_bg']}; }}\n"
             f"#CompareMediaView QSplitter::handle {{ background-color: {bd}; }}\n"
-            f"#CompareMediaView QSplitter::handle:hover {{ background-color: #3B82F6; }}"
+            f"#CompareMediaView QSplitter::handle:hover {{ background-color: {pal['accent']}; }}"
         )
-        self.filmstrip_bar.setStyleSheet(f"background-color: {bg}; border-top: 1px solid {bd};")
-        self.lbl_filmstrip.setStyleSheet(f"color: {fg}; border: none; background: transparent;")
+        self.info_strip.setStyleSheet(
+            f"background-color: {bg}; border-top: 1px solid {bd}; color: {pal['text_secondary']};"
+        )
+        self.lbl_info_strip.setStyleSheet(f"color: {pal['text_secondary']}; border: none; background: transparent;")
+        self.lbl_zoom_strip.setStyleSheet(f"color: {pal['text_primary']}; border: none; background: transparent;")
         for p in self._panes:
-            p.set_dark_mode(is_dark)
+            p.apply_theme(self._theme_name, dark_override)
         if self._wipe_canvas is not None:
-            self._wipe_canvas.set_dark_mode(is_dark)
-        self._refresh_filmstrip_styles()
+            self._wipe_canvas.set_palette_colors(self._is_dark, pal["canvas_bg"])
+        self.filmstrip_bar.apply_theme(self._theme_name, dark_override=dark_override)
 
     @property
     def active_media_ids(self) -> list[int]:
@@ -1398,8 +1447,34 @@ class CompareMediaView(QWidget):
         return self._clipping_warnings
 
     @property
+    def histogram_visible(self) -> bool:
+        return self._histogram_visible
+
+    @property
     def auto_advance(self) -> bool:
         return self._auto_advance
+
+    def is_solo_mode(self) -> bool:
+        return self._solo_mode
+
+    def _pool_ids(self) -> list[int]:
+        seen: set[int] = set()
+        out: list[int] = []
+        for mid in [*self._candidate_ids, *self._all_grid_ids]:
+            imid = int(mid)
+            if imid not in seen:
+                seen.add(imid)
+                out.append(imid)
+        return out
+
+    def can_three_up(self) -> bool:
+        return len(self._pool_ids()) >= 3
+
+    def can_quad(self) -> bool:
+        return len(self._pool_ids()) >= 4
+
+    def can_auto_advance(self) -> bool:
+        return len(self._candidate_ids) > len(self._active_ids)
 
     def open_media_ids(
         self,
@@ -1408,28 +1483,23 @@ class CompareMediaView(QWidget):
         repo: Any = None,
         thumb_repo: Any = None,
     ) -> None:
-        """
-        Launch Compare View with smart selection handling:
-        - 1 photo: pair with next photo in grid (or burst neighbor < 3s).
-        - 2-4 photos: load all into active slots (2-Up, 3-Up, 2x2 Quad).
-        - 5+ photos: load first 2 into Slot A & Slot B + show Candidate Filmstrip.
-        """
         if repo is not None:
             self._repo = repo
         if thumb_repo is not None:
             self._thumb_repo = thumb_repo
 
-        self._detail_cache.clear()
-        self._image_cache.clear()
-        self._faces_cache.clear()
-        self._sharpness_cache.clear()
+        self._clear_caches()
+        self._load_gen += 1
+        self._overlay_gen += 1
         self._pinned_slot = None
         self._focused_slot = 0
         self._face_cycle_index = -1
+        self._solo_mode = False
+        self._all_grid_ids = [int(mid) for mid in dict.fromkeys(all_grid_ids or [])]
 
         clean_ids = [int(mid) for mid in dict.fromkeys(selected_ids)]
         if len(clean_ids) == 1:
-            pair_id = self._find_auto_pair(clean_ids[0], all_grid_ids or [])
+            pair_id = self._find_auto_pair(clean_ids[0], self._all_grid_ids)
             if pair_id is not None and pair_id != clean_ids[0]:
                 clean_ids.append(pair_id)
 
@@ -1449,6 +1519,7 @@ class CompareMediaView(QWidget):
 
         self._rebuild_panes_and_filmstrip()
         self._refresh_all_panes()
+        self.controls_state_changed.emit()
 
     def _find_auto_pair(self, media_id: int, all_grid_ids: Sequence[int]) -> int | None:
         grid_list = [int(x) for x in all_grid_ids]
@@ -1475,7 +1546,26 @@ class CompareMediaView(QWidget):
                 pass
         return None
 
-    def _ensure_loaded(self, media_id: int) -> tuple[dict[str, Any], QImage, list[tuple[float, float, float, float]], float]:
+    def _pull_neighbors_to_count(self, target_count: int) -> None:
+        if len(self._candidate_ids) >= target_count:
+            return
+        pool = self._all_grid_ids
+        if not pool:
+            return
+        existing = set(self._candidate_ids)
+        anchor = self._active_ids[-1] if self._active_ids else self._candidate_ids[-1]
+        start_idx = pool.index(anchor) if anchor in pool else 0
+        # Search forward from anchor, then backward
+        order = list(range(start_idx + 1, len(pool))) + list(range(start_idx - 1, -1, -1))
+        for i in order:
+            mid = pool[i]
+            if mid not in existing:
+                existing.add(mid)
+                self._candidate_ids.append(mid)
+                if len(self._candidate_ids) >= target_count:
+                    break
+
+    def _get_detail(self, media_id: int) -> dict[str, Any]:
         mid = int(media_id)
         if mid not in self._detail_cache:
             detail: dict[str, Any] = {"id": mid, "filename": f"Media #{mid}"}
@@ -1485,42 +1575,178 @@ class CompareMediaView(QWidget):
                 except Exception:
                     pass
             self._detail_cache[mid] = detail
-        detail = self._detail_cache[mid]
+        return self._detail_cache[mid]
 
+    def _resolve_file_path(self, detail: dict[str, Any]) -> str:
+        fpath = str(detail.get("file_path") or detail.get("full_path") or "")
+        if not fpath and detail.get("folder_path") and detail.get("filename"):
+            fpath = str(Path(str(detail["folder_path"])) / str(detail["filename"]))
+        return fpath
+
+    def _get_db_faces(self, media_id: int) -> list[tuple[float, float, float, float]]:
+        mid = int(media_id)
+        if mid in self._faces_cache:
+            return self._faces_cache[mid]
+        boxes: list[tuple[float, float, float, float]] = []
+        if self._repo is not None:
+            try:
+                conn = self._repo.engine.catalog_conn()
+                rows = conn.execute(
+                    "SELECT rect_x, rect_y, rect_w, rect_h FROM media_people "
+                    "WHERE media_id = ? AND COALESCE(state, 0) >= 0 ORDER BY rect_x ASC;",
+                    (mid,),
+                ).fetchall()
+                boxes = [
+                    (float(r["rect_x"]), float(r["rect_y"]), float(r["rect_w"]), float(r["rect_h"]))
+                    for r in rows
+                    if float(r["rect_w"] or 0.0) > 0 and float(r["rect_h"] or 0.0) > 0
+                ]
+            except Exception:
+                boxes = []
+        return boxes
+
+    def _ensure_loaded(self, media_id: int) -> tuple[dict[str, Any], QImage, list[tuple[float, float, float, float]], float]:
+        """Synchronous helper (also used by tests when caches are pre-populated)."""
+        mid = int(media_id)
+        detail = self._get_detail(mid)
         if mid not in self._image_cache:
-            fpath = detail.get("file_path") or ""
-            if not fpath and detail.get("folder_path") and detail.get("filename"):
-                fpath = str(Path(detail["folder_path"]) / str(detail["filename"]))
-            self._image_cache[mid] = _decode_media_image(fpath)
+            fpath = self._resolve_file_path(detail)
+            if _is_cloud_only_file(fpath):
+                self._cloud_only_ids.add(mid)
+                self._image_cache[mid] = QImage()
+            else:
+                self._image_cache[mid] = _decode_media_image(fpath)
         qimg = self._image_cache[mid]
-
         if mid not in self._faces_cache:
-            boxes: list[tuple[float, float, float, float]] = []
-            if self._repo is not None:
-                try:
-                    conn = self._repo.engine.catalog_conn()
-                    rows = conn.execute(
-                        "SELECT rect_x, rect_y, rect_w, rect_h FROM media_people "
-                        "WHERE media_id = ? AND COALESCE(state, 0) >= 0 ORDER BY rect_x ASC;",
-                        (mid,),
-                    ).fetchall()
-                    boxes = [
-                        (float(r["rect_x"]), float(r["rect_y"]), float(r["rect_w"]), float(r["rect_h"]))
-                        for r in rows
-                        if float(r["rect_w"] or 0.0) > 0 and float(r["rect_h"] or 0.0) > 0
-                    ]
-                except Exception:
-                    boxes = []
+            boxes = self._get_db_faces(mid)
             if not boxes and not qimg.isNull():
                 boxes = detect_faces_fallback(qimg)
             self._faces_cache[mid] = boxes
         faces = self._faces_cache[mid]
-
         if mid not in self._sharpness_cache:
             self._sharpness_cache[mid] = compute_laplacian_sharpness(qimg, face_boxes=faces)
-        sharp = self._sharpness_cache[mid]
+        return detail, qimg, faces, self._sharpness_cache[mid]
 
-        return detail, qimg, faces, sharp
+    def _request_async_load(self, media_id: int) -> None:
+        mid = int(media_id)
+        if mid in self._image_cache or mid in self._inflight_loads:
+            return
+        detail = self._get_detail(mid)
+        fpath = self._resolve_file_path(detail)
+        if _is_cloud_only_file(fpath):
+            self._cloud_only_ids.add(mid)
+            self._image_cache[mid] = QImage()
+            self._faces_cache[mid] = self._get_db_faces(mid)
+            self._sharpness_cache[mid] = 0.0
+            self._apply_loaded_to_panes(mid)
+            return
+
+        self._inflight_loads.add(mid)
+        worker = _CompareLoadWorker(self._load_gen, mid, fpath, self._get_db_faces(mid))
+        worker.signals.finished.connect(self._on_worker_loaded, Qt.ConnectionType.QueuedConnection)
+        self._pool.start(worker)
+
+    def _on_worker_loaded(
+        self,
+        gen: int,
+        media_id: int,
+        qimg: QImage,
+        face_boxes: list[tuple[float, float, float, float]],
+        sharpness: float,
+        cloud_only: bool,
+    ) -> None:
+        mid = int(media_id)
+        self._inflight_loads.discard(mid)
+        if gen != self._load_gen:
+            return
+        if cloud_only:
+            self._cloud_only_ids.add(mid)
+        self._image_cache[mid] = qimg
+        self._faces_cache[mid] = list(face_boxes)
+        self._sharpness_cache[mid] = float(sharpness)
+        self._apply_loaded_to_panes(mid)
+
+    def _apply_loaded_to_panes(self, media_id: int) -> None:
+        mid = int(media_id)
+        if mid not in self._active_ids:
+            return
+        if self._wipe_canvas is not None and len(self._active_ids) >= 2:
+            if mid in self._active_ids[:2]:
+                self._refresh_all_panes()
+            return
+        detail = self._get_detail(mid)
+        qimg = self._image_cache.get(mid, QImage())
+        faces = self._faces_cache.get(mid, [])
+        sharp = self._sharpness_cache.get(mid, 0.0)
+        rot = self._rotation_map.get(mid, 0)
+        cloud_only = mid in self._cloud_only_ids
+        for p in self._panes:
+            if p.media_id == mid:
+                p.load_media(mid, detail, qimg, faces, sharp, rotation_deg=rot, cloud_only=cloud_only)
+                self._maybe_request_overlays(mid, rot, qimg)
+        self._update_sharpness_and_exif_highlights()
+        self._update_info_strip()
+
+    def _maybe_request_overlays(self, media_id: int, rot_deg: int, qimg: QImage) -> None:
+        if qimg.isNull():
+            return
+        if not (self._focus_peaking or self._clipping_warnings or self._histogram_visible):
+            return
+        rot = int(rot_deg) % 360
+        key = (int(media_id), rot)
+        cached = self._overlay_cache.get(key)
+        if cached is not None:
+            pk, cl, hist = cached
+            need_pk = self._focus_peaking and pk.isNull()
+            need_cl = self._clipping_warnings and cl.isNull()
+            need_hi = self._histogram_visible and hist is None
+            if not (need_pk or need_cl or need_hi):
+                self._apply_overlay_to_ui(media_id, rot, pk, cl, hist)
+                return
+
+        work_img = qimg.transformed(QTransform().rotate(rot), Qt.TransformationMode.SmoothTransformation) if rot else qimg
+        worker = _CompareOverlayWorker(
+            self._overlay_gen,
+            int(media_id),
+            rot,
+            work_img,
+            want_peaking=self._focus_peaking,
+            want_clipping=self._clipping_warnings,
+            want_histogram=self._histogram_visible,
+        )
+        worker.signals.finished.connect(self._on_overlay_ready, Qt.ConnectionType.QueuedConnection)
+        self._pool.start(worker)
+
+    def _on_overlay_ready(
+        self,
+        gen: int,
+        media_id: int,
+        rot_deg: int,
+        peaking_qimg: QImage,
+        clipping_qimg: QImage,
+        hist_rgb: Any,
+    ) -> None:
+        if gen != self._overlay_gen:
+            return
+        key = (int(media_id), int(rot_deg) % 360)
+        prev_pk, prev_cl, prev_hist = self._overlay_cache.get(key, (QImage(), QImage(), None))
+        pk = peaking_qimg if not peaking_qimg.isNull() else prev_pk
+        cl = clipping_qimg if not clipping_qimg.isNull() else prev_cl
+        hi = hist_rgb if hist_rgb is not None else prev_hist
+        self._overlay_cache[key] = (pk, cl, hi)
+        self._apply_overlay_to_ui(media_id, rot_deg, pk, cl, hi)
+
+    def _apply_overlay_to_ui(
+        self, media_id: int, rot_deg: int, peaking: QImage, clipping: QImage, hist: Any
+    ) -> None:
+        for p in self._panes:
+            if p.media_id == media_id and (self._rotation_map.get(media_id, 0) % 360) == (rot_deg % 360):
+                p.canvas.set_overlay_results(peaking, clipping, hist)
+        if self._wipe_canvas is not None and len(self._active_ids) >= 2:
+            if self._active_ids[0] == media_id:
+                self._wipe_canvas.set_overlay_results(0, peaking, clipping, hist)
+            elif self._active_ids[1] == media_id:
+                self._wipe_canvas.set_overlay_results(1, peaking, clipping, hist)
 
     def _clear_workspace(self) -> None:
         while self.workspace_layout.count() > 0:
@@ -1534,17 +1760,24 @@ class CompareMediaView(QWidget):
         self._wipe_canvas = None
 
     def _make_pane(self, slot_idx: int) -> _ComparePane:
-        pane = _ComparePane(slot_idx, is_dark=self._is_dark, parent=self.workspace_host)
+        dark_override = not self.is_app_theme_dark() and self._dark_backdrop
+        pane = _ComparePane(slot_idx, theme_name=self._theme_name, dark_backdrop=dark_override, parent=self.workspace_host)
         pane.focused.connect(self._on_pane_focused)
         pane.pin_toggled.connect(self._on_pane_pin_toggled)
         pane.rating_changed.connect(self._on_pane_rating_changed)
         pane.flag_toggled.connect(self._on_pane_flag_toggled)
+        pane.favourite_toggled.connect(self._on_pane_favourite_toggled)
         pane.dismiss_requested.connect(self.dismiss_slot)
         pane.delete_requested.connect(self.delete_slot)
         pane.rotate_requested.connect(self._on_pane_rotate_requested)
         pane.viewport_changed.connect(self._on_pane_viewport_changed)
+        pane.zoom_display_changed.connect(self._on_pane_zoom_display_changed)
+        pane.swap_drop_requested.connect(self._on_pane_swap_drop)
+        pane.media_drop_requested.connect(self._on_pane_media_drop)
+        pane.header_double_clicked.connect(self._on_header_double_clicked)
         pane.canvas.set_focus_peaking(self._focus_peaking)
         pane.canvas.set_clipping_warnings(self._clipping_warnings)
+        pane.canvas.set_histogram_visible(self._histogram_visible)
         return pane
 
     def _rebuild_panes_and_filmstrip(self) -> None:
@@ -1555,9 +1788,13 @@ class CompareMediaView(QWidget):
 
         mode = self._layout_mode
         if mode == "wipe" and count >= 2:
+            pal = _resolve_theme_palette(self._theme_name, self._dark_backdrop)
             self._wipe_canvas = _CompareWipeCanvas(is_dark=self._is_dark, parent=self.workspace_host)
+            self._wipe_canvas.set_palette_colors(self._is_dark, pal["canvas_bg"])
             self._wipe_canvas.set_focus_peaking(self._focus_peaking)
             self._wipe_canvas.set_clipping_warnings(self._clipping_warnings)
+            self._wipe_canvas.set_histogram_visible(self._histogram_visible)
+            self._wipe_canvas.zoom_display_changed.connect(lambda pct: self.lbl_zoom_strip.setText(f"Zoom: {pct}%"))
             self.workspace_layout.addWidget(self._wipe_canvas)
             self._rebuild_filmstrip()
             return
@@ -1581,7 +1818,6 @@ class CompareMediaView(QWidget):
             sp.setSizes([333, 333, 333])
             self.workspace_layout.addWidget(sp)
         else:
-            # 2x2 Quad Grid
             v_sp = QSplitter(Qt.Orientation.Vertical, self.workspace_host)
             top_sp = QSplitter(Qt.Orientation.Horizontal, v_sp)
             bot_sp = QSplitter(Qt.Orientation.Horizontal, v_sp)
@@ -1599,161 +1835,90 @@ class CompareMediaView(QWidget):
 
         if self._focused_slot >= len(self._panes):
             self._focused_slot = 0
-        for idx, p in enumerate(self._panes):
-            p.set_focused(idx == self._focused_slot)
-            p.set_pinned(self._pinned_slot == idx)
-
+        self._apply_focus_and_solo_state()
         self._rebuild_filmstrip()
 
-    def _rebuild_filmstrip(self) -> None:
-        while self.filmstrip_row.count() > 1:
-            item = self.filmstrip_row.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.setParent(None)
-                w.deleteLater()
-        self._filmstrip_buttons.clear()
-        self._filmstrip_base_pixmaps.clear()
+    def _apply_focus_and_solo_state(self) -> None:
+        for idx, p in enumerate(self._panes):
+            is_foc = idx == self._focused_slot
+            p.set_focused(is_foc)
+            p.set_pinned(self._pinned_slot == idx)
+            p.canvas.set_minimap_allowed(is_foc or not self._lock_sync)
+            p.setVisible((not self._solo_mode) or is_foc)
 
+    def _rebuild_filmstrip(self) -> None:
         show_strip = len(self._candidate_ids) > len(self._active_ids) or len(self._candidate_ids) >= 5
         self.filmstrip_bar.setVisible(show_strip)
         if not show_strip:
             return
-
-        blobs: dict[int, bytes] = {}
-        if self._thumb_repo is not None:
-            try:
-                blobs = self._thumb_repo.get_webp_blobs_batch(self._candidate_ids)
-            except Exception:
-                blobs = {}
-
         for mid in self._candidate_ids:
-            btn = QPushButton(self.filmstrip_host)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.setFixedSize(64, 54)
-            btn.setIconSize(QSize(56, 46))
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            pm = QPixmap()
-            if mid in blobs:
-                pm.loadFromData(blobs[mid], "WEBP")
-            if pm.isNull():
-                detail, qimg, _, _ = self._ensure_loaded(mid)
-                if not qimg.isNull():
-                    pm = QPixmap.fromImage(qimg.scaled(56, 46, Qt.AspectRatioMode.KeepAspectRatio))
-                btn.setToolTip(str(detail.get("filename") or f"Media #{mid}"))
-            if not pm.isNull():
-                self._filmstrip_base_pixmaps[mid] = pm.scaled(
-                    56, 46, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-                )
-            else:
-                btn.setText(str(mid))
-            btn.clicked.connect(lambda _chk=False, m=mid: self._on_filmstrip_clicked(m))
-            self._filmstrip_buttons[mid] = btn
-            self.filmstrip_row.insertWidget(self.filmstrip_row.count() - 1, btn)
-
-        self._refresh_filmstrip_badges()
-        self._refresh_filmstrip_styles()
+            self._get_detail(mid)
+        self.filmstrip_bar.set_items(
+            self._candidate_ids,
+            self._active_ids,
+            self._pinned_slot,
+            self._detail_cache,
+            self._thumb_repo,
+        )
         if self._af_overlay:
             self.set_af_overlay(True)
 
     def _refresh_filmstrip_badges(self) -> None:
-        from PySide6.QtGui import QIcon
-
-        pinned_mid = (
-            self._active_ids[self._pinned_slot]
-            if self._pinned_slot is not None and 0 <= self._pinned_slot < len(self._active_ids)
-            else None
-        )
-        for mid, btn in self._filmstrip_buttons.items():
-            base = self._filmstrip_base_pixmaps.get(mid)
-            if base is None or base.isNull():
-                continue
-            detail = self._detail_cache.get(mid)
-            if detail is None and self._repo is not None:
-                try:
-                    detail = self._repo.get_media_detail(mid) or {}
-                    self._detail_cache[mid] = detail
-                except Exception:
-                    detail = {}
-            detail = detail or {}
-            rating = int(detail.get("rating") or 0)
-            flag = int(detail.get("flag") or 0)
-            is_pinned = pinned_mid == mid
-
-            if rating <= 0 and flag <= 0 and not is_pinned:
-                btn.setIcon(QIcon(base))
-                continue
-
-            canvas = QPixmap(56, 46)
-            canvas.fill(Qt.GlobalColor.transparent)
-            p = QPainter(canvas)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            dx = (56 - base.width()) // 2
-            dy = (46 - base.height()) // 2
-            p.drawPixmap(dx, dy, base)
-            p.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
-
-            if is_pinned:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor("#2563EB"))
-                p.drawRoundedRect(1, 1, 16, 13, 3, 3)
-                p.setPen(QColor("#FFFFFF"))
-                p.drawText(QRectF(1, 1, 16, 13), Qt.AlignmentFlag.AlignCenter, "P")
-
-            if flag > 0:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor("#16A34A"))
-                p.drawRoundedRect(39, 1, 16, 13, 3, 3)
-                p.setPen(QColor("#FFFFFF"))
-                p.drawText(QRectF(39, 1, 16, 13), Qt.AlignmentFlag.AlignCenter, "⚑")
-
-            if rating > 0:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(15, 23, 42, 210))
-                p.drawRoundedRect(29, 32, 26, 13, 3, 3)
-                p.setPen(QColor("#FBBF24"))
-                p.drawText(QRectF(29, 32, 26, 13), Qt.AlignmentFlag.AlignCenter, f"★{rating}")
-
-            p.end()
-            btn.setIcon(QIcon(canvas))
-
-    def _refresh_filmstrip_styles(self) -> None:
-        for mid, btn in self._filmstrip_buttons.items():
-            is_active = mid in self._active_ids
-            if is_active:
-                btn.setStyleSheet("QPushButton { border: 2px solid #3B82F6; border-radius: 4px; background: #1E3A5F; }")
-            else:
-                bd = "#334155" if self._is_dark else "#CBD5E1"
-                bg = "#1E242E" if self._is_dark else "#FFFFFF"
-                btn.setStyleSheet(f"QPushButton {{ border: 1px solid {bd}; border-radius: 4px; background: {bg}; }}")
+        self.filmstrip_bar.update_active_state(self._active_ids, self._pinned_slot)
 
     def _refresh_all_panes(self) -> None:
         if self._wipe_canvas is not None and len(self._active_ids) >= 2:
             mid_a, mid_b = self._active_ids[0], self._active_ids[1]
-            det_a, q_a, _, _ = self._ensure_loaded(mid_a)
-            det_b, q_b, _, _ = self._ensure_loaded(mid_b)
+            det_a = self._get_detail(mid_a)
+            det_b = self._get_detail(mid_b)
+            q_a = self._image_cache.get(mid_a)
+            q_b = self._image_cache.get(mid_b)
+            if q_a is None:
+                self._request_async_load(mid_a)
+                q_a = QImage()
+            if q_b is None:
+                self._request_async_load(mid_b)
+                q_b = QImage()
+            rot_a = self._rotation_map.get(mid_a, 0)
+            rot_b = self._rotation_map.get(mid_b, 0)
             self._wipe_canvas.set_images(
                 q_a,
                 q_b,
                 name_a=str(det_a.get("filename") or f"#{mid_a}"),
                 name_b=str(det_b.get("filename") or f"#{mid_b}"),
-                rot_a=self._rotation_map.get(mid_a, 0),
-                rot_b=self._rotation_map.get(mid_b, 0),
+                rot_a=rot_a,
+                rot_b=rot_b,
             )
+            self._maybe_request_overlays(mid_a, rot_a, q_a)
+            self._maybe_request_overlays(mid_b, rot_b, q_b)
             self._refresh_filmstrip_badges()
-            self._refresh_filmstrip_styles()
+            self._update_info_strip()
+            if self._af_overlay:
+                self.set_af_overlay(True)
             return
 
         if not self._panes:
             return
         for pane, mid in zip(self._panes, self._active_ids):
-            detail, qimg, faces, sharp = self._ensure_loaded(mid)
-            pane.load_media(mid, detail, qimg, faces, sharp)
-            rot = self._rotation_map.get(mid, 0)
-            if rot:
-                pane.canvas.set_image(qimg, face_boxes=faces, rotation_deg=rot)
+            detail = self._get_detail(mid)
+            if mid in self._image_cache:
+                qimg = self._image_cache[mid]
+                faces = self._faces_cache.get(mid, [])
+                sharp = self._sharpness_cache.get(mid, 0.0)
+                rot = self._rotation_map.get(mid, 0)
+                pane.load_media(mid, detail, qimg, faces, sharp, rotation_deg=rot, cloud_only=mid in self._cloud_only_ids)
+                self._maybe_request_overlays(mid, rot, qimg)
+            else:
+                pane.load_metadata_only(mid, detail, status_text="Loading…")
+                self._request_async_load(mid)
 
-        # Highlight sharpest pane
+        self._update_sharpness_and_exif_highlights()
+        self._refresh_filmstrip_badges()
+        self._update_info_strip()
+        if self._af_overlay:
+            self.set_af_overlay(True)
+
+    def _update_sharpness_and_exif_highlights(self) -> None:
         if len(self._panes) >= 2:
             best_score = max(p.sharpness_score for p in self._panes)
             best_assigned = False
@@ -1766,56 +1931,170 @@ class CompareMediaView(QWidget):
             for p in self._panes:
                 p.lbl_sharpest.setVisible(False)
 
-        # Highlight differing EXIF tags across panes
         diff_keys: set[str] = set()
         if len(self._panes) >= 2:
-            for k in ("camera", "lens", "film_mode", "exposure", "aperture", "iso", "focal"):
-                vals = {p.exif_parts.get(k, "") for p in self._panes}
-                if len(vals) > 1:
+            for k in ("exposure", "aperture", "iso", "focal"):
+                non_empty_vals = {p.exif_parts.get(k, "") for p in self._panes if p.exif_parts.get(k, "")}
+                if len(non_empty_vals) >= 2:
                     diff_keys.add(k)
         for p in self._panes:
             p.update_exif_html(diff_keys)
 
-        self._refresh_filmstrip_badges()
-        self._refresh_filmstrip_styles()
-        if self._af_overlay:
-            self.set_af_overlay(True)
+    def _update_info_strip(self) -> None:
+        slot = min(self._focused_slot, max(0, len(self._active_ids) - 1))
+        if not self._active_ids:
+            self.lbl_info_strip.setText("")
+            self.lbl_zoom_strip.setText("Zoom: 100%")
+            return
+        mid = self._active_ids[slot]
+        det = self._get_detail(mid)
+        letter = ("A", "B", "C", "D")[slot] if slot < 4 else str(slot + 1)
+        fname = str(det.get("filename") or f"Media #{mid}")
+        parts: list[str] = [f"{letter}: {fname}"]
+
+        w = int(det.get("width") or 0)
+        h = int(det.get("height") or 0)
+        if (w <= 0 or h <= 0) and mid in self._image_cache and not self._image_cache[mid].isNull():
+            w = self._image_cache[mid].width()
+            h = self._image_cache[mid].height()
+        if w > 0 and h > 0:
+            mp = (w * h) / 1_000_000.0
+            parts.append(f"{w} × {h} ({mp:.1f} MP)")
+
+        fsize = det.get("file_size")
+        if fsize in (None, 0):
+            fpath = self._resolve_file_path(det)
+            if fpath and os.path.exists(fpath) and not _is_cloud_only_file(fpath):
+                try:
+                    fsize = os.path.getsize(fpath)
+                except OSError:
+                    fsize = 0
+        if fsize and int(fsize) > 0:
+            mb = int(fsize) / (1024.0 * 1024.0)
+            parts.append(f"{mb:.1f} MB" if mb >= 0.1 else f"{int(fsize) // 1024} KB")
+
+        exif = _format_exif_summary(det)
+        for key in ("camera", "lens", "film_mode"):
+            if exif.get(key):
+                parts.append(exif[key])
+
+        self.lbl_info_strip.setText(" · ".join(parts))
+        if self._wipe_canvas is not None:
+            pct = self._wipe_canvas.current_zoom_percent()
+        elif 0 <= slot < len(self._panes):
+            pct = self._panes[slot].canvas.current_zoom_percent()
+        else:
+            pct = 100
+        self.lbl_zoom_strip.setText(f"Zoom: {pct}%")
 
     # ------------------------------------------------------------------
     # Public Ribbon / Keyboard Actions
     # ------------------------------------------------------------------
     def set_layout_mode(self, mode: str) -> None:
-        if mode == "quad" and len(self._candidate_ids) >= 4 and len(self._active_ids) < 4:
-            self._active_ids = list(self._candidate_ids[:4])
-        elif mode == "three_up" and len(self._candidate_ids) >= 3 and len(self._active_ids) < 3:
-            self._active_ids = list(self._candidate_ids[:3])
+        self._solo_mode = False
+        if mode == "quad":
+            self._pull_neighbors_to_count(4)
+            if len(self._candidate_ids) >= 4:
+                for mid in self._candidate_ids:
+                    if mid not in self._active_ids and len(self._active_ids) < 4:
+                        self._active_ids.append(mid)
+        elif mode == "three_up":
+            self._pull_neighbors_to_count(3)
+            if len(self._candidate_ids) >= 3:
+                for mid in self._candidate_ids:
+                    if mid not in self._active_ids and len(self._active_ids) < 3:
+                        self._active_ids.append(mid)
         elif mode in ("side_by_side", "top_bottom", "wipe") and len(self._active_ids) > 2:
             self._active_ids = list(self._active_ids[:2])
         self._layout_mode = mode
         self._rebuild_panes_and_filmstrip()
         self._refresh_all_panes()
+        self.controls_state_changed.emit()
 
     def swap_panes(self) -> None:
-        if len(self._active_ids) >= 2:
-            self._active_ids[0], self._active_ids[1] = self._active_ids[1], self._active_ids[0]
+        n = len(self._active_ids)
+        if n < 2:
+            return
+        if self._layout_mode in ("side_by_side", "top_bottom", "wipe") or n == 2:
+            a, b = 0, 1
+        else:
+            a = min(self._focused_slot, n - 1)
+            b = (a + 1) % n
+        self._active_ids[a], self._active_ids[b] = self._active_ids[b], self._active_ids[a]
+        self._refresh_all_panes()
+
+    def _on_pane_swap_drop(self, src_slot: int, dst_slot: int) -> None:
+        if 0 <= src_slot < len(self._active_ids) and 0 <= dst_slot < len(self._active_ids) and src_slot != dst_slot:
+            self._active_ids[src_slot], self._active_ids[dst_slot] = self._active_ids[dst_slot], self._active_ids[src_slot]
+            self._focused_slot = dst_slot
+            self._apply_focus_and_solo_state()
             self._refresh_all_panes()
+
+    def _on_pane_media_drop(self, media_id: int, target_slot: int) -> None:
+        if target_slot < 0 or target_slot >= len(self._active_ids):
+            return
+        mid = int(media_id)
+        if mid in self._active_ids:
+            other_slot = self._active_ids.index(mid)
+            if other_slot != target_slot:
+                self._active_ids[other_slot], self._active_ids[target_slot] = self._active_ids[target_slot], self._active_ids[other_slot]
+        else:
+            self._active_ids[target_slot] = mid
+        self._focused_slot = target_slot
+        self._apply_focus_and_solo_state()
+        self._refresh_all_panes()
+
+    def toggle_solo_mode(self) -> None:
+        if len(self._panes) <= 1:
+            self._solo_mode = False
+            return
+        self._solo_mode = not self._solo_mode
+        self._apply_focus_and_solo_state()
+        self.controls_state_changed.emit()
+
+    def _on_header_double_clicked(self, slot_idx: int) -> None:
+        self._focused_slot = slot_idx
+        self.toggle_solo_mode()
 
     def set_lock_sync(self, enabled: bool) -> None:
         self._lock_sync = bool(enabled)
+        self._apply_focus_and_solo_state()
 
     def set_focus_peaking(self, enabled: bool) -> None:
         self._focus_peaking = bool(enabled)
         for p in self._panes:
             p.canvas.set_focus_peaking(self._focus_peaking)
+            if p.media_id is not None and p.media_id in self._image_cache:
+                self._maybe_request_overlays(p.media_id, self._rotation_map.get(p.media_id, 0), self._image_cache[p.media_id])
         if self._wipe_canvas is not None:
             self._wipe_canvas.set_focus_peaking(self._focus_peaking)
+            for mid in self._active_ids[:2]:
+                if mid in self._image_cache:
+                    self._maybe_request_overlays(mid, self._rotation_map.get(mid, 0), self._image_cache[mid])
 
     def set_clipping_warnings(self, enabled: bool) -> None:
         self._clipping_warnings = bool(enabled)
         for p in self._panes:
             p.canvas.set_clipping_warnings(self._clipping_warnings)
+            if p.media_id is not None and p.media_id in self._image_cache:
+                self._maybe_request_overlays(p.media_id, self._rotation_map.get(p.media_id, 0), self._image_cache[p.media_id])
         if self._wipe_canvas is not None:
             self._wipe_canvas.set_clipping_warnings(self._clipping_warnings)
+            for mid in self._active_ids[:2]:
+                if mid in self._image_cache:
+                    self._maybe_request_overlays(mid, self._rotation_map.get(mid, 0), self._image_cache[mid])
+
+    def set_histogram_visible(self, enabled: bool) -> None:
+        self._histogram_visible = bool(enabled)
+        for p in self._panes:
+            p.canvas.set_histogram_visible(self._histogram_visible)
+            if p.media_id is not None and p.media_id in self._image_cache:
+                self._maybe_request_overlays(p.media_id, self._rotation_map.get(p.media_id, 0), self._image_cache[p.media_id])
+        if self._wipe_canvas is not None:
+            self._wipe_canvas.set_histogram_visible(self._histogram_visible)
+            if self._active_ids and self._active_ids[0] in self._image_cache:
+                mid = self._active_ids[0]
+                self._maybe_request_overlays(mid, self._rotation_map.get(mid, 0), self._image_cache[mid])
 
     def set_af_overlay(self, enabled: bool) -> int:
         """Toggle camera MakerNote AF focus point boxes across Compare panes; returns count of AF boxes found."""
@@ -1823,20 +2102,25 @@ class CompareMediaView(QWidget):
         total_areas = 0
         from src.core.af_area_parser import get_af_areas
 
-        repo = getattr(self, "_repo", None) or getattr(self, "catalog_repo", None)
+        def _areas_for(mid: int) -> list[Any]:
+            det = self._get_detail(mid)
+            fp = self._resolve_file_path(det)
+            if not fp or _is_cloud_only_file(fp):
+                return []
+            try:
+                return list(get_af_areas(fp) or [])
+            except Exception:
+                return []
+
+        if self._wipe_canvas is not None:
+            a_areas = _areas_for(self._active_ids[0]) if (self._af_overlay and len(self._active_ids) >= 1) else []
+            b_areas = _areas_for(self._active_ids[1]) if (self._af_overlay and len(self._active_ids) >= 2) else []
+            total_areas = len(a_areas) + len(b_areas)
+            self._wipe_canvas.set_af_overlay(self._af_overlay, a_areas, b_areas)
+            return total_areas
+
         for idx, p in enumerate(self._panes):
-            areas: list[Any] = []
-            if self._af_overlay and idx < len(self._active_ids):
-                mid = self._active_ids[idx]
-                det = repo.get_media_detail(int(mid)) if repo is not None else None
-                fp = det.get("full_path") if det else None
-                if not fp and det and det.get("folder_path") and det.get("filename"):
-                    fp = str(Path(str(det["folder_path"])) / str(det["filename"]))
-                if fp:
-                    try:
-                        areas = list(get_af_areas(fp) or [])
-                    except Exception:
-                        areas = []
+            areas = _areas_for(self._active_ids[idx]) if (self._af_overlay and idx < len(self._active_ids)) else []
             total_areas += len(areas)
             p.canvas.set_af_overlay(self._af_overlay, areas)
         return total_areas
@@ -1864,7 +2148,6 @@ class CompareMediaView(QWidget):
             p.canvas.zoom_fit()
 
     def zoom_to_faces(self) -> None:
-        """Zoom each pane individually to its Nth detected face, cycling on repeated clicks."""
         if self._wipe_canvas is not None and self._active_ids:
             faces = self._faces_cache.get(self._active_ids[0], [])
             if faces:
@@ -1877,7 +2160,6 @@ class CompareMediaView(QWidget):
             return
         max_faces = max((len(p.canvas._face_boxes) for p in self._panes), default=0)
         if max_faces <= 0:
-            # No detected faces: zoom into center crop cleanly
             for p in self._panes:
                 p.canvas.set_normalized_viewport(0.5, 0.5, 2.5, fit_mode=False)
             return
@@ -1893,7 +2175,6 @@ class CompareMediaView(QWidget):
         self._on_pane_pin_toggled(idx, self._pinned_slot != idx)
 
     def cycle_challenger(self, delta: int) -> None:
-        """Cycle the unpinned challenger pane through remaining candidates."""
         if len(self._candidate_ids) <= 1 or len(self._active_ids) < 2:
             return
         target_slot = 1 if self._pinned_slot != 1 else 0
@@ -1918,12 +2199,12 @@ class CompareMediaView(QWidget):
         if removed_mid in self._candidate_ids:
             self._candidate_ids.remove(removed_mid)
 
-        # Promote next candidate if available
         replacement = next((m for m in self._candidate_ids if m not in self._active_ids), None)
         if replacement is not None:
             self._active_ids[slot_idx] = replacement
             self._refresh_all_panes()
             self._rebuild_filmstrip()
+            self.controls_state_changed.emit()
             return
 
         self._active_ids.pop(slot_idx)
@@ -1934,24 +2215,36 @@ class CompareMediaView(QWidget):
 
         if len(self._active_ids) <= 1:
             winner = self._active_ids[0] if self._active_ids else None
-            self.close_requested.emit(winner)
+            self.close_compare(winner_override=winner)
             return
 
         if len(self._active_ids) == 3:
             self._layout_mode = "three_up"
         elif len(self._active_ids) == 2 and self._layout_mode in ("three_up", "quad"):
             self._layout_mode = "side_by_side"
+        self._solo_mode = False
         self._rebuild_panes_and_filmstrip()
         self._refresh_all_panes()
+        self.controls_state_changed.emit()
+
+    def on_external_media_deleted(self, media_id: int) -> None:
+        mid = int(media_id)
+        if mid in self._active_ids:
+            self.dismiss_slot(self._active_ids.index(mid))
+        elif mid in self._candidate_ids:
+            self._candidate_ids.remove(mid)
+            self._rebuild_filmstrip()
+            self.controls_state_changed.emit()
 
     def delete_slot(self, slot_idx: int) -> None:
         if slot_idx < 0 or slot_idx >= len(self._active_ids):
             return
         mid = self._active_ids[slot_idx]
+        if self.receivers(self.delete_requested) > 0:
+            self.delete_requested.emit(mid)
+            return
         detail = self._detail_cache.get(mid) or {}
-        fpath = detail.get("file_path") or ""
-        if not fpath and detail.get("folder_path") and detail.get("filename"):
-            fpath = str(Path(detail["folder_path"]) / str(detail["filename"]))
+        fpath = self._resolve_file_path(detail)
         if fpath and os.path.exists(fpath):
             try:
                 from send2trash import send2trash
@@ -1980,10 +2273,30 @@ class CompareMediaView(QWidget):
         if 0 <= winner_slot < len(self._active_ids):
             self.open_in_editor_requested.emit(self._active_ids[winner_slot])
 
-    def close_compare(self) -> None:
-        winner_slot = self._pinned_slot if self._pinned_slot is not None else self._focused_slot
-        winner_id = self._active_ids[winner_slot] if 0 <= winner_slot < len(self._active_ids) else None
+    def _clear_caches(self) -> None:
+        self._load_gen += 1
+        self._overlay_gen += 1
+        self._inflight_loads.clear()
+        self._detail_cache.clear()
+        self._image_cache.clear()
+        self._cloud_only_ids.clear()
+        self._faces_cache.clear()
+        self._sharpness_cache.clear()
+        self._overlay_cache.clear()
+        self.filmstrip_bar.clear_cache()
+
+    def close_compare(self, winner_override: int | None = None) -> None:
+        winner_id = winner_override
+        if winner_id is None:
+            winner_slot = self._pinned_slot if self._pinned_slot is not None else self._focused_slot
+            winner_id = self._active_ids[winner_slot] if 0 <= winner_slot < len(self._active_ids) else None
+        self._solo_mode = False
+        self._clear_caches()
         self.close_requested.emit(winner_id)
+
+    def hideEvent(self, event: Any) -> None:
+        self._clear_caches()
+        super().hideEvent(event)
 
     # ------------------------------------------------------------------
     # Internal Slots
@@ -1997,14 +2310,13 @@ class CompareMediaView(QWidget):
 
     def _on_pane_focused(self, slot_idx: int) -> None:
         self._focused_slot = slot_idx
-        for idx, p in enumerate(self._panes):
-            p.set_focused(idx == slot_idx)
+        self._apply_focus_and_solo_state()
+        self._update_info_strip()
         self.focused_media_changed.emit(self.focused_media_id())
 
     def _on_pane_pin_toggled(self, slot_idx: int, checked: bool) -> None:
         self._pinned_slot = slot_idx if checked else None
-        for idx, p in enumerate(self._panes):
-            p.set_pinned(self._pinned_slot == idx)
+        self._apply_focus_and_solo_state()
         self._refresh_filmstrip_badges()
 
     def _on_pane_rotate_requested(self, slot_idx: int, delta_deg: int) -> None:
@@ -2012,11 +2324,15 @@ class CompareMediaView(QWidget):
             mid = self._active_ids[slot_idx]
             new_deg = self._panes[slot_idx].canvas.rotate_by(delta_deg)
             self._rotation_map[mid] = new_deg
+            if mid in self._image_cache:
+                self._maybe_request_overlays(mid, new_deg, self._image_cache[mid])
+
+    def _on_pane_zoom_display_changed(self, slot_idx: int, pct: int) -> None:
+        if slot_idx == self._focused_slot:
+            self.lbl_zoom_strip.setText(f"Zoom: {pct}%")
 
     def _maybe_auto_advance_for_media(self, media_id: int) -> None:
-        if not self._auto_advance:
-            return
-        if len(self._candidate_ids) <= len(self._active_ids):
+        if not self._auto_advance or len(self._candidate_ids) <= len(self._active_ids):
             return
         if media_id not in self._active_ids:
             return
@@ -2029,7 +2345,6 @@ class CompareMediaView(QWidget):
             if media_id != pinned_mid:
                 self.cycle_challenger(1)
             return
-        # No pane pinned: advance the slot that was just rated/flagged to the next unshown candidate
         slot_idx = self._active_ids.index(media_id)
         other_active = {mid for i, mid in enumerate(self._active_ids) if i != slot_idx}
         available = [mid for mid in self._candidate_ids if mid not in other_active]
@@ -2052,10 +2367,10 @@ class CompareMediaView(QWidget):
                 self._repo.set_rating([media_id], rating)
             except Exception:
                 pass
-        if media_id in self._detail_cache:
-            self._detail_cache[media_id]["rating"] = rating
+        det = self._get_detail(media_id)
+        det["rating"] = rating
+        self.filmstrip_bar.update_media_detail(media_id, det)
         self.rating_changed.emit(media_id, rating)
-        self._refresh_filmstrip_badges()
         self._maybe_auto_advance_for_media(media_id)
 
     def _on_pane_flag_toggled(self, media_id: int, flag: int) -> None:
@@ -2064,22 +2379,46 @@ class CompareMediaView(QWidget):
                 self._repo.set_flag([media_id], flag)
             except Exception:
                 pass
-        if media_id in self._detail_cache:
-            self._detail_cache[media_id]["flag"] = flag
+        det = self._get_detail(media_id)
+        det["flag"] = 1 if flag > 0 else 0
+        det["is_rejected"] = 1 if flag < 0 else 0
+        self.filmstrip_bar.update_media_detail(media_id, det)
         self.flag_toggled.emit(media_id, flag)
-        self._refresh_filmstrip_badges()
         self._maybe_auto_advance_for_media(media_id)
+
+    def _on_pane_favourite_toggled(self, media_id: int, is_fav: bool) -> None:
+        if self._repo is not None:
+            try:
+                self._repo.batch_update_favourite([media_id], bool(is_fav))
+            except Exception:
+                pass
+        det = self._get_detail(media_id)
+        det["is_favourite"] = 1 if is_fav else 0
+        self.filmstrip_bar.update_media_detail(media_id, det)
+        self.favourite_changed.emit(media_id, bool(is_fav))
 
     def _on_keep_winner_only(self, media_id: int) -> None:
         self._on_pane_flag_toggled(media_id, 1)
         self.keep_winner_requested.emit(media_id)
-        self.close_requested.emit(media_id)
+        self.close_compare(winner_override=media_id)
 
     def _on_filmstrip_clicked(self, media_id: int) -> None:
-        if media_id in self._active_ids or len(self._active_ids) < 2:
+        if len(self._active_ids) < 1:
             return
-        target_slot = 1 if self._pinned_slot != 1 else 0
-        self._active_ids[target_slot] = media_id
+        mid = int(media_id)
+        if mid in self._active_ids:
+            other_slot = self._active_ids.index(mid)
+            foc = min(self._focused_slot, len(self._active_ids) - 1)
+            if other_slot != foc:
+                self._active_ids[other_slot], self._active_ids[foc] = self._active_ids[foc], self._active_ids[other_slot]
+                self._refresh_all_panes()
+            return
+        foc = min(self._focused_slot, len(self._active_ids) - 1)
+        if self._pinned_slot != foc:
+            target_slot = foc
+        else:
+            target_slot = next((i for i in range(len(self._active_ids)) if i != self._pinned_slot), foc)
+        self._active_ids[target_slot] = mid
         self._refresh_all_panes()
 
     def _on_pane_viewport_changed(self, source_slot: int, cx_norm: float, cy_norm: float, zoom_factor: float) -> None:
@@ -2100,8 +2439,16 @@ class CompareMediaView(QWidget):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
+        mods = event.modifiers()
         if key == Qt.Key.Key_Escape:
-            self.close_compare()
+            if self._solo_mode:
+                self.toggle_solo_mode()
+            else:
+                self.close_compare()
+            event.accept()
+            return
+        if key == Qt.Key.Key_Space and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+            self.toggle_solo_mode()
             event.accept()
             return
         if key == Qt.Key.Key_Right:
@@ -2112,11 +2459,18 @@ class CompareMediaView(QWidget):
             self.cycle_challenger(-1)
             event.accept()
             return
-        if key == Qt.Key.Key_F:
+        if key == Qt.Key.Key_F and (mods & Qt.KeyboardModifier.ShiftModifier):
             self.zoom_to_faces()
             event.accept()
             return
-        if key == Qt.Key.Key_X:
+        if key == Qt.Key.Key_F and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+            if 0 <= self._focused_slot < len(self._panes):
+                p = self._panes[self._focused_slot]
+                if p.media_id is not None:
+                    p._on_fav_clicked(not p._is_fav)
+            event.accept()
+            return
+        if key == Qt.Key.Key_Backspace:
             self.dismiss_focused_pane()
             event.accept()
             return
@@ -2126,12 +2480,22 @@ class CompareMediaView(QWidget):
             return
         if (
             key in (Qt.Key.Key_Z, Qt.Key.Key_Insert)
-            and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier))
+            and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier))
             and 0 <= self._focused_slot < len(self._panes)
         ):
             p = self._panes[self._focused_slot]
             if p.media_id is not None:
-                p._on_flag_clicked(not bool(p._flag))
+                p._on_pick_clicked(p._flag != 1)
+            event.accept()
+            return
+        if (
+            key == Qt.Key.Key_X
+            and not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier))
+            and 0 <= self._focused_slot < len(self._panes)
+        ):
+            p = self._panes[self._focused_slot]
+            if p.media_id is not None:
+                p._on_reject_clicked(p._flag != -1)
             event.accept()
             return
         if Qt.Key.Key_0 <= key <= Qt.Key.Key_5 and 0 <= self._focused_slot < len(self._panes):

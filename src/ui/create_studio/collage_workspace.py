@@ -1102,6 +1102,11 @@ class CollageWorkspace(CreateWorkspaceBase):
             return True
         return False
 
+    def cleanup(self) -> None:
+        if hasattr(self, "_hq_preview_timer") and self._hq_preview_timer is not None:
+            self._hq_preview_timer.stop()
+        super().cleanup()
+
     def apply_theme_mode(self, theme_name: str) -> None:
         super().apply_theme_mode(theme_name)
         tok = get_theme_tokens(self._theme_name)
@@ -1393,7 +1398,7 @@ class CollageWorkspace(CreateWorkspaceBase):
         self.btn_bg_color = QToolButton(self.grp_grid)
         self.btn_bg_color.setFixedSize(36, 36)
         self.btn_bg_color.setIcon(
-            make_rainbow_color_wheel_icon(is_dark_theme(getattr(self, "_theme_mode", "wlpg_aero")), 32)
+            make_rainbow_color_wheel_icon(is_dark_theme(self._theme_name), 32)
         )
         self.btn_bg_color.setIconSize(QSize(32, 32))
         self.btn_bg_color.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1669,7 +1674,7 @@ class CollageWorkspace(CreateWorkspaceBase):
     def _refresh_bg_swatch_styles(self) -> None:
         if hasattr(self, "btn_bg_color"):
             self.btn_bg_color.setIcon(
-                make_rainbow_color_wheel_icon(is_dark_theme(getattr(self, "_theme_mode", "wlpg_aero")), 32)
+                make_rainbow_color_wheel_icon(is_dark_theme(self._theme_name), 32)
             )
         tok = get_theme_tokens(self._theme_name)
         cur_hex = self.bg_color.name().lower()

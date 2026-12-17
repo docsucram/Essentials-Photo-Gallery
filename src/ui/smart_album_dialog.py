@@ -1170,14 +1170,17 @@ class SmartAlbumDialog(QDialog):
         except Exception:
             cnt = 0
         noun = "item" if cnt == 1 else "items"
+        is_dark = bool(getattr(self, "_is_dark", False))
         if invalid_count > 0:
             self.live_preview_label.setText(
                 f"Live Preview: {cnt:,} matching {noun} ({invalid_count} incomplete condition{'s' if invalid_count != 1 else ''})"
             )
-            self.live_preview_label.setStyleSheet("font-weight: 600; color: #B45309;")
+            col = "#FBBF24" if is_dark else "#B45309"
+            self.live_preview_label.setStyleSheet(f"font-weight: 600; color: {col};")
         else:
             self.live_preview_label.setText(f"Live Preview: {cnt:,} matching {noun}")
-            self.live_preview_label.setStyleSheet("font-weight: 600; color: #1d4ed8;")
+            col = "#60A5FA" if is_dark else "#1D4ED8"
+            self.live_preview_label.setStyleSheet(f"font-weight: 600; color: {col};")
         return cnt
 
     def _on_accept(self) -> None:

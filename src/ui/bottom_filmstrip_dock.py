@@ -1117,9 +1117,16 @@ class BottomFilmstripDock(QDockWidget):
         self.lbl_count.setText("")
         self.btn_close.setVisible(False)
         if has_title:
+            from PySide6.QtWidgets import QMainWindow
+
             self.tray_layout.setContentsMargins(6, 2, 6, 4)
-            self.setMinimumHeight(104)
-            self.setMaximumHeight(168)
+            hint_h = max(0, int(widget.sizeHint().height()))
+            target_h = max(128, min(176, (hint_h + 22 + 8 + 14) if hint_h > 0 else 138))
+            self.setMinimumHeight(124)
+            self.setMaximumHeight(184)
+            mw = self.parentWidget()
+            if isinstance(mw, QMainWindow):
+                mw.resizeDocks([self], [target_h], Qt.Orientation.Vertical)
         else:
             self.tray_layout.setContentsMargins(0, 0, 0, 0)
             self.setMinimumHeight(92)

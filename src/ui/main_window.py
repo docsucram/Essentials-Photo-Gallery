@@ -3487,15 +3487,20 @@ class PhotoGalleryMainWindow(QMainWindow):
             state["filter"] = filt
             self._push_nav_state(state)
 
-        # If navigating away while in map view, media viewer, people directory, or batch view, return central stack to grid view
-        if hasattr(self, "_map_view") and self._map_view is not None and self.central_stack.currentWidget() == self._map_view:
-            self.show_grid_view()
-        elif self._is_active_lazy_view("_media_viewer"):
-            self.show_grid_view()
-        elif self.central_stack.currentWidget() in (getattr(self, "_people_directory_view", None), getattr(self, "_albums_view", None), getattr(self, "_timeline_view", None)):
-            self.show_grid_view()
-        elif self._is_active_lazy_view("_batch_people_view"):
-            self.close_batch_people_view()
+        # If navigating away while in media viewer, people directory, or batch view, return central stack to grid view.
+        # When in WorldMapView, keep the map open and scope its pins to the selected nav filter.
+        in_map_view = (
+            hasattr(self, "_map_view")
+            and self._map_view is not None
+            and self.central_stack.currentWidget() is self._map_view
+        )
+        if not in_map_view:
+            if self._is_active_lazy_view("_media_viewer"):
+                self.show_grid_view()
+            elif self.central_stack.currentWidget() in (getattr(self, "_people_directory_view", None), getattr(self, "_albums_view", None), getattr(self, "_timeline_view", None)):
+                self.show_grid_view()
+            elif self._is_active_lazy_view("_batch_people_view"):
+                self.close_batch_people_view()
 
         # Check if single person filter is active -> show PersonHeaderBar
         selected_pids = self.left_nav_dock.current_filter_state().get("person_ids", ())
@@ -3519,6 +3524,10 @@ class PhotoGalleryMainWindow(QMainWindow):
                 if hasattr(self, "_hybrid_search"):
                     self._hybrid_search.on_search_text_changed(pending_txt)
         self.rebuild_and_run_query()
+        if in_map_view:
+            from src.ui.main_window_nav_helpers import sync_map_scope_from_nav
+
+            sync_map_scope_from_nav(self)
         if getattr(self, "_scroll_to_top_pending", False):
             self._scroll_to_top_pending = False
             self.grid_view.scrollToTop()
@@ -3710,6 +3719,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         pdv = self.people_directory_view
         self.central_stack.setCurrentWidget(pdv)
         self.ribbon.set_active_mode("people")
+        from src.ui.batch_people_zoom_helpers import enter_people_directory_zoom; enter_people_directory_zoom(self)
         pdv.refresh_directory()
         self.scope_bar.set_scope_label("People directory")
         self.ribbon.set_scope_label("People")
@@ -3725,8 +3735,10 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.grid_view.set_person_header(None)
         self.card_delegate.set_face_crop_person_id(None)
         av = self.albums_view
+        av.repo.set_include_private(bool(getattr(self.catalog_repo, "include_private", False)))
         self.central_stack.setCurrentWidget(av)
         self.ribbon.set_active_mode("albums")
+        from src.ui.batch_people_zoom_helpers import enter_albums_zoom; enter_albums_zoom(self)
         av.set_section_filter(sec)
         av.refresh()
         self.scope_bar.set_scope_label(label)
@@ -3738,12 +3750,22 @@ class PhotoGalleryMainWindow(QMainWindow):
     def _on_albums_view_album_selected(self, album_id: int, album_name: str) -> None:
         self._active_map_media_ids = None
         self.left_nav_dock._select_album_scope(album_id=int(album_id), album_name=album_name)
+        if self.central_stack.currentWidget() is not self.grid_view:
+            self.show_grid_view()
+            self.rebuild_and_run_query()
 
     def _on_albums_view_smart_album_selected(self, smart_album_id: int, smart_album_name: str) -> None:
         self._active_map_media_ids = None
         self.left_nav_dock._select_smart_album_scope(
             smart_album_id=int(smart_album_id), smart_album_name=smart_album_name
         )
+        if self.central_stack.currentWidget() is not self.grid_view:
+            self.show_grid_view()
+            self.rebuild_and_run_query()
+
+    def _on_albums_view_builtin_smart_album_selected(self, key: str) -> None:
+        from src.ui.main_window_albums import activate_builtin_smart_album
+        activate_builtin_smart_album(self, key)
 
     def open_compare_view(self, media_ids: list[int] | None = None) -> None:
         """Open the Multi-Photo Compare / Light Table view for the selected or active grid photos."""
@@ -3784,9 +3806,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.right_tag_dock.setVisible(False)
         if hasattr(self, "bottom_dock") and getattr(self, "_active_create_workspace", None) is None:
             self.bottom_dock.hide()
-        is_dark_theme = _is_dark_theme(getattr(self, "current_theme", "wlpg_aero"))
+        theme_name = getattr(self, "current_theme", "wlpg_aero")
         self.compare_view.bind_repositories(self.catalog_repo, self.thumb_repo)
-        self.compare_view.set_dark_mode(is_dark_theme)
+        self.compare_view.apply_theme_mode(theme_name)
         self.compare_view.open_media_ids(photo_ids, all_grid_ids=all_grid_ids, repo=self.catalog_repo, thumb_repo=self.thumb_repo)
         self.central_stack.setCurrentWidget(self.compare_view)
         self.ribbon.set_active_mode("compare")
@@ -3803,10 +3825,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.ribbon.btn_cmp_clipping.setChecked(self.compare_view.clipping_warnings)
         if hasattr(self.ribbon, "btn_cmp_auto_advance"):
             self.ribbon.btn_cmp_auto_advance.setChecked(self.compare_view.auto_advance)
-        if hasattr(self.ribbon, "btn_cmp_dark_bg"):
-            self.ribbon.btn_cmp_dark_bg.blockSignals(True)
-            self.ribbon.btn_cmp_dark_bg.setChecked(is_dark_theme)
-            self.ribbon.btn_cmp_dark_bg.blockSignals(False)
+        from src.ui.secondary_view_factory import sync_compare_ribbon_controls
+
+        sync_compare_ribbon_controls(self)
         if hasattr(self.ribbon, "btn_cmp_tag_pane"):
             self.ribbon.btn_cmp_tag_pane.blockSignals(True)
             self.ribbon.btn_cmp_tag_pane.setChecked(False)
@@ -3822,6 +3843,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.central_stack.setCurrentWidget(self.duplicate_finder_view)
             self.ribbon.set_active_mode("duplicates")
             self.setWindowTitle("Find Duplicates & Bursts - Essentials Photo Gallery")
+            from src.ui.batch_people_zoom_helpers import enter_duplicates_zoom; enter_duplicates_zoom(self)
+            self._update_status_counts()
             return
         self.left_nav_dock.setVisible(True)
         self.right_tag_dock.setVisible(True)
@@ -3833,13 +3856,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                 pass
 
     def _on_duplicates_zoom_changed(self, card_width: int) -> None:
-        if not hasattr(self, "slider_status_zoom"):
-            return
-        t = max(0.0, min(1.0, (float(card_width) - 220.0) / (650.0 - 220.0)))
-        status_val = int(round(72 + t * (320 - 72)))
-        self.slider_status_zoom.blockSignals(True)
-        self.slider_status_zoom.setValue(status_val)
-        self.slider_status_zoom.blockSignals(False)
+        from src.ui.batch_people_zoom_helpers import sync_duplicates_zoom_slider
+        sync_duplicates_zoom_slider(self, card_width)
 
     def _on_duplicates_media_selected(self, media_id: int) -> None:
         if not hasattr(self, "right_tag_dock") or not self._is_active_lazy_view("_duplicate_finder_view"):
@@ -5092,10 +5110,28 @@ class PhotoGalleryMainWindow(QMainWindow):
             return
         pdv = getattr(self, "_people_directory_view", None)
         if pdv is not None and current == pdv:
-            cnt = len(getattr(pdv, "_all_named_people", []))
+            cnt = pdv.visible_named_people_count() if hasattr(pdv, "visible_named_people_count") else len(getattr(pdv, "_all_named_people", []))
             word = "person" if cnt == 1 else "people"
             self.lbl_status_counts.setText(f"{cnt:,} {word}")
             self.right_tag_dock.set_total_view_count(cnt)
+            return
+        tv = getattr(self, "_timeline_view", None)
+        if tv is not None and current == tv:
+            if tv.current_level() == "months":
+                cnt, total = len(getattr(tv, "_month_counts", {})), sum(getattr(tv, "_month_counts", {}).values())
+                word = "month" if cnt == 1 else "months"
+            else:
+                yc = getattr(tv, "_year_counts", [])
+                cnt, total = len(yc), sum(c for _, c in yc)
+                word = "year" if cnt == 1 else "years"
+            self.lbl_status_counts.setText(f"{cnt:,} {word} · {total:,} {'item' if total == 1 else 'items'}")
+            self.right_tag_dock.set_total_view_count(total)
+            return
+        dfv = getattr(self, "_duplicate_finder_view", None)
+        if dfv is not None and current == dfv:
+            cnt = len(getattr(dfv, "groups", []))
+            marked = sum(1 for g in getattr(dfv, "groups", []) for it in g.items if it.is_selected_for_removal)
+            self.lbl_status_counts.setText(f"{cnt:,} {'group' if cnt == 1 else 'groups'} · {marked:,} marked")
             return
 
         total = self.catalog_model.total_media_count
@@ -7570,6 +7606,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             return
 
         self.central_stack.setCurrentWidget(self.grid_view)
+        if getattr(self, "_gallery_zoom_val_backup", None) is not None:
+            from src.ui.batch_people_zoom_helpers import restore_gallery_zoom_slider; restore_gallery_zoom_slider(self)
         if bpv is not None:
             bpv.set_use_ribbon_mode(False)
         self.ribbon.set_active_mode("grid")
@@ -7712,6 +7750,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._map_view.map_stats_Changed.connect(self._on_map_stats_changed)
             self._map_view.open_media_requested.connect(self.open_single_viewer)
             self.right_tag_dock.map_location_selected.connect(self._on_dock_map_location_selected)
+            self._map_view.apply_theme_mode(getattr(self, "current_theme", "wlpg_aero"))
             self.central_stack.addWidget(self._map_view)
         return self._map_view
 
@@ -11176,10 +11215,10 @@ class PhotoGalleryMainWindow(QMainWindow):
                     selected_records=sel_records,
                     current_folder=active_folder_path,
                 )
-                dark_now = bool(getattr(self, "_dark_mode", False))
-                if self.duplicate_finder_view.is_dark != dark_now:
-                    self.duplicate_finder_view.set_dark_mode(dark_now)
+                self.duplicate_finder_view.apply_theme_mode(getattr(self, "current_theme", "wlpg_aero"))
                 self.duplicate_finder_view.ensure_workspace_visible()
+                from src.ui.batch_people_zoom_helpers import enter_duplicates_zoom; enter_duplicates_zoom(self)
+                self._update_status_counts()
             except Exception as e:
                 logger.error(f"Error initializing duplicate finder view: {e}")
 
@@ -11773,14 +11812,6 @@ class PhotoGalleryMainWindow(QMainWindow):
             zoom_lvl = max(0.2, min(factor, 4.0))
             mv.current_zoom_mode = "custom"
             mv.graphics_view.set_zoom(zoom_lvl)
-            return
-
-        dfv = getattr(self, "_duplicate_finder_view", None)
-        if dfv is not None and self.central_stack.currentWidget() == dfv:
-            # Map status slider (72..420) to duplicate card width (220..650)
-            t = (size_px - 72) / (420 - 72)
-            card_w = int(220 + t * (650 - 220))
-            dfv.slider_zoom.setValue(card_w)
             return
 
         self.ribbon.slider_zoom.blockSignals(True)
@@ -12382,12 +12413,17 @@ class PhotoGalleryMainWindow(QMainWindow):
                 getattr(self, "_batch_people_view", None),
                 getattr(self, "_duplicate_finder_view", None),
                 getattr(self, "_compare_view", None),
+                getattr(self, "_map_view", None),
             ):
                 if w is not None:
                     if hasattr(w, "apply_theme_mode"):
                         w.apply_theme_mode(tok.name)
                     elif hasattr(w, "set_dark_mode"):
                         w.set_dark_mode(is_dark)
+                    if w is getattr(self, "_compare_view", None):
+                        from src.ui.secondary_view_factory import sync_compare_ribbon_controls
+
+                        sync_compare_ribbon_controls(self)
                     if w is _ribbon_ref:
                         record_startup_timing("theme_ribbon_done")
                     elif w is _left_ref:
@@ -13439,6 +13475,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.setWindowTitle("People - Essentials Photo Gallery")
         elif w == getattr(self, "_albums_view", None):
             self.setWindowTitle("Albums - Essentials Photo Gallery")
+        elif w == getattr(self, "_timeline_view", None):
+            yr = self._timeline_view.current_year() if self._timeline_view.current_level() == "months" else None
+            self.setWindowTitle(f"Timeline · {yr} - Essentials Photo Gallery" if yr is not None else "Timeline - Essentials Photo Gallery")
         elif w == getattr(self, "_compare_view", None):
             self.setWindowTitle("Compare - Essentials Photo Gallery")
         elif w == getattr(self, "_batch_people_view", None):

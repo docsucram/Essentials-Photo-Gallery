@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
 
 from src.ui.icon_provider import ARROW_DROPDOWN_PATH, make_symbol_icon, make_wlpg_icon
 from src.ui.markup_assets import EXTENDED_SHAPE_KINDS, EXTENDED_STICKER_IDS, draw_extended_shape
+from src.ui.theme_tokens import menu_stylesheet
 from src.ui.wlpg_icons import (
     build_heart_path_in_rect,
     build_speech_bubble_path_in_rect,
@@ -127,7 +128,6 @@ def make_round_rotation_cursor() -> QCursor:
     # Arc from ~40 deg sweeping -285 deg clockwise (in Qt 1/16 deg units)
     start_qt = int(45 * 16)
     span_qt = int(-280 * 16)
-    end_rad = math.radians(45 - 280)  # Qt counter-clockwise from +X -> y inverted below
     # Convert Qt angle a_qt to screen coordinates: (cx + r*cos(a), cy - r*sin(a))
     end_angle = math.radians(45.0 - 280.0)
     tip_anchor = QPointF(cx + r * math.cos(end_angle), cy - r * math.sin(end_angle))
@@ -1117,6 +1117,7 @@ def render_markup_element_pixmap(
         text_style=str(getattr(el, "text_style", "pill") or "pill"),
         text_align=str(getattr(el, "text_align", "left") or "left"),
         opacity=float(getattr(el, "opacity", 1.0) if getattr(el, "opacity", None) is not None else 1.0),
+        bg_opacity=float(getattr(el, "bg_opacity", 0.85) if getattr(el, "bg_opacity", None) is not None else 0.85),
         shape_filled=bool(getattr(el, "shape_filled", False)),
         line_style=str(getattr(el, "line_style", "arrow") or "arrow"),
         dash_style=str(getattr(el, "dash_style", "solid") or "solid"),
@@ -2104,6 +2105,10 @@ class MarkupFloatingToolbar(QFrame):
         if getattr(self, "_applied_theme_state", None) == theme_state:
             return
         self._applied_theme_state = theme_state
+        if hasattr(self, "color_picker"):
+            self.color_picker.set_dark_mode(bool(is_dark))
+        if hasattr(self, "btn_shape") and self.btn_shape.menu() is not None:
+            self.btn_shape.menu().setStyleSheet(menu_stylesheet(is_dark=bool(is_dark)))
         if is_dark:
             self.setStyleSheet(f"""
                 MarkupFloatingToolbar {{

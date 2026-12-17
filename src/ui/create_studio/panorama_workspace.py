@@ -7,7 +7,7 @@ from typing import Any
 import cv2
 import numpy as np
 from PySide6.QtCore import QEvent, QRectF, QSize, Qt
-from PySide6.QtGui import QIcon, QKeyEvent
+from PySide6.QtGui import QFontMetrics, QIcon, QImageReader, QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -20,26 +20,26 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from src.imaging.create_tools import postprocess_panorama, slice_panorama_carousel
-from src.imaging.creative_effects import load_bgr_exif_safe
 from src.ui.create_studio.base import CreateWorkspaceBase, RibbonActionSpec
 from src.ui.create_studio.shared_widgets import (
     CreateStudioZoomBar,
     StudioCardGroup,
     ZoomablePreviewCanvas,
-    _cv2_to_qpixmap,
+    _HorizontalWheelScrollArea,
     build_studio_panel_qss,
+    configure_studio_combobox,
     prompt_save_new_file,
     stop_qthread_safely,
 )
 from src.ui.create_studio.workers import PanoramaWorker
 from src.ui.icon_provider import make_wlpg_icon
 from src.ui.theme_tokens import get_theme_tokens
+from src.utils.paths import is_cloud_only_stat
 
 
 class PanoramaWorkspace(CreateWorkspaceBase):
@@ -235,7 +235,7 @@ class PanoramaWorkspace(CreateWorkspaceBase):
         vbox.setSpacing(8)
 
         grp_proj = StudioCardGroup("Projection Mode", self._inspector_root)
-        self.cmb_projection = QComboBox(grp_proj)
+        self.cmb_projection = configure_studio_combobox(QComboBox(grp_proj))
         self.cmb_projection.addItems([
             "Cylindrical (Standard Wide)",
             "Spherical (360 / Multi-Row)",
@@ -270,7 +270,7 @@ class PanoramaWorkspace(CreateWorkspaceBase):
         c_row = QHBoxLayout()
         c_row.setSpacing(6)
         c_row.addWidget(QLabel("Slides (4:5):", grp_carousel))
-        self.cmb_carousel_slides = QComboBox(grp_carousel)
+        self.cmb_carousel_slides = configure_studio_combobox(QComboBox(grp_carousel))
         self.cmb_carousel_slides.addItems(["2 Slides", "3 Slides", "4 Slides", "5 Slides"])
         self.cmb_carousel_slides.setCurrentIndex(1)
         c_row.addWidget(self.cmb_carousel_slides, 1)
@@ -298,7 +298,7 @@ class PanoramaWorkspace(CreateWorkspaceBase):
         lay.setContentsMargins(6, 4, 6, 4)
         lay.setSpacing(8)
 
-        self.frame_scroll = QScrollArea(self._tray_root)
+        self.frame_scroll = _HorizontalWheelScrollArea(self._tray_root)
         self.frame_scroll.setObjectName("StudioTrayScroll")
         self.frame_scroll.setWidgetResizable(True)
         self.frame_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -333,16 +333,22 @@ class PanoramaWorkspace(CreateWorkspaceBase):
         for idx, entry in enumerate(self._frame_entries):
             p: Path = entry["path"]
             if entry["thumb"] is None:
-                img = load_bgr_exif_safe(p)
-                if img is not None:
-                    h, w = img.shape[:2]
-                    sc = 54.0 / max(1, max(h, w))
-                    small = cv2.resize(img, (max(16, int(round(w * sc))), max(16, int(round(h * sc)))), interpolation=cv2.INTER_AREA)
-                    entry["thumb"] = _cv2_to_qpixmap(small)
+                try:
+                    if p.is_file() and not is_cloud_only_stat(p.stat()):
+                        reader = QImageReader(str(p))
+                        reader.setAutoTransform(True)
+                        orig_sz = reader.size()
+                        if orig_sz.isValid() and orig_sz.width() > 0 and orig_sz.height() > 0:
+                            reader.setScaledSize(orig_sz.scaled(112, 64, Qt.AspectRatioMode.KeepAspectRatio))
+                        qimg = reader.read()
+                        if not qimg.isNull():
+                            entry["thumb"] = QPixmap.fromImage(qimg)
+                except Exception:
+                    pass
             card = QFrame(self.frame_host)
             card.setObjectName("PanoTrayCard")
             card.setProperty("_frame_idx", idx)
-            card.setFixedSize(114, 92)
+            card.setFixedSize(112, 84)
             c_lay = QVBoxLayout(card)
             c_lay.setContentsMargins(4, 3, 4, 3)
             c_lay.setSpacing(2)
@@ -377,13 +383,16 @@ class PanoramaWorkspace(CreateWorkspaceBase):
             lbl_img.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lbl_img.setStyleSheet("border: none; background: transparent;")
             if entry["thumb"] is not None:
-                lbl_img.setPixmap(entry["thumb"].scaled(102, 50, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                lbl_img.setPixmap(entry["thumb"].scaled(100, 44, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
             c_lay.addWidget(lbl_img, 1)
 
-            lbl_name = QLabel(p.name, card)
+            lbl_name = QLabel(card)
             lbl_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lbl_name.setMaximumWidth(104)
+            lbl_name.setMaximumWidth(102)
             lbl_name.setStyleSheet("border: none; background: transparent; font-size: 8pt;")
+            fm = QFontMetrics(lbl_name.font())
+            lbl_name.setText(fm.elidedText(p.name, Qt.TextElideMode.ElideMiddle, 100))
+            lbl_name.setToolTip(p.name)
             c_lay.addWidget(lbl_name)
 
             self._frame_cards.append(card)

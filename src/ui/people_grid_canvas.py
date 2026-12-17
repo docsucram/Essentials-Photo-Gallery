@@ -79,12 +79,15 @@ class VirtualizedPeopleGridCanvas(QWidget):
     """Single virtualized QPainter canvas rendering the Named People grid at 60 FPS."""
 
     person_selected = Signal(int)
+    person_suggestions_requested = Signal(int)
     person_context_menu_requested = Signal(int, QPoint)
     person_merge_requested = Signal(int, int)
 
     CARD_WIDTH = 162
     CARD_HEIGHT = 198
     AVATAR_SIZE = 120
+    MIN_AVATAR_SIZE = 72
+    MAX_AVATAR_SIZE = 180
     H_SPACING = 10
     V_SPACING = 10
     MIN_COLS = 2
@@ -94,10 +97,14 @@ class VirtualizedPeopleGridCanvas(QWidget):
         self._tokens: ThemeTokens = tokens or AERO_TOKENS
         self._records: list[PersonGridRecord] = []
         self._id_to_index: dict[int, int] = {}
+        self._avatar_size: int = self.AVATAR_SIZE
+        self._card_width: int = self._avatar_size + 42
+        self._card_height: int = self._avatar_size + 78
         self._cols: int = self.MIN_COLS
         self._total_height: int = 0
 
         self._hovered_person_id: int | None = None
+        self._hovered_badge_person_id: int | None = None
         self._drop_target_person_id: int | None = None
         self._press_person_id: int | None = None
         self._press_pos: QPoint = QPoint()
@@ -105,7 +112,7 @@ class VirtualizedPeopleGridCanvas(QWidget):
         self._name_font = QFont("Segoe UI", 10, QFont.Weight.Bold)
         self._count_font = QFont("Segoe UI", 8)
         self._badge_font = QFont("Segoe UI", 8, QFont.Weight.Bold)
-        self._initials_font = QFont("Segoe UI", max(10, self.AVATAR_SIZE // 3), QFont.Weight.Bold)
+        self._initials_font = QFont("Segoe UI", max(10, self._avatar_size // 3), QFont.Weight.Bold)
 
         self.setObjectName("VirtualizedPeopleGridCanvas")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -117,15 +124,38 @@ class VirtualizedPeopleGridCanvas(QWidget):
     # O(1) Layout & Hit-Testing
     # ------------------------------------------------------------------
     @classmethod
-    def compute_layout(cls, width: int, count: int) -> tuple[int, int, int, int]:
+    def compute_layout(
+        cls,
+        width: int,
+        count: int,
+        *,
+        card_width: int | None = None,
+        card_height: int | None = None,
+    ) -> tuple[int, int, int, int]:
         """Returns (cols, cell_w, cell_h, total_height) in O(1) arithmetic."""
-        step_x = cls.CARD_WIDTH + cls.H_SPACING
+        cw = int(card_width) if card_width is not None else cls.CARD_WIDTH
+        ch = int(card_height) if card_height is not None else cls.CARD_HEIGHT
+        step_x = cw + cls.H_SPACING
         cols = max(cls.MIN_COLS, (max(0, int(width)) + cls.H_SPACING) // step_x)
         if count <= 0:
-            return cols, cls.CARD_WIDTH, cls.CARD_HEIGHT, 0
+            return cols, cw, ch, 0
         rows = (count + cols - 1) // cols
-        total_h = rows * cls.CARD_HEIGHT + max(0, rows - 1) * cls.V_SPACING
-        return cols, cls.CARD_WIDTH, cls.CARD_HEIGHT, total_h
+        total_h = rows * ch + max(0, rows - 1) * cls.V_SPACING
+        return cols, cw, ch, total_h
+
+    def avatar_size(self) -> int:
+        return self._avatar_size
+
+    def set_avatar_size(self, size_px: int) -> None:
+        clamped = max(self.MIN_AVATAR_SIZE, min(self.MAX_AVATAR_SIZE, int(size_px)))
+        if clamped == self._avatar_size:
+            return
+        self._avatar_size = clamped
+        self._card_width = clamped + 42
+        self._card_height = clamped + 78
+        self._initials_font = QFont("Segoe UI", max(10, clamped // 3), QFont.Weight.Bold)
+        self._recompute_geometry()
+        self.update()
 
     def cols(self) -> int:
         return self._cols
@@ -145,11 +175,11 @@ class VirtualizedPeopleGridCanvas(QWidget):
 
     def card_rect(self, index: int) -> QRect:
         """Returns the bounding QRect of card at `index` in O(1)."""
-        step_x = self.CARD_WIDTH + self.H_SPACING
-        step_y = self.CARD_HEIGHT + self.V_SPACING
+        step_x = self._card_width + self.H_SPACING
+        step_y = self._card_height + self.V_SPACING
         row = index // self._cols
         col = index % self._cols
-        return QRect(col * step_x, row * step_y, self.CARD_WIDTH, self.CARD_HEIGHT)
+        return QRect(col * step_x, row * step_y, self._card_width, self._card_height)
 
     def card_rect_for_person(self, person_id: int) -> QRect | None:
         idx = self._id_to_index.get(int(person_id))
@@ -165,13 +195,13 @@ class VirtualizedPeopleGridCanvas(QWidget):
         y = int(pos.y())
         if x < 0 or y < 0:
             return None
-        step_x = self.CARD_WIDTH + self.H_SPACING
-        step_y = self.CARD_HEIGHT + self.V_SPACING
+        step_x = self._card_width + self.H_SPACING
+        step_y = self._card_height + self.V_SPACING
         col = x // step_x
         row = y // step_y
         if col >= self._cols:
             return None
-        if (x - col * step_x) >= self.CARD_WIDTH or (y - row * step_y) >= self.CARD_HEIGHT:
+        if (x - col * step_x) >= self._card_width or (y - row * step_y) >= self._card_height:
             return None
         idx = row * self._cols + col
         if idx >= len(self._records):
@@ -184,7 +214,12 @@ class VirtualizedPeopleGridCanvas(QWidget):
         return self._records[idx].person_id if idx is not None else None
 
     def _recompute_geometry(self) -> None:
-        cols, _cw, _ch, total_h = self.compute_layout(self.width(), len(self._records))
+        cols, _cw, _ch, total_h = self.compute_layout(
+            self.width(),
+            len(self._records),
+            card_width=self._card_width,
+            card_height=self._card_height,
+        )
         self._cols = cols
         self._total_height = total_h
         if self.height() != total_h or self.minimumHeight() != total_h or self.maximumHeight() != total_h:
@@ -280,7 +315,7 @@ class VirtualizedPeopleGridCanvas(QWidget):
         if paint_rect.isEmpty():
             return
 
-        step_y = self.CARD_HEIGHT + self.V_SPACING
+        step_y = self._card_height + self.V_SPACING
         total_rows = (len(self._records) + self._cols - 1) // self._cols
         first_row = max(0, paint_rect.top() // step_y)
         last_row = min(total_rows - 1, paint_rect.bottom() // step_y)
@@ -328,6 +363,23 @@ class VirtualizedPeopleGridCanvas(QWidget):
 
         painter.end()
 
+    def _avatar_rect_for_card(self, rect: QRect) -> QRect:
+        av_x = rect.x() + (self._card_width - self._avatar_size) // 2
+        av_y = rect.y() + 10
+        return QRect(av_x, av_y, self._avatar_size, self._avatar_size)
+
+    def _badge_rect_for_card(self, rect: QRect, pending_count: int) -> QRect | None:
+        if pending_count <= 0:
+            return None
+        av_rect = self._avatar_rect_for_card(rect)
+        badge_text = f"+{pending_count}"
+        bfm = QFontMetrics(self._badge_font)
+        bw = max(20, bfm.horizontalAdvance(badge_text) + 12)
+        bh = 18
+        bx = av_rect.right() - bw - 1
+        by = av_rect.top() + 2
+        return QRect(bx, by, bw, bh)
+
     def _paint_card(
         self,
         painter: QPainter,
@@ -356,12 +408,19 @@ class VirtualizedPeopleGridCanvas(QWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRoundedRect(rect, 12, 12)
 
-        av_x = rect.x() + (self.CARD_WIDTH - self.AVATAR_SIZE) // 2
-        av_y = rect.y() + 10
-        av_rect = QRect(av_x, av_y, self.AVATAR_SIZE, self.AVATAR_SIZE)
+        av_rect = self._avatar_rect_for_card(rect)
 
         if rec.avatar_pixmap is not None and not rec.avatar_pixmap.isNull():
+            painter.save()
+            clip_path = QPainterPath()
+            clip_path.addEllipse(av_rect)
+            painter.setClipPath(clip_path)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             painter.drawPixmap(av_rect, rec.avatar_pixmap)
+            painter.restore()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(border_subtle, 1.0))
+            painter.drawEllipse(av_rect)
         else:
             painter.setBrush(QBrush(_initials_color(rec.name)))
             painter.setPen(QPen(border_subtle, 1.0))
@@ -373,28 +432,23 @@ class VirtualizedPeopleGridCanvas(QWidget):
             painter.setPen(QColor("#FFFFFF"))
             painter.drawText(av_rect, Qt.AlignmentFlag.AlignCenter, initials)
 
-        if rec.pending_count > 0:
+        badge_rect = self._badge_rect_for_card(rect, rec.pending_count)
+        if badge_rect is not None:
             badge_text = f"+{rec.pending_count}"
             painter.setFont(self._badge_font)
-            bfm = QFontMetrics(self._badge_font)
-            bw = max(20, bfm.horizontalAdvance(badge_text) + 12)
-            bh = 18
-            bx = av_rect.right() - bw - 1
-            by = av_rect.top() + 2
-            badge_rect = QRect(bx, by, bw, bh)
             painter.setBrush(QBrush(badge_fill))
             painter.setPen(QPen(badge_border, 1.5))
             painter.drawRoundedRect(badge_rect, 9, 9)
             painter.setPen(QColor("#FFFFFF"))
             painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
 
-        name_rect = QRect(rect.x() + 8, av_rect.bottom() + 8, self.CARD_WIDTH - 16, 22)
+        name_rect = QRect(rect.x() + 8, av_rect.bottom() + 8, self._card_width - 16, 22)
         elided_name = name_fm.elidedText(rec.name, Qt.TextElideMode.ElideRight, name_rect.width())
         painter.setFont(self._name_font)
         painter.setPen(text_primary)
         painter.drawText(name_rect, Qt.AlignmentFlag.AlignCenter, elided_name)
 
-        cnt_rect = QRect(rect.x() + 8, name_rect.bottom() + 2, self.CARD_WIDTH - 16, 18)
+        cnt_rect = QRect(rect.x() + 8, name_rect.bottom() + 2, self._card_width - 16, 18)
         cnt_str = f"{rec.photo_count:,} photo{'s' if rec.photo_count != 1 else ''}"
         painter.setFont(self._count_font)
         painter.setPen(text_secondary)
@@ -408,8 +462,20 @@ class VirtualizedPeopleGridCanvas(QWidget):
         self._recompute_geometry()
         self.update()
 
+    def _hit_test_badge(self, pos: QPoint, idx: int | None = None) -> int | None:
+        if idx is None:
+            idx = self.hit_test_index(pos)
+        if idx is None:
+            return None
+        rec = self._records[idx]
+        badge_rect = self._badge_rect_for_card(self.card_rect(idx), rec.pending_count)
+        if badge_rect is not None and badge_rect.contains(pos):
+            return rec.person_id
+        return None
+
     def leaveEvent(self, event: Any) -> None:
         old = self._hovered_person_id
+        self._hovered_badge_person_id = None
         if old is not None:
             self._hovered_person_id = None
             self.setCursor(Qt.CursorShape.ArrowCursor)
@@ -439,27 +505,42 @@ class VirtualizedPeopleGridCanvas(QWidget):
             event.accept()
             return
 
-        pid = self.hit_test(pos)
-        if pid != self._hovered_person_id:
+        idx = self.hit_test_index(pos)
+        pid = self._records[idx].person_id if idx is not None else None
+        badge_pid = self._hit_test_badge(pos, idx) if idx is not None else None
+
+        if pid != self._hovered_person_id or badge_pid != self._hovered_badge_person_id:
             old_pid = self._hovered_person_id
             self._hovered_person_id = pid
+            self._hovered_badge_person_id = badge_pid
             if pid is not None:
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
-                rec = self.record_for_id(pid)
-                self.setToolTip(rec.name if rec is not None else "")
+                rec = self._records[idx]
+                if badge_pid is not None:
+                    n = rec.pending_count
+                    self.setToolTip(
+                        f"{rec.name} — {n} face suggestion{'s' if n != 1 else ''} (click to review)"
+                    )
+                else:
+                    self.setToolTip(rec.name)
             else:
                 self.setCursor(Qt.CursorShape.ArrowCursor)
                 self.setToolTip("")
-            self._repaint_person(old_pid)
-            self._repaint_person(pid)
+            if old_pid != pid:
+                self._repaint_person(old_pid)
+                self._repaint_person(pid)
         event.accept()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.position().toPoint()
-            pid = self.hit_test(pos)
+            idx = self.hit_test_index(pos)
+            pid = self._records[idx].person_id if idx is not None else None
             if pid is not None and pid == self._press_person_id:
-                self.person_selected.emit(pid)
+                if self._hit_test_badge(pos, idx) == pid:
+                    self.person_suggestions_requested.emit(pid)
+                else:
+                    self.person_selected.emit(pid)
             self._press_person_id = None
             event.accept()
             return

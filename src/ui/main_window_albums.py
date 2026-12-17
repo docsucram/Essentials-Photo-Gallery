@@ -10,7 +10,7 @@ from typing import Any
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QInputDialog, QLabel, QMessageBox, QVBoxLayout
 
 
 def _refresh_albums_ui(mw: Any) -> None:
@@ -394,3 +394,38 @@ def _build_rules_dict_from_current_filter(mw: Any) -> dict[str, Any]:
 def _on_save_filter_as_smart_album_requested(mw: Any) -> None:
     rules_dict = mw._build_rules_dict_from_current_filter()
     mw._on_new_smart_album_requested(initial_name="", initial_rules=rules_dict)
+
+
+def activate_builtin_smart_album(mw: Any, key: str) -> None:
+    """Activate a built-in Smart Album filter (favourites/picked/rejected) and switch to Gallery Grid."""
+    mw._active_map_media_ids = None
+    norm = str(key or "").strip().lower()
+    if norm == "favourites":
+        mw._on_favourite_filter_selected(True)
+        target_type, target_payload = "favourites", True
+    elif norm == "picked":
+        mw._on_nav_smart_flag_selected(1)
+        target_type, target_payload = "smart_flag", 1
+    elif norm == "rejected":
+        mw._on_nav_smart_flag_selected(-1)
+        target_type, target_payload = "smart_flag", -1
+    else:
+        return
+
+    nav = getattr(mw, "left_nav_dock", None)
+    root_smart = getattr(nav, "root_smart_albums", None)
+    tree = getattr(nav, "tree", None)
+    if root_smart is not None and tree is not None:
+        from src.ui.left_nav_dock import _NODE_PAYLOAD_ROLE, _NODE_TYPE_ROLE
+
+        for i in range(root_smart.childCount()):
+            child = root_smart.child(i)
+            if (
+                child.data(0, _NODE_TYPE_ROLE) == target_type
+                and child.data(0, _NODE_PAYLOAD_ROLE) == target_payload
+            ):
+                tree.blockSignals(True)
+                tree.setCurrentItem(child)
+                tree.blockSignals(False)
+                break
+    mw.show_grid_view()

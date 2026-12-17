@@ -9,19 +9,22 @@ import numpy as np
 from PySide6.QtCore import Qt, QThread, Signal, QSize, QPointF
 from PySide6.QtGui import QColor, QFont, QImage, QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
+    QFileDialog,
     QFrame,
     QGraphicsView,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSlider,
     QVBoxLayout,
     QWidget,
-    QFileDialog,
 )
 
 from src.ui.icon_provider import make_wlpg_icon
-from src.ui.theme_tokens import get_theme_tokens
+from src.ui.theme_tokens import build_combobox_qss, get_theme_tokens, scrollbar_qss
 
 
 def _cv2_to_qpixmap(img_bgr: np.ndarray) -> QPixmap:
@@ -205,7 +208,7 @@ def build_studio_panel_qss(theme_name: str = "wlpg_aero") -> str:
             padding: 3px 8px;
             min-height: 22px;
         }}
-        {__import__("src.ui.theme_tokens", fromlist=["build_combobox_qss"]).build_combobox_qss(tok.is_dark)}
+        {build_combobox_qss(tok.is_dark)}
         QWidget#StudioInspectorRoot QListWidget {{
             background-color: {tok.bg_input};
             color: {tok.text_primary};
@@ -246,7 +249,30 @@ def build_studio_panel_qss(theme_name: str = "wlpg_aero") -> str:
             background-color: {tok.accent};
             border-radius: 3px;
         }}
+        {scrollbar_qss(theme_name=tok.name, is_dark=tok.is_dark)}
     """
+
+
+def configure_studio_combobox(cmb: QComboBox) -> QComboBox:
+    """Prevent long QComboBox items from expanding or clipping right-inspector docks."""
+    cmb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    cmb.setMinimumContentsLength(12)
+    cmb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+    return cmb
+
+
+class _HorizontalWheelScrollArea(QScrollArea):
+    """QScrollArea that translates vertical mouse-wheel ticks into smooth horizontal scrolling."""
+
+    def wheelEvent(self, event: Any) -> None:
+        sb = self.horizontalScrollBar()
+        if sb is not None and sb.maximum() > sb.minimum():
+            delta = event.angleDelta().y() or event.angleDelta().x()
+            if delta != 0:
+                sb.setValue(sb.value() - int(round(delta * 0.65)))
+                event.accept()
+                return
+        super().wheelEvent(event)
 
 
 class StudioCardGroup(QFrame):

@@ -521,6 +521,8 @@ class _UnnamedPersonCard(QFrame):
         parent: QWidget | None = None,
         *,
         is_dark: bool = False,
+        avatar_size: int = 120,
+        existing_people_counts: list[tuple[str, int]] | None = None,
     ) -> None:
         super().__init__(parent)
         self.cluster_name = cluster_name
@@ -528,9 +530,17 @@ class _UnnamedPersonCard(QFrame):
         self.face_count = face_count
         self.thumb_blob = thumb_blob
         self._existing_names: list[str] = list(existing_names) if existing_names else []
+        self._existing_people_counts: list[tuple[str, int]] = (
+            list(existing_people_counts)
+            if existing_people_counts
+            else [(n, 0) for n in self._existing_names]
+        )
         self._completer_installed: bool = False
+        self._avatar_size: int = max(72, min(180, int(avatar_size)))
 
-        self.setFixedSize(self.CARD_WIDTH, self.CARD_HEIGHT)
+        card_w = self._avatar_size + 42
+        card_h = self._avatar_size + 78
+        self.setFixedSize(card_w, card_h)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setObjectName("UnnamedPersonCard")
@@ -553,12 +563,19 @@ class _UnnamedPersonCard(QFrame):
         v_layout.setSpacing(4)
         v_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        # 1. Avatar (130x130 circular face photo)
+        # 1. Avatar (circular face photo decoded at 180x180 and scaled smoothly)
         self.lbl_avatar = QLabel(self)
-        self.lbl_avatar.setFixedSize(130, 130)
+        self.lbl_avatar.setFixedSize(self._avatar_size, self._avatar_size)
         self.lbl_avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pix = make_circular_avatar(thumb_blob, "?", size=130)
-        self.lbl_avatar.setPixmap(pix)
+        self._base_avatar_pixmap = make_circular_avatar(thumb_blob, "?", size=180)
+        self.lbl_avatar.setPixmap(
+            self._base_avatar_pixmap.scaled(
+                self._avatar_size,
+                self._avatar_size,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
         v_layout.addWidget(self.lbl_avatar, 0, Qt.AlignmentFlag.AlignCenter)
 
         # 2. Inline "Add a name" input (Immich pill style with lazy autocomplete on focus)
@@ -566,7 +583,7 @@ class _UnnamedPersonCard(QFrame):
         self.txt_name.setPlaceholderText("Add a name")
         self.txt_name.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.txt_name.setFont(QFont("Segoe UI", 9))
-        self.txt_name.setFixedWidth(146)
+        self.txt_name.setFixedWidth(max(90, card_w - 16))
         if is_dark:
             self.txt_name.setStyleSheet(
                 """
@@ -608,7 +625,7 @@ class _UnnamedPersonCard(QFrame):
                 """
             )
 
-        if self._existing_names:
+        if self._existing_people_counts or self._existing_names:
             self.txt_name.installEventFilter(self)
 
         self.txt_name.returnPressed.connect(self._on_name_entered)
@@ -622,14 +639,34 @@ class _UnnamedPersonCard(QFrame):
         self.lbl_count.setStyleSheet("color: #94A3B8;")
         v_layout.addWidget(self.lbl_count)
 
+    def set_card_size(self, avatar_size: int) -> None:
+        sz = max(72, min(180, int(avatar_size)))
+        if sz == self._avatar_size:
+            return
+        self._avatar_size = sz
+        card_w = sz + 42
+        card_h = sz + 78
+        self.setFixedSize(card_w, card_h)
+        self.lbl_avatar.setFixedSize(sz, sz)
+        self.lbl_avatar.setPixmap(
+            self._base_avatar_pixmap.scaled(
+                sz,
+                sz,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        )
+        self.txt_name.setFixedWidth(max(90, card_w - 16))
+
     def _ensure_completer(self) -> None:
-        if self._completer_installed or not self._existing_names:
+        if self._completer_installed or not (self._existing_people_counts or self._existing_names):
             return
         self._completer_installed = True
-        completer = QCompleter(self._existing_names, self)
-        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        completer.setFilterMode(Qt.MatchFlag.MatchContains)
-        self.txt_name.setCompleter(completer)
+        from src.ui.people_autocomplete import RankedPeopleCompleter
+
+        completer = RankedPeopleCompleter(self)
+        completer.set_people_with_counts(self._existing_people_counts)
+        completer.attach_to_line_edit(self.txt_name)
         completer.activated.connect(self._on_completer_activated)
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
@@ -766,9 +803,16 @@ class PeopleDirectoryView(QWidget):
     Displays Section 1 (Named People) and Section 2 (People to Name).
     """
 
+    MIN_CARD_SIZE = 72
+    MAX_CARD_SIZE = 180
+    DEFAULT_CARD_SIZE = 120
+
     person_selected = Signal(int)              # Navigates to person's photo timeline
+    person_suggestions_requested = Signal(int) # Opens BatchPeopleView filtered to person_id
     unnamed_selected = Signal(list, object)    # (face_ids, thumb_blob)
     review_suggestions_requested = Signal()     # Opens BatchPeopleView
+    card_size_changed = Signal(int)
+    data_loaded = Signal()
     directory_updated = Signal()
     face_models_downloaded = Signal()
 
@@ -783,10 +827,16 @@ class PeopleDirectoryView(QWidget):
         self.thumb_repo = ThumbnailRepository(engine)
         self._all_named_people: list[dict[str, Any]] = []
         self._all_unnamed_clusters: list[dict[str, Any]] = []
+        settings = QSettings("PhotoGallery64", "PhotoGallery64")
         self._sort_mode: str = str(
-            QSettings("PhotoGallery64", "PhotoGallery64").value("people/directory_sort", "count_desc")
+            settings.value("people/directory_sort", "count_desc")
             or "count_desc"
         )
+        try:
+            raw_sz = int(settings.value("ui/people_card_size", self.DEFAULT_CARD_SIZE))
+        except Exception:
+            raw_sz = self.DEFAULT_CARD_SIZE
+        self._card_size: int = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, raw_sz))
         self._cluster_gen_id: int = 0
         self._named_cache_ts: float = 0.0
         self._unnamed_cache_ts: float = 0.0
@@ -977,60 +1027,11 @@ class PeopleDirectoryView(QWidget):
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.scroll_area.viewport().installEventFilter(self)
+        from src.ui.theme_tokens import scrollbar_qss
         self.scroll_area.setStyleSheet(
-            """
-            QScrollArea {
-                background-color: transparent;
-                border: none;
-            }
-            QScrollBar:vertical {
-                border: none;
-                background: transparent;
-                width: 8px;
-                margin: 0px;
-            }
-            QScrollBar::handle:vertical {
-                background: #CBD5E1;
-                min-height: 28px;
-                border-radius: 4px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: #94A3B8;
-            }
-            QScrollBar::handle:vertical:pressed {
-                background: #64748B;
-            }
-            QScrollBar::sub-line:vertical, QScrollBar::add-line:vertical {
-                border: none;
-                background: transparent;
-                height: 0px;
-                width: 0px;
-            }
-            QScrollBar::sub-page:vertical, QScrollBar::add-page:vertical {
-                border: none;
-                background: transparent;
-            }
-            QScrollBar:horizontal {
-                border: none;
-                background: transparent;
-                height: 0px;
-                width: 0px;
-            }
-            QScrollBar::handle:horizontal, QScrollBar::sub-line:horizontal, QScrollBar::add-line:horizontal {
-                border: none;
-                background: transparent;
-                width: 0px;
-                height: 0px;
-            }
-            QScrollBar::sub-page:horizontal, QScrollBar::add-page:horizontal {
-                border: none;
-                background: transparent;
-            }
-            QAbstractScrollArea::corner {
-                background: transparent;
-                border: none;
-            }
-            """
+            "QScrollArea { background-color: transparent; border: none; }\n"
+            + scrollbar_qss(is_dark=False)
         )
 
         self.scroll_content = QWidget()
@@ -1053,7 +1054,9 @@ class PeopleDirectoryView(QWidget):
         v_sec1.addWidget(self.lbl_sec1_title)
 
         self.named_canvas = VirtualizedPeopleGridCanvas(self.sec1_container)
+        self.named_canvas.set_avatar_size(self._card_size)
         self.named_canvas.person_selected.connect(self.person_selected.emit)
+        self.named_canvas.person_suggestions_requested.connect(self.person_suggestions_requested.emit)
         self.named_canvas.person_context_menu_requested.connect(self._on_named_context_menu)
         self.named_canvas.person_merge_requested.connect(self._on_drag_merge_person)
         v_sec1.addWidget(self.named_canvas)
@@ -1102,6 +1105,62 @@ class PeopleDirectoryView(QWidget):
         self.scroll_area.setWidget(self.scroll_content)
         main_layout.addWidget(self.scroll_area, 1)
         self.set_dark_mode(False)
+
+    def visible_named_people_count(self) -> int:
+        return sum(
+            1
+            for p in self._all_named_people
+            if (int(p.get("photo_count") or 0) > 0 or int(p.get("suggestion_count") or 0) > 0)
+        )
+
+    def card_size(self) -> int:
+        return int(self._card_size)
+
+    def set_card_size(self, size_px: int) -> None:
+        clamped = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, int(size_px)))
+        changed = clamped != self._card_size
+        self._card_size = clamped
+        QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/people_card_size", clamped)
+        self.named_canvas.set_avatar_size(clamped)
+        self._sync_sec1_height()
+
+        cols = self._calc_cols()
+        if cols != getattr(self, "_last_rendered_cols", -1):
+            self._render_unnamed_grid()
+            self._last_rendered_cols = cols
+        else:
+            card_w = clamped + 42
+            card_h = clamped + 78
+            for i in range(self.grid_unnamed.count()):
+                item = self.grid_unnamed.itemAt(i)
+                w = item.widget() if item is not None else None
+                if isinstance(w, _UnnamedPersonCard):
+                    w.set_card_size(clamped)
+            if self.grid_unnamed.count() > 0:
+                v_sp = max(0, self.grid_unnamed.verticalSpacing())
+                grid_h = self._compute_grid_height(self.grid_unnamed.count(), cols, card_h, v_sp)
+                self.unnamed_grid_container.setFixedHeight(grid_h)
+                title_h = max(self.lbl_sec2_title.sizeHint().height(), self.lbl_sec2_title.minimumHeight())
+                self.sec2_container.setFixedHeight(title_h + 10 + grid_h)
+                total_rows = (self.grid_unnamed.count() + cols - 1) // cols
+                for r in range(total_rows):
+                    self.grid_unnamed.setRowMinimumHeight(r, card_h)
+                for c in range(cols):
+                    self.grid_unnamed.setColumnMinimumWidth(c, card_w)
+
+        if changed:
+            self.card_size_changed.emit(clamped)
+
+    def eventFilter(self, obj: Any, event: Any) -> bool:
+        if obj is self.scroll_area.viewport() and event.type() == QEvent.Type.Wheel:
+            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                dy = event.angleDelta().y()
+                if dy != 0:
+                    step = 12 if dy > 0 else -12
+                    self.set_card_size(self._card_size + step)
+                event.accept()
+                return True
+        return super().eventFilter(obj, event)
 
     # -------------------------------------------------------------------------
     # Directory Data Refresh & Rendering
@@ -1234,7 +1293,7 @@ class PeopleDirectoryView(QWidget):
         recluster_unnamed: bool,
         unnamed_cache_fresh: bool,
     ) -> None:
-        total_cnt = len(self._all_named_people)
+        total_cnt = self.visible_named_people_count()
         self.lbl_total_count.setText(f"({total_cnt:,})")
 
         # Update Review suggestions button badge & styling
@@ -1294,6 +1353,7 @@ class PeopleDirectoryView(QWidget):
             if not named_cache_fresh:
                 self._render_unnamed_grid()
         self._update_empty_state()
+        self.data_loaded.emit()
 
         if recluster_unnamed and not cache_fresh:
             if self._cluster_cancel is not None:
@@ -1343,11 +1403,12 @@ class PeopleDirectoryView(QWidget):
         return rows * card_height + max(0, rows - 1) * v_spacing
 
     def _calc_cols(self) -> int:
-        # Dynamic column calculation (card width 162 + spacing 12 = 174)
+        # Dynamic column calculation (card width + spacing)
         # Always subtract 10px to account for vertical scrollbar and prevent horizontal scrollbar triggering
         vw = self.scroll_area.viewport().width() if self.scroll_area.viewport().width() > 100 else self.width()
         avail_w = max(200, vw - 10)
-        return max(2, (avail_w - 40) // 174)
+        step_x = self._card_size + 42 + 12
+        return max(2, (avail_w - 40) // step_x)
 
     def _update_empty_state(self) -> None:
         if getattr(self, "_loading_named", False):
@@ -1402,7 +1463,7 @@ class PeopleDirectoryView(QWidget):
         if not hasattr(self, "_inflight_avatar_workers"):
             self._inflight_avatar_workers: dict[tuple[int, int], QRunnable] = {}
         gen = self._avatar_gen
-        size = VirtualizedPeopleGridCanvas.AVATAR_SIZE
+        size = VirtualizedPeopleGridCanvas.MAX_AVATAR_SIZE
         for p in people:
             pid = int(p["id"])
             if pid in self._avatar_cache or pid in self._avatar_decoding:
@@ -1481,6 +1542,11 @@ class PeopleDirectoryView(QWidget):
             if clusters:
                 self.lbl_sec2_title.setText(f"People to Name ({len(clusters)})")
                 existing_names = [p["name"] for p in self._all_named_people if p.get("name")]
+                existing_people_counts = [
+                    (str(p["name"]), int(p.get("photo_count") or 0))
+                    for p in self._all_named_people
+                    if p.get("name")
+                ]
 
                 # Batch-fetch any missing representative blobs once instead of querying per-card
                 missing_rep_fids = [
@@ -1494,18 +1560,20 @@ class PeopleDirectoryView(QWidget):
                     else {}
                 )
 
+                card_w = self._card_size + 42
+                card_h = self._card_size + 78
                 total_rows = (len(clusters) + cols - 1) // cols
                 v_sp = max(0, self.grid_unnamed.verticalSpacing())
                 grid_h = self._compute_grid_height(
-                    len(clusters), cols, _UnnamedPersonCard.CARD_HEIGHT, v_sp
+                    len(clusters), cols, card_h, v_sp
                 )
                 self.unnamed_grid_container.setFixedHeight(grid_h)
                 title_h = max(self.lbl_sec2_title.sizeHint().height(), self.lbl_sec2_title.minimumHeight())
                 self.sec2_container.setFixedHeight(title_h + 10 + grid_h)
                 for r in range(total_rows):
-                    self.grid_unnamed.setRowMinimumHeight(r, _UnnamedPersonCard.CARD_HEIGHT)
+                    self.grid_unnamed.setRowMinimumHeight(r, card_h)
                 for c in range(cols):
-                    self.grid_unnamed.setColumnMinimumWidth(c, _UnnamedPersonCard.CARD_WIDTH)
+                    self.grid_unnamed.setColumnMinimumWidth(c, card_w)
 
                 initial_batch = 36
                 self._append_unnamed_cards_batch(
@@ -1514,6 +1582,7 @@ class PeopleDirectoryView(QWidget):
                     batch_size=initial_batch,
                     cols=cols,
                     existing_names=existing_names,
+                    existing_people_counts=existing_people_counts,
                     fallback_thumbs=fallback_thumbs,
                 )
                 if len(clusters) > initial_batch:
@@ -1525,6 +1594,7 @@ class PeopleDirectoryView(QWidget):
                             initial_batch,
                             cols,
                             existing_names,
+                            existing_people_counts,
                             fallback_thumbs,
                         ),
                     )
@@ -1543,6 +1613,7 @@ class PeopleDirectoryView(QWidget):
         batch_size: int,
         cols: int,
         existing_names: list[str],
+        existing_people_counts: list[tuple[str, int]] | None = None,
         fallback_thumbs: dict[int, bytes],
     ) -> int:
         is_dark = bool(getattr(self, "_is_dark", False))
@@ -1559,12 +1630,15 @@ class PeopleDirectoryView(QWidget):
                 thumb_blob = None
 
             card_names = list(existing_names)
+            card_counts = list(existing_people_counts or [])
             sugg_nm = c.get("suggested_person_name")
             if sugg_nm and sugg_nm in card_names:
                 card_names.remove(sugg_nm)
                 card_names.insert(0, sugg_nm)
             elif sugg_nm:
                 card_names.insert(0, sugg_nm)
+            if sugg_nm and not any(n == sugg_nm for n, _ in card_counts):
+                card_counts.insert(0, (sugg_nm, 0))
 
             card_u = _UnnamedPersonCard(
                 cluster_name=c["cluster_name"],
@@ -1574,6 +1648,8 @@ class PeopleDirectoryView(QWidget):
                 existing_names=card_names,
                 parent=self.unnamed_grid_container,
                 is_dark=is_dark,
+                avatar_size=self._card_size,
+                existing_people_counts=card_counts,
             )
             card_u.clicked.connect(lambda fids, tb: self.unnamed_selected.emit(fids, tb))
             card_u.named.connect(self._on_name_cluster)
@@ -1595,6 +1671,7 @@ class PeopleDirectoryView(QWidget):
         start_idx: int,
         cols: int,
         existing_names: list[str],
+        existing_people_counts: list[tuple[str, int]],
         fallback_thumbs: dict[int, bytes],
     ) -> None:
         if render_gen != getattr(self, "_unnamed_render_gen", 0):
@@ -1607,6 +1684,7 @@ class PeopleDirectoryView(QWidget):
                 batch_size=24,
                 cols=cols,
                 existing_names=existing_names,
+                existing_people_counts=existing_people_counts,
                 fallback_thumbs=fallback_thumbs,
             )
         finally:
@@ -1620,6 +1698,7 @@ class PeopleDirectoryView(QWidget):
                     next_idx,
                     cols,
                     existing_names,
+                    existing_people_counts,
                     fallback_thumbs,
                 ),
             )
@@ -1672,7 +1751,7 @@ class PeopleDirectoryView(QWidget):
             return
         self._pending_dark_mode = None
         self._pending_theme_mode = None
-        from src.ui.theme_tokens import button_qss, get_theme_tokens
+        from src.ui.theme_tokens import button_qss, get_theme_tokens, scrollbar_qss
 
         self._is_dark = bool(is_dark)
         tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=self._is_dark)
@@ -1702,6 +1781,10 @@ class PeopleDirectoryView(QWidget):
             f"selection-background-color: {tok.accent}; selection-color: #FFFFFF; }}"
         )
         self.btn_refresh.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))
+        self.scroll_area.setStyleSheet(
+            "QScrollArea { background-color: transparent; border: none; }\n"
+            + scrollbar_qss(theme_name=tok.name, is_dark=tok.is_dark)
+        )
         self._apply_face_banner_theme(is_dark=tok.is_dark)
         self.named_canvas.apply_theme(tok)
         if self.isVisible() and not getattr(self, "_loading_named", False) and getattr(self, "_has_loaded_once", False):
@@ -1938,6 +2021,8 @@ class PeopleDirectoryView(QWidget):
         self._sync_sec1_height()
         if hasattr(self, "lbl_sec1_title"):
             self.lbl_sec1_title.setText(f"Named People ({self.named_canvas.count()})")
+        if hasattr(self, "lbl_total_count"):
+            self.lbl_total_count.setText(f"({self.visible_named_people_count():,})")
         self.sec1_container.update()
 
     def _on_named_context_menu(self, person_id: int, global_pos: QPoint) -> None:
@@ -2063,7 +2148,7 @@ class PeopleDirectoryView(QWidget):
         QThreadPool.globalInstance().start(_CentroidWorker())
 
     def _on_review_person(self, person_id: int) -> None:
-        self.person_selected.emit(person_id)
+        self.person_suggestions_requested.emit(person_id)
 
     def _on_set_cover_face(self, person_id: int) -> None:
         self.person_selected.emit(person_id)

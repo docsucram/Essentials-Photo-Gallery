@@ -458,10 +458,12 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
             mw.show_status_message("No camera AF focus point metadata in compared photos", 3000)
     elif action_id.startswith("compare_clipping_warnings:"):
         mw.compare_view.set_clipping_warnings(action_id.endswith(":1"))
+    elif action_id.startswith("compare_histogram:"):
+        mw.compare_view.set_histogram_visible(action_id.endswith(":1"))
     elif action_id.startswith("compare_auto_advance:"):
         mw.compare_view.set_auto_advance(action_id.endswith(":1"))
     elif action_id.startswith("compare_dark_backdrop:"):
-        mw.compare_view.set_dark_mode(action_id.endswith(":1"))
+        mw.compare_view.set_dark_backdrop(action_id.endswith(":1"))
     elif action_id.startswith("compare_toggle_tag_pane:"):
         show_pane = action_id.endswith(":1")
         mw.right_tag_dock.setVisible(show_pane)
@@ -502,6 +504,9 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
     elif action_id == "map_style_satellite":
         mv = mw._ensure_map_view()
         mv.set_map_style("satellite")
+    elif action_id == "map_style_dark":
+        mv = mw._ensure_map_view()
+        mv.set_map_style("dark")
     elif action_id == "map_fit_photos":
         mv = mw._ensure_map_view()
         mv.fit_to_photos()

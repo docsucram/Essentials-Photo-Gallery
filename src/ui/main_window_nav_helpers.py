@@ -369,12 +369,36 @@ def apply_timeline_nav_state(win: Any, state: dict[str, Any], ensure_fn: Any = N
     win.grid_view.set_person_header(None)
     win.card_delegate.set_face_crop_person_id(None)
     win.central_stack.setCurrentWidget(v)
+    from src.ui.batch_people_zoom_helpers import enter_timeline_zoom
+
+    enter_timeline_zoom(win)
     yr = state.get("timeline_year", state.get("year"))
     v.set_timeline_state(int(yr) if yr is not None else None, emit_state=False)
     win.scope_bar.set_scope_label("Timeline")
     win.ribbon.set_scope_label("Timeline")
     win._update_status_counts()
+    if hasattr(win, "_sync_window_title_for_current_view"):
+        win._sync_window_title_for_current_view()
     win._update_nav_buttons()
     return v
+
+
+def sync_map_scope_from_nav(win: Any) -> None:
+    """Updates WorldMapView scope and Map ribbon toggle from the active Left Nav filter."""
+    mv = getattr(win, "_map_view", None)
+    if mv is None:
+        return
+    has_scope = bool(win._has_active_grid_scope_filter())
+    win._map_scope_override = None
+    if not has_scope:
+        if hasattr(win, "ribbon") and hasattr(win.ribbon, "set_map_scope_ui"):
+            win.ribbon.set_map_scope_ui(False, 0)
+        mv.set_scope_media_ids(None, fit=True)
+    else:
+        matching_ids = win._get_current_view_scope_ids()
+        if hasattr(win, "ribbon") and hasattr(win.ribbon, "set_map_scope_ui"):
+            win.ribbon.set_map_scope_ui(True, len(matching_ids))
+        mv.set_scope_media_ids(matching_ids, fit=True)
+
 
 

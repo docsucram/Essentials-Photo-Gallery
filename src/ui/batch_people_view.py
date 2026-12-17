@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 from PySide6.QtCore import (
     QAbstractListModel,
     QEvent,
@@ -85,6 +85,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src.utils.paths import is_cloud_only_stat
 from src.utils.runtime_helpers import LruCache
 from src.core.face_matcher import (
     FaceVectorMatcher,
@@ -96,6 +97,7 @@ from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository, ThumbnailRepository
 from src.ui.person_header_bar import make_circular_avatar
 from src.ui.tag_someone_dialog import TagSomeoneDialog
+from src.ui.win32_frame import apply_windows_dark_titlebar
 
 logger = logging.getLogger(__name__)
 
@@ -309,8 +311,8 @@ class _FaceCardDelegate(QStyledItemDelegate):
             painter.restore()
         else:
             # Fallback neutral face silhouette
-            painter.fillRect(thumb_rect, QColor("#EAEAEA"))
-            painter.setPen(QColor("#888888"))
+            painter.fillRect(thumb_rect, QColor("#252B36") if is_dark else QColor("#EAEAEA"))
+            painter.setPen(QColor("#94A3B8") if is_dark else QColor("#888888"))
             painter.setFont(QFont("Segoe UI", 9))
             painter.drawText(thumb_rect, Qt.AlignCenter, "Face")
 
@@ -444,6 +446,28 @@ class _FaceCardDelegate(QStyledItemDelegate):
         if rec is None:
             return False
 
+        show_action_buttons = (
+            (not getattr(rec, "is_confirmed", False))
+            or bool(getattr(rec, "outlier_reason", None))
+            or bool(getattr(rec, "is_boxless_match", False))
+        )
+        if not show_action_buttons:
+            if event.type() == QEvent.MouseMove:
+                new_row = index.row()
+                changed = (new_row != self.hovered_row or self.hover_btn is not None)
+                self.hovered_row = new_row
+                self.hover_btn = None
+                w = getattr(option, "widget", None)
+                if w is not None:
+                    vp = w.viewport() if hasattr(w, "viewport") else w
+                    if vp is not None:
+                        vp.unsetCursor()
+                        if vp.toolTip():
+                            vp.setToolTip("")
+                        if changed:
+                            vp.update()
+            return False
+
         outlier_reason = getattr(rec, "outlier_reason", None) or ""
         has_swap = bool(getattr(rec, "swap_person_name", None)) or ("Looks like" in outlier_reason)
         thumb_x = option.rect.x() + 4 + (option.rect.width() - 8 - self.thumb_size) // 2
@@ -530,6 +554,8 @@ class _FaceQuickPreviewDialog(QDialog):
         self.setWindowTitle(f"Context Preview — {active_rec.filename}")
         self.resize(800, 640)
         self.setStyleSheet("background-color: #1E1E1E; color: #FFFFFF;")
+        apply_windows_dark_titlebar(self, True)
+        self._highlighted_pixmap: QPixmap | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
@@ -576,14 +602,28 @@ class _FaceQuickPreviewDialog(QDialog):
     def _load_and_highlight(self, record: FaceCardRecord) -> None:
         fpath = Path(record.folder_path) / record.filename
         if not fpath.exists():
+            self._highlighted_pixmap = None
+            self.lbl_image.setPixmap(QPixmap())
             self.lbl_image.setText("Image not found on disk.")
             return
 
         try:
+            if is_cloud_only_stat(os.stat(fpath)):
+                self._highlighted_pixmap = None
+                self.lbl_image.setPixmap(QPixmap())
+                self.lbl_image.setText(
+                    "Online-only file (stored in OneDrive — open in Explorer to download)."
+                )
+                return
+        except OSError:
+            pass
+
+        try:
             with Image.open(fpath) as pil_img:
+                pil_img = ImageOps.exif_transpose(pil_img)
                 rgb = pil_img.convert("RGB")
                 w, h = rgb.size
-                qimg = QImage(rgb.tobytes(), w, h, w * 3, QImage.Format_RGB888)
+                qimg = QImage(rgb.tobytes(), w, h, w * 3, QImage.Format_RGB888).copy()
                 base_pix = QPixmap.fromImage(qimg)
 
             # Draw highlight rectangle over face
@@ -636,11 +676,26 @@ class _FaceQuickPreviewDialog(QDialog):
             painter.drawText(t_rect, Qt.AlignCenter, tag_text)
             painter.end()
 
-            # Scale to fit label
-            scaled = highlighted.scaled(760, 560, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self.lbl_image.setPixmap(scaled)
+            self._highlighted_pixmap = highlighted
+            self._update_scaled_pixmap()
         except Exception as exc:
+            self._highlighted_pixmap = None
             self.lbl_image.setText(f"Error loading preview: {exc}")
+
+    def _update_scaled_pixmap(self) -> None:
+        if self._highlighted_pixmap is None or self._highlighted_pixmap.isNull():
+            return
+        target_sz = self.lbl_image.size()
+        if target_sz.width() <= 10 or target_sz.height() <= 10:
+            target_sz = QSize(760, 560)
+        scaled = self._highlighted_pixmap.scaled(
+            target_sz, Qt.KeepAspectRatio, Qt.SmoothTransformation
+        )
+        self.lbl_image.setPixmap(scaled)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._update_scaled_pixmap()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
@@ -756,8 +811,10 @@ class _PersonGroupSectionWidget(QWidget):
         thumb_repo: ThumbnailRepository,
         pixmap_cache: LruCache,
         parent: QWidget | None = None,
+        owner_view: BatchPeopleView | None = None,
     ) -> None:
         super().__init__(parent)
+        self._owner_view_ref: BatchPeopleView | None = owner_view
         self.person_id = person_id
         self.person_name = person_name
         self.confirmed_count = confirmed_count
@@ -770,6 +827,18 @@ class _PersonGroupSectionWidget(QWidget):
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
 
         self._build_ui(records)
+
+    def _owner_view(self) -> BatchPeopleView | None:
+        """Resolve the owning BatchPeopleView regardless of scroll_content parenting."""
+        if self._owner_view_ref is not None:
+            return self._owner_view_ref
+        p = self.parent()
+        while p is not None:
+            if isinstance(p, BatchPeopleView):
+                self._owner_view_ref = p
+                return p
+            p = p.parent() if hasattr(p, "parent") else None
+        return None
 
     def _build_ui(self, records: list[FaceCardRecord]) -> None:
         v_layout = QVBoxLayout(self)
@@ -863,6 +932,7 @@ class _PersonGroupSectionWidget(QWidget):
             )
             self.txt_name.returnPressed.connect(self._on_save_name_clicked)
             self.btn_save_name.clicked.connect(self._on_save_name_clicked)
+            self._install_people_completer()
             h_layout.addWidget(self.txt_name)
             h_layout.addWidget(self.btn_save_name)
         else:
@@ -1122,6 +1192,24 @@ class _PersonGroupSectionWidget(QWidget):
         if face_ids and self.person_id is not None:
             self.reject_faces_requested.emit(self.person_id, face_ids)
 
+    def _install_people_completer(self) -> None:
+        if getattr(self, "txt_name", None) is None:
+            return
+        owner = self._owner_view()
+        if owner is None or not hasattr(owner, "get_people_with_counts"):
+            return
+        try:
+            people_counts = owner.get_people_with_counts()
+            if not people_counts:
+                return
+            from src.ui.people_autocomplete import RankedPeopleCompleter
+
+            completer = RankedPeopleCompleter(self.txt_name)
+            completer.set_people_with_counts(people_counts)
+            completer.attach_to_line_edit(self.txt_name)
+        except Exception:
+            pass
+
     def _on_confirm_all_clicked(self) -> None:
         face_ids = [r.face_id for r in self.model._records]
         if face_ids and self.person_id is not None:
@@ -1129,28 +1217,30 @@ class _PersonGroupSectionWidget(QWidget):
 
     def _on_delegate_confirm(self, face_id: int, person_id: int) -> None:
         rec = next((r for r in self.model._records if r.face_id == face_id), None)
-        if rec and getattr(rec, "outlier_reason", None):
+        owner = self._owner_view()
+        repo = getattr(owner, "repo", None)
+        if rec and getattr(rec, "outlier_reason", None) and repo is not None:
             try:
-                self.parent().repo.verify_face_tag(face_id)
+                repo.verify_face_tag(face_id)
                 self.model._records = [r for r in self.model._records if r.face_id != face_id]
                 self.model.layoutChanged.emit()
                 self._update_header_text()
-                if hasattr(self.parent(), "refresh_suggestions"):
-                    self.parent().refresh_suggestions()
+                if hasattr(owner, "refresh_suggestions"):
+                    owner.refresh_suggestions()
                 return
             except Exception as exc:
                 logger.warning("Failed to verify outlier tag: %s", exc)
 
-        if rec and getattr(rec, "is_boxless_match", False) and rec.suggested_person_id:
+        if rec and getattr(rec, "is_boxless_match", False) and rec.suggested_person_id and repo is not None:
             try:
-                self.parent().repo.assign_face_to_person(rec.face_id, rec.suggested_person_id)
+                repo.assign_face_to_person(rec.face_id, rec.suggested_person_id)
                 self.model._records = [r for r in self.model._records if r.face_id != face_id]
                 self.model.layoutChanged.emit()
                 self._update_header_text()
-                if hasattr(self.parent(), "faces_confirmed"):
-                    self.parent().faces_confirmed.emit([face_id], rec.suggested_person_id)
-                if hasattr(self.parent(), "refresh_suggestions"):
-                    self.parent().refresh_suggestions()
+                if hasattr(owner, "faces_confirmed"):
+                    owner.faces_confirmed.emit([face_id], rec.suggested_person_id)
+                if hasattr(owner, "refresh_suggestions"):
+                    owner.refresh_suggestions()
                 return
             except Exception as exc:
                 logger.warning("Failed to link boxless face: %s", exc)
@@ -1163,17 +1253,19 @@ class _PersonGroupSectionWidget(QWidget):
 
     def _on_delegate_reject(self, face_id: int, person_id: int) -> None:
         rec = next((r for r in self.model._records if r.face_id == face_id), None)
-        if rec and getattr(rec, "outlier_reason", None):
+        owner = self._owner_view()
+        repo = getattr(owner, "repo", None)
+        if rec and getattr(rec, "outlier_reason", None) and repo is not None:
             try:
                 target_pid = person_id or self.person_id
-                self.parent().repo.unassign_face_person(face_id, target_pid)
+                repo.unassign_face_person(face_id, target_pid)
                 self.model._records = [r for r in self.model._records if r.face_id != face_id]
                 self.model.layoutChanged.emit()
                 self._update_header_text()
-                if hasattr(self.parent(), "faces_rejected"):
-                    self.parent().faces_rejected.emit([face_id])
-                if hasattr(self.parent(), "refresh_suggestions"):
-                    self.parent().refresh_suggestions()
+                if hasattr(owner, "faces_rejected"):
+                    owner.faces_rejected.emit([face_id])
+                if hasattr(owner, "refresh_suggestions"):
+                    owner.refresh_suggestions()
                 return
             except Exception as exc:
                 logger.warning("Failed to unassign outlier face: %s", exc)
@@ -1191,8 +1283,8 @@ class _PersonGroupSectionWidget(QWidget):
                 inner = reason.replace("Looks like", "").strip()
                 t_name = inner.split("(")[0].strip()
 
-        parent_view = self.parent()
-        repo = getattr(parent_view, "repo", None)
+        owner = self._owner_view()
+        repo = getattr(owner, "repo", None)
         dest = t_pid if (t_pid and t_pid > 0) else t_name
         if repo and dest:
             try:
@@ -1201,10 +1293,10 @@ class _PersonGroupSectionWidget(QWidget):
                 self.model._records = [r for r in self.model._records if r.face_id != face_id]
                 self.model.layoutChanged.emit()
                 self._update_header_text()
-                if hasattr(parent_view, "faces_confirmed"):
-                    parent_view.faces_confirmed.emit([face_id], new_pid)
-                if hasattr(parent_view, "refresh_suggestions"):
-                    parent_view.refresh_suggestions()
+                if hasattr(owner, "faces_confirmed"):
+                    owner.faces_confirmed.emit([face_id], new_pid)
+                if hasattr(owner, "refresh_suggestions"):
+                    owner.refresh_suggestions()
             except Exception as exc:
                 logger.warning("Failed to switch face %d to %s: %s", face_id, dest, exc)
 
@@ -1258,6 +1350,16 @@ class _PersonGroupSectionWidget(QWidget):
             elif hasattr(self, "lbl_title"):
                 self.lbl_title.setStyleSheet("font-weight: bold; font-size: 12px; color: #1E395B; background: transparent; border: none;")
             self.btn_toggle.setStyleSheet("border: none; font-size: 10px; color: #55687C; background: transparent;")
+        if getattr(self, "txt_name", None) is not None:
+            from src.ui.theme_tokens import get_theme_tokens
+
+            tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=self._is_dark)
+            self.txt_name.setStyleSheet(
+                f"QLineEdit {{ background-color: {tok.bg_input}; color: {tok.text_primary}; "
+                f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; "
+                f"padding: 3px 6px; font-size: 11px; }}"
+                f"QLineEdit:focus {{ border: 1px solid {tok.accent}; }}"
+            )
         sel_cnt = len(self.list_view.selectionModel().selectedIndexes()) if hasattr(self, "list_view") and self.list_view.selectionModel() is not None else 0
         show_sel_btns = bool(getattr(self, "btn_confirm_selected", None) is not None and self.btn_confirm_selected.isVisible())
         self._apply_header_action_button_styles(sel_cnt if show_sel_btns else 0)
@@ -1345,7 +1447,7 @@ class _PersonGroupSectionWidget(QWidget):
         if not getattr(self, "_suppress_menu_exec", False):
             chosen = menu.exec(self.list_view.viewport().mapToGlobal(pos))
 
-        parent_view = self.parent()
+        parent_view = self._owner_view()
         repo = getattr(parent_view, "repo", None)
 
         if chosen is not None and chosen == act_keep_drop_dup and sel and repo:
@@ -2263,9 +2365,54 @@ class BatchPeopleView(QWidget):
             self.lbl_empty_state.setStyleSheet(
                 "color: #4A6585; font-family: 'Segoe UI'; font-size: 11pt; padding: 48px 24px;"
             )
+        from src.ui.theme_tokens import get_theme_tokens, scrollbar_qss
+
+        tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=self._is_dark)
+        self._apply_outlier_filter_bar_theme(tok)
         for sec in getattr(self, "_sections", {}).values():
+            sec._theme_name = tok.name
             if hasattr(sec, "set_dark_mode"):
                 sec.set_dark_mode(self._is_dark)
+
+    def _apply_outlier_filter_bar_theme(self, tok: Any) -> None:
+        if hasattr(self, "outlier_filter_bar") and self.outlier_filter_bar is not None:
+            self.outlier_filter_bar.setStyleSheet(
+                f"QFrame#OutlierFilterBar {{ background-color: {tok.bg_card}; border-bottom: 1px solid {tok.border_subtle}; }}"
+            )
+        if hasattr(self, "_outlier_filter_buttons"):
+            pill_css = (
+                f"QPushButton {{ background: {tok.bg_input}; color: {tok.text_primary}; border: 1px solid {tok.border_subtle}; "
+                f"border-radius: 11px; padding: 2px 10px; font-size: 11px; }}"
+                f"QPushButton:hover {{ background: {tok.bg_hover}; border-color: {tok.accent}; }}"
+                f"QPushButton:checked {{ background: {tok.accent}; color: {tok.text_on_accent}; border-color: {tok.accent}; font-weight: 600; }}"
+            )
+            for btn_f in self._outlier_filter_buttons.values():
+                btn_f.setStyleSheet(pill_css)
+        if hasattr(self, "btn_auto_clean_double") and self.btn_auto_clean_double is not None:
+            if tok.is_dark:
+                self.btn_auto_clean_double.setStyleSheet(
+                    "QPushButton { background: #3B1F5E; color: #E9D5FF; border: 1px solid #9333EA; "
+                    "border-radius: 12px; padding: 2px 12px; font-size: 11px; font-weight: 600; }"
+                    "QPushButton:hover { background: #4C287A; border-color: #A855F7; }"
+                )
+            else:
+                self.btn_auto_clean_double.setStyleSheet(
+                    "QPushButton { background: #F3E8FF; color: #6B21A8; border: 1px solid #C084FC; "
+                    "border-radius: 12px; padding: 2px 12px; font-size: 11px; font-weight: 600; }"
+                    "QPushButton:hover { background: #E9D5FF; border-color: #9333EA; }"
+                )
+
+    def get_people_with_counts(self) -> list[tuple[str, int]]:
+        try:
+            conn = self.engine.catalog_conn()
+            rows = conn.execute(
+                "SELECT name, COALESCE(confirmed_count, 0) FROM people "
+                "WHERE name IS NOT NULL AND TRIM(name) != '' "
+                "ORDER BY COALESCE(confirmed_count, 0) DESC, name COLLATE NOCASE ASC;"
+            ).fetchall()
+            return [(str(r[0]), int(r[1] or 0)) for r in rows]
+        except Exception:
+            return []
 
     def apply_theme_mode(self, theme_name: str) -> None:
         from src.ui.theme_tokens import get_theme_tokens
@@ -2967,6 +3114,7 @@ class BatchPeopleView(QWidget):
                     thumb_repo=self.thumb_repo,
                     pixmap_cache=self.pixmap_cache,
                     parent=self.scroll_content,
+                    owner_view=self,
                 )
                 sec.confirm_all_requested.connect(self._on_section_confirm_all)
                 sec.confirm_faces_requested.connect(self._on_section_confirm_faces)
@@ -2981,6 +3129,7 @@ class BatchPeopleView(QWidget):
                 sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
                 sec.list_view.selectionModel().selectionChanged.connect(self._on_section_selection_changed)
 
+                sec._theme_name = getattr(self, "_theme_name", None)
                 sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
                 sec.set_card_size(*self._card_metrics())
                 idx = max(0, self.scroll_layout.count() - 1)
@@ -3043,6 +3192,7 @@ class BatchPeopleView(QWidget):
                         thumb_repo=self.thumb_repo,
                         pixmap_cache=self.pixmap_cache,
                         parent=self.scroll_content,
+                        owner_view=self,
                     )
                     sec.name_cluster_requested.connect(self._on_section_name_cluster)
                     sec.confirm_all_requested.connect(self._on_section_confirm_all)
@@ -3056,6 +3206,7 @@ class BatchPeopleView(QWidget):
                     sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
                     sec.list_view.selectionModel().selectionChanged.connect(self._on_section_selection_changed)
 
+                    sec._theme_name = getattr(self, "_theme_name", None)
                     sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
                     sec.set_card_size(*self._card_metrics())
                     idx = max(0, self.scroll_layout.count() - 1)
@@ -3299,6 +3450,7 @@ class BatchPeopleView(QWidget):
                         thumb_repo=self.thumb_repo,
                         pixmap_cache=self.pixmap_cache,
                         parent=self.scroll_content,
+                        owner_view=self,
                     )
                     if pid is None:
                         sec.name_cluster_requested.connect(self._on_section_name_cluster)
@@ -3315,6 +3467,7 @@ class BatchPeopleView(QWidget):
                     sec.preview_requested.connect(self._open_quick_preview_sender)
                     sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
                     sec.list_view.selectionModel().selectionChanged.connect(self._on_section_selection_changed)
+                    sec._theme_name = getattr(self, "_theme_name", None)
                     sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
                     sec.set_card_size(*self._card_metrics())
                     self.scroll_layout.insertWidget(target_idx, sec)
@@ -3389,7 +3542,7 @@ class BatchPeopleView(QWidget):
                             r.rect_y,
                             r.rect_w,
                             r.rect_h,
-                            target_size=96,
+                            target_size=180,
                             fallback_thumb_blob=thumb_blobs.get(r.media_id),
                             return_webp=True,
                         )
@@ -3417,21 +3570,24 @@ class BatchPeopleView(QWidget):
         self._inflight_backfill_workers.add(worker)
 
         def _on_ready(g: int, items: list[tuple[int, QImage | None]], _w: QRunnable = worker, _s: _BackfillSig = sig) -> None:
-            self._inflight_backfill_workers.discard(_w)
-            _s.deleteLater()
-            updated = False
-            for fid, qimg in items:
-                if qimg is not None and not qimg.isNull():
-                    self.pixmap_cache.put(fid, QPixmap.fromImage(qimg))
-                    updated = True
-                else:
-                    self.pixmap_cache.put(fid, QPixmap())
-            if updated:
-                for sec in self._sections.values():
-                    if not sec.isHidden():
-                        sec.list_view.viewport().update()
+            try:
+                self._inflight_backfill_workers.discard(_w)
+                _s.deleteLater()
+                updated = False
+                for fid, qimg in items:
+                    if qimg is not None and not qimg.isNull():
+                        self.pixmap_cache.put(fid, QPixmap.fromImage(qimg))
+                        updated = True
+                    else:
+                        self.pixmap_cache.put(fid, QPixmap())
+                if updated:
+                    for sec in self._sections.values():
+                        if not sec.isHidden():
+                            sec.list_view.viewport().update()
+            except RuntimeError:
+                return
 
-        sig.ready.connect(_on_ready)
+        sig.ready.connect(_on_ready, Qt.ConnectionType.QueuedConnection)
         self._backfill_pool.start(worker)
 
     def _on_avatar_strip_filtered(self, person_id: int | None) -> None:
@@ -3906,22 +4062,22 @@ class BatchPeopleView(QWidget):
         self._inflight_rematch_workers.add(worker)
 
         def _on_done(w: QRunnable = worker, s: QObject = sig) -> None:
-            self._inflight_rematch_workers.discard(w)
-            self._rematch_running = False
             try:
+                self._inflight_rematch_workers.discard(w)
+                self._rematch_running = False
                 s.deleteLater()
+                pending_score = getattr(self, "_rematch_pending_score", None)
+                if pending_score is not None:
+                    self._rematch_pending_score = None
+                    self._rematch_coalesce_score = float(pending_score)
+                    self._launch_rematch_worker()
+                    return
+                if self.isVisible():
+                    self.refresh_suggestions(debounce=True)
             except RuntimeError:
-                pass
-            pending_score = getattr(self, "_rematch_pending_score", None)
-            if pending_score is not None:
-                self._rematch_pending_score = None
-                self._rematch_coalesce_score = float(pending_score)
-                self._launch_rematch_worker()
                 return
-            if self.isVisible():
-                self.refresh_suggestions(debounce=True)
 
-        sig.finished.connect(_on_done)
+        sig.finished.connect(_on_done, Qt.ConnectionType.QueuedConnection)
         pool.start(worker)
 
     def sync_external_face_change(self, face_ids: list[int] | set[int] | None = None) -> None:

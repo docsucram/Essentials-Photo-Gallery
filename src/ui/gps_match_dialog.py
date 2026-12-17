@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Callable
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QSettings, QSize, Qt
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QIcon, QImageReader, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -34,7 +34,30 @@ from src.core.gps_matcher import (
     parse_gpx_file,
     resolve_missing_place_names,
 )
-from src.ui.theme_tokens import get_theme_tokens, set_ui_role
+from src.ui.theme_tokens import (
+    ThemeTokens,
+    dialog_base_qss,
+    get_theme_tokens,
+    scrollbar_qss,
+    set_ui_role,
+)
+from src.ui.win32_frame import apply_windows_dark_titlebar
+from src.utils.paths import is_cloud_only_file
+
+
+def _resolve_theme_tokens(parent: QWidget | None = None) -> ThemeTokens:
+    for cand in (parent, parent.window() if parent is not None else None):
+        if cand is not None:
+            tname = getattr(cand, "current_theme", None)
+            if isinstance(tname, str) and tname:
+                return get_theme_tokens(tname)
+            tname = getattr(cand, "_theme_name", None)
+            if isinstance(tname, str) and tname:
+                return get_theme_tokens(tname)
+            if hasattr(cand, "_is_dark"):
+                return get_theme_tokens(is_dark=bool(cand._is_dark))
+    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    return get_theme_tokens(str(settings.value("theme", "wlpg_aero") or "wlpg_aero"))
 
 
 def _fmt_ts(ts: int) -> str:
@@ -95,13 +118,12 @@ def _make_gpx_icon(size: int = 96) -> QIcon:
 class _HoverPhotoPreviewPopup(QFrame):
     """Floating enlarged preview card shown when hovering over Destination or GPS Source cells."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, tokens: ThemeTokens | None = None) -> None:
         super().__init__(parent, Qt.ToolTip | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self.setFrameShape(QFrame.StyledPanel)
-        is_dark = bool(parent is not None and parent.palette().color(parent.backgroundRole()).lightness() < 128)
-        tok = get_theme_tokens(is_dark=is_dark)
+        tok = tokens or _resolve_theme_tokens(parent)
         self.setStyleSheet(
             f"QFrame {{ background-color: {tok.bg_elevated}; border: 1px solid {tok.border_subtle}; border-radius: 6px; }}"
             f"QLabel {{ color: {tok.text_primary}; background: transparent; border: none; }}"
@@ -178,8 +200,13 @@ class _CalibrateClockDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._tokens: ThemeTokens = _resolve_theme_tokens(parent)
         self.setWindowTitle("Sync Camera Clock Using 2 Photos")
         self.resize(680, 400)
+        self.setStyleSheet(
+            dialog_base_qss(theme_name=self._tokens.name, is_dark=self._tokens.is_dark)
+            + scrollbar_qss(theme_name=self._tokens.name, is_dark=self._tokens.is_dark)
+        )
         self.computed_offset_sec: int = 0
 
         root = QVBoxLayout(self)
@@ -251,6 +278,10 @@ class _CalibrateClockDialog(QDialog):
         self.lbl_preview.setText(f"Calculated Difference: {sign}{format_time_gap(abs(diff))} ({diff:+d}s)")
         self.btn_ok.setEnabled(True)
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        apply_windows_dark_titlebar(self, bool(self._tokens.is_dark))
+
 
 class GpsMatchDialog(QDialog):
     """
@@ -273,8 +304,13 @@ class GpsMatchDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._tokens: ThemeTokens = _resolve_theme_tokens(parent)
         self.setWindowTitle("Match Locations from Timed Photos")
         self.resize(1060, 720)
+        self.setStyleSheet(
+            dialog_base_qss(theme_name=self._tokens.name, is_dark=self._tokens.is_dark)
+            + scrollbar_qss(theme_name=self._tokens.name, is_dark=self._tokens.is_dark)
+        )
         self._targets = list(targets)
         self._base_donors = list(donors)
         self._gpx_donors: list[DonorPoint] = []
@@ -451,7 +487,7 @@ class GpsMatchDialog(QDialog):
         self.table.viewport().setMouseTracking(True)
         self.table.cellEntered.connect(self._on_table_cell_entered)
         self.table.viewport().installEventFilter(self)
-        self._hover_popup = _HoverPhotoPreviewPopup(self)
+        self._hover_popup = _HoverPhotoPreviewPopup(self, tokens=self._tokens)
         hdr = self.table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         hdr.setSectionResizeMode(1, QHeaderView.Stretch)
@@ -615,7 +651,7 @@ class GpsMatchDialog(QDialog):
             return cached
         pix = QPixmap()
         fpath = fallback_path or self._path_map.get(mid, "")
-        if fpath:
+        if fpath and not is_cloud_only_file(fpath):
             try:
                 reader = QImageReader(fpath)
                 reader.setAutoTransform(True)
@@ -668,7 +704,7 @@ class GpsMatchDialog(QDialog):
                 pass
         if icon.isNull():
             fpath = fallback_path or self._path_map.get(mid, "")
-            if fpath:
+            if fpath and not is_cloud_only_file(fpath):
                 try:
                     reader = QImageReader(fpath)
                     reader.setAutoTransform(True)
@@ -767,11 +803,20 @@ class GpsMatchDialog(QDialog):
                 except Exception:
                     pass
 
-        conf_colors = {
-            "exact": QColor("#15803D"),
-            "nearby": QColor("#1D4ED8"),
-            "interpolated": QColor("#B45309"),
-        }
+        if self._tokens.is_dark:
+            conf_colors = {
+                "exact": QColor("#4ADE80"),
+                "nearby": QColor("#60A5FA"),
+                "interpolated": QColor("#FBBF24"),
+            }
+            fallback_conf_color = QColor("#CBD5E1")
+        else:
+            conf_colors = {
+                "exact": QColor("#15803D"),
+                "nearby": QColor("#1D4ED8"),
+                "interpolated": QColor("#B45309"),
+            }
+            fallback_conf_color = QColor("#334155")
         for row, m in enumerate(self._matches):
             # Col 0: Apply Checkbox
             chk_item = _SortableTableItem()
@@ -831,12 +876,16 @@ class GpsMatchDialog(QDialog):
                 qual_txt = f"Estimated on route\n{gap_str} apart"
             qual_item = _SortableTableItem(qual_txt)
             qual_item.setData(_SortableTableItem.SORT_ROLE, int(m.time_gap_sec))
-            qual_item.setForeground(conf_colors.get(m.confidence, QColor("#334155")))
+            qual_item.setForeground(conf_colors.get(m.confidence, fallback_conf_color))
             self.table.setItem(row, 5, qual_item)
 
         self.table.blockSignals(False)
         self.table.setSortingEnabled(True)
         self._update_summary()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        apply_windows_dark_titlebar(self, bool(self._tokens.is_dark))
 
     def _on_table_item_changed(self, item: QTableWidgetItem) -> None:
         if item.column() != 0:

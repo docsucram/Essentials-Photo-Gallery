@@ -47,6 +47,30 @@ from PySide6.QtWidgets import (
 
 from src.ui.dialogs import TagMergeConfirmDialog
 from src.ui.icon_provider import make_wlpg_icon
+from src.ui.theme_tokens import (
+    ThemeTokens,
+    button_qss,
+    dialog_base_qss,
+    get_theme_tokens,
+    menu_stylesheet,
+    scrollbar_qss,
+)
+from src.ui.win32_frame import apply_windows_dark_titlebar
+
+
+def _resolve_theme_tokens(parent: QWidget | None = None) -> ThemeTokens:
+    for cand in (parent, parent.window() if parent is not None else None):
+        if cand is not None:
+            tname = getattr(cand, "current_theme", None)
+            if isinstance(tname, str) and tname:
+                return get_theme_tokens(tname)
+            tname = getattr(cand, "_theme_name", None)
+            if isinstance(tname, str) and tname:
+                return get_theme_tokens(tname)
+            if hasattr(cand, "_is_dark"):
+                return get_theme_tokens(is_dark=bool(cand._is_dark))
+    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    return get_theme_tokens(str(settings.value("theme", "wlpg_aero") or "wlpg_aero"))
 
 _NODE_TYPE_ROLE = 256
 _NODE_PAYLOAD_ROLE = 257
@@ -58,8 +82,10 @@ class _TagHierarchyTree(QTreeWidget):
 
     tag_dropped = Signal(int, object)  # (source_tag_id: int, target_tag_id: int | None)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, tokens: ThemeTokens | None = None) -> None:
         super().__init__(parent)
+        tok = tokens or get_theme_tokens()
+        self._tokens = tok
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)
         self.setDragDropMode(QAbstractItemView.DropOnly)
@@ -71,16 +97,16 @@ class _TagHierarchyTree(QTreeWidget):
         self._drag_badge = QLabel(self.viewport())
         self._drag_badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         self._drag_badge.setStyleSheet(
-            """
-            QLabel {
-                background-color: #FFFFFF;
-                border: 1px solid #A0B8D0;
-                border-radius: 2px;
-                color: #003399;
+            f"""
+            QLabel {{
+                background-color: {tok.bg_elevated};
+                border: 1px solid {tok.border_subtle};
+                border-radius: {tok.radius_sm}px;
+                color: {tok.accent};
                 font-family: 'Segoe UI';
                 font-size: 8.5pt;
                 padding: 1px 6px;
-            }
+            }}
             """
         )
         self._drag_badge.hide()
@@ -148,15 +174,18 @@ class _TagHierarchyTree(QTreeWidget):
         pix.fill(Qt.transparent)
         p = QPainter(pix)
         p.setRenderHint(QPainter.Antialiasing, True)
-        p.setBrush(QColor(255, 255, 255, 235))
-        p.setPen(QPen(QColor("#A0B8D0"), 1))
+        tok = self._tokens
+        bg_col = QColor(tok.bg_elevated)
+        bg_col.setAlpha(235)
+        p.setBrush(bg_col)
+        p.setPen(QPen(QColor(tok.border_strong or tok.border_subtle), 1))
         p.drawRoundedRect(0, 0, w - 1, h - 1, 3, 3)
 
         tag_icon = make_wlpg_icon("tag", 14)
         if not tag_icon.isNull():
             p.drawPixmap(5, 5, tag_icon.pixmap(14, 14))
         p.setFont(font)
-        p.setPen(QColor("#000000"))
+        p.setPen(QColor(tok.text_primary))
         p.drawText(24, 16, tag_name)
         p.end()
         return pix
@@ -203,7 +232,7 @@ class _TagHierarchyTree(QTreeWidget):
                     p = QPainter(self.viewport())
                     p.setRenderHint(QPainter.Antialiasing, False)
                     box = rect.adjusted(1, 1, -2, -1)
-                    p.setPen(QPen(QColor("#0078D7"), 1))
+                    p.setPen(QPen(QColor(self._tokens.accent), 1))
                     p.drawRect(box)
                     p.end()
             except (RuntimeError, Exception):
@@ -308,17 +337,14 @@ class TagHierarchyDialog(QDialog):
     def __init__(self, parent: QWidget | None = None, repo: Any | None = None) -> None:
         super().__init__(parent)
         self.repo = repo
+        tok = _resolve_theme_tokens(parent)
+        self._tokens = tok
+        shortcut_accent = "#60A5FA" if tok.is_dark else "#2B5C9B"
         self.setWindowTitle("Photo Gallery")
         self.resize(620, 800)
         self.setMinimumSize(540, 650)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-        self.setStyleSheet(
-            """
-            QDialog {
-                background-color: #FFFFFF;
-            }
-            """
-        )
+        self.setStyleSheet(dialog_base_qss(theme_name=tok.name, is_dark=tok.is_dark))
         self._tag_items: dict[int, QTreeWidgetItem] = {}
         self._auto_tag_merge_decision: bool | None = None  # For headless testing
 
@@ -329,7 +355,7 @@ class TagHierarchyDialog(QDialog):
         # 1. Header: "All of your tags"
         lbl_header = QLabel("All of your tags", self)
         lbl_header.setStyleSheet(
-            "color: #1A5296; font-family: 'Segoe UI'; font-size: 11pt; font-weight: normal;"
+            f"color: {tok.accent}; font-family: 'Segoe UI'; font-size: 11pt; font-weight: normal;"
         )
         main_vbox.addWidget(lbl_header)
 
@@ -340,15 +366,15 @@ class TagHierarchyDialog(QDialog):
         )
         lbl_sub.setWordWrap(True)
         lbl_sub.setStyleSheet(
-            "color: #555555; font-family: 'Segoe UI'; font-size: 9pt; margin-bottom: 2px;"
+            f"color: {tok.text_secondary}; font-family: 'Segoe UI'; font-size: 9pt; margin-bottom: 2px;"
         )
         main_vbox.addWidget(lbl_sub)
 
         self.lbl_shortcuts_summary = QLabel("", self)
         self.lbl_shortcuts_summary.setWordWrap(True)
         self.lbl_shortcuts_summary.setStyleSheet(
-            "color: #2B5C9B; background: #F1F6FC; border: 1px solid #D3E2F4; "
-            "border-radius: 3px; padding: 3px 7px; font-family: 'Segoe UI'; font-size: 8.5pt;"
+            f"color: {shortcut_accent}; background: {tok.bg_card}; border: 1px solid {tok.border_subtle}; "
+            f"border-radius: {tok.radius_sm}px; padding: 3px 7px; font-family: 'Segoe UI'; font-size: 8.5pt;"
         )
         self.lbl_shortcuts_summary.setVisible(False)
         main_vbox.addWidget(self.lbl_shortcuts_summary)
@@ -356,7 +382,7 @@ class TagHierarchyDialog(QDialog):
         # 3. Tree view of tags (2 columns: tag name + right-aligned Alt+1..9 shortcut badge)
         from PySide6.QtWidgets import QHeaderView
 
-        self.tree = _TagHierarchyTree(self)
+        self.tree = _TagHierarchyTree(self, tokens=tok)
         self.tree.setColumnCount(2)
         self.tree.setHeaderHidden(True)
         hdr = self.tree.header()
@@ -369,30 +395,31 @@ class TagHierarchyDialog(QDialog):
         self.tree.setAnimated(True)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.tree.setStyleSheet(
-            """
-            QTreeWidget {
-                background: #FFFFFF;
-                border: 1px solid #C4D5E6;
+            f"""
+            QTreeWidget {{
+                background: {tok.bg_elevated};
+                border: 1px solid {tok.border_subtle};
                 font-family: 'Segoe UI';
                 font-size: 9pt;
-                color: #1E395B;
+                color: {tok.text_primary};
                 outline: none;
-            }
-            QTreeWidget::item {
+            }}
+            QTreeWidget::item {{
                 padding: 2px 4px;
                 border: 1px solid transparent;
                 border-radius: 2px;
-            }
-            QTreeWidget::item:hover {
-                background: #F4F9FE;
-                border: 1px solid #B8D6F5;
-            }
-            QTreeWidget::item:selected {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #DCEBFC, stop:1 #C1DCFA);
-                border: 1px solid #84ACDD;
-                color: #1E395B;
-            }
+            }}
+            QTreeWidget::item:hover {{
+                background: {tok.bg_hover};
+                border: 1px solid {tok.accent};
+            }}
+            QTreeWidget::item:selected {{
+                background: {tok.selection_bg};
+                border: 1px solid {tok.accent};
+                color: {tok.selection_text};
+            }}
             """
+            + scrollbar_qss(theme_name=tok.name, is_dark=tok.is_dark)
         )
         self.tree.tag_dropped.connect(self._on_tag_dropped)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -404,33 +431,10 @@ class TagHierarchyDialog(QDialog):
         btn_box.setContentsMargins(0, 6, 0, 0)
         btn_box.setSpacing(8)
 
-        btn_style = """
-            QPushButton {
-                font-family: 'Segoe UI';
-                font-size: 9pt;
-                min-width: 75px;
-                height: 23px;
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F2F4F7, stop:1 #E1E6EB);
-                border: 1px solid #8E9BA8;
-                border-radius: 2px;
-                color: #111111;
-                padding: 2px 8px;
-            }
-            QPushButton:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #EAF2FB, stop:1 #D2E4F7);
-                border: 1px solid #3C7FB1;
-            }
-            QPushButton:pressed {
-                background: #CBE0F5;
-                border: 1px solid #2C628B;
-            }
-            QPushButton:default {
-                border: 1px solid #3380CC;
-            }
-        """
-
         self.btn_clean_orphans = QPushButton("Clean up duplicate tags", self)
-        self.btn_clean_orphans.setStyleSheet(btn_style)
+        self.btn_clean_orphans.setStyleSheet(
+            button_qss("secondary", theme_name=tok.name, is_dark=tok.is_dark, compact=True)
+        )
         self.btn_clean_orphans.setMinimumWidth(170)
         self.btn_clean_orphans.setToolTip("Finds orphan root tags that duplicate existing hierarchical tags and consolidates them")
         self.btn_clean_orphans.clicked.connect(self._on_clean_duplicate_tags_clicked)
@@ -440,16 +444,24 @@ class TagHierarchyDialog(QDialog):
 
         self.btn_add = QPushButton("Add", self)
         self.btn_add.setDefault(True)
-        self.btn_add.setStyleSheet(btn_style)
+        self.btn_add.setStyleSheet(
+            button_qss("primary", theme_name=tok.name, is_dark=tok.is_dark, compact=True)
+        )
         self.btn_add.clicked.connect(self._on_add_clicked)
         btn_box.addWidget(self.btn_add)
 
         self.btn_cancel = QPushButton("Cancel", self)
-        self.btn_cancel.setStyleSheet(btn_style)
+        self.btn_cancel.setStyleSheet(
+            button_qss("secondary", theme_name=tok.name, is_dark=tok.is_dark, compact=True)
+        )
         self.btn_cancel.clicked.connect(self.reject)
         btn_box.addWidget(self.btn_cancel)
 
         main_vbox.addLayout(btn_box)
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        apply_windows_dark_titlebar(self, bool(self._tokens.is_dark))
 
     def populate(self, tag_rows: Sequence[dict[str, Any]]) -> None:
         """Populates the tree with tags hierarchy under 'Descriptive tags' root."""
@@ -475,7 +487,7 @@ class TagHierarchyDialog(QDialog):
         self._last_tag_rows = list(tag_rows)
         shortcut_font = QFont("Segoe UI", 8)
         shortcut_font.setBold(True)
-        shortcut_color = QColor("#2B5C9B")
+        shortcut_color = QColor("#60A5FA" if self._tokens.is_dark else "#2B5C9B")
         for t in tag_rows:
             tid = int(t["id"])
             tname = str(t["name"])
@@ -705,6 +717,8 @@ class TagHierarchyDialog(QDialog):
         parent_win = self.parent() or self.window()
         if hasattr(parent_win, "ribbon") and hasattr(parent_win.ribbon, "_apply_menu_polish"):
             parent_win.ribbon._apply_menu_polish(menu)
+        else:
+            menu.setStyleSheet(menu_stylesheet(theme_name=self._tokens.name, is_dark=self._tokens.is_dark))
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _on_delete_tag(self, tag_id: int, tag_path: str) -> None:

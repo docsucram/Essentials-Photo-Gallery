@@ -451,10 +451,6 @@ def build_aero_ribbon_qss(icon_check: str, arrow_drop_down: str) -> str:
             QLineEdit#ScopeSearchInput:focus {
                 border: 1px solid #3380CC;
             }
-            QWidget#RibbonTopHeader {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F4F8FD, stop:1 #E0EBF7);
-                border-bottom: none;
-            }
             QWidget#RibbonBelowQAT {
                 background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F4F8FC, stop:1 #E4ECF5);
                 border-bottom: 1px solid #C4D3E3;
@@ -882,10 +878,6 @@ def build_dark_ribbon_qss(icon_check: str, arrow_drop_down: str, extra_qss: str 
             QLineEdit#ScopeSearchInput:focus {
                 border: 1px solid #3B82F6;
             }
-            QWidget#RibbonTopHeader {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1C2026, stop:1 #16191E);
-                border-bottom: none;
-            }
             QWidget#RibbonBelowQAT {
                 background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1C2026, stop:1 #16191E);
                 border-bottom: 1px solid #2D333D;
@@ -1259,12 +1251,9 @@ def build_fluent_ribbon_qss(arrow_drop_down: str) -> str:
             }
             QToolButton#LargeRibbonBtn::menu-indicator,
             QToolButton#LargeRibbonToolBtn::menu-indicator {
-                image: url({arrow_drop_down});
-                width: 7px;
-                height: 4px;
-                subcontrol-position: bottom center;
-                subcontrol-origin: padding;
-                bottom: 2px;
+                image: none;
+                width: 0px;
+                height: 0px;
             }
             QWidget#TagDescSplitContainer,
             QWidget#PhotoGroupingSplitContainer,
@@ -1450,8 +1439,8 @@ def build_dark_modern_extra_qss() -> str:
         + "\nQTabWidget#RibbonTabs > QTabBar::tab:hover { background: #1F242D; border: none; border-radius: 4px; color: #F1F5F9; }"
         + "\nQTabWidget#RibbonTabs > QTabBar::tab:selected { background: #181B20; border: none; border-top-left-radius: 4px; border-top-right-radius: 4px; border-bottom-left-radius: 0px; border-bottom-right-radius: 0px; color: #60A5FA; font-weight: 600; }"
         + "\nQTabWidget#RibbonTabs > QTabBar::tab:selected:hover { background: #181B20; border: none; color: #93C5FD; }"
-        + "\nQToolButton#LargeRibbonBtn, QToolButton#SmallRibbonBtn { border-radius: 6px; }"
-        + "\nQToolButton#LargeRibbonBtn:hover, QToolButton#SmallRibbonBtn:hover { background: #2A303C; border: 1px solid #3B4659; }"
+        + "\nQToolButton#LargeRibbonBtn, QToolButton#CompactRibbonBtn, QToolButton#CompactRibbonToolBtn { border-radius: 6px; }"
+        + "\nQToolButton#LargeRibbonBtn:hover, QToolButton#CompactRibbonBtn:hover, QToolButton#CompactRibbonToolBtn:hover { background: #2A303C; border: 1px solid #3B4659; }"
     )
 
 
