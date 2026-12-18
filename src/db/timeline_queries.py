@@ -23,7 +23,8 @@ EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 _MIN_VALID_TS = int((datetime.datetime(1900, 1, 1, 0, 0, 0, tzinfo=datetime.timezone.utc) - EPOCH_UTC).total_seconds())
 _MAX_VALID_TS = int((datetime.datetime(2100, 12, 31, 23, 59, 59, tzinfo=datetime.timezone.utc) - EPOCH_UTC).total_seconds())
 
-_TS_EXPR = "CASE WHEN m.date_taken > 100000000000 THEN m.date_taken / 1000.0 ELSE m.date_taken END"
+_EFF_TS = "COALESCE(m.date_taken, m.mtime, 0)"
+_TS_EXPR = f"CASE WHEN {_EFF_TS} > 100000000000 THEN {_EFF_TS} / 1000.0 ELSE {_EFF_TS} END"
 
 
 def epoch_to_datetime_utc(epoch: int) -> datetime.datetime:
@@ -86,8 +87,7 @@ def _visibility_where(*, include_private: bool = False) -> str:
         "AND m.stack_parent_id IS NULL\n"
         "AND COALESCE(f.monitor_mode, 'always') != 'excluded'\n"
         f"{private_clause}"
-        "AND m.date_taken IS NOT NULL\n"
-        "AND m.date_taken != 0\n"
+        f"AND {_EFF_TS} != 0\n"
         f"AND ({_TS_EXPR}) BETWEEN ? AND ?"
     )
 
@@ -276,12 +276,11 @@ def get_timeline_cover_candidates(
 
     base_where = (
         "m.is_missing = 0\n"
-        "AND m.date_taken IS NOT NULL\n"
-        "AND m.date_taken != 0\n"
+        f"AND {_EFF_TS} != 0\n"
         "AND m.live_companion_for_id IS NULL\n"
         "AND m.stack_parent_id IS NULL\n"
         f"{folder_filter}"
-        "AND m.date_taken BETWEEN ? AND ?"
+        f"AND {_EFF_TS} BETWEEN ? AND ?"
     )
     order_clause = (
         "COALESCE(m.is_rejected, 0) ASC,\n"
@@ -290,14 +289,14 @@ def get_timeline_cover_candidates(
         "COALESCE(m.is_favourite, 0) DESC,\n"
         "COALESCE(m.rating, 0) DESC,\n"
         "COALESCE(m.flag, 0) DESC,\n"
-        "m.date_taken DESC"
+        f"{_EFF_TS} DESC"
     )
     sql = (
         "SELECT m.id AS media_id, COALESCE(m.is_rejected, 0) AS is_rej, "
         "CASE WHEN COALESCE(m.doc_override, 0) IN (1, 2) THEN 1 ELSE 0 END AS is_doc_ovr, "
         "COALESCE(m.is_video, 0) AS is_vid, COALESCE(m.is_favourite, 0) AS is_fav, "
         "COALESCE(m.rating, 0) AS rating, COALESCE(m.flag, 0) AS flag, "
-        "m.date_taken AS dt "
+        f"{_EFF_TS} AS dt "
         "FROM media m "
         f"WHERE {base_where} "
         f"ORDER BY {order_clause} "
@@ -306,8 +305,7 @@ def get_timeline_cover_candidates(
 
     has_ms = (
         conn.execute(
-            "SELECT 1 FROM media WHERE is_missing = 0 AND date_taken IS NOT NULL "
-            "AND date_taken != 0 AND date_taken > 100000000000 LIMIT 1;"
+            "SELECT 1 FROM media WHERE is_missing = 0 AND COALESCE(date_taken, mtime, 0) > 100000000000 LIMIT 1;"
         ).fetchone()
         is not None
     )

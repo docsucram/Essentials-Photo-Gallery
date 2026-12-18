@@ -159,6 +159,7 @@ if IS_WINDOWS:
     WPD_OBJECT_CONTENT_TYPE = _pkey("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C", 7)
     WPD_OBJECT_SIZE = _pkey("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C", 11)
     WPD_OBJECT_ORIGINAL_FILE_NAME = _pkey("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C", 12)
+    WPD_OBJECT_DATE_AUTHORED = _pkey("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C", 17)
     WPD_OBJECT_DATE_CREATED = _pkey("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C", 18)
     WPD_OBJECT_DATE_MODIFIED = _pkey("EF6B490D-5CD8-437A-AFFC-DA8B60EE4A3C", 19)
 
@@ -307,9 +308,18 @@ def _parse_propvariant_datetime(pv: PROPVARIANT) -> datetime | None:
             return _filetime_to_datetime(pv.val.filetime)
         if pv.vt == VT_LPWSTR and pv.val.pwszVal:
             raw = ctypes.wstring_at(pv.val.pwszVal).strip()
-            for fmt in ("%Y/%m/%d:%H:%M:%S.%f", "%Y/%m/%d:%H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y:%m:%d %H:%M:%S"):
+            clean = raw[:-1] if raw.endswith("Z") else raw
+            for fmt in (
+                "%Y/%m/%d:%H:%M:%S.%f",
+                "%Y/%m/%d:%H:%M:%S",
+                "%Y-%m-%dT%H:%M:%S",
+                "%Y:%m:%d %H:%M:%S",
+                "%Y%m%dT%H%M%S.%f",
+                "%Y%m%dT%H%M%S",
+                "%Y-%m-%d %H:%M:%S",
+            ):
                 try:
-                    return datetime.strptime(raw[:23], fmt)
+                    return datetime.strptime(clean[:23], fmt)
                 except ValueError:
                     continue
     except Exception:
@@ -357,7 +367,7 @@ def _get_values_uint64(vals: ctypes.c_void_p, key: PROPERTYKEY, default: int = 0
 
 
 def _get_values_guid(vals: ctypes.c_void_p, key: PROPERTYKEY) -> uuid.UUID | None:
-    fn = _vcall(vals, 22, ctypes.c_long, ctypes.POINTER(PROPERTYKEY), ctypes.POINTER(GUID))
+    fn = _vcall(vals, 28, ctypes.c_long, ctypes.POINTER(PROPERTYKEY), ctypes.POINTER(GUID))
     out = GUID()
     hr = fn(vals, ctypes.byref(key), ctypes.byref(out))
     if hr < 0:
@@ -485,6 +495,7 @@ class MtpDeviceSession:
             WPD_OBJECT_ORIGINAL_FILE_NAME,
             WPD_OBJECT_CONTENT_TYPE,
             WPD_OBJECT_SIZE,
+            WPD_OBJECT_DATE_AUTHORED,
             WPD_OBJECT_DATE_CREATED,
             WPD_OBJECT_DATE_MODIFIED,
         ):
@@ -694,7 +705,11 @@ class MtpDeviceSession:
                         obj_name = _get_values_string(vals, WPD_OBJECT_NAME)
                         filename = orig_name if (orig_name and Path(orig_name).suffix) else (obj_name or orig_name)
 
-                        if ctype in (WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT, WPD_CONTENT_TYPE_FOLDER):
+                        is_container = (
+                            ctype in (WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT, WPD_CONTENT_TYPE_FOLDER)
+                            or (ctype is None and not Path(filename or "").suffix)
+                        )
+                        if is_container:
                             folder_label = obj_name or orig_name or child_id
                             low_folder = folder_label.strip().lower()
                             if low_folder in _SKIP_FOLDER_NAMES or low_folder.startswith("."):
@@ -715,7 +730,7 @@ class MtpDeviceSession:
 
                         file_size = _get_values_uint64(vals, WPD_OBJECT_SIZE, 0)
                         dt: datetime | None = None
-                        for dt_key in (WPD_OBJECT_DATE_CREATED, WPD_OBJECT_DATE_MODIFIED):
+                        for dt_key in (WPD_OBJECT_DATE_AUTHORED, WPD_OBJECT_DATE_CREATED, WPD_OBJECT_DATE_MODIFIED):
                             pv = _get_values_propvariant(vals, dt_key)
                             if pv is not None:
                                 dt = _parse_propvariant_datetime(pv)

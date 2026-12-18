@@ -10,14 +10,32 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Sequence
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSettings, Qt, QSize, QThread, Signal, Slot
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QPoint,
+    QRect,
+    QRunnable,
+    QSettings,
+    QSize,
+    Qt,
+    QThread,
+    QThreadPool,
+    QTimer,
+    Signal,
+    Slot,
+)
+from src.ui.duplicate_finder_focus import DuplicateFocusStage
+from src.ui.duplicate_finder_grid import DuplicateGridView
 from src.ui.duplicate_finder_widgets import (
     DupGroupCluster,
     _FlowLayout,
     _ImageComparisonCard,
+    _ScanScopePickerDialog,
     _WLPGSectionHeader,
 )
 from src.ui.theme_tokens import get_theme_tokens, menu_stylesheet, scrollbar_qss
@@ -159,6 +177,8 @@ class DuplicateFinderView(QWidget):
     zoom_changed = Signal(int)  # card_width
     card_size_changed = Signal(int)  # card_width
     media_selected = Signal(int)  # media_id
+    scope_label_changed = Signal(str)  # short active scope label
+    view_mode_changed = Signal(str)  # 'focus' | 'all'
 
     MIN_CARD_SIZE = 180
     MAX_CARD_SIZE = 380
@@ -217,6 +237,8 @@ class DuplicateFinderView(QWidget):
         self._flat_flow_layout: _FlowLayout | None = None
         self._feed_active_flow_container: QWidget | None = None
         self._feed_active_flow_layout: _FlowLayout | None = None
+        saved_mode = str(QSettings("PhotoGallery64", "PhotoGallery64").value("ui/dup_view_mode", "focus") or "focus")
+        self._view_mode: str = saved_mode if saved_mode in ("focus", "all") else "focus"
         try:
             saved_sz = int(
                 QSettings("PhotoGallery64", "PhotoGallery64").value("ui/dup_card_size", self.DEFAULT_CARD_SIZE, type=int)
@@ -224,6 +246,19 @@ class DuplicateFinderView(QWidget):
         except Exception:
             saved_sz = self.DEFAULT_CARD_SIZE
         self._card_size: int = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, saved_sz))
+        self._feed_dirty: bool = True
+        self._focus_stream_timer = QTimer(self)
+        self._focus_stream_timer.setSingleShot(True)
+        self._focus_stream_timer.setInterval(150)
+        self._focus_stream_timer.timeout.connect(self._sync_focus_stage_from_groups)
+        self._grid_stream_timer = QTimer(self)
+        self._grid_stream_timer.setSingleShot(True)
+        self._grid_stream_timer.setInterval(350)
+        self._grid_stream_timer.timeout.connect(self._refresh_grid_stream)
+        self._filter_debounce_timer = QTimer(self)
+        self._filter_debounce_timer.setSingleShot(True)
+        self._filter_debounce_timer.setInterval(150)
+        self._filter_debounce_timer.timeout.connect(self._populate_groups_list)
         self._init_ui()
         self.apply_theme_mode(self._theme_name)
 
@@ -232,7 +267,10 @@ class DuplicateFinderView(QWidget):
         if not hasattr(self, "workspace_stack"):
             return
         if self.groups:
-            self.workspace_stack.setCurrentWidget(self.cards_scroll)
+            if self._view_mode == "focus" and hasattr(self, "focus_stage"):
+                self.workspace_stack.setCurrentWidget(self.focus_stage)
+            else:
+                self.workspace_stack.setCurrentWidget(self.cards_scroll)
         elif hasattr(self, "empty_state_widget"):
             self.workspace_stack.setCurrentWidget(self.empty_state_widget)
 
@@ -261,7 +299,8 @@ class DuplicateFinderView(QWidget):
                 self.cmb_scope.addItem(f"Folder: {folder_name}", {"type": "folder", "path": current_folder})
             if self.current_records:
                 self.cmb_scope.addItem(f"Current Filter ({len(self.current_records)} photos)", "filtered")
-            self._populate_scope_tree(current_folder=current_folder)
+        if hasattr(self, "cmb_scope"):
+            self._update_scope_toggle_label()
         if not self.groups:
             self._show_empty_state(post_scan=False)
         else:
@@ -311,23 +350,33 @@ class DuplicateFinderView(QWidget):
             """
         )
 
-        if hasattr(self, "cards_scroll"):
-            self.cards_scroll.setStyleSheet(
-                f"QScrollArea {{ background-color: {tok.bg_surface}; border: none; }} {sb_css}"
-            )
-        if hasattr(self, "scope_tree"):
-            self.scope_tree.setStyleSheet(
-                f"QTreeWidget {{ background-color: transparent; border: none; color: {tok.text_primary}; }} "
-                f"QTreeWidget::item {{ padding: 3px 4px; min-height: 20px; }} "
-                f"QTreeWidget::item:selected {{ background-color: {tok.selection_bg}; color: {tok.selection_text}; border-radius: {tok.radius_sm}px; }} "
-                f"{sb_css}"
-            )
+        if hasattr(self, "grid_stage"):
+            self.grid_stage.apply_theme_mode(self._theme_name)
         if hasattr(self, "empty_state_widget"):
             self.empty_state_widget.setStyleSheet(f"background-color: {tok.bg_surface}; border: none;")
+        if hasattr(self, "empty_card"):
+            self.empty_card.setStyleSheet(
+                f"QFrame#DupEmptyCard {{ background-color: {tok.bg_card}; border: 1px solid {tok.border_subtle}; border-radius: 12px; }}"
+            )
+        if hasattr(self, "lbl_empty_title"):
+            self.lbl_empty_title.setStyleSheet(
+                f"color: {tok.text_primary}; font-family: 'Segoe UI', sans-serif; font-size: 13pt; font-weight: 700; border: none; background: transparent;"
+            )
+        if hasattr(self, "lbl_empty_scope"):
+            self.lbl_empty_scope.setStyleSheet(
+                f"color: {tok.accent}; font-family: 'Segoe UI', sans-serif; font-size: 9pt; font-weight: 600; border: none; background: transparent;"
+            )
+        if hasattr(self, "btn_empty_change_scope"):
+            self.btn_empty_change_scope.setStyleSheet(
+                f"QPushButton {{ background-color: {tok.bg_elevated}; border: 1px solid {tok.border_subtle}; color: {tok.text_primary}; "
+                f"border-radius: {tok.radius_sm}px; padding: 6px 16px; font-weight: 600; }}"
+                f"QPushButton:hover {{ background-color: {tok.bg_hover}; border-color: {tok.accent}; }}"
+            )
         if hasattr(self, "btn_empty_scan_action"):
             self.btn_empty_scan_action.setStyleSheet(
-                f"QPushButton {{ color: {tok.accent}; font-family: 'Segoe UI', sans-serif; font-size: 11pt; border: none; background: transparent; padding: 0; }}"
-                f"QPushButton:hover {{ color: {tok.accent_hover}; text-decoration: underline; }}"
+                f"QPushButton {{ background-color: {tok.accent}; border: 1px solid {tok.accent}; color: {tok.text_on_accent}; "
+                f"border-radius: {tok.radius_sm}px; padding: 6px 18px; font-weight: 700; }}"
+                f"QPushButton:hover {{ background-color: {tok.accent_hover}; border-color: {tok.accent_hover}; }}"
             )
         if hasattr(self, "lbl_empty_subtitle"):
             self.lbl_empty_subtitle.setStyleSheet(
@@ -337,6 +386,13 @@ class DuplicateFinderView(QWidget):
             self.lbl_filter_prefix.setStyleSheet(f"color: {tok.text_secondary}; background: transparent; border: none;")
         if hasattr(self, "lbl_summary"):
             self.lbl_summary.setStyleSheet(f"color: {tok.text_secondary}; background: transparent; border: none;")
+        if hasattr(self, "scan_progress_bar"):
+            self.scan_progress_bar.setStyleSheet(
+                f"QProgressBar {{ background-color: {tok.bg_card}; border: none; border-radius: 3px; }}"
+                f"QProgressBar::chunk {{ background-color: {tok.accent}; border-radius: 3px; }}"
+            )
+        if hasattr(self, "lbl_scan_status"):
+            self.lbl_scan_status.setStyleSheet(f"color: {tok.text_secondary}; background: transparent; border: none;")
 
         if hasattr(self, "btn_scan"):
             self.btn_scan.setStyleSheet(
@@ -384,14 +440,23 @@ class DuplicateFinderView(QWidget):
                 f"QPushButton {{ background-color: {tok.bg_elevated}; border: 1px solid {tok.border_subtle}; color: {tok.text_primary}; "
                 f"border-radius: {tok.radius_sm}px; padding: 3px 10px; font-weight: 600; }}"
                 f"QPushButton:hover {{ background-color: {tok.bg_hover}; border-color: {tok.accent}; }}"
-                f"QPushButton:checked {{ background-color: {tok.selection_bg}; border-color: {tok.accent}; color: {tok.selection_text}; }}"
             )
-
-        if hasattr(self, "cards_container"):
-            for cluster in self.cards_container.findChildren(DupGroupCluster):
-                cluster.apply_theme_mode(tok.name)
-            for hdr_w in self.cards_container.findChildren(_WLPGSectionHeader):
-                hdr_w.apply_theme_mode(tok.name)
+        if hasattr(self, "mode_switcher_frame"):
+            self.mode_switcher_frame.setStyleSheet(
+                f"QFrame#DupModeSwitcher {{ background-color: {tok.bg_card}; border: 1px solid {tok.border_subtle}; "
+                f"border-radius: 6px; padding: 1px; }}"
+            )
+        seg_css = (
+            f"QPushButton {{ background: transparent; border: none; color: {tok.text_secondary}; "
+            f"border-radius: 4px; padding: 2px 10px; font-weight: 600; }}"
+            f"QPushButton:hover {{ color: {tok.text_primary}; }}"
+            f"QPushButton:checked {{ background-color: {tok.accent}; color: {tok.text_on_accent}; }}"
+        )
+        for btn_m in (getattr(self, "btn_mode_focus", None), getattr(self, "btn_mode_all", None)):
+            if btn_m is not None:
+                btn_m.setStyleSheet(seg_css)
+        if hasattr(self, "focus_stage"):
+            self.focus_stage.apply_theme_mode(tok.name)
 
     def _init_ui(self) -> None:
         main_layout = QVBoxLayout(self)
@@ -438,6 +503,7 @@ class DuplicateFinderView(QWidget):
         self.cmb_scope.addItem("All Photos in Catalog", "all")
         self.cmb_scope.setFixedHeight(28)
         self.cmb_scope.setMinimumWidth(180)
+        self.cmb_scope.currentIndexChanged.connect(lambda _idx: self._update_scope_toggle_label())
         row1.addWidget(self.cmb_scope)
 
         self.btn_browse_folder = QPushButton("📁 Folder...", top_bar)
@@ -460,7 +526,7 @@ class DuplicateFinderView(QWidget):
         self.btn_stop.setFixedHeight(28)
         self.btn_stop.setCursor(Qt.PointingHandCursor)
         self.btn_stop.setVisible(False)
-        self.btn_stop.clicked.connect(self.stop_scan)
+        self.btn_stop.clicked.connect(lambda: self.stop_scan(refresh=True))
         row1.addWidget(self.btn_stop)
 
         top_layout.addLayout(row1)
@@ -489,11 +555,11 @@ class DuplicateFinderView(QWidget):
         progress_strip.setContentsMargins(0, 0, 0, 0)
         progress_strip.setSpacing(8)
         self.scan_progress_bar = QProgressBar(self)
-        self.scan_progress_bar.setFixedHeight(16)
+        self.scan_progress_bar.setFixedHeight(6)
         self.scan_progress_bar.setRange(0, 100)
         self.scan_progress_bar.setValue(0)
-        self.scan_progress_bar.setTextVisible(True)
-        self.scan_progress_bar.setFixedWidth(240)
+        self.scan_progress_bar.setTextVisible(False)
+        self.scan_progress_bar.setFixedWidth(220)
         self.scan_progress_bar.setVisible(False)
         progress_strip.addWidget(self.scan_progress_bar)
 
@@ -524,63 +590,25 @@ class DuplicateFinderView(QWidget):
         main_layout.addWidget(self.info_banner)
 
         # ---------------------------------------------------------------------
-        # Central Splitter (Left: Persistent Scan Scope + Loupe List, Right: Workspace)
-        # ---------------------------------------------------------------------
-        splitter = QSplitter(Qt.Horizontal, self)
-        splitter.setHandleWidth(1)
-
-        # --- Left Pane (Persistent Scan Scope + 2-Up Loupe Group Navigator) ---
-        self.left_widget = QWidget(splitter)
-        self.left_widget.setObjectName("DupScopePane")
-        left_widget = self.left_widget
-        left_widget.setFixedWidth(245)
-        left_layout = QVBoxLayout(left_widget)
-        left_layout.setContentsMargins(6, 6, 6, 6)
-        left_layout.setSpacing(6)
-
-        lbl_scope_hdr = QLabel("Scan Scope", left_widget)
-        lbl_scope_hdr.setFont(QFont("Segoe UI", 9.5, QFont.Bold))
-        left_layout.addWidget(lbl_scope_hdr)
-
-        self.txt_scope_filter = QLineEdit(left_widget)
-        self.txt_scope_filter.setPlaceholderText("Filter folders & albums...")
-        self.txt_scope_filter.setClearButtonEnabled(True)
-        self.txt_scope_filter.textChanged.connect(self._filter_scope_tree)
-        left_layout.addWidget(self.txt_scope_filter)
-
-        self.scope_tree = QTreeWidget(left_widget)
-        self.scope_tree.setHeaderHidden(True)
-        self.scope_tree.setIndentation(14)
-        self.scope_tree.currentItemChanged.connect(self._on_scope_tree_item_selected)
-        self.scope_tree.itemDoubleClicked.connect(self._on_scope_tree_item_double_clicked)
-        left_layout.addWidget(self.scope_tree, 1)
-
-        splitter.addWidget(left_widget)
-        scope_visible = bool(
-            QSettings("PhotoGallery64", "PhotoGallery64").value("ui/dup_scope_visible", True, type=bool)
-        )
-        left_widget.setVisible(scope_visible)
-
-        # --- Right Pane (Comparison Workspace) ---
-        right_widget = QWidget(splitter)
+        # --- Workspace (Comparison Stage & Filter Strip) ---
+        right_widget = QWidget(self)
         right_layout = QVBoxLayout(right_widget)
-        right_layout.setContentsMargins(6, 0, 0, 0)
-        right_layout.setSpacing(8)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(6)
 
-        # Filter Pills + Scope Toggle + Sort / Group Strip
+        # Single-line Filter Pills + Scope Dropdown (non-ribbon) + Mode Switcher (non-ribbon) + Search
         pill_row = QHBoxLayout()
         pill_row.setContentsMargins(0, 0, 0, 0)
         pill_row.setSpacing(6)
 
-        self.btn_scope_toggle = QPushButton("Scope", right_widget)
-        self.btn_scope_toggle.setCheckable(True)
-        self.btn_scope_toggle.setChecked(scope_visible)
+        self.btn_scope_toggle = QPushButton("Scope: All Photos ▾", right_widget)
         self.btn_scope_toggle.setFixedHeight(26)
         self.btn_scope_toggle.setFont(QFont("Segoe UI", 8.5, QFont.Weight.DemiBold))
         self.btn_scope_toggle.setCursor(Qt.PointingHandCursor)
-        self.btn_scope_toggle.setToolTip("Show or hide the Scan Scope drawer")
-        self.btn_scope_toggle.toggled.connect(self._on_scope_toggled)
+        self.btn_scope_toggle.setToolTip("Choose which photos, folders, or albums to scan")
+        self.btn_scope_toggle.clicked.connect(lambda: self._open_scope_dropdown_menu(self.btn_scope_toggle))
         pill_row.addWidget(self.btn_scope_toggle)
+        self._update_scope_toggle_label()
 
         self.lbl_filter_prefix = QLabel("Filter:", right_widget)
         self.lbl_filter_prefix.setFont(QFont("Segoe UI", 8.5, QFont.Weight.DemiBold))
@@ -589,7 +617,7 @@ class DuplicateFinderView(QWidget):
         self.btn_filter_all.setToolTip("Show all detected groups (Exact Copies, Visually Similar Pairs, and Burst Sequences)")
         self.btn_filter_exact = QPushButton("Exact (0)", right_widget)
         self.btn_filter_exact.setToolTip("Exact Copies (100%) — bit-identical files with matching file size and SHA-256 hash")
-        self.btn_filter_visual = QPushButton("Visually Similar (0)", right_widget)
+        self.btn_filter_visual = QPushButton("Visual (0)", right_widget)
         self.btn_filter_visual.setToolTip("Visually Similar Pairs — resized, re-compressed, or slightly cropped photos that look alike")
         self.btn_filter_burst = QPushButton("Bursts (0)", right_widget)
         self.btn_filter_burst.setToolTip("Burst Sequences — rapid-fire shots captured within 3 seconds of each other")
@@ -604,7 +632,7 @@ class DuplicateFinderView(QWidget):
             self.btn_filter_similar,
         ):
             b.setCheckable(True)
-            b.setMinimumWidth(82)
+            b.setMinimumWidth(78)
             b.setFixedHeight(26)
             b.setFont(QFont("Segoe UI", 8.5, QFont.Weight.DemiBold))
             b.setCursor(Qt.PointingHandCursor)
@@ -613,13 +641,41 @@ class DuplicateFinderView(QWidget):
         self.btn_filter_all.setChecked(True)
         pill_row.addStretch(1)
 
+        # Segmented View Mode Switcher (shown only when Ribbon mode is inactive)
+        self.mode_switcher_frame = QFrame(right_widget)
+        self.mode_switcher_frame.setObjectName("DupModeSwitcher")
+        self.mode_switcher_frame.setFixedHeight(26)
+        ms_lay = QHBoxLayout(self.mode_switcher_frame)
+        ms_lay.setContentsMargins(2, 2, 2, 2)
+        ms_lay.setSpacing(2)
+
+        self.btn_mode_focus = QPushButton("Side-by-Side", self.mode_switcher_frame)
+        self.btn_mode_focus.setCheckable(True)
+        self.btn_mode_focus.setFixedHeight(20)
+        self.btn_mode_focus.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
+        self.btn_mode_focus.setCursor(Qt.PointingHandCursor)
+        self.btn_mode_focus.setChecked(self._view_mode == "focus")
+        self.btn_mode_focus.clicked.connect(lambda: self.set_view_mode("focus"))
+        ms_lay.addWidget(self.btn_mode_focus)
+
+        self.btn_mode_all = QPushButton("Grid", self.mode_switcher_frame)
+        self.btn_mode_all.setCheckable(True)
+        self.btn_mode_all.setFixedHeight(20)
+        self.btn_mode_all.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
+        self.btn_mode_all.setCursor(Qt.PointingHandCursor)
+        self.btn_mode_all.setChecked(self._view_mode == "all")
+        self.btn_mode_all.clicked.connect(lambda: self.set_view_mode("all"))
+        ms_lay.addWidget(self.btn_mode_all)
+
+        pill_row.addWidget(self.mode_switcher_frame)
+
         self.txt_group_filter = QLineEdit(right_widget)
-        self.txt_group_filter.setPlaceholderText("Filter by filename or folder...")
+        self.txt_group_filter.setPlaceholderText("Filter by filename or folder…")
         self.txt_group_filter.setClearButtonEnabled(True)
         self.txt_group_filter.setFixedHeight(26)
         self.txt_group_filter.setFixedWidth(220)
         self.txt_group_filter.setToolTip("Show groups where at least one photo's filename or folder contains this text")
-        self.txt_group_filter.textChanged.connect(lambda _t: self._populate_groups_list())
+        self.txt_group_filter.textChanged.connect(lambda _t: self._filter_debounce_timer.start())
         pill_row.addWidget(self.txt_group_filter)
 
         self.lbl_sort_groups = QLabel("Sort:", right_widget)
@@ -746,72 +802,97 @@ class DuplicateFinderView(QWidget):
         # Workspace Stack: Card Grid vs 2-Up Synchronized Loupe
         self.workspace_stack = QStackedWidget(right_widget)
 
-        # Scroll Area for All Groups Vertical Feed
-        self.cards_scroll = QScrollArea(self.workspace_stack)
-        self.cards_scroll.setWidgetResizable(True)
-        self.cards_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.cards_scroll.viewport().installEventFilter(self)
-        self.cards_scroll.verticalScrollBar().valueChanged.connect(self._on_feed_scrolled)
-        self.cards_container = QWidget()
-        self.cards_container.setStyleSheet("background: transparent;")
-        self.cards_container.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.cards_container.customContextMenuRequested.connect(self._on_workspace_context_menu)
-        self.cards_container.installEventFilter(self)
-        self.cards_layout = QVBoxLayout(self.cards_container)
-        self.cards_layout.setContentsMargins(8, 8, 8, 8)
-        self.cards_layout.setSpacing(14)
-        self.cards_layout.setAlignment(Qt.AlignTop)
-        self.cards_scroll.setWidget(self.cards_container)
+        # Virtualized Grid View for All Groups
+        self.grid_stage = DuplicateGridView(
+            thumb_repo=self.thumb_repo,
+            theme_name=self._theme_name,
+            card_width=self._card_size,
+            parent=self.workspace_stack,
+        )
+        self.cards_scroll = self.grid_stage
+        self.grid_stage.toggled_keep.connect(self._on_focus_card_toggled_keep)
+        self.grid_stage.recycle_single_requested.connect(self._recycle_single_item)
+        self.grid_stage.recycle_group_requested.connect(self._recycle_group_marked)
+        self.grid_stage.recycle_section_requested.connect(self._recycle_section_marked)
+        self.grid_stage.compare_group_requested.connect(self.compare_group_requested.emit)
+        self.grid_stage.find_similar_requested.connect(self.find_similar_requested.emit)
+        self.grid_stage.media_selected.connect(self._on_card_selected)
+        self.grid_stage.background_context_menu_requested.connect(self._on_workspace_global_context_menu)
+        self.grid_stage.zoom_delta_requested.connect(
+            lambda d: self._zoom_in() if d > 0 else self._zoom_out()
+        )
         self._group_sections: dict[str, QFrame] = {}
-        self.workspace_stack.addWidget(self.cards_scroll)
+        self.workspace_stack.addWidget(self.grid_stage)
 
-        # WLPG-style Empty State ("Scan Now" clickable blue link)
+        self.focus_stage = DuplicateFocusStage(
+            thumb_repo=self.thumb_repo,
+            theme_name=self._theme_name,
+            card_width=self._card_size,
+            parent=self.workspace_stack,
+        )
+        self.focus_stage.toggled_keep.connect(self._on_focus_card_toggled_keep)
+        self.focus_stage.recycle_single_requested.connect(self._recycle_single_item)
+        self.focus_stage.recycle_group_requested.connect(self._recycle_group_marked)
+        self.focus_stage.recycle_all_requested.connect(lambda: self._move_marked_to_recycle_bin(visible_only=True))
+        self.focus_stage.unmark_all_requested.connect(self.unmark_all)
+        self.focus_stage.unmark_group_requested.connect(self._on_focus_unmark_group)
+        self.focus_stage.compare_group_requested.connect(self.compare_group_requested.emit)
+        self.focus_stage.find_similar_requested.connect(self.find_similar_requested.emit)
+        self.focus_stage.media_selected.connect(self._on_card_selected)
+        self.focus_stage.active_group_changed.connect(self._on_focus_active_group_changed)
+        self.workspace_stack.addWidget(self.focus_stage)
+
+        # Clean Welcoming Empty State Card
         self.empty_state_widget = QWidget(self.workspace_stack)
         es_lay = QVBoxLayout(self.empty_state_widget)
-        es_lay.setContentsMargins(20, 20, 20, 20)
-        es_lay.setSpacing(8)
+        es_lay.setContentsMargins(24, 24, 24, 24)
         es_lay.setAlignment(Qt.AlignCenter)
-        self.btn_empty_scan_action = QPushButton("Scan Now for duplicate, similar, and burst photos", self.empty_state_widget)
-        self.btn_empty_scan_action.setCursor(Qt.PointingHandCursor)
-        self.btn_empty_scan_action.setStyleSheet(
-            """
-            QPushButton {
-                color: #0066CC;
-                font-family: 'Segoe UI', sans-serif;
-                font-size: 11pt;
-                border: none;
-                background: transparent;
-                padding: 0;
-            }
-            QPushButton:hover {
-                color: #004499;
-                text-decoration: underline;
-            }
-            """
-        )
-        self.btn_empty_scan_action.clicked.connect(self._on_empty_state_action_clicked)
-        es_lay.addWidget(self.btn_empty_scan_action, 0, Qt.AlignCenter)
+
+        self.empty_card = QFrame(self.empty_state_widget)
+        self.empty_card.setObjectName("DupEmptyCard")
+        self.empty_card.setMaximumWidth(440)
+        ec_lay = QVBoxLayout(self.empty_card)
+        ec_lay.setContentsMargins(28, 24, 28, 24)
+        ec_lay.setSpacing(10)
+        ec_lay.setAlignment(Qt.AlignCenter)
+
+        self.lbl_empty_title = QLabel("Find Duplicates & Bursts", self.empty_card)
+        self.lbl_empty_title.setAlignment(Qt.AlignCenter)
+        ec_lay.addWidget(self.lbl_empty_title)
+
+        self.lbl_empty_scope = QLabel("Scope: All Photos in Catalog", self.empty_card)
+        self.lbl_empty_scope.setAlignment(Qt.AlignCenter)
+        ec_lay.addWidget(self.lbl_empty_scope)
 
         self.lbl_empty_subtitle = QLabel(
-            "Choose a folder or album in the Scan Scope pane on the left, or click above to scan.",
-            self.empty_state_widget,
+            "Detect exact copies, visually similar shots, and rapid burst sequences.",
+            self.empty_card,
         )
         self.lbl_empty_subtitle.setAlignment(Qt.AlignCenter)
-        self.lbl_empty_subtitle.setStyleSheet(
-            "color: #64748B; font-family: 'Segoe UI', sans-serif; font-size: 9.5pt; border: none; background: transparent;"
-        )
-        es_lay.addWidget(self.lbl_empty_subtitle, 0, Qt.AlignCenter)
+        self.lbl_empty_subtitle.setWordWrap(True)
+        ec_lay.addWidget(self.lbl_empty_subtitle)
+
+        ec_btns = QHBoxLayout()
+        ec_btns.setSpacing(10)
+        ec_btns.setAlignment(Qt.AlignCenter)
+        self.btn_empty_change_scope = QPushButton("Change Scope…", self.empty_card)
+        self.btn_empty_change_scope.setCursor(Qt.PointingHandCursor)
+        self.btn_empty_change_scope.clicked.connect(lambda: self._open_scope_dropdown_menu(self.btn_empty_change_scope))
+        self.btn_empty_scan_action = QPushButton("Scan Now", self.empty_card)
+        self.btn_empty_scan_action.setCursor(Qt.PointingHandCursor)
+        self.btn_empty_scan_action.clicked.connect(self._on_empty_state_action_clicked)
+        ec_btns.addWidget(self.btn_empty_change_scope)
+        ec_btns.addWidget(self.btn_empty_scan_action)
+        ec_lay.addSpacing(4)
+        ec_lay.addLayout(ec_btns)
+
+        es_lay.addWidget(self.empty_card, 0, Qt.AlignCenter)
         self._empty_action_mode = "scan_now"
         self.workspace_stack.addWidget(self.empty_state_widget)
         self.workspace_stack.setCurrentWidget(self.empty_state_widget)
-        self._populate_scope_tree()
 
         right_layout.addWidget(self.workspace_stack, 1)
-
-        splitter.addWidget(right_widget)
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        main_layout.addWidget(splitter, 1)
+        main_layout.addWidget(right_widget, 1)
 
         # ---------------------------------------------------------------------
         # Bottom Footer Action Bar
@@ -852,153 +933,58 @@ class DuplicateFinderView(QWidget):
             self.back_to_gallery_requested.emit()
             event.accept()
             return
+        if event.key() == Qt.Key_C and not (hasattr(self, "txt_group_filter") and self.txt_group_filter.hasFocus()):
+            self.compare_active_group()
+            event.accept()
+            return
         super().keyPressEvent(event)
 
     def hideEvent(self, event: Any) -> None:
-        self.stop_scan()
+        if hasattr(self, "grid_stage"):
+            self.grid_stage.cancel_pending_decodes()
+        if hasattr(self, "_grid_stream_timer"):
+            self._grid_stream_timer.stop()
+        if hasattr(self, "_focus_stream_timer"):
+            self._focus_stream_timer.stop()
+        self.stop_scan(refresh=False)
         super().hideEvent(event)
 
     def open_scope_menu(self, anchor_widget: QWidget | None = None) -> None:
-        """Shows the left Scan Scope pane and focuses its folder/album filter input."""
-        if hasattr(self, "left_widget"):
-            self.left_widget.setVisible(True)
-        if hasattr(self, "txt_scope_filter"):
-            self.txt_scope_filter.setFocus()
-            self.txt_scope_filter.selectAll()
+        """Opens the Scope dropdown menu."""
+        self._open_scope_dropdown_menu(anchor_widget or getattr(self, "btn_scope_toggle", None))
 
-    def _populate_scope_tree(self, current_folder: str | None = None) -> None:
-        if not hasattr(self, "scope_tree"):
-            return
-        self.scope_tree.blockSignals(True)
-        self.scope_tree.clear()
+    def _open_scope_dropdown_menu(self, anchor_widget: QWidget | None = None) -> None:
+        menu = QMenu(self)
+        menu.setStyleSheet(menu_stylesheet(theme_name=self._theme_name))
 
-        try:
-            from src.ui.icon_provider import make_wlpg_icon
-            icn_all = make_wlpg_icon("all_media", 16)
-            icn_view = make_wlpg_icon("pictures_library", 16)
-            icn_sel = make_wlpg_icon("select_all", 16)
-            icn_folder = make_wlpg_icon("folder", 16)
-            icn_albums = make_wlpg_icon("pictures_library", 16)
-            icn_smart = make_wlpg_icon("star_filled", 16)
-        except Exception:
-            icn_all = icn_view = icn_sel = icn_folder = icn_albums = icn_smart = QIcon()
-
-        item_all = QTreeWidgetItem(self.scope_tree, ["All Photos in Catalog"])
-        item_all.setIcon(0, icn_all)
-        item_all.setData(0, Qt.UserRole, {"type": "all"})
+        act_all = menu.addAction("All Photos in Catalog")
+        act_all.triggered.connect(lambda: self._select_scope_and_scan("all"))
 
         if self.current_records:
-            item_flt = QTreeWidgetItem(self.scope_tree, [f"Current Gallery View ({len(self.current_records)})"])
-            item_flt.setIcon(0, icn_view)
-            item_flt.setData(0, Qt.UserRole, {"type": "filtered"})
+            act_flt = menu.addAction(f"Current Gallery View ({len(self.current_records)})")
+            act_flt.triggered.connect(lambda: self._select_scope_and_scan("filtered"))
 
         if getattr(self, "selected_records", None) and len(self.selected_records) > 1:
-            item_sel = QTreeWidgetItem(self.scope_tree, [f"Selected Photos ({len(self.selected_records)})"])
-            item_sel.setIcon(0, icn_sel)
-            item_sel.setData(0, Qt.UserRole, {"type": "selected"})
+            act_sel = menu.addAction(f"Selected Photos ({len(self.selected_records)})")
+            act_sel.triggered.connect(lambda: self._select_scope_and_scan("selected"))
 
-        folders_root = QTreeWidgetItem(self.scope_tree, ["Library Folders"])
-        folders_root.setIcon(0, icn_folder)
-        folders_root.setFlags(folders_root.flags() & ~Qt.ItemIsSelectable)
-        folders: list[dict[str, Any]] = []
-        if self.catalog_repo and hasattr(self.catalog_repo, "get_folders"):
-            try:
-                folders = self.catalog_repo.get_folders()
-            except Exception:
-                folders = []
+        menu.addSeparator()
 
-        folder_nodes: dict[int, QTreeWidgetItem] = {}
-        active_node: QTreeWidgetItem | None = None
-        for f in folders:
-            fid = int(f["id"])
-            fpath = str(f.get("path") or "")
-            fname = str(f.get("name") or Path(fpath).name or fpath)
-            node = QTreeWidgetItem([fname])
-            node.setIcon(0, icn_folder)
-            node.setToolTip(0, fpath)
-            node.setData(0, Qt.UserRole, {"type": "folder", "path": fpath, "name": fname})
-            folder_nodes[fid] = node
-            if current_folder and fpath == current_folder:
-                active_node = node
+        act_pick = menu.addAction("Choose Folder or Album…")
+        act_pick.triggered.connect(self._open_scope_picker_dialog)
 
-        for f in folders:
-            fid = int(f["id"])
-            pid = f.get("parent_id")
-            parent_node = folder_nodes.get(int(pid)) if pid is not None else None
-            if parent_node is not None and parent_node is not folder_nodes[fid]:
-                parent_node.addChild(folder_nodes[fid])
-            else:
-                folders_root.addChild(folder_nodes[fid])
+        anchor = anchor_widget or getattr(self, "btn_scope_toggle", None) or self
+        pos = anchor.mapToGlobal(QPoint(0, anchor.height()))
+        menu.exec(pos)
 
-        albums_root = QTreeWidgetItem(self.scope_tree, ["Albums"])
-        albums_root.setIcon(0, icn_albums)
-        albums_root.setFlags(albums_root.flags() & ~Qt.ItemIsSelectable)
-        albums: list[dict[str, Any]] = []
-        if self.catalog_repo and hasattr(self.catalog_repo, "get_albums_with_counts"):
-            try:
-                albums = self.catalog_repo.get_albums_with_counts()
-            except Exception:
-                albums = []
-        for alb in albums:
-            aid = int(alb["id"])
-            aname = str(alb.get("name") or f"Album {aid}")
-            cnt = int(alb.get("media_count") or alb.get("count") or 0)
-            node = QTreeWidgetItem(albums_root, [f"{aname} ({cnt})"])
-            node.setIcon(0, icn_folder)
-            node.setData(0, Qt.UserRole, {"type": "album", "album_id": aid, "name": aname})
-
-        smart_root = QTreeWidgetItem(self.scope_tree, ["Smart Albums"])
-        smart_root.setIcon(0, icn_smart)
-        smart_root.setFlags(smart_root.flags() & ~Qt.ItemIsSelectable)
-        smart_albums: list[dict[str, Any]] = []
-        if self.catalog_repo and hasattr(self.catalog_repo, "get_smart_albums_with_counts"):
-            try:
-                smart_albums = self.catalog_repo.get_smart_albums_with_counts()
-            except Exception:
-                smart_albums = []
-        for sa in smart_albums:
-            sid = int(sa["id"])
-            sname = str(sa.get("name") or f"Smart Album {sid}")
-            cnt = int(sa.get("media_count") or sa.get("count") or 0)
-            node = QTreeWidgetItem(smart_root, [f"{sname} ({cnt})"])
-            node.setIcon(0, icn_smart)
-            node.setData(0, Qt.UserRole, {"type": "smart_album", "smart_album_id": sid, "name": sname})
-
-        folders_root.setExpanded(True)
-        albums_root.setExpanded(True)
-        smart_root.setExpanded(True)
-        self.scope_tree.setCurrentItem(active_node or item_all)
-        self.scope_tree.blockSignals(False)
-
-    def _on_scope_toggled(self, checked: bool) -> None:
-        vis = bool(checked)
-        if hasattr(self, "left_widget"):
-            self.left_widget.setVisible(vis)
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/dup_scope_visible", vis)
-
-    def _filter_scope_tree(self, text: str) -> None:
-        if not hasattr(self, "scope_tree"):
-            return
-        q = text.strip().lower()
-
-        def _walk(item: QTreeWidgetItem, depth: int) -> bool:
-            child_match = False
-            for i in range(item.childCount()):
-                if _walk(item.child(i), depth + 1):
-                    child_match = True
-            self_match = (not q) or (q in item.text(0).lower())
-            visible = self_match or child_match
-            item.setHidden(not visible)
-            if q:
-                if child_match:
-                    item.setExpanded(True)
-            else:
-                # Restore default: top-level roots expanded, nested subfolders collapsed
-                item.setExpanded(depth == 0)
-            return visible
-
-        for i in range(self.scope_tree.topLevelItemCount()):
-            _walk(self.scope_tree.topLevelItem(i), 0)
+    def _open_scope_picker_dialog(self) -> None:
+        dlg = _ScanScopePickerDialog(self.catalog_repo, theme_name=self._theme_name, parent=self)
+        if dlg.exec() == QDialog.Accepted:
+            data = dlg.selected_scope_data()
+            if data:
+                self._sync_scope_from_data(data)
+                self._update_scope_toggle_label()
+                self.start_scan()
 
     def _sync_scope_from_data(self, data: dict[str, Any]) -> None:
         t = data.get("type")
@@ -1047,40 +1033,52 @@ class DuplicateFinderView(QWidget):
                 idx = self.cmb_scope.count() - 1
             self.cmb_scope.setCurrentIndex(idx)
 
-    def _on_scope_tree_item_selected(self, current: QTreeWidgetItem | None, _prev: QTreeWidgetItem | None = None) -> None:
-        if current is None:
+    def _update_scope_toggle_label(self) -> None:
+        if not hasattr(self, "cmb_scope"):
             return
-        data = current.data(0, Qt.UserRole)
-        if isinstance(data, dict):
-            self._sync_scope_from_data(data)
-
-    def _on_scope_tree_item_double_clicked(self, item: QTreeWidgetItem | None, _col: int = 0) -> None:
-        if item is None:
-            return
-        data = item.data(0, Qt.UserRole)
-        if isinstance(data, dict):
-            self._sync_scope_from_data(data)
-            self.start_scan()
+        data = self.cmb_scope.currentData()
+        raw_text = self.cmb_scope.currentText().strip()
+        if data == "all":
+            short = "All Photos"
+        elif data == "filtered":
+            short = "Current View"
+        elif data == "selected":
+            short = "Selected"
+        elif isinstance(data, dict) and data.get("type") == "folder":
+            short = Path(str(data.get("path") or "")).name or raw_text
+        else:
+            short = raw_text.removeprefix("📁 ").removeprefix("Folder: ").removeprefix("Album: ").removeprefix("Smart Album: ") or "All Photos"
+        if hasattr(self, "btn_scope_toggle"):
+            self.btn_scope_toggle.setText(f"Scope: {short} ▾")
+        if hasattr(self, "lbl_empty_scope"):
+            self.lbl_empty_scope.setText(f"Scope: {raw_text or short}")
+        self.scope_label_changed.emit(short)
 
     def _show_empty_state(self, *, post_scan: bool = False) -> None:
         if not hasattr(self, "empty_state_widget"):
             return
         if not post_scan:
             self._empty_action_mode = "scan_now"
-            self.btn_empty_scan_action.setText("Scan Now for duplicate, similar, and burst photos")
+            if hasattr(self, "lbl_empty_title"):
+                self.lbl_empty_title.setText("Find Duplicates & Bursts")
+            self.btn_empty_scan_action.setText("Scan Now")
             self.lbl_empty_subtitle.setText(
-                "Choose a folder or album in the Scan Scope pane on the left, or click above to scan."
+                "Detect exact copies, visually similar shots, and rapid burst sequences."
             )
         else:
             if self.cmb_scope.currentData() != "all":
                 self._empty_action_mode = "scan_all"
-                self.btn_empty_scan_action.setText("Try scanning all photos in catalog")
+                if hasattr(self, "lbl_empty_title"):
+                    self.lbl_empty_title.setText("No Duplicates Found")
+                self.btn_empty_scan_action.setText("Scan All Photos")
                 self.lbl_empty_subtitle.setText("No duplicate or burst photos were found in the selected scope.")
             else:
                 self._empty_action_mode = "scan_now"
-                self.btn_empty_scan_action.setText("Scan again")
+                if hasattr(self, "lbl_empty_title"):
+                    self.lbl_empty_title.setText("No Duplicates Found")
+                self.btn_empty_scan_action.setText("Scan Again")
                 self.lbl_empty_subtitle.setText("✓ No duplicate or burst photos were found in your catalog.")
-        if self.cards_layout.count() == 0:
+        if not self.groups or (hasattr(self, "grid_stage") and self.grid_stage.model().rowCount() == 0):
             self.workspace_stack.setCurrentWidget(self.empty_state_widget)
 
     def _on_empty_state_action_clicked(self) -> None:
@@ -1094,6 +1092,7 @@ class DuplicateFinderView(QWidget):
             if self.cmb_scope.itemData(i) == scope_data:
                 self.cmb_scope.setCurrentIndex(i)
                 break
+        self._update_scope_toggle_label()
         self.start_scan()
 
     def _select_folder_scope_and_scan(self, folder_path: str, folder_name: str) -> None:
@@ -1107,6 +1106,7 @@ class DuplicateFinderView(QWidget):
             self.cmb_scope.addItem(f"📁 {folder_name}", {"type": "folder", "path": folder_path})
             idx = self.cmb_scope.count() - 1
         self.cmb_scope.setCurrentIndex(idx)
+        self._update_scope_toggle_label()
         self.start_scan()
 
     def _select_album_scope_and_scan(self, album_id: int, album_name: str) -> None:
@@ -1120,6 +1120,21 @@ class DuplicateFinderView(QWidget):
             self.cmb_scope.addItem(f"🗂️ {album_name}", {"type": "album", "album_id": int(album_id)})
             idx = self.cmb_scope.count() - 1
         self.cmb_scope.setCurrentIndex(idx)
+        self._update_scope_toggle_label()
+        self.start_scan()
+
+    def _select_smart_album_scope_and_scan(self, smart_album_id: int, smart_album_name: str) -> None:
+        idx = -1
+        for i in range(self.cmb_scope.count()):
+            d = self.cmb_scope.itemData(i)
+            if isinstance(d, dict) and d.get("type") == "smart_album" and int(d.get("smart_album_id", -1)) == int(smart_album_id):
+                idx = i
+                break
+        if idx < 0:
+            self.cmb_scope.addItem(f"Smart Album: {smart_album_name}", {"type": "smart_album", "smart_album_id": int(smart_album_id)})
+            idx = self.cmb_scope.count() - 1
+        self.cmb_scope.setCurrentIndex(idx)
+        self._update_scope_toggle_label()
         self.start_scan()
 
     def _fetch_album_records(self, album_id: int) -> list[dict[str, Any]]:
@@ -1327,10 +1342,15 @@ class DuplicateFinderView(QWidget):
         self._scan_worker.finished_scan.connect(lambda grps, sid=scan_id: self._on_scan_finished(grps, sid))
         self._scan_worker.start()
 
-    def stop_scan(self) -> None:
+    def stop_scan(self, *, refresh: bool = False) -> None:
         """Safely and gracefully cancels the scan worker thread without crashing."""
         self._scan_generation += 1
-        if self._scan_worker is not None and self._scan_worker.isRunning():
+        if hasattr(self, "_focus_stream_timer"):
+            self._focus_stream_timer.stop()
+        if hasattr(self, "_grid_stream_timer"):
+            self._grid_stream_timer.stop()
+        was_running = bool(self._scan_worker is not None and self._scan_worker.isRunning())
+        if was_running:
             if self._detection_engine is not None:
                 self._detection_engine.cancel()
             self._scan_worker.cancel()
@@ -1358,6 +1378,9 @@ class DuplicateFinderView(QWidget):
         self.scan_progress_bar.setVisible(False)
         self.lbl_scan_status.setVisible(False)
         self.scan_state_changed.emit(False)
+        if was_running and refresh and self.isVisible() and self.groups:
+            self._populate_groups_list()
+            self._update_summary_counts()
 
     @Slot(int, int, str)
     def _on_scan_progress(self, cur: int, tot: int, msg: str, scan_id: int | None = None) -> None:
@@ -1365,13 +1388,20 @@ class DuplicateFinderView(QWidget):
             return
         self.scan_progress_bar.setRange(0, tot)
         self.scan_progress_bar.setValue(cur)
-        self.lbl_scan_status.setText(msg)
+        if tot > 0:
+            pct = max(0, min(100, int(round((cur / tot) * 100))))
+            status_txt = msg if f"{pct}%" in msg else f"{msg} ({pct}%)"
+        else:
+            status_txt = msg
+        self.lbl_scan_status.setText(status_txt)
 
     @Slot(object)
     def _on_group_found(self, group: DuplicateGroup, scan_id: int | None = None) -> None:
         """Called live as each duplicate group is identified."""
         if scan_id is not None and scan_id != self._scan_generation:
             return
+        for it in group.items:
+            it.is_selected_for_removal = False
         self.groups.append(group)
         self._add_group_to_list(group)
         self._update_type_filter_counts()
@@ -1385,16 +1415,30 @@ class DuplicateFinderView(QWidget):
         """Called when scan completes fully."""
         if scan_id is not None and scan_id != self._scan_generation:
             return
+        self._focus_stream_timer.stop()
+        self._grid_stream_timer.stop()
+        for g in groups:
+            for it in g.items:
+                it.is_selected_for_removal = False
         self.btn_scan.setEnabled(True)
         self.btn_stop.setVisible(False)
         self.scan_progress_bar.setVisible(False)
         self.lbl_scan_status.setVisible(False)
         self.scan_state_changed.emit(False)
 
+        prev_gid = self.active_group.group_id if self.active_group else None
+        prev_mid = self.active_group.items[0].media_id if (self.active_group and self.active_group.items) else None
         self.groups = groups
+        if prev_gid is not None or prev_mid is not None:
+            matched = next((g for g in self.groups if g.group_id == prev_gid), None)
+            if matched is None and prev_mid is not None:
+                matched = next((g for g in self.groups if any(it.media_id == prev_mid for it in g.items)), None)
+            self.active_group = matched
         self._populate_groups_list()
         self._update_summary_counts()
 
+        if hasattr(self, "cmb_scope"):
+            self._update_scope_toggle_label()
         if not self.groups:
             self.lbl_group_title.setText("✓ No duplicates found in selected scope.")
             self._show_empty_state(post_scan=True)
@@ -1423,7 +1467,7 @@ class DuplicateFinderView(QWidget):
 
         self.btn_filter_all.setText(f"All ({cnt_all})")
         self.btn_filter_exact.setText(f"Exact ({cnt_exact})")
-        self.btn_filter_visual.setText(f"Visually Similar ({cnt_visual})")
+        self.btn_filter_visual.setText(f"Visual ({cnt_visual})")
         self.btn_filter_burst.setText(f"Bursts ({cnt_burst})")
         if hasattr(self, "btn_filter_similar"):
             self.btn_filter_similar.setText(f"Similar to Photo ({cnt_similar})")
@@ -1522,7 +1566,14 @@ class DuplicateFinderView(QWidget):
         return result
 
     def _ensure_flat_flow_container(self) -> _FlowLayout:
-        if self._flat_flow_container is None or self._flat_flow_layout is None:
+        from shiboken6 import isValid
+
+        if (
+            self._flat_flow_container is None
+            or self._flat_flow_layout is None
+            or not isValid(self._flat_flow_container)
+            or not isValid(self._flat_flow_layout)
+        ):
             self._flat_flow_container = QWidget(self.cards_container)
             self._flat_flow_container.setStyleSheet("background: transparent;")
             self._flat_flow_layout = _FlowLayout(self._flat_flow_container, margin=2, spacing=10)
@@ -1534,41 +1585,104 @@ class DuplicateFinderView(QWidget):
         if filter_mode != "all" and g.match_type != filter_mode:
             return
 
-        if len(self._group_sections) < 30:
-            if hasattr(self, "workspace_stack"):
+        self._feed_dirty = True
+        if hasattr(self, "workspace_stack"):
+            if self._view_mode == "focus" and hasattr(self, "focus_stage"):
+                self.workspace_stack.setCurrentWidget(self.focus_stage)
+            else:
                 self.workspace_stack.setCurrentWidget(self.cards_scroll)
-            thumbs = self._batch_preload_thumbs([g])
-            flow = self._ensure_flat_flow_container()
-            sec = self._make_group_section(g, self._card_size, preloaded_thumbs=thumbs, parent_widget=self._flat_flow_container)
-            self._group_sections[g.group_id] = sec
-            flow.addWidget(sec)
+
+        if self._view_mode == "focus" and hasattr(self, "focus_stage"):
+            if self.focus_stage.group_list.count() == 0:
+                self._sync_focus_stage_from_groups()
+            elif hasattr(self, "_focus_stream_timer") and not self._focus_stream_timer.isActive():
+                self._focus_stream_timer.start()
+        elif hasattr(self, "grid_stage"):
+            if self.grid_stage.model().rowCount() == 0:
+                self._refresh_grid_stream()
+            elif hasattr(self, "_grid_stream_timer") and not self._grid_stream_timer.isActive():
+                self._grid_stream_timer.start()
+
         self.lbl_group_title.setText(
             f"Found {len(self.groups)} Duplicate / Similar Groups — Scroll to compare all"
         )
 
+    def _refresh_grid_stream(self) -> None:
+        if self._view_mode != "all" or not hasattr(self, "grid_stage"):
+            return
+        visible_groups = self._filtered_visible_groups()
+        if visible_groups:
+            group_by = self.cmb_group_by.currentData() if hasattr(self, "cmb_group_by") else "none"
+            self.grid_stage.set_groups(
+                visible_groups,
+                group_by=group_by,
+                card_width=self._card_size,
+                preserve_scroll=True,
+            )
+            self._feed_dirty = False
+
+    def _filtered_visible_groups(self) -> list[DuplicateGroup]:
+        filter_mode = self._active_filter_mode()
+        q = self.txt_group_filter.text().strip().lower() if hasattr(self, "txt_group_filter") else ""
+        return self._sort_visible_groups(
+            [
+                g for g in self.groups
+                if (filter_mode == "all" or g.match_type == filter_mode)
+                and (
+                    not q
+                    or any(q in it.filename.lower() or q in str(it.folder_path).lower() for it in g.items)
+                )
+            ]
+        )
+
+    def _sync_focus_stage_from_groups(self) -> None:
+        if not hasattr(self, "focus_stage"):
+            return
+        visible_groups = self._filtered_visible_groups()
+        first_thumbs = self._batch_preload_thumbs(visible_groups[:30])
+        self.focus_stage.set_groups(
+            visible_groups,
+            self.groups,
+            first_thumbs,
+            active_group=self.active_group,
+            card_width=self._card_size,
+            filter_mode=self._active_filter_mode(),
+        )
+        if visible_groups and self.active_group not in visible_groups:
+            self.active_group = visible_groups[0]
+
     def _sort_visible_groups(self, groups_list: list[DuplicateGroup]) -> list[DuplicateGroup]:
         sort_key = self.cmb_sort_groups.currentData() if hasattr(self, "cmb_sort_groups") else "reclaimable"
         group_by = self.cmb_group_by.currentData() if hasattr(self, "cmb_group_by") else "none"
+        match_priority = {"exact": 0, "visual": 1, "burst": 2, "similar": 3}
+
+        def _potential_reclaimable(g: DuplicateGroup) -> int:
+            if any(it.is_selected_for_removal for it in g.items):
+                return int(g.reclaimable_bytes)
+            non_keep = sum(int(it.file_size) for it in g.items if not it.is_recommended_keep)
+            if non_keep > 0:
+                return non_keep
+            return max(0, sum(int(it.file_size) for it in g.items) - max((int(it.file_size) for it in g.items), default=0))
 
         def _item_sort_tuple(g: DuplicateGroup) -> Any:
+            rec_b = _potential_reclaimable(g)
             if sort_key == "similarity":
-                return (-float(g.similarity), -int(g.reclaimable_bytes))
+                return (-float(g.similarity), -rec_b)
             if sort_key == "count":
-                return (-len(g.items), -int(g.reclaimable_bytes))
+                return (-len(g.items), -rec_b)
             if sort_key == "date_desc":
                 dmax = max(((it.date_taken if it.date_taken > 0 else it.mtime) for it in g.items), default=0.0)
-                return (-float(dmax), -int(g.reclaimable_bytes))
+                return (-float(dmax), -rec_b)
             if sort_key == "date_asc":
                 dmin = min(((it.date_taken if it.date_taken > 0 else it.mtime) for it in g.items), default=0.0)
-                return (float(dmin), -int(g.reclaimable_bytes))
+                return (float(dmin), -rec_b)
             if sort_key == "folder":
                 f = str(g.items[0].folder_path).lower() if g.items else ""
-                return (f, -int(g.reclaimable_bytes))
-            return (-int(g.reclaimable_bytes), -float(g.similarity))
+                return (f, -rec_b)
+            return (match_priority.get(g.match_type, 9), -rec_b, -float(g.similarity))
 
         if group_by == "match_type":
-            order = {"exact": 0, "visual": 1, "burst": 2, "similar": 3}
-            return sorted(groups_list, key=lambda g: (order.get(g.match_type, 9), _item_sort_tuple(g)))
+            return sorted(groups_list, key=lambda g: (match_priority.get(g.match_type, 9), _item_sort_tuple(g)))
         if group_by == "folder":
             return sorted(groups_list, key=lambda g: (str(g.items[0].folder_path).lower() if g.items else "", _item_sort_tuple(g)))
         if group_by == "month":
@@ -1584,31 +1698,109 @@ class DuplicateFinderView(QWidget):
 
     def _populate_groups_list(self) -> None:
         self._update_type_filter_counts()
+        self._feed_dirty = True
 
-        filter_mode = self._active_filter_mode()
-        q = self.txt_group_filter.text().strip().lower() if hasattr(self, "txt_group_filter") else ""
-        visible_groups = self._sort_visible_groups(
-            [
-                g for g in self.groups
-                if (filter_mode == "all" or g.match_type == filter_mode)
-                and (
-                    not q
-                    or any(q in it.filename.lower() or q in str(it.folder_path).lower() for it in g.items)
-                )
-            ]
-        )
+        visible_groups = self._filtered_visible_groups()
 
         if visible_groups:
-            self._render_all_groups_feed(visible_groups)
-            if hasattr(self, "workspace_stack"):
-                self.workspace_stack.setCurrentWidget(self.cards_scroll)
-            self.active_group = visible_groups[0]
+            if self._view_mode == "focus":
+                if hasattr(self, "focus_stage"):
+                    first_thumbs = self._batch_preload_thumbs(visible_groups[:30])
+                    self.focus_stage.set_groups(
+                        visible_groups,
+                        self.groups,
+                        first_thumbs,
+                        active_group=self.active_group,
+                        card_width=self._card_size,
+                        filter_mode=self._active_filter_mode(),
+                    )
+                if hasattr(self, "workspace_stack") and hasattr(self, "focus_stage"):
+                    self.workspace_stack.setCurrentWidget(self.focus_stage)
+            else:
+                if hasattr(self, "grid_stage"):
+                    group_by = self.cmb_group_by.currentData() if hasattr(self, "cmb_group_by") else "none"
+                    self.grid_stage.set_groups(
+                        visible_groups,
+                        group_by=group_by,
+                        card_width=self._card_size,
+                        preserve_scroll=False,
+                    )
+                self._feed_dirty = False
+                if hasattr(self, "workspace_stack"):
+                    self.workspace_stack.setCurrentWidget(self.grid_stage)
+            if self.active_group not in visible_groups:
+                self.active_group = visible_groups[0]
             self.lbl_group_title.setText(
                 f"Showing {len(visible_groups)} Duplicate / Similar Groups — Scroll to compare all"
             )
         else:
             self._clear_workspace()
+            self._feed_dirty = False
+            if hasattr(self, "focus_stage"):
+                self.focus_stage.set_groups([], self.groups, {}, card_width=self._card_size)
             self._show_empty_state(post_scan=bool(self._scan_generation > 0))
+
+    def set_view_mode(self, mode: str) -> None:
+        """Switch between 'focus' (Face-to-Face) and 'all' (All-in-One) modes."""
+        mode = "all" if mode == "all" else "focus"
+        self._view_mode = mode
+        QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/dup_view_mode", mode)
+        if hasattr(self, "btn_mode_focus"):
+            self.btn_mode_focus.setChecked(mode == "focus")
+        if hasattr(self, "btn_mode_all"):
+            self.btn_mode_all.setChecked(mode == "all")
+        self.view_mode_changed.emit(mode)
+        if hasattr(self, "workspace_stack") and self.groups:
+            if mode == "focus" and hasattr(self, "focus_stage"):
+                if self.focus_stage.group_list.count() != len(self._filtered_visible_groups()):
+                    self._sync_focus_stage_from_groups()
+                else:
+                    self.focus_stage.refresh_active_group()
+                self.workspace_stack.setCurrentWidget(self.focus_stage)
+            else:
+                if self._feed_dirty:
+                    self._refresh_grid_stream()
+                self.workspace_stack.setCurrentWidget(self.grid_stage)
+
+    def _on_focus_active_group_changed(self, group: DuplicateGroup | None) -> None:
+        if group is not None:
+            self.active_group = group
+
+    def _on_focus_card_toggled_keep(self, group: DuplicateGroup, media_id: int) -> None:
+        self.active_group = group
+        for it in group.items:
+            if it.media_id == media_id:
+                if it.is_selected_for_removal:
+                    it.is_selected_for_removal = False
+                    it.is_recommended_keep = True
+                else:
+                    it.is_selected_for_removal = True
+                    it.is_recommended_keep = False
+                break
+
+        if hasattr(self, "focus_stage"):
+            self.focus_stage.refresh_active_group()
+        if hasattr(self, "grid_stage"):
+            self.grid_stage.refresh_selection_states()
+        self._update_summary_counts()
+
+    def _on_focus_unmark_group(self, group: DuplicateGroup) -> None:
+        self.active_group = group
+        if hasattr(self, "grid_stage"):
+            self.grid_stage.refresh_selection_states()
+        self._update_summary_counts()
+
+    def unmark_all(self) -> None:
+        """Clear removal marks across all duplicate/burst groups and sync both views."""
+        for g in self.groups:
+            for it in g.items:
+                it.is_selected_for_removal = False
+                it.is_recommended_keep = True
+        if hasattr(self, "focus_stage"):
+            self.focus_stage.refresh_active_group()
+        if hasattr(self, "grid_stage"):
+            self.grid_stage.refresh_selection_states()
+        self._update_summary_counts()
 
     def _format_group_header_text(self, group: DuplicateGroup) -> str:
         type_str = "Exact Duplicate (100%)"
@@ -1627,6 +1819,7 @@ class DuplicateFinderView(QWidget):
         *,
         preloaded_thumbs: dict[int, QPixmap] | None = None,
         parent_widget: QWidget | None = None,
+        skip_sync_thumb_load: bool = False,
     ) -> DupGroupCluster:
         cluster = DupGroupCluster(
             group=group,
@@ -1635,6 +1828,7 @@ class DuplicateFinderView(QWidget):
             card_width=current_zoom,
             preloaded_thumbs=preloaded_thumbs,
             parent=parent_widget or self.cards_container,
+            skip_sync_thumb_load=skip_sync_thumb_load,
         )
         cluster.btn_compare.clicked.connect(
             lambda _chk=False, g=group: self.compare_group_requested.emit([int(it.media_id) for it in g.items])
@@ -1658,7 +1852,7 @@ class DuplicateFinderView(QWidget):
         cluster._btn_clean_grp = cluster.btn_clean_grp  # type: ignore[attr-defined]
         return cluster
 
-    def _render_all_groups_feed(self, visible_groups: list[DuplicateGroup], *, limit: int = 30) -> None:
+    def _render_all_groups_feed(self, visible_groups: list[DuplicateGroup], *, limit: int = 16) -> None:
         self.cards_container.setUpdatesEnabled(False)
         try:
             self._clear_workspace()
@@ -1673,32 +1867,27 @@ class DuplicateFinderView(QWidget):
         if not self._feed_visible_groups or self._feed_loaded_count >= len(self._feed_visible_groups):
             return
         sb = self.cards_scroll.verticalScrollBar()
-        if sb.maximum() > 0 and value >= sb.maximum() - 350:
+        if sb.maximum() > 0 and value >= sb.maximum() - 600:
             current_zoom = self.slider_zoom.value() if hasattr(self, "slider_zoom") else 310
             self._append_groups_to_feed(
                 self._feed_visible_groups,
                 start_idx=self._feed_loaded_count,
-                limit=30,
+                limit=16,
                 current_zoom=current_zoom,
             )
 
     def _on_card_selected(self, media_id: int) -> None:
         self._selected_media_id = int(media_id)
-        for c in self.cards_container.findChildren(_ImageComparisonCard):
-            c.set_selected(c.item.media_id == self._selected_media_id)
+        if hasattr(self, "grid_stage"):
+            self.grid_stage.set_selected_media_id(self._selected_media_id)
         self.media_selected.emit(self._selected_media_id)
 
     def selected_media_id(self) -> int | None:
         return self._selected_media_id
 
-    def _on_workspace_context_menu(self, pos: QPoint) -> None:
-        child = self.cards_container.childAt(pos)
-        w = child
-        while w is not None and w is not self.cards_container:
-            if isinstance(w, _ImageComparisonCard):
-                return
-            w = w.parentWidget()
+    def _on_workspace_global_context_menu(self, global_pos: QPoint) -> None:
         menu = QMenu(self)
+        menu.setStyleSheet(menu_stylesheet(theme_name=self._theme_name))
         cur_grp = self.cmb_group_by.currentData() if hasattr(self, "cmb_group_by") else "none"
         grp_sub = menu.addMenu("Group by")
         for g_lbl, g_key in (
@@ -1730,9 +1919,25 @@ class DuplicateFinderView(QWidget):
         menu.addSeparator()
         act_refresh = menu.addAction("Refresh Scan")
         act_refresh.triggered.connect(self.start_scan)
-        menu.exec(self.cards_container.mapToGlobal(pos))
+        menu.exec(global_pos)
 
     def _append_groups_to_feed(
+        self,
+        visible_groups: list[DuplicateGroup],
+        *,
+        start_idx: int,
+        limit: int,
+        current_zoom: int,
+    ) -> None:
+        self.cards_container.setUpdatesEnabled(False)
+        try:
+            self._append_groups_to_feed_inner(
+                visible_groups, start_idx=start_idx, limit=limit, current_zoom=current_zoom
+            )
+        finally:
+            self.cards_container.setUpdatesEnabled(True)
+
+    def _append_groups_to_feed_inner(
         self,
         visible_groups: list[DuplicateGroup],
         *,
@@ -1754,6 +1959,13 @@ class DuplicateFinderView(QWidget):
         active_wlpg_hdr: _WLPGSectionHeader | None = getattr(self, "_feed_active_wlpg_hdr", None) if start_idx > 0 else None
         active_flow_container: QWidget | None = getattr(self, "_feed_active_flow_container", None) if start_idx > 0 else None
         active_flow_layout: _FlowLayout | None = getattr(self, "_feed_active_flow_layout", None) if start_idx > 0 else None
+        from shiboken6 import isValid
+
+        if active_flow_container is not None and not isValid(active_flow_container):
+            active_flow_container = None
+            active_flow_layout = None
+            active_wlpg_hdr = None
+            last_bucket = None
 
         batch_groups = visible_groups[start_idx:end_idx]
         preloaded_thumbs = self._batch_preload_thumbs(batch_groups)
@@ -1826,6 +2038,7 @@ class DuplicateFinderView(QWidget):
                     current_zoom,
                     preloaded_thumbs=preloaded_thumbs,
                     parent_widget=active_flow_container,
+                    skip_sync_thumb_load=True,
                 )
                 active_wlpg_hdr.section_groups.append(g)
                 active_wlpg_hdr.refresh_recycle_button()
@@ -1839,9 +2052,25 @@ class DuplicateFinderView(QWidget):
                     current_zoom,
                     preloaded_thumbs=preloaded_thumbs,
                     parent_widget=self._flat_flow_container,
+                    skip_sync_thumb_load=True,
                 )
                 flow.addWidget(sec)
             self._group_sections[g.group_id] = sec
+            for card in sec._cards:
+                if card._orig_pixmap is None or card._orig_pixmap.isNull():
+                    mid = int(card.item.media_id)
+                    first_for_mid = mid not in self._grid_card_by_mid
+                    self._grid_card_by_mid.setdefault(mid, []).append(card)
+                    if first_for_mid:
+                        worker = _GridThumbDecodeWorker(
+                            self._grid_thumb_gen,
+                            mid,
+                            card.item.full_path,
+                            self._grid_thumb_cancel,
+                            self._grid_thumb_signals,
+                        )
+                        self._grid_thumb_workers.append(worker)
+                        self._grid_thumb_pool.start(worker)
         self._feed_last_bucket = last_bucket
         self._feed_active_wlpg_hdr = active_wlpg_hdr
         self._feed_active_flow_container = active_flow_container
@@ -1870,24 +2099,15 @@ class DuplicateFinderView(QWidget):
         btn_clean_grp: QPushButton | None = None,
     ) -> None:
         self.active_group = group
-        if group.match_type == "similar":
-            for it in group.items:
-                if it.media_id == media_id:
-                    if it.is_recommended_keep:
-                        it.is_recommended_keep = False
-                        it.is_selected_for_removal = True
-                    elif it.is_selected_for_removal:
-                        it.is_selected_for_removal = False
-                    else:
-                        it.is_selected_for_removal = True
-        else:
-            for it in group.items:
-                if it.media_id == media_id:
-                    it.is_recommended_keep = True
+        for it in group.items:
+            if it.media_id == media_id:
+                if it.is_selected_for_removal:
                     it.is_selected_for_removal = False
+                    it.is_recommended_keep = True
                 else:
-                    it.is_recommended_keep = False
                     it.is_selected_for_removal = True
+                    it.is_recommended_keep = False
+                break
 
         for c in cards:
             c.update_selection_state()
@@ -1902,10 +2122,12 @@ class DuplicateFinderView(QWidget):
                 btn_clean_grp.setEnabled(mc > 0)
         for hdr_w in self.cards_container.findChildren(_WLPGSectionHeader):
             hdr_w.refresh_recycle_button()
+        if hasattr(self, "focus_stage"):
+            self.focus_stage.refresh_active_group()
         self._update_summary_counts()
 
     def set_use_ribbon_mode(self, enabled: bool) -> None:
-        """Hide redundant internal header and footer buttons when Ribbon mode is active."""
+        """Hide redundant internal header, mode switcher, scope button, and footer buttons when Ribbon mode is active."""
         self._use_ribbon_mode = bool(enabled)
         if hasattr(self, "top_bar"):
             self.top_bar.setVisible(not self._use_ribbon_mode)
@@ -1913,12 +2135,22 @@ class DuplicateFinderView(QWidget):
             self.ws_controls_widget.setVisible(not self._use_ribbon_mode)
         if hasattr(self, "lbl_group_title"):
             self.lbl_group_title.setVisible(not self._use_ribbon_mode)
-        for attr in ("lbl_sort_groups", "cmb_sort_groups", "lbl_group_by", "cmb_group_by"):
+        for attr in (
+            "lbl_sort_groups",
+            "cmb_sort_groups",
+            "lbl_group_by",
+            "cmb_group_by",
+            "btn_scope_toggle",
+            "mode_switcher_frame",
+            "lbl_filter_prefix",
+        ):
             w = getattr(self, attr, None)
             if w is not None:
                 w.setVisible(not self._use_ribbon_mode)
         if hasattr(self, "footer_actions_widget"):
             self.footer_actions_widget.setVisible(not self._use_ribbon_mode)
+        if hasattr(self, "lbl_summary"):
+            self.lbl_summary.setVisible(not self._use_ribbon_mode)
 
     def compare_active_group(self) -> None:
         """Open the active duplicate group (or first visible group) in Light Table Compare Mode."""
@@ -1981,14 +2213,6 @@ class DuplicateFinderView(QWidget):
             self.cmb_rule.setCurrentIndex(idx)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if hasattr(self, "cards_scroll") and watched in (self.cards_scroll.viewport(), self.cards_container):
-            if event.type() == QEvent.Type.Wheel and (event.modifiers() & Qt.ControlModifier):
-                delta = event.angleDelta().y()
-                if delta > 0:
-                    self._zoom_in()
-                elif delta < 0:
-                    self._zoom_out()
-                return True
         return super().eventFilter(watched, event)
 
     def card_size(self) -> int:
@@ -2007,11 +2231,10 @@ class DuplicateFinderView(QWidget):
         pct = int((sz / self.DEFAULT_CARD_SIZE) * 100)
         if hasattr(self, "lbl_zoom_val"):
             self.lbl_zoom_val.setText(f"{pct}%")
-        if hasattr(self, "cards_container"):
-            for cluster in self.cards_container.findChildren(DupGroupCluster):
-                cluster.set_zoom(sz)
-            self.cards_container.updateGeometry()
-            self.cards_layout.activate()
+        if hasattr(self, "grid_stage"):
+            self.grid_stage.set_card_size(sz)
+        if hasattr(self, "focus_stage"):
+            self.focus_stage.set_zoom(sz)
         self.zoom_changed.emit(sz)
         self.card_size_changed.emit(sz)
 
@@ -2035,11 +2258,8 @@ class DuplicateFinderView(QWidget):
                 it.is_recommended_keep = False
                 it.is_selected_for_removal = True
 
-        # Refresh cards
-        for i in range(self.cards_layout.count()):
-            w = self.cards_layout.itemAt(i).widget()
-            if isinstance(w, _ImageComparisonCard):
-                w.update_selection_state()
+        if hasattr(self, "grid_stage"):
+            self.grid_stage.refresh_selection_states()
 
         self._update_summary_counts()
 
@@ -2076,15 +2296,18 @@ class DuplicateFinderView(QWidget):
             self.btn_browse_pref_folder.setVisible(is_pref)
         if self.active_group:
             auto_recommend_rules([self.active_group], rule=rule, preferred_folders=prefs)
-            for c in self.cards_container.findChildren(_ImageComparisonCard):
-                if c.group is self.active_group:
-                    c.update_selection_state()
+            if hasattr(self, "grid_stage"):
+                self.grid_stage.refresh_selection_states()
             self._update_summary_counts()
 
     def _apply_rule_to_all_groups(self) -> None:
         rule, prefs = self._current_rule_and_prefs()
-        auto_recommend_rules(self.groups, rule=rule, preferred_folders=prefs)
-        self._populate_groups_list()
+        target_groups = self._filtered_visible_groups()
+        auto_recommend_rules(target_groups, rule=rule, preferred_folders=prefs)
+        if hasattr(self, "focus_stage"):
+            self.focus_stage.refresh_active_group()
+        if hasattr(self, "grid_stage"):
+            self.grid_stage.refresh_selection_states()
         self._update_summary_counts()
 
     def _update_summary_counts(self) -> None:
@@ -2114,16 +2337,8 @@ class DuplicateFinderView(QWidget):
 
     def _clear_workspace(self) -> None:
         self._group_sections = {}
-        self._flat_flow_container = None
-        self._flat_flow_layout = None
-        self._feed_active_flow_container = None
-        self._feed_active_flow_layout = None
-        while self.cards_layout.count() > 0:
-            child = self.cards_layout.takeAt(0)
-            w = child.widget()
-            if w is not None:
-                w.hide()
-                w.deleteLater()
+        if hasattr(self, "grid_stage"):
+            self.grid_stage.set_groups([])
         self.lbl_group_title.setText("Select a duplicate group to compare")
 
     def _merge_group_metadata_before_delete(self, deleted_mids: set[int]) -> None:
@@ -2184,20 +2399,8 @@ class DuplicateFinderView(QWidget):
         if deleted_mids:
             del_set = set(deleted_mids)
             group.items = [it for it in group.items if it.media_id not in del_set]
-            sec = self._group_sections.get(group.group_id)
             if len(group.items) < 2:
                 self.groups = [g for g in self.groups if g.group_id != group.group_id]
-                if sec is not None:
-                    self._group_sections.pop(group.group_id, None)
-                    for hdr_w in self.cards_container.findChildren(_WLPGSectionHeader):
-                        if sec in hdr_w.child_sections:
-                            hdr_w.child_sections.remove(sec)
-                        if group in hdr_w.section_groups:
-                            hdr_w.section_groups.remove(group)
-                        hdr_w.refresh_recycle_button()
-                    self.cards_layout.removeWidget(sec)
-                    sec.hide()
-                    sec.deleteLater()
                 if not self.groups:
                     self._clear_workspace()
                     self._show_empty_state(post_scan=True)
@@ -2205,30 +2408,30 @@ class DuplicateFinderView(QWidget):
                 if not any(it.is_recommended_keep for it in group.items):
                     group.items[0].is_recommended_keep = True
                     group.items[0].is_selected_for_removal = False
-                if sec is not None:
-                    cards_list: list[_ImageComparisonCard] = getattr(sec, "_cards", [])
-                    flow_lay = getattr(sec, "_flow_layout", None)
-                    kept_cards: list[_ImageComparisonCard] = []
-                    for c in cards_list:
-                        if c.item.media_id in del_set:
-                            if flow_lay is not None:
-                                flow_lay.removeWidget(c)
-                            c.hide()
-                            c.deleteLater()
-                        else:
-                            c.update_selection_state()
-                            kept_cards.append(c)
-                    sec._cards = kept_cards  # type: ignore[attr-defined]
-                    lbl_hdr = getattr(sec, "_lbl_hdr", None)
-                    if lbl_hdr is not None:
-                        lbl_hdr.setText(self._format_group_header_text(group))
-                    btn_cg = getattr(sec, "_btn_clean_grp", None)
-                    if btn_cg is not None:
-                        mc = sum(1 for it in group.items if it.is_selected_for_removal)
-                        btn_cg.setText(f"🗑 Delete Duplicates ({mc})" if mc > 0 else "🗑 Delete Duplicates")
-                        btn_cg.setEnabled(mc > 0)
-                for hdr_w in self.cards_container.findChildren(_WLPGSectionHeader):
-                    hdr_w.refresh_recycle_button()
+            if hasattr(self, "grid_stage"):
+                visible_groups = self._filtered_visible_groups()
+                group_by = self.cmb_group_by.currentData() if hasattr(self, "cmb_group_by") else "none"
+                self.grid_stage.set_groups(
+                    visible_groups,
+                    group_by=group_by,
+                    card_width=self._card_size,
+                    preserve_scroll=True,
+                )
+            if hasattr(self, "focus_stage"):
+                visible_groups = self._filtered_visible_groups()
+                if not visible_groups:
+                    self.focus_stage.set_groups([], self.groups, {}, card_width=self._card_size)
+                    self.active_group = None
+                else:
+                    nxt = group if group in visible_groups else visible_groups[0]
+                    self.active_group = nxt
+                    self.focus_stage.set_groups(
+                        visible_groups,
+                        self.groups,
+                        {},
+                        active_group=nxt,
+                        card_width=self._card_size,
+                    )
             self._update_type_filter_counts()
             self._update_summary_counts()
             self.duplicates_cleaned.emit(len(deleted_mids), freed)
@@ -2259,6 +2462,24 @@ class DuplicateFinderView(QWidget):
                 return
         self._recycle_items_in_place(group, marked)
 
+    @staticmethod
+    def _format_cleanup_breakdown(groups: Sequence[DuplicateGroup]) -> str:
+        counts = {"exact": 0, "visual": 0, "burst": 0, "similar": 0}
+        for g in groups:
+            mc = sum(1 for it in g.items if it.is_selected_for_removal)
+            if mc > 0:
+                counts[g.match_type] = counts.get(g.match_type, 0) + mc
+        parts: list[str] = []
+        if counts["exact"]:
+            parts.append(f"{counts['exact']:,} Exact {'copy' if counts['exact'] == 1 else 'copies'}")
+        if counts["visual"]:
+            parts.append(f"{counts['visual']:,} Visual {'match' if counts['visual'] == 1 else 'matches'}")
+        if counts["burst"]:
+            parts.append(f"{counts['burst']:,} Burst {'shot' if counts['burst'] == 1 else 'shots'}")
+        if counts["similar"]:
+            parts.append(f"{counts['similar']:,} Similar {'match' if counts['similar'] == 1 else 'matches'}")
+        return " \u00b7 ".join(parts)
+
     def _confirm_cleanup_dialog(
         self,
         count: int,
@@ -2266,6 +2487,7 @@ class DuplicateFinderView(QWidget):
         *,
         is_backup: bool = False,
         title: str | None = None,
+        breakdown: str = "",
     ) -> bool:
         """WLPG cleanup confirmation with Option 1 metadata-merge checkbox persisted in QSettings."""
         dlg = QDialog(self)
@@ -2300,6 +2522,12 @@ class DuplicateFinderView(QWidget):
         lbl_msg = QLabel(msg_html, dlg)
         lbl_msg.setWordWrap(True)
         lay.addWidget(lbl_msg)
+
+        if breakdown:
+            lbl_bd = QLabel(breakdown, dlg)
+            lbl_bd.setWordWrap(True)
+            lbl_bd.setStyleSheet(f"color: {tok.text_secondary}; font-weight: 600; font-size: 11px;")
+            lay.addWidget(lbl_bd)
 
         chk_merge: QCheckBox | None = None
         if self._metadata_mode == "ask":
@@ -2412,17 +2640,19 @@ class DuplicateFinderView(QWidget):
             self.duplicates_cleaned.emit(len(all_deleted), freed_bytes)
         return all_deleted
 
-    def _move_marked_to_recycle_bin(self) -> None:
+    def _move_marked_to_recycle_bin(self, *, visible_only: bool = False) -> None:
         self.stop_scan()
-        items_to_remove = [it for g in self.groups for it in g.items if it.is_selected_for_removal]
+        target_groups = self._filtered_visible_groups() if visible_only else list(self.groups)
+        items_to_remove = [it for g in target_groups for it in g.items if it.is_selected_for_removal]
         if not items_to_remove:
             return
 
         tot_bytes = sum(it.file_size for it in items_to_remove)
         s = float(tot_bytes)
         sz_str = f"{s / (1024 ** 2):.1f} MB" if s >= 1024 ** 2 else f"{s / 1024:.0f} KB"
+        breakdown = self._format_cleanup_breakdown(target_groups)
 
-        if not self._confirm_cleanup_dialog(len(items_to_remove), sz_str, is_backup=False):
+        if not self._confirm_cleanup_dialog(len(items_to_remove), sz_str, is_backup=False, breakdown=breakdown):
             return
 
         try:
@@ -2447,13 +2677,39 @@ class DuplicateFinderView(QWidget):
             self._merge_group_metadata_before_delete(set(deleted_mids))
             self.catalog_repo.delete_media(deleted_mids)
 
+        del_set = set(deleted_mids)
+        if del_set:
+            remaining_groups: list[DuplicateGroup] = []
+            for g in self.groups:
+                g.items = [it for it in g.items if it.media_id not in del_set]
+                if len(g.items) >= 2:
+                    if not any(it.is_recommended_keep for it in g.items):
+                        g.items[0].is_recommended_keep = True
+                        g.items[0].is_selected_for_removal = False
+                    remaining_groups.append(g)
+            self.groups = remaining_groups
+
         self.duplicates_cleaned.emit(len(deleted_mids), tot_bytes)
-        QMessageBox.information(
-            self,
-            "Duplicates Cleaned",
-            f"Successfully moved {len(deleted_mids)} duplicate files to the Recycle Bin, recovering {sz_str}.",
-        )
-        self.back_to_gallery_requested.emit()
+        if self.groups:
+            self._populate_groups_list()
+            self._update_summary_counts()
+            QMessageBox.information(
+                self,
+                "Duplicates Cleaned",
+                f"Moved {len(deleted_mids)} duplicate files to the Recycle Bin, recovering {sz_str}.",
+            )
+        else:
+            self._clear_workspace()
+            if hasattr(self, "focus_stage"):
+                self.focus_stage.set_groups([], self.groups, {}, card_width=self._card_size)
+            self._update_type_filter_counts()
+            self._update_summary_counts()
+            QMessageBox.information(
+                self,
+                "Duplicates Cleaned",
+                f"Successfully moved {len(deleted_mids)} duplicate files to the Recycle Bin, recovering {sz_str}.",
+            )
+            self.back_to_gallery_requested.emit()
 
     def _move_marked_to_backup(self) -> None:
         self.stop_scan()

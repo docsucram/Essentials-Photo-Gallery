@@ -2286,7 +2286,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             else:
                 self.refresh_navigation_and_autocomplete()
         if affects_scope:
-            self.rebuild_and_run_query()
+            if self.central_stack.currentWidget() is not self.grid_view:
+                self._grid_query_dirty = True
+            else:
+                self.rebuild_and_run_query()
         if len(folders) == 1:
             fname = os.path.basename(folders[0]) or folders[0]
             target_label = f"'{fname}'"
@@ -3453,6 +3456,13 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self._active_date_label = None
                 self._active_date_audit_filter = None
         state = self.left_nav_dock.current_filter_state()
+        _sa_id = state.get("smart_album_id")
+        _sa_ids = state.get("smart_album_ids") or ()
+        if _sa_id is not None and len(_sa_ids) <= 1:
+            from src.ui.main_window_albums import apply_smart_album_view_defaults
+            apply_smart_album_view_defaults(self, int(_sa_id))
+        else:
+            self._last_applied_smart_album_defaults_id = None
         cur_folder_key = (state.get("folder_id"), tuple(state.get("folder_ids") or ()))
         prev_folder_key = getattr(self, "_last_nav_folder_key", None)
         self._last_nav_folder_key = cur_folder_key
@@ -3842,6 +3852,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.right_tag_dock.setVisible(False)
             self.central_stack.setCurrentWidget(self.duplicate_finder_view)
             self.ribbon.set_active_mode("duplicates")
+            if hasattr(self.ribbon, "btn_dup_tag_pane"):
+                self.ribbon.btn_dup_tag_pane.blockSignals(True)
+                self.ribbon.btn_dup_tag_pane.setChecked(self.right_tag_dock.isVisible())
+                self.ribbon.btn_dup_tag_pane.blockSignals(False)
             self.setWindowTitle("Find Duplicates & Bursts - Essentials Photo Gallery")
             from src.ui.batch_people_zoom_helpers import enter_duplicates_zoom; enter_duplicates_zoom(self)
             self._update_status_counts()
@@ -7606,6 +7620,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             return
 
         self.central_stack.setCurrentWidget(self.grid_view)
+        if getattr(self, "_grid_query_dirty", False):
+            self._grid_query_dirty = False
+            self.rebuild_and_run_query()
         if getattr(self, "_gallery_zoom_val_backup", None) is not None:
             from src.ui.batch_people_zoom_helpers import restore_gallery_zoom_slider; restore_gallery_zoom_slider(self)
         if bpv is not None:
@@ -11183,9 +11200,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.duplicate_finder_view.set_use_ribbon_mode(True)
             self.central_stack.setCurrentWidget(self.duplicate_finder_view)
             self.ribbon.set_active_mode("duplicates")
+            if hasattr(self.ribbon, "set_duplicates_view_mode"):
+                self.ribbon.set_duplicates_view_mode(getattr(self.duplicate_finder_view, "_view_mode", "focus"))
             if hasattr(self.ribbon, "btn_dup_tag_pane"):
                 self.ribbon.btn_dup_tag_pane.blockSignals(True)
-                self.ribbon.btn_dup_tag_pane.setChecked(False)
+                self.ribbon.btn_dup_tag_pane.setChecked(self.right_tag_dock.isVisible())
                 self.ribbon.btn_dup_tag_pane.blockSignals(False)
             self.setWindowTitle("Find Duplicates & Bursts - Essentials Photo Gallery")
 
@@ -11227,12 +11246,14 @@ class PhotoGalleryMainWindow(QMainWindow):
         marked = getattr(self, "_dup_marked_count", 0)
         if hasattr(self, "ribbon") and hasattr(self.ribbon, "update_duplicates_state"):
             self.ribbon.update_duplicates_state(scanning=self._dup_scanning, marked_count=marked)
+        self._update_status_counts()
 
     def _on_duplicates_summary_state_changed(self, marked_count: int) -> None:
         self._dup_marked_count = int(marked_count)
         scanning = getattr(self, "_dup_scanning", False)
         if hasattr(self, "ribbon") and hasattr(self.ribbon, "update_duplicates_state"):
             self.ribbon.update_duplicates_state(scanning=scanning, marked_count=self._dup_marked_count)
+        self._update_status_counts()
 
     def _on_duplicates_cleaned(self, count: int, freed_bytes: int) -> None:
         self.rebuild_and_run_query()

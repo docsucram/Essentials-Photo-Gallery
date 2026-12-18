@@ -185,12 +185,23 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
     elif action_id == "dup_stop":
         dfv = getattr(mw, "_duplicate_finder_view", None)
         if dfv is not None:
-            dfv.stop_scan()
-    elif action_id == "dup_choose_folder":
+            dfv.stop_scan(refresh=True)
+    elif action_id in ("dup_choose_folder", "dup_open_scope_menu"):
         dfv = getattr(mw, "_duplicate_finder_view", None)
         if dfv is not None:
-            anchor = getattr(mw.ribbon, "btn_dup_folder", None)
+            anchor = getattr(mw.ribbon, "btn_dup_scope", None) or getattr(mw.ribbon, "btn_dup_folder", None)
             dfv.open_scope_menu(anchor)
+    elif action_id.startswith("dup_mode:"):
+        dfv = getattr(mw, "_duplicate_finder_view", None)
+        if dfv is not None:
+            mode = action_id.split(":", 1)[1]
+            dfv.set_view_mode(mode)
+            if hasattr(mw.ribbon, "set_duplicates_view_mode"):
+                mw.ribbon.set_duplicates_view_mode(mode)
+    elif action_id == "dup_unmark_all":
+        dfv = getattr(mw, "_duplicate_finder_view", None)
+        if dfv is not None and hasattr(dfv, "unmark_all"):
+            dfv.unmark_all()
     elif action_id.startswith("dup_toggle_exact:"):
         dfv = getattr(mw, "_duplicate_finder_view", None)
         if dfv is not None:

@@ -31,6 +31,26 @@ This document tracks **genuinely unbuilt future enhancements** for **Essentials 
 * **editing  OpenCL GPU path option*:** 
 * **Quick crop tool*:** synchronised crops across large group of images 
 
+Portable Edition (.zip): portable.flag / --portable mode storing settings.ini, db/, addons/, and logs/ next to the .exe, published alongside the Inno Setup installer on GitHub Releases.
+
+Relocate Root Folder / Drive Letter Remap: One-click path remapping (D:\Photos → E:\Photos) in Folder Manager for drive upgrades, NAS moves, and portable USB drives.
+
+Free Open-Source Code Signing (e.g., SignPath.io): Removes the Windows SmartScreen "Unknown publisher" warning and can also shave seconds off Windows Defender cold-boot scanning on the installed .exe.
+
+Winget & Scoop Package Manifests: Submitting EssentialsPhotoGallery to winget (installer) and scoop (once the portable .zip exists) for one-command installs and updates.
+
+Ultra HDR (Gain Map JPEG) Preservation & Badge: Detect ISO 21496-1 / Ultra HDR gain maps, show a subtle HDR badge, ensure XMP write-back preserves MPF offsets safely, and warn before SDR-flattening edits.
+
+Animated AVIF & APNG Playback: Multi-frame playback in Single Image View via Pillow / pillow-heif frame iteration (low priority).
+
+Color Labels (xmp:Label): Standard Lightroom/digiKam-compatible color labels alongside stars and Pick/Reject flags, if culling workflows ever call for them.
+
+Maintenance / Performance Backlog:
+
+media_viewer.py Modular Split Part 2 (viewer_markup_controller.py and viewer_face_tagging.py to bring media_viewer.py well under 9,000 LOC).
+
+Lazy-building the 7 hidden contextual ribbon tabs (Ribbon Split Part 2) to trim another ~300–500 ms off startup.
+
 
 ---
 

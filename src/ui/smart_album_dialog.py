@@ -4,11 +4,13 @@ import calendar
 import re
 from typing import Any
 
-from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QDate, QRectF, QSettings, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QStandardItemModel
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QCompleter,
+    QDateEdit,
     QDialog,
     QDialogButtonBox,
     QFrame,
@@ -23,8 +25,38 @@ from PySide6.QtWidgets import (
 )
 
 from src.db.repository import CatalogRepository
-from src.ui.theme_tokens import get_theme_tokens
+from src.ui.theme_tokens import (
+    ThemeTokens,
+    build_combobox_qss,
+    dialog_base_qss,
+    get_theme_tokens,
+    scrollbar_qss,
+)
+from src.ui.win32_frame import apply_windows_dark_titlebar
 
+
+_RELATIVE_DATE_CHOICES: list[tuple[str, str]] = [
+    ("today", "Today"),
+    ("yesterday", "Yesterday"),
+    ("this_week", "This week"),
+    ("last_7_days", "Last 7 days"),
+    ("last_30_days", "Last 30 days"),
+    ("last_90_days", "Last 90 days"),
+    ("this_month", "This month"),
+    ("last_month", "Last month"),
+    ("this_year", "This year"),
+    ("last_year", "Last year"),
+]
+_RELATIVE_DATE_KEYS: set[str] = {k for k, _ in _RELATIVE_DATE_CHOICES}
+
+_DATE_OPS: list[tuple[str, str]] = [
+    ("in_relative", "is in"),
+    ("eq", "is on"),
+    ("gte", "on or after"),
+    ("lte", "on or before"),
+    ("between", "is between"),
+    ("neq", "is not on"),
+]
 
 _UNARY_OPS = {
     "is_empty",
@@ -117,17 +149,30 @@ SMART_FIELD_SPECS: list[tuple[str, str, list[tuple[str, str]], str, Any]] = [
         "",
     ),
     (
+        "album",
+        "Album",
+        [
+            ("in_album", "is in album"),
+            ("not_in_album", "is not in album"),
+            ("is_not_empty", "is in any album"),
+            ("is_empty", "is not in any album"),
+        ],
+        "autocomplete",
+        "Album name...",
+    ),
+    (
         "date_taken",
         "Date taken",
-        [
-            ("eq", "equals"),
-            ("gte", "on or after"),
-            ("lte", "on or before"),
-            ("between", "between"),
-            ("neq", "does not equal"),
-        ],
-        "text",
-        "YYYY-MM-DD (or YYYY-MM-DD..YYYY-MM-DD)",
+        _DATE_OPS,
+        "date",
+        "YYYY-MM-DD",
+    ),
+    (
+        "date_modified",
+        "Date modified",
+        _DATE_OPS,
+        "date",
+        "YYYY-MM-DD",
     ),
     (
         "year",
@@ -188,7 +233,7 @@ SMART_FIELD_SPECS: list[tuple[str, str, list[tuple[str, str]], str, Any]] = [
             ("is_empty", "is unknown"),
             ("is_not_empty", "is known"),
         ],
-        "text",
+        "autocomplete",
         "e.g. XF 23mm f/2 or 50mm...",
     ),
     (
@@ -417,14 +462,26 @@ _FIELD_SPEC_MAP: dict[str, tuple[str, str, list[tuple[str, str]], str, Any]] = {
     spec[0]: spec for spec in SMART_FIELD_SPECS
 }
 
+_FIELD_CATEGORIES: list[tuple[str, tuple[str, ...]]] = [
+    ("People & Organization", ("people", "face_count", "tag", "album", "folder")),
+    ("Dates & Places", ("date_taken", "date_modified", "year", "month", "time_of_day", "on_this_day", "place")),
+    ("Ratings & Culling", ("rating", "flag", "favourite", "rejected")),
+    ("Camera & EXIF", ("camera", "camera_make", "lens_model", "film_mode", "iso", "focal_length", "aperture")),
+    ("File & Format", ("media_type", "screenshot_doc", "file_ext", "orientation", "file_size_mb", "megapixels")),
+    ("AI & Text", ("caption_filename", "ocr_text", "semantic_subject")),
+]
+
 _FIELD_ALIASES: dict[str, str] = {
     "person": "people",
     "tags": "tag",
     "descriptive_tag": "tag",
+    "albums": "album",
     "geotag": "place",
     "location": "place",
     "time_taken": "time_of_day",
     "date": "date_taken",
+    "mtime": "date_modified",
+    "modified": "date_modified",
     "flagged": "flag",
     "ext": "file_ext",
     "file_type": "file_ext",
@@ -633,6 +690,72 @@ class SteppedRangeSlider(QWidget):
         self._refresh_readout()
 
 
+def _populate_categorized_field_combo(combo: QComboBox, tok: ThemeTokens) -> None:
+    """Populate *combo* with categorized SMART_FIELD_SPECS and non-selectable headers."""
+    model = combo.model()
+    header_font = QFont(combo.font())
+    header_font.setBold(True)
+    header_font.setPointSizeF(max(7.5, header_font.pointSizeF() - 1.0))
+    header_color = QColor(tok.text_secondary)
+
+    placed: set[str] = set()
+    for cat_label, keys in _FIELD_CATEGORIES:
+        cat_specs = [_FIELD_SPEC_MAP[k] for k in keys if k in _FIELD_SPEC_MAP]
+        if not cat_specs:
+            continue
+        combo.addItem(cat_label, None)
+        h_idx = combo.count() - 1
+        if isinstance(model, QStandardItemModel):
+            item = model.item(h_idx)
+            if item is not None:
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+                item.setFont(header_font)
+                item.setForeground(header_color)
+        for fkey, flabel, _, _, _ in cat_specs:
+            combo.addItem(flabel, fkey)
+            placed.add(fkey)
+
+    for fkey, flabel, _, _, _ in SMART_FIELD_SPECS:
+        if fkey not in placed:
+            combo.addItem(flabel, fkey)
+
+
+class _RuleConnectorWidget(QWidget):
+    """Centered hairline + muted AND/OR pill rendered between consecutive rule rows."""
+
+    def __init__(self, mode: str = "all", tok: ThemeTokens | None = None, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        t = tok or get_theme_tokens()
+        self.setFixedHeight(18)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 0, 16, 0)
+        lay.setSpacing(8)
+
+        line_l = QFrame(self)
+        line_l.setFrameShape(QFrame.Shape.HLine)
+        line_l.setStyleSheet(f"background: {t.border_subtle}; max-height: 1px; border: none;")
+        lay.addWidget(line_l, 1)
+
+        self.pill = QLabel(self)
+        self.pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.pill.setStyleSheet(
+            f"color: {t.text_secondary}; background: {t.bg_elevated}; "
+            f"border: 1px solid {t.border_subtle}; border-radius: 7px; "
+            f"padding: 0px 8px; font-size: 7.5pt; font-weight: 700; letter-spacing: 0.5px;"
+        )
+        lay.addWidget(self.pill)
+
+        line_r = QFrame(self)
+        line_r.setFrameShape(QFrame.Shape.HLine)
+        line_r.setStyleSheet(f"background: {t.border_subtle}; max-height: 1px; border: none;")
+        lay.addWidget(line_r, 1)
+
+        self.set_mode(mode)
+
+    def set_mode(self, mode: str) -> None:
+        self.pill.setText("OR" if str(mode).strip().lower() == "any" else "AND")
+
+
 class SmartRuleRowWidget(QWidget):
     """Single dynamic boolean condition row inside :class:`SmartAlbumDialog`."""
 
@@ -649,18 +772,27 @@ class SmartRuleRowWidget(QWidget):
         self._suggestions = suggestions
         self._building = False
 
+        self._is_dark = bool(
+            getattr(parent, "_is_dark", False)
+            or (self.palette().window().color().lightness() < 128)
+        )
+        tok = getattr(parent, "_tok", None) or get_theme_tokens(is_dark=self._is_dark)
+        self._tok = tok
+
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 2, 0, 2)
         layout.setSpacing(6)
 
         self.field_combo = QComboBox(self)
-        self.field_combo.setMinimumWidth(145)
-        for fkey, flabel, _, _, _ in SMART_FIELD_SPECS:
-            self.field_combo.addItem(flabel, fkey)
+        self.field_combo.setMinimumWidth(150)
+        _populate_categorized_field_combo(self.field_combo, tok)
+        first_idx = self.field_combo.findData("people")
+        if first_idx >= 0:
+            self.field_combo.setCurrentIndex(first_idx)
         layout.addWidget(self.field_combo)
 
         self.op_combo = QComboBox(self)
-        self.op_combo.setMinimumWidth(155)
+        self.op_combo.setMinimumWidth(150)
         layout.addWidget(self.op_combo)
 
         self._value_container = QWidget(self)
@@ -671,28 +803,19 @@ class SmartRuleRowWidget(QWidget):
 
         self._value_widget: QWidget | None = None
 
-        self._is_dark = bool(
-            getattr(parent, "_is_dark", False)
-            or (self.palette().window().color().lightness() < 128)
-        )
-        tok = get_theme_tokens(is_dark=self._is_dark)
-
         self.remove_btn = QPushButton("✕", self)
-        self.remove_btn.setFixedSize(28, 28)
+        self.remove_btn.setFixedSize(26, 26)
         self.remove_btn.setToolTip("Remove condition")
         self.remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        if tok.is_dark:
-            self.remove_btn.setStyleSheet(
-                f"QPushButton {{ font-weight: bold; font-size: 11pt; color: #F87171; border: 1px solid {tok.border_subtle}; border-radius: 4px; background: {tok.bg_elevated}; }} "
-                "QPushButton:hover { background: #451A1A; border-color: #EF4444; color: #FCA5A5; } "
-                f"QPushButton:disabled {{ color: #475569; border-color: #1E293B; background: {tok.bg_card}; }}"
-            )
-        else:
-            self.remove_btn.setStyleSheet(
-                "QPushButton { font-weight: bold; font-size: 11pt; color: #DC2626; border: 1px solid #D1D5DB; border-radius: 4px; background: #FFFFFF; } "
-                "QPushButton:hover { background: #FEE2E2; border-color: #EF4444; color: #B91C1C; } "
-                "QPushButton:disabled { color: #CBD5E1; border-color: #F1F5F9; background: #F8FAFC; }"
-            )
+        hover_bg = "#451A1A" if tok.is_dark else "#FEE2E2"
+        hover_fg = "#FCA5A5" if tok.is_dark else "#B91C1C"
+        dis_fg = "#475569" if tok.is_dark else "#CBD5E1"
+        self.remove_btn.setStyleSheet(
+            f"QPushButton {{ font-weight: 600; font-size: 10pt; color: {tok.text_secondary}; "
+            f"border: 1px solid transparent; border-radius: 4px; background: transparent; padding: 0px; }} "
+            f"QPushButton:hover {{ background: {hover_bg}; border-color: #EF4444; color: {hover_fg}; }} "
+            f"QPushButton:disabled {{ color: {dis_fg}; border-color: transparent; background: transparent; }}"
+        )
         layout.addWidget(self.remove_btn)
 
         self.field_combo.currentIndexChanged.connect(self._on_field_changed)
@@ -779,6 +902,72 @@ class SmartRuleRowWidget(QWidget):
             self._value_widget = lbl
             return
 
+        if kind == "date":
+            def _parse_qdate(raw_v: Any, fallback: QDate) -> QDate:
+                if raw_v is None:
+                    return fallback
+                s = str(raw_v).strip()
+                if re.fullmatch(r"\d{4}", s):
+                    return QDate(int(s), 1, 1)
+                qd = QDate.fromString(s, "yyyy-MM-dd")
+                return qd if qd.isValid() else fallback
+
+            if op == "in_relative":
+                combo = QComboBox(self._value_container)
+                for pkey, plabel in _RELATIVE_DATE_CHOICES:
+                    combo.addItem(plabel, pkey)
+                pv = str(preserve_value or "").strip().lower()
+                idx = combo.findData(pv if pv in _RELATIVE_DATE_KEYS else "last_30_days")
+                if idx >= 0:
+                    combo.setCurrentIndex(idx)
+                combo.currentIndexChanged.connect(self.changed)
+                self._value_layout.addWidget(combo)
+                self._value_widget = combo
+                return
+
+            if op == "between":
+                today_qd = QDate.currentDate()
+                d1_def, d2_def = today_qd.addDays(-30), today_qd
+                if isinstance(preserve_value, (list, tuple)) and len(preserve_value) >= 2:
+                    d1_def = _parse_qdate(preserve_value[0], d1_def)
+                    d2_def = _parse_qdate(preserve_value[1], d2_def)
+                elif preserve_value is not None:
+                    parts = [p.strip() for p in re.split(r"\s*(?:to|\.\.|,)\s*", str(preserve_value)) if p.strip()]
+                    if len(parts) >= 2:
+                        d1_def = _parse_qdate(parts[0], d1_def)
+                        d2_def = _parse_qdate(parts[1], d2_def)
+
+                box = QWidget(self._value_container)
+                bl = QHBoxLayout(box)
+                bl.setContentsMargins(0, 0, 0, 0)
+                bl.setSpacing(6)
+                de1 = QDateEdit(d1_def, box)
+                de1.setCalendarPopup(True)
+                de1.setDisplayFormat("yyyy-MM-dd")
+                de2 = QDateEdit(d2_def, box)
+                de2.setCalendarPopup(True)
+                de2.setDisplayFormat("yyyy-MM-dd")
+                sep = QLabel("–", box)
+                sep.setStyleSheet(f"color: {self._tok.text_secondary}; background: transparent;")
+                bl.addWidget(de1, 1)
+                bl.addWidget(sep)
+                bl.addWidget(de2, 1)
+                de1.dateChanged.connect(lambda _d: self.changed.emit())
+                de2.dateChanged.connect(lambda _d: self.changed.emit())
+                box._date_range_pair = (de1, de2)  # type: ignore[attr-defined]
+                self._value_layout.addWidget(box)
+                self._value_widget = box
+                return
+
+            qd_val = _parse_qdate(preserve_value, QDate.currentDate())
+            de = QDateEdit(qd_val, self._value_container)
+            de.setCalendarPopup(True)
+            de.setDisplayFormat("yyyy-MM-dd")
+            de.dateChanged.connect(lambda _d: self.changed.emit())
+            self._value_layout.addWidget(de)
+            self._value_widget = de
+            return
+
         if kind == "time_of_day":
             if op == "between_hours":
                 edit = QLineEdit(self._value_container)
@@ -861,6 +1050,11 @@ class SmartRuleRowWidget(QWidget):
         w = self._value_widget
         if isinstance(w, SteppedRangeSlider):
             return w.range_text()
+        if isinstance(w, QDateEdit):
+            return w.date().toString("yyyy-MM-dd")
+        pair = getattr(w, "_date_range_pair", None)
+        if pair is not None:
+            return f"{pair[0].date().toString('yyyy-MM-dd')}..{pair[1].date().toString('yyyy-MM-dd')}"
         if isinstance(w, QComboBox):
             if w.isEditable():
                 return w.currentText().strip()
@@ -939,92 +1133,267 @@ class SmartAlbumDialog(QDialog):
         super().__init__(parent)
         self._repo = catalog_repo
         self.setWindowTitle(title)
-        self.setMinimumSize(720, 460)
-        self.resize(760, 520)
+        self.setMinimumSize(680, 400)
+        self.resize(720, 460)
+
+        theme_name = getattr(parent, "current_theme", None)
+        if not theme_name:
+            try:
+                v = QSettings("PhotoGallery64", "PhotoGallery64").value("ui/theme", None)
+                theme_name = str(v) if v else None
+            except Exception:
+                theme_name = None
+        is_dark_hint = False if theme_name else bool(self.palette().window().color().lightness() < 128)
+        tok = get_theme_tokens(theme_name, is_dark=is_dark_hint)
+        self._tok = tok
+        self._is_dark = tok.is_dark
 
         self._suggestions = self._load_suggestions()
         self._rows: list[SmartRuleRowWidget] = []
+        self._connectors: list[_RuleConnectorWidget] = []
+
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(120)
+        self._preview_timer.timeout.connect(self._update_live_preview)
+
+        self._apply_dialog_theme(tok)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 14, 14, 14)
+        root.setContentsMargins(16, 14, 16, 14)
         root.setSpacing(10)
 
-        # Header: Name + Match Mode
+        # 1. Name Row
         name_row = QHBoxLayout()
-        name_row.addWidget(QLabel("Smart Album Name:", self))
+        name_row.setSpacing(10)
+        lbl_name = QLabel("NAME", self)
+        lbl_name.setStyleSheet(
+            f"color: {tok.text_secondary}; font-size: 7.5pt; font-weight: 700; letter-spacing: 0.8px; background: transparent;"
+        )
+        name_row.addWidget(lbl_name)
         self.name_edit = QLineEdit(self)
+        self.name_edit.setObjectName("SmartAlbumNameEdit")
         self.name_edit.setPlaceholderText("e.g. Evening Photos in England")
         self.name_edit.setText(initial_name)
         name_row.addWidget(self.name_edit, 1)
         root.addLayout(name_row)
 
-        mode_row = QHBoxLayout()
-        mode_row.addWidget(QLabel("Match:", self))
+        # 2. Display Defaults Card (Sort by, Order, Group by)
+        defaults_card = QFrame(self)
+        defaults_card.setObjectName("SmartAlbumDefaultsCard")
+        def_lay = QHBoxLayout(defaults_card)
+        def_lay.setContentsMargins(12, 8, 12, 8)
+        def_lay.setSpacing(12)
+
+        def _make_default_col(col_label: str) -> tuple[QVBoxLayout, QComboBox]:
+            col = QVBoxLayout()
+            col.setSpacing(3)
+            lbl = QLabel(col_label, defaults_card)
+            lbl.setStyleSheet(
+                f"color: {tok.text_secondary}; font-size: 7.5pt; font-weight: 700; letter-spacing: 0.6px; background: transparent;"
+            )
+            cb = QComboBox(defaults_card)
+            col.addWidget(lbl)
+            col.addWidget(cb)
+            return col, cb
+
+        c_sort, self.sort_by_combo = _make_default_col("SORT BY")
+        for label, val in (
+            ("Default (keep current)", None),
+            ("Date taken", "date"),
+            ("Name", "name"),
+            ("Rating", "rating"),
+            ("File size", "size"),
+            ("Media type", "media_type"),
+        ):
+            self.sort_by_combo.addItem(label, val)
+
+        c_order, self.sort_order_combo = _make_default_col("ORDER")
+        for label, val in (
+            ("Default", None),
+            ("Descending", "desc"),
+            ("Ascending", "asc"),
+        ):
+            self.sort_order_combo.addItem(label, val)
+
+        c_group, self.group_by_combo = _make_default_col("GROUP BY")
+        for label, val in (
+            ("Default (keep current)", None),
+            ("Auto", "auto"),
+            ("Events / Trips", "trips"),
+            ("Month taken", "month"),
+            ("Year taken", "year"),
+            ("Date taken", "date"),
+            ("Rating", "rating"),
+            ("Folder", "folder"),
+            ("None (flat)", "none"),
+        ):
+            self.group_by_combo.addItem(label, val)
+
+        def_lay.addLayout(c_sort, 1)
+        def_lay.addLayout(c_order, 1)
+        def_lay.addLayout(c_group, 1)
+        root.addWidget(defaults_card)
+
+        # 3. Rules (MATCH) Container Card
+        rules_card = QFrame(self)
+        rules_card.setObjectName("SmartAlbumRulesCard")
+        rules_lay = QVBoxLayout(rules_card)
+        rules_lay.setContentsMargins(10, 10, 10, 8)
+        rules_lay.setSpacing(6)
+
+        # Header bar: MATCH + Segmented All/Any toggle
+        match_hdr = QHBoxLayout()
+        match_hdr.setContentsMargins(2, 0, 2, 2)
+        lbl_match = QLabel("MATCH", rules_card)
+        lbl_match.setStyleSheet(
+            f"color: {tok.text_secondary}; font-size: 7.5pt; font-weight: 700; letter-spacing: 0.8px; background: transparent;"
+        )
+        match_hdr.addWidget(lbl_match)
+        match_hdr.addStretch(1)
+
+        seg_wrap = QFrame(rules_card)
+        seg_wrap.setObjectName("SmartAlbumMatchSegment")
+        seg_lay = QHBoxLayout(seg_wrap)
+        seg_lay.setContentsMargins(2, 2, 2, 2)
+        seg_lay.setSpacing(2)
+
+        self.match_all_btn = QPushButton("All rules (AND)", seg_wrap)
+        self.match_any_btn = QPushButton("Any rule (OR)", seg_wrap)
+        for btn in (self.match_all_btn, self.match_any_btn):
+            btn.setCheckable(True)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setObjectName("SmartAlbumSegBtn")
+            seg_lay.addWidget(btn)
+        self.match_all_btn.setChecked(True)
+
+        self._match_btn_group = QButtonGroup(self)
+        self._match_btn_group.setExclusive(True)
+        self._match_btn_group.addButton(self.match_all_btn)
+        self._match_btn_group.addButton(self.match_any_btn)
+        match_hdr.addWidget(seg_wrap)
+        rules_lay.addLayout(match_hdr)
+
+        # Hidden compatibility combo kept in sync with segmented toggle
         self.match_mode_combo = QComboBox(self)
         self.match_mode_combo.addItem("Match ALL of the following rules (AND)", "all")
         self.match_mode_combo.addItem("Match ANY of the following rules (OR)", "any")
-        mode_row.addWidget(self.match_mode_combo, 1)
-        root.addLayout(mode_row)
-
-        theme_name = getattr(parent, "current_theme", None)
-        self._is_dark = bool(
-            get_theme_tokens(theme_name).is_dark
-            or (self.palette().window().color().lightness() < 128)
-        )
-        tok = get_theme_tokens(theme_name, is_dark=self._is_dark)
+        self.match_mode_combo.setVisible(False)
 
         # Scrollable dynamic condition rows
-        self._scroll = QScrollArea(self)
+        self._scroll = QScrollArea(rules_card)
         self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QFrame.Shape.StyledPanel)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setObjectName("SmartAlbumRulesScroll")
         self._rows_host = QWidget(self._scroll)
         self._rows_host.setObjectName("SmartAlbumRowsHost")
         self._rows_host._is_dark = self._is_dark  # type: ignore[attr-defined]
-        self._scroll.setStyleSheet(
-            f"QScrollArea#SmartAlbumRulesScroll {{ background-color: {tok.bg_card}; border: 1px solid {tok.border_subtle}; border-radius: 4px; }}"
-            f"QScrollArea#SmartAlbumRulesScroll > QWidget > QWidget {{ background-color: {tok.bg_card}; }}"
-            f"QWidget#SmartAlbumRowsHost {{ background-color: {tok.bg_card}; }}"
-        )
+        self._rows_host._tok = tok  # type: ignore[attr-defined]
         self._rows_layout = QVBoxLayout(self._rows_host)
-        self._rows_layout.setContentsMargins(8, 8, 8, 8)
-        self._rows_layout.setSpacing(4)
+        self._rows_layout.setContentsMargins(2, 2, 2, 2)
+        self._rows_layout.setSpacing(2)
         self._rows_layout.addStretch(1)
         self._scroll.setWidget(self._rows_host)
-        root.addWidget(self._scroll, 1)
+        rules_lay.addWidget(self._scroll, 1)
 
-        # Footer controls: [+ Add Condition] + Live Preview count
-        ctrl_row = QHBoxLayout()
-        self.add_condition_btn = QPushButton("+ Add Condition", self)
-        ctrl_row.addWidget(self.add_condition_btn)
-        ctrl_row.addStretch(1)
+        # Bottom bar inside rules card: [+ Add rule] + muted rule counter
+        card_foot = QHBoxLayout()
+        card_foot.setContentsMargins(2, 2, 2, 0)
+        self.add_condition_btn = QPushButton("+ Add rule", rules_card)
+        self.add_condition_btn.setObjectName("SmartAlbumAddRuleBtn")
+        self.add_condition_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        card_foot.addWidget(self.add_condition_btn)
+        card_foot.addStretch(1)
+        self.rule_count_label = QLabel("1 rule", rules_card)
+        self.rule_count_label.setStyleSheet(
+            f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent;"
+        )
+        card_foot.addWidget(self.rule_count_label)
+        rules_lay.addLayout(card_foot)
+
+        root.addWidget(rules_card, 1)
+
+        # 4. Footer: Live Preview + Cancel / Save
+        footer_row = QHBoxLayout()
+        footer_row.setContentsMargins(2, 2, 2, 0)
         self.live_preview_label = QLabel("Live Preview: 0 matching items", self)
-        preview_color = "#60A5FA" if tok.is_dark else "#1d4ed8"
-        self.live_preview_label.setStyleSheet(f"font-weight: 600; color: {preview_color};")
-        ctrl_row.addWidget(self.live_preview_label)
-        root.addLayout(ctrl_row)
+        preview_color = "#60A5FA" if tok.is_dark else "#1D4ED8"
+        self.live_preview_label.setStyleSheet(f"font-weight: 600; color: {preview_color}; background: transparent;")
+        footer_row.addWidget(self.live_preview_label, 1)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
             self,
         )
-        root.addWidget(buttons)
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_btn is not None:
+            ok_btn.setText("Save" if str(initial_name or "").strip() else "Create")
+            ok_btn.setProperty("uiRole", "primary")
+        footer_row.addWidget(buttons)
+        root.addLayout(footer_row)
 
         self.add_condition_btn.clicked.connect(lambda: self.add_rule_row())
-        self.match_mode_combo.currentIndexChanged.connect(self._update_live_preview)
+        self.match_all_btn.clicked.connect(lambda: self._set_match_mode("all"))
+        self.match_any_btn.clicked.connect(lambda: self._set_match_mode("any"))
+        self.match_mode_combo.currentIndexChanged.connect(self._on_match_combo_changed)
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
 
         self.set_rules_dict(initial_rules or {"match_mode": "all", "rules": []})
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        apply_windows_dark_titlebar(self, self._tok.is_dark)
+
+    def _apply_dialog_theme(self, tok: ThemeTokens) -> None:
+        base_qss = dialog_base_qss(theme_name=tok.name) + scrollbar_qss(theme_name=tok.name) + build_combobox_qss(tok.is_dark)
+        custom_qss = (
+            f"QLineEdit#SmartAlbumNameEdit {{ padding: 6px 10px; font-size: 9.5pt; }}"
+            f"QFrame#SmartAlbumDefaultsCard, QFrame#SmartAlbumRulesCard {{ "
+            f"background-color: {tok.bg_card}; border: 1px solid {tok.border_subtle}; border-radius: 8px; }}"
+            f"QScrollArea#SmartAlbumRulesScroll, QWidget#SmartAlbumRowsHost, "
+            f"QScrollArea#SmartAlbumRulesScroll > QWidget > QWidget {{ background-color: {tok.bg_card}; border: none; }}"
+            f"QFrame#SmartAlbumMatchSegment {{ background-color: {tok.bg_surface}; border: 1px solid {tok.border_subtle}; border-radius: 6px; }}"
+            f"QPushButton#SmartAlbumSegBtn {{ background: transparent; color: {tok.text_secondary}; border: none; border-radius: 4px; padding: 3px 10px; font-size: 8.5pt; font-weight: 600; }}"
+            f"QPushButton#SmartAlbumSegBtn:hover {{ color: {tok.text_primary}; }}"
+            f"QPushButton#SmartAlbumSegBtn:checked {{ background-color: {tok.accent}; color: {tok.text_on_accent}; }}"
+            f"QPushButton#SmartAlbumAddRuleBtn {{ background-color: {tok.bg_elevated}; color: {tok.text_primary}; border: 1px solid {tok.border_subtle}; border-radius: 5px; padding: 4px 12px; font-weight: 600; font-size: 8.5pt; }}"
+            f"QPushButton#SmartAlbumAddRuleBtn:hover {{ border-color: {tok.accent}; background-color: {tok.bg_hover}; }}"
+            f"QDateEdit {{ background-color: {tok.bg_input}; color: {tok.text_primary}; border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; padding: 3px 6px; }}"
+            f"QDateEdit:focus {{ border-color: {tok.accent}; }}"
+        )
+        self.setStyleSheet(base_qss + custom_qss)
+
+    def _set_match_mode(self, mode: str) -> None:
+        norm = "any" if str(mode).strip().lower() == "any" else "all"
+        idx = self.match_mode_combo.findData(norm)
+        if idx >= 0 and self.match_mode_combo.currentIndex() != idx:
+            self.match_mode_combo.blockSignals(True)
+            self.match_mode_combo.setCurrentIndex(idx)
+            self.match_mode_combo.blockSignals(False)
+        self.match_all_btn.setChecked(norm == "all")
+        self.match_any_btn.setChecked(norm == "any")
+        for conn in self._connectors:
+            conn.set_mode(norm)
+        self._update_live_preview()
+
+    def _on_match_combo_changed(self) -> None:
+        mode = str(self.match_mode_combo.currentData() or "all")
+        self._set_match_mode(mode)
+
+    def _schedule_live_preview(self) -> None:
+        self._preview_timer.start()
 
     def _load_suggestions(self) -> dict[str, list[str]]:
         """Populate autocomplete values directly from catalog.db."""
         out: dict[str, list[str]] = {
             "people": [],
             "tag": [],
+            "album": [],
             "place": [],
             "camera": [],
             "camera_make": [],
+            "lens_model": [],
             "file_ext": [],
             "folder": [],
             "semantic_subject": [],
@@ -1036,12 +1405,15 @@ class SmartAlbumDialog(QDialog):
         except Exception:
             pass
         try:
-            people = self._repo.get_people_list()
-            out["people"] = [
-                str(p.get("name") or "").strip()
-                for p in people
-                if str(p.get("name") or "").strip()
-            ]
+            if hasattr(self._repo, "get_person_names"):
+                out["people"] = [str(n).strip() for n in self._repo.get_person_names() if str(n).strip()]
+            else:
+                people = self._repo.get_people_list()
+                out["people"] = [
+                    str(p.get("name") or "").strip()
+                    for p in people
+                    if str(p.get("name") or "").strip()
+                ]
         except Exception:
             pass
         try:
@@ -1055,6 +1427,11 @@ class SmartAlbumDialog(QDialog):
         except Exception:
             pass
         try:
+            albums = self._repo.get_albums_with_counts()
+            out["album"] = [str(a.get("name") or "").strip() for a in albums if str(a.get("name") or "").strip()]
+        except Exception:
+            pass
+        try:
             out["place"] = self._repo.get_distinct_places(limit=250)
         except Exception:
             pass
@@ -1064,6 +1441,11 @@ class SmartAlbumDialog(QDialog):
             pass
         try:
             out["camera_make"] = self._repo.get_camera_makes()
+        except Exception:
+            pass
+        try:
+            lenses = self._repo.query_lens_counts()
+            out["lens_model"] = [str(lens).strip() for lens, _cnt in lenses if str(lens).strip()]
         except Exception:
             pass
         try:
@@ -1091,14 +1473,28 @@ class SmartAlbumDialog(QDialog):
         return out
 
     def set_rules_dict(self, rules_dict: dict[str, Any]) -> None:
-        """Reset dialog rule rows and match mode from a rule dictionary."""
+        """Reset dialog rule rows, match mode, and display defaults from a rule dictionary."""
         for r in list(self._rows):
             self._remove_row_widget(r, refresh=False)
 
         mode = str(rules_dict.get("match_mode") or "all").strip().lower()
-        idx = self.match_mode_combo.findData(mode)
+        norm_mode = "any" if mode == "any" else "all"
+        idx = self.match_mode_combo.findData(norm_mode)
         if idx >= 0:
+            self.match_mode_combo.blockSignals(True)
             self.match_mode_combo.setCurrentIndex(idx)
+            self.match_mode_combo.blockSignals(False)
+        self.match_all_btn.setChecked(norm_mode == "all")
+        self.match_any_btn.setChecked(norm_mode == "any")
+
+        for combo, key in (
+            (self.sort_by_combo, "sort_by"),
+            (self.sort_order_combo, "sort_order"),
+            (self.group_by_combo, "group_by"),
+        ):
+            val = rules_dict.get(key)
+            c_idx = combo.findData(val if val is not None else None)
+            combo.setCurrentIndex(c_idx if c_idx >= 0 else 0)
 
         rules = rules_dict.get("rules") or []
         if not rules:
@@ -1114,8 +1510,15 @@ class SmartAlbumDialog(QDialog):
         self, initial_rule: dict[str, Any] | None = None, refresh: bool = True
     ) -> SmartRuleRowWidget:
         """Append a new dynamic condition row."""
+        mode = str(self.match_mode_combo.currentData() or "all")
+        if self._rows:
+            conn = _RuleConnectorWidget(mode=mode, tok=self._tok, parent=self._rows_host)
+            insert_conn_pos = max(0, self._rows_layout.count() - 1)
+            self._rows_layout.insertWidget(insert_conn_pos, conn)
+            self._connectors.append(conn)
+
         row = SmartRuleRowWidget(self._suggestions, initial_rule=initial_rule, parent=self._rows_host)
-        row.changed.connect(self._update_live_preview)
+        row.changed.connect(self._schedule_live_preview)
         row.remove_requested.connect(self._on_remove_row_requested)
         insert_pos = max(0, self._rows_layout.count() - 1)
         self._rows_layout.insertWidget(insert_pos, row)
@@ -1132,7 +1535,14 @@ class SmartAlbumDialog(QDialog):
 
     def _remove_row_widget(self, row: SmartRuleRowWidget, refresh: bool = True) -> None:
         if row in self._rows:
+            idx = self._rows.index(row)
             self._rows.remove(row)
+            # Remove one adjacent connector so len(_connectors) == max(0, len(_rows) - 1)
+            if self._connectors:
+                conn_idx = idx if idx < len(self._connectors) else len(self._connectors) - 1
+                conn = self._connectors.pop(conn_idx)
+                self._rows_layout.removeWidget(conn)
+                conn.deleteLater()
         self._rows_layout.removeWidget(row)
         row.deleteLater()
         self._sync_remove_buttons()
@@ -1140,23 +1550,38 @@ class SmartAlbumDialog(QDialog):
             self._update_live_preview()
 
     def _sync_remove_buttons(self) -> None:
-        can_remove = len(self._rows) > 1
+        n = len(self._rows)
+        can_remove = n > 1
         for r in self._rows:
             r.remove_btn.setEnabled(can_remove)
+        if hasattr(self, "rule_count_label"):
+            self.rule_count_label.setText(f"{n} rule" if n == 1 else f"{n} rules")
 
     def get_name(self) -> str:
         """Return trimmed Smart Album name."""
         return self.name_edit.text().strip()
 
     def get_rules_dict(self) -> dict[str, Any]:
-        """Serialize current match mode and rule rows for ``compile_smart_album_where``."""
+        """Serialize current match mode, rule rows, and optional view defaults."""
         mode = str(self.match_mode_combo.currentData() or "all")
-        return {
+        out: dict[str, Any] = {
             "match_mode": mode,
             "rules": [r.get_rule() for r in self._rows],
         }
+        sort_by = self.sort_by_combo.currentData()
+        sort_order = self.sort_order_combo.currentData()
+        group_by = self.group_by_combo.currentData()
+        if sort_by is not None:
+            out["sort_by"] = str(sort_by)
+        if sort_order is not None:
+            out["sort_order"] = str(sort_order)
+        if group_by is not None:
+            out["group_by"] = str(group_by)
+        return out
 
     def _update_live_preview(self) -> int:
+        if self._preview_timer.isActive():
+            self._preview_timer.stop()
         invalid_count = 0
         for row in self._rows:
             ok, msg = row.validate_rule()
@@ -1176,11 +1601,11 @@ class SmartAlbumDialog(QDialog):
                 f"Live Preview: {cnt:,} matching {noun} ({invalid_count} incomplete condition{'s' if invalid_count != 1 else ''})"
             )
             col = "#FBBF24" if is_dark else "#B45309"
-            self.live_preview_label.setStyleSheet(f"font-weight: 600; color: {col};")
+            self.live_preview_label.setStyleSheet(f"font-weight: 600; color: {col}; background: transparent;")
         else:
             self.live_preview_label.setText(f"Live Preview: {cnt:,} matching {noun}")
             col = "#60A5FA" if is_dark else "#1D4ED8"
-            self.live_preview_label.setStyleSheet(f"font-weight: 600; color: {col};")
+            self.live_preview_label.setStyleSheet(f"font-weight: 600; color: {col}; background: transparent;")
         return cnt
 
     def _on_accept(self) -> None:

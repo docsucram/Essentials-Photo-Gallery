@@ -8,6 +8,9 @@ file size bounds while keeping `src/db/repository.py` concise.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+import calendar
+import re
 from typing import Any, Sequence
 
 
@@ -524,3 +527,118 @@ def get_cached_has_any_film_mode(repo: Any) -> bool:
     res = has_any_film_mode_db(repo.engine.catalog_conn(), repo._private_folder_clause("f"))
     repo._has_any_film_mode_cache = res
     return res
+
+
+def _resolve_relative_date_bounds(preset: str) -> tuple[int, int] | None:
+    """Return inclusive local-calendar (start_ts, end_ts) for a relative date preset."""
+    key = str(preset or "").strip().lower()
+    now = datetime.now()
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    one_sec = timedelta(seconds=1)
+    if key == "today":
+        s, e = today_start, today_start + timedelta(days=1) - one_sec
+    elif key == "yesterday":
+        s, e = today_start - timedelta(days=1), today_start - one_sec
+    elif key == "this_week":
+        s = today_start - timedelta(days=today_start.weekday())
+        e = s + timedelta(days=7) - one_sec
+    elif key == "last_7_days":
+        s = today_start - timedelta(days=6)
+        e = today_start + timedelta(days=1) - one_sec
+    elif key == "last_30_days":
+        s = today_start - timedelta(days=29)
+        e = today_start + timedelta(days=1) - one_sec
+    elif key == "last_90_days":
+        s = today_start - timedelta(days=89)
+        e = today_start + timedelta(days=1) - one_sec
+    elif key == "this_month":
+        last_day = calendar.monthrange(now.year, now.month)[1]
+        s = today_start.replace(day=1)
+        e = today_start.replace(day=last_day, hour=23, minute=59, second=59)
+    elif key == "last_month":
+        mo = now.month - 1 if now.month > 1 else 12
+        yr = now.year if now.month > 1 else now.year - 1
+        last_day = calendar.monthrange(yr, mo)[1]
+        s = datetime(yr, mo, 1, 0, 0, 0)
+        e = datetime(yr, mo, last_day, 23, 59, 59)
+    elif key == "this_year":
+        s = datetime(now.year, 1, 1, 0, 0, 0)
+        e = datetime(now.year, 12, 31, 23, 59, 59)
+    elif key == "last_year":
+        s = datetime(now.year - 1, 1, 1, 0, 0, 0)
+        e = datetime(now.year - 1, 12, 31, 23, 59, 59)
+    else:
+        return None
+    return int(s.timestamp()), int(e.timestamp())
+
+
+def compile_smart_date_rule(
+    raw_field: str,
+    op: str,
+    val: Any,
+    val_str: str,
+    alias: str = "m",
+    year_compiler: Any = None,
+) -> tuple[str, list[Any]] | None:
+    """Compile Smart Album ``date_taken`` or ``date_modified`` rule into SQL."""
+    is_modified = raw_field in ("date_modified", "mtime")
+    ts_expr = f"COALESCE({alias}.mtime, 0)" if is_modified else f"COALESCE({alias}.date_taken, {alias}.mtime, 0)"
+    has_dt = f"({ts_expr} != 0)"
+    d_expr = f"date({ts_expr}, 'unixepoch', 'localtime')"
+
+    if op == "in_relative":
+        bounds = _resolve_relative_date_bounds(val_str)
+        if bounds is None:
+            return None
+        return f"({has_dt} AND {ts_expr} BETWEEN ? AND ?)", [bounds[0], bounds[1]]
+
+    if op == "between":
+        if isinstance(val, (list, tuple)) and len(val) >= 2:
+            d1, d2 = str(val[0]).strip(), str(val[1]).strip()
+        else:
+            parts = [p.strip() for p in re.split(r"\s*(?:to|\.\.|,)\s*", val_str) if p.strip()]
+            if len(parts) < 2:
+                return None
+            d1, d2 = parts[0], parts[1]
+        if not d1 or not d2:
+            return None
+        return f"({has_dt} AND {d_expr} BETWEEN ? AND ?)", [min(d1, d2), max(d1, d2)]
+
+    if not val_str:
+        return None
+    if not is_modified and year_compiler is not None and re.fullmatch(r"\d{4}", val_str):
+        return year_compiler({"field": "year", "op": op, "value": int(val_str)}, alias=alias)
+    if op in ("gte", ">=", "after"):
+        return f"({has_dt} AND {d_expr} >= ?)", [val_str]
+    if op in ("lte", "<=", "before"):
+        return f"({has_dt} AND {d_expr} <= ?)", [val_str]
+    if op in ("neq", "!=", "is_not"):
+        return f"({has_dt} AND {d_expr} != ?)", [val_str]
+    return f"({has_dt} AND {d_expr} = ?)", [val_str]
+
+
+def compile_smart_album_rule(
+    op: str,
+    val: Any,
+    val_str: str,
+    alias: str = "m",
+) -> tuple[str, list[Any]] | None:
+    """Compile Smart Album ``album`` rule into SQL against ``album_items`` / ``albums``."""
+    if op == "is_empty":
+        return f"NOT EXISTS (SELECT 1 FROM album_items ai WHERE ai.media_id = {alias}.id)", []
+    if op == "is_not_empty":
+        return f"EXISTS (SELECT 1 FROM album_items ai WHERE ai.media_id = {alias}.id)", []
+    if not val_str:
+        return None
+    if isinstance(val, int) and not isinstance(val, bool):
+        sub = f"SELECT 1 FROM album_items ai WHERE ai.media_id = {alias}.id AND ai.album_id = ?"
+        param: Any = int(val)
+    else:
+        sub = (
+            f"SELECT 1 FROM album_items ai JOIN albums a ON a.id = ai.album_id "
+            f"WHERE ai.media_id = {alias}.id AND LOWER(a.name) = LOWER(?)"
+        )
+        param = val_str
+    if op in ("not_in_album", "excludes", "not_includes"):
+        return f"NOT EXISTS ({sub})", [param]
+    return f"EXISTS ({sub})", [param]

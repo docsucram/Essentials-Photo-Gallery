@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import sqlite3
 import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ from src.db.connection import (
     fetch_writable_dirty_media_ids,
 )
 from src.utils.media_metadata import format_camera_display_name
+from src.utils.paths import is_cloud_only_file
 from src.core.date_repair import apply_date_audit_filter_sql, exec_set_date_taken_batch
 
 def _iter_id_chunks(media_ids: Sequence[int], chunk_size: int = 900) -> Iterator[Sequence[int]]:
@@ -649,7 +651,7 @@ class CatalogRepository:
                 """
                 SELECT COALESCE(monitor_mode, 'always') AS monitor_mode,
                        COALESCE(scan_faces, 1) AS scan_faces,
-                       COALESCE(scan_ocr, 1) AS scan_ocr,
+                       COALESCE(scan_ocr, 0) AS scan_ocr,
                        COALESCE(scan_semantic, 1) AS scan_semantic,
                        COALESCE(is_private, 0) AS is_private
                 FROM folders WHERE id = ?;
@@ -737,12 +739,13 @@ class CatalogRepository:
                     conn.execute(f"DELETE FROM media WHERE id IN ({m_ph});", chunk)
             conn.commit()
 
-        if media_ids and self.engine.thumbnails_db_path is not None:
-            thumb_conn = self.engine.thumbnails_conn()
-            for chunk in _iter_id_chunks(media_ids, 900):
-                m_ph = ",".join("?" for _ in chunk)
-                thumb_conn.execute(f"DELETE FROM thumbnails WHERE media_id IN ({m_ph});", chunk)
-            thumb_conn.commit()
+        if media_ids and self.engine.thumbnails_path is not None:
+            with getattr(self.engine, "thumb_write_lock", self.engine.write_lock):
+                thumb_conn = self.engine.thumbnails_conn()
+                for chunk in _iter_id_chunks(media_ids, 900):
+                    m_ph = ",".join("?" for _ in chunk)
+                    thumb_conn.execute(f"DELETE FROM thumbnails WHERE media_id IN ({m_ph});", chunk)
+                thumb_conn.commit()
         return len(media_ids)
 
     def clear_unconfirmed_faces_in_folder(self, folder_id: int) -> int:
@@ -828,7 +831,7 @@ class CatalogRepository:
                 WHERE is_video = 0
                   AND folder_id IN (
                       SELECT id FROM folders
-                      WHERE COALESCE(scan_ocr, 1) = 1
+                      WHERE COALESCE(scan_ocr, 0) = 1
                         AND COALESCE(monitor_mode, 'always') != 'excluded'
                   );
                 """
@@ -927,13 +930,15 @@ class CatalogRepository:
             conn.commit()
 
             if media_ids:
-                thumb_conn = self.engine.thumbnails_conn()
-                m_placeholders = ",".join("?" for _ in media_ids)
-                thumb_conn.execute(
-                    f"DELETE FROM thumbnails WHERE media_id IN ({m_placeholders});",
-                    media_ids,
-                )
-                thumb_conn.commit()
+                with getattr(self.engine, "thumb_write_lock", self.engine.write_lock):
+                    thumb_conn = self.engine.thumbnails_conn()
+                    for chunk in _iter_id_chunks(media_ids, 900):
+                        m_placeholders = ",".join("?" for _ in chunk)
+                        thumb_conn.execute(
+                            f"DELETE FROM thumbnails WHERE media_id IN ({m_placeholders});",
+                            list(chunk),
+                        )
+                    thumb_conn.commit()
 
             return media_ids
 
@@ -1007,22 +1012,24 @@ class CatalogRepository:
         cur.row_factory = None
         day_buckets: dict[int, int] = {}
         hidden_fids = self._get_hidden_folder_ids()
+        eff_dt_col = "COALESCE(date_taken, mtime, 0)"
+        eff_dt_norm = f"(CASE WHEN {eff_dt_col} > 100000000000 THEN {eff_dt_col} / 1000.0 ELSE {eff_dt_col} * 1.0 END)"
         if not hidden_fids:
-            sql = """
-                SELECT CAST(FLOOR((CASE WHEN date_taken > 100000000000 THEN date_taken / 1000.0 ELSE date_taken * 1.0 END) / 86400.0) AS INTEGER) AS day_key,
+            sql = f"""
+                SELECT CAST(FLOOR({eff_dt_norm} / 86400.0) AS INTEGER) AS day_key,
                        COUNT(*) AS cnt
                 FROM media
-                WHERE is_missing = 0 AND date_taken IS NOT NULL AND date_taken != 0
+                WHERE is_missing = 0 AND {eff_dt_col} != 0
                 GROUP BY day_key;
             """
             params: tuple[Any, ...] = ()
         else:
             ph = ",".join("?" for _ in hidden_fids)
             sql = f"""
-                SELECT CAST(FLOOR((CASE WHEN date_taken > 100000000000 THEN date_taken / 1000.0 ELSE date_taken * 1.0 END) / 86400.0) AS INTEGER) AS day_key,
+                SELECT CAST(FLOOR({eff_dt_norm} / 86400.0) AS INTEGER) AS day_key,
                        COUNT(*) AS cnt
                 FROM media
-                WHERE is_missing = 0 AND date_taken IS NOT NULL AND date_taken != 0
+                WHERE is_missing = 0 AND {eff_dt_col} != 0
                   AND folder_id NOT IN ({ph})
                 GROUP BY day_key;
             """
@@ -1289,9 +1296,9 @@ class CatalogRepository:
                     where_clauses.append(f"m.folder_id IN ({placeholders})")
                     params.extend(eff_fids)
 
-        # 2. Date Taken range (uses idx_media_date_taken without per-row strftime overhead)
+        # 2. Effective Date range (uses idx_media_effective_date without per-row strftime overhead)
         if spec.date_from is not None and spec.date_to is not None:
-            where_clauses.append("m.date_taken BETWEEN ? AND ?")
+            where_clauses.append("COALESCE(m.date_taken, m.mtime, 0) BETWEEN ? AND ?")
             params.extend([int(spec.date_from), int(spec.date_to)])
         else:
             eff_dates = list(getattr(spec, "dates", ()) or ())
@@ -1303,7 +1310,7 @@ class CatalogRepository:
                     if d_y is None:
                         continue
                     start_ts, end_ts = _compute_date_bounds_utc(int(d_y), d_m, d_d)
-                    date_subclauses.append("(m.date_taken BETWEEN ? AND ?)")
+                    date_subclauses.append("(COALESCE(m.date_taken, m.mtime, 0) BETWEEN ? AND ?)")
                     params.extend([start_ts, end_ts])
                 if date_subclauses:
                     where_clauses.append(f"({' OR '.join(date_subclauses)})")
@@ -2240,7 +2247,7 @@ class CatalogRepository:
         if not offline_folders and not live_ids and not fav_ids and not rej_ids and not stack_rows:
             return records
 
-        raw_exts = {"nef", "cr2", "cr3", "arw", "dng", "raf", "orf", "rw2", "pef", "srw"}
+        raw_exts = set(RAW_EXTENSIONS)
         jpg_exts = {"jpg", "jpeg"}
         stack_members: dict[int, list[str]] = {}
         stack_parents: dict[int, int] = {}
@@ -2403,15 +2410,18 @@ class CatalogRepository:
 
     def get_favourite_and_flag_counts(self) -> dict[str, int]:
         conn = self.engine.catalog_conn()
+        priv_clause = self._private_folder_clause("f")
         row = conn.execute(
-            """
+            f"""
             SELECT
-                SUM(CASE WHEN is_favourite = 1 THEN 1 ELSE 0 END),
-                SUM(CASE WHEN flag = 1 THEN 1 ELSE 0 END),
-                SUM(CASE WHEN is_rejected = 1 THEN 1 ELSE 0 END),
-                SUM(CASE WHEN COALESCE(flag, 0) = 0 AND COALESCE(is_rejected, 0) = 0 THEN 1 ELSE 0 END)
-            FROM media
-            WHERE live_companion_for_id IS NULL;
+                SUM(CASE WHEN m.is_favourite = 1 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN m.flag = 1 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN m.is_rejected = 1 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN COALESCE(m.flag, 0) = 0 AND COALESCE(m.is_rejected, 0) = 0 THEN 1 ELSE 0 END)
+            FROM media m
+            JOIN folders f ON f.id = m.folder_id
+            WHERE m.live_companion_for_id IS NULL
+              AND {priv_clause};
             """
         ).fetchone()
         return {
@@ -2611,7 +2621,7 @@ class CatalogRepository:
         capture_undo_out: dict[int, int | None] | None = None,
     ) -> int:
         """Pairs RAW + JPEG files with matching `(folder_id, stem)` into stacks with JPEG as head."""
-        raw_exts = {"nef", "cr2", "cr3", "arw", "dng", "raf", "orf", "rw2", "pef", "srw"}
+        raw_exts = set(RAW_EXTENSIONS)
         jpg_exts = {"jpg", "jpeg"}
         conn = self.engine.catalog_conn()
         cur = conn.cursor()
@@ -2787,7 +2797,7 @@ class CatalogRepository:
         src_key = str(source or "").strip().lower()
         if src_key not in ("raw_jpeg", "burst"):
             return 0
-        raw_exts = {"nef", "cr2", "cr3", "arw", "dng", "raf", "orf", "rw2", "pef", "srw"}
+        raw_exts = set(RAW_EXTENSIONS)
         jpg_exts = {"jpg", "jpeg"}
         conn = self.engine.catalog_conn()
         cur = conn.cursor()
@@ -3052,7 +3062,7 @@ class CatalogRepository:
         with self.engine.write_lock:
             conn = self.engine.catalog_conn()
             conn.executemany(
-                """
+                f"""
                 UPDATE media
                 SET lat = ?,
                     lon = ?,
@@ -3301,12 +3311,15 @@ class CatalogRepository:
         or None if no photos have geotags.
         """
         conn = self.engine.catalog_conn()
+        priv_clause = self._private_folder_clause("f")
         row = conn.execute(
-            """
-            SELECT MIN(lat) AS min_lat, MAX(lat) AS max_lat,
-                   MIN(lon) AS min_lon, MAX(lon) AS max_lon
-            FROM media
-            WHERE lat IS NOT NULL AND lon IS NOT NULL;
+            f"""
+            SELECT MIN(m.lat) AS min_lat, MAX(m.lat) AS max_lat,
+                   MIN(m.lon) AS min_lon, MAX(m.lon) AS max_lon
+            FROM media m
+            JOIN folders f ON f.id = m.folder_id
+            WHERE m.lat IS NOT NULL AND m.lon IS NOT NULL
+              AND {priv_clause};
             """
         ).fetchone()
         if (
@@ -4047,7 +4060,7 @@ class CatalogRepository:
         """
         try:
             p = Path(file_path)
-            if not p.exists() or not p.is_file():
+            if not p.exists() or not p.is_file() or is_cloud_only_file(p):
                 return None
             with Image.open(p) as raw_img:
                 disk_orient = 1
@@ -4531,7 +4544,7 @@ class CatalogRepository:
         for p_row in missing:
             pid = int(p_row["id"])
             best_mp = conn.execute(
-                "SELECT mp.id AS face_id, mp.rect_x, mp.rect_y, mp.rect_w, mp.rect_h, m.filename, f.path AS folder_path "
+                "SELECT mp.id AS face_id, mp.rect_x, mp.rect_y, mp.rect_w, mp.rect_h, m.filename, m.orientation, f.path AS folder_path "
                 "FROM media_people mp JOIN media m ON m.id = mp.media_id JOIN folders f ON f.id = m.folder_id "
                 "WHERE mp.person_id = ? AND mp.state = 1 AND m.is_video = 0 "
                 "ORDER BY (mp.rect_w > 0.005 AND mp.rect_h > 0.005) DESC, mp.is_manual DESC, (mp.rect_w * mp.rect_h) DESC, m.date_taken DESC LIMIT 1;",
@@ -4549,7 +4562,9 @@ class CatalogRepository:
                 if has_box
                 else (0.15, 0.10, 0.70, 0.70)
             )
-            blob = self.extract_face_crop_blob(full_path, rect)
+            blob = self.extract_face_crop_blob(
+                full_path, rect, orientation=int(best_mp["orientation"] or 1)
+            )
             if blob:
                 try:
                     with self.engine.write_lock:
@@ -5055,7 +5070,7 @@ class CatalogRepository:
             for r in rows:
                 mid = int(r["id"])
                 fpath = Path(r["folder_path"]) / str(r["filename"])
-                if not fpath.exists():
+                if not fpath.exists() or is_cloud_only_file(fpath):
                     continue
 
                 orient = int(r["orientation"] or 1)
@@ -5648,7 +5663,7 @@ class CatalogRepository:
             conn = self.engine.catalog_conn()
             row = conn.execute(
                 """
-                SELECT mp.media_id, mp.person_id, mp.state, m.filename, f.path AS folder_path
+                SELECT mp.media_id, mp.person_id, mp.state, m.filename, m.orientation, f.path AS folder_path
                 FROM media_people mp
                 JOIN media m ON m.id = mp.media_id
                 JOIN folders f ON f.id = m.folder_id
@@ -5676,7 +5691,9 @@ class CatalogRepository:
         # Regenerate face crop outside write lock
         try:
             full_path = os.path.join(str(row["folder_path"]), str(row["filename"]))
-            blob = self.extract_face_crop_blob(full_path, rect)
+            blob = self.extract_face_crop_blob(
+                full_path, rect, orientation=int(row["orientation"] or 1)
+            )
             if blob:
                 if thumb_repo is not None:
                     thumb_repo.put_face_thumbnail(int(media_people_id), blob)
@@ -6233,28 +6250,32 @@ class CatalogRepository:
 
         p_centroids: dict[int, np.ndarray] = {}
         p_names: dict[int, str] = {}
-        p_ids_list: list[int] = []
-        c_matrix_list: list[np.ndarray] = []
+        row_pids_list: list[int] = []
+        c_matrix_rows: list[np.ndarray] = []
 
         for pr in p_rows:
             pid = int(pr["id"])
             p_names[pid] = str(pr["name"])
             try:
-                vec = deserialize_embedding(pr["centroid_embedding"])
-                if vec is not None and vec.size == 512:
-                    norm = float(np.linalg.norm(vec))
-                    if norm > 0:
-                        vec = vec / norm
-                    p_centroids[pid] = vec
-                    p_ids_list.append(pid)
-                    c_matrix_list.append(vec)
+                vec = deserialize_embedding(pr["centroid_embedding"], allow_multi=True)
+                if vec is not None and vec.size >= 512 and vec.size % 512 == 0:
+                    mat = np.asarray(vec, dtype=np.float32).reshape(-1, 512)
+                    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+                    valid_mask = norms[:, 0] > 0
+                    if not np.any(valid_mask):
+                        continue
+                    mat = mat[valid_mask] / norms[valid_mask]
+                    p_centroids[pid] = mat
+                    for row_vec in mat:
+                        row_pids_list.append(pid)
+                        c_matrix_rows.append(row_vec)
             except Exception:
                 continue
 
-        if not c_matrix_list:
+        if not c_matrix_rows:
             return []
 
-        c_matrix = np.stack(c_matrix_list, axis=0)  # (N_people, 512)
+        c_matrix = np.stack(c_matrix_rows, axis=0)  # (sum_K, 512)
 
         # 2. Fetch confirmed faces with boxes (excluding already human-verified outliers)
         priv_clause = self._private_folder_clause("f")
@@ -6311,21 +6332,22 @@ class CatalogRepository:
                 f_vec = deserialize_embedding(emb_blob)
                 if f_vec is None or f_vec.size != 512:
                     continue
+                f_vec = np.asarray(f_vec, dtype=np.float32).reshape(512)
                 norm = float(np.linalg.norm(f_vec))
                 if norm > 0:
                     f_vec = f_vec / norm
             except Exception:
                 continue
 
-            # Compare to assigned centroid
-            own_centroid = p_centroids.get(pid)
-            own_sim = float(np.dot(f_vec, own_centroid)) if own_centroid is not None else 1.0
+            # Compare to assigned person's sub-centroids
+            own_mat = p_centroids.get(pid)
+            own_sim = float(np.max(own_mat @ f_vec)) if own_mat is not None else 1.0
 
-            # Compare to all centroids
-            all_sims = np.dot(c_matrix, f_vec)  # (N_people,)
+            # Compare to all sub-centroids
+            all_sims = c_matrix @ f_vec  # (sum_K,)
             best_idx = int(np.argmax(all_sims))
             best_sim = float(all_sims[best_idx])
-            best_pid = p_ids_list[best_idx]
+            best_pid = row_pids_list[best_idx]
             best_pname = p_names.get(best_pid, "Unknown")
 
             is_outlier = False
@@ -6333,7 +6355,7 @@ class CatalogRepository:
             disp_name = pname
             disp_conf = own_sim
 
-            if own_centroid is not None and own_sim < min_similarity_threshold:
+            if own_mat is not None and own_sim < min_similarity_threshold:
                 is_outlier = True
                 disp_conf = own_sim
                 if best_pid != pid and best_sim >= 0.58 and best_sim >= (own_sim + 0.15):
@@ -6665,12 +6687,13 @@ class CatalogRepository:
                 return []
             expired_ids = [int(r["id"]) for r in rows]
             expired_paths = [str(r["original_backup_path"]) for r in rows]
-            placeholders = ",".join("?" for _ in expired_ids)
-            conn.execute(
-                f"UPDATE media SET original_backup_path = NULL, edited_at = NULL, "
-                f"recipe_json = NULL, recipe_file_sig = NULL WHERE id IN ({placeholders});",
-                expired_ids,
-            )
+            for chunk in _iter_id_chunks(expired_ids, 900):
+                placeholders = ",".join("?" for _ in chunk)
+                conn.execute(
+                    f"UPDATE media SET original_backup_path = NULL, edited_at = NULL, "
+                    f"recipe_json = NULL, recipe_file_sig = NULL WHERE id IN ({placeholders});",
+                    list(chunk),
+                )
             conn.commit()
             return expired_paths
 
@@ -6709,22 +6732,25 @@ class CatalogRepository:
     def get_geotagged_years(self) -> list[int]:
         """Returns distinct years (descending) that have valid non-missing geotagged photos."""
         conn = self.engine.catalog_conn()
+        priv_clause = self._private_folder_clause("f")
         rows = conn.execute(
-            """
+            f"""
             SELECT DISTINCT strftime(
                 '%Y',
                 datetime(
-                    CASE WHEN date_taken > 100000000000 THEN date_taken / 1000 ELSE date_taken END,
+                    CASE WHEN m.date_taken > 100000000000 THEN m.date_taken / 1000 ELSE m.date_taken END,
                     'unixepoch'
                 )
             ) AS yr
-            FROM media
-            WHERE COALESCE(is_missing, 0) = 0
-              AND lat IS NOT NULL AND lon IS NOT NULL
-              AND lat BETWEEN -85.0 AND 85.0
-              AND lon BETWEEN -180.0 AND 180.0
-              AND NOT (ABS(lat) < 0.0001 AND ABS(lon) < 0.0001)
-              AND date_taken IS NOT NULL AND date_taken != 0
+            FROM media m
+            JOIN folders f ON f.id = m.folder_id
+            WHERE COALESCE(m.is_missing, 0) = 0
+              AND {priv_clause}
+              AND m.lat IS NOT NULL AND m.lon IS NOT NULL
+              AND m.lat BETWEEN -85.0 AND 85.0
+              AND m.lon BETWEEN -180.0 AND 180.0
+              AND NOT (ABS(m.lat) < 0.0001 AND ABS(m.lon) < 0.0001)
+              AND m.date_taken IS NOT NULL AND m.date_taken != 0
             ORDER BY yr DESC;
             """
         ).fetchall()
@@ -6753,6 +6779,7 @@ class CatalogRepository:
         extra_clauses, extra_params = self.build_map_filter_clauses(
             year=year, person_id=person_id, min_rating=min_rating, alias="m"
         )
+        extra_clauses.append(self._private_folder_clause("f"))
         extra_sql = (" AND " + " AND ".join(extra_clauses)) if extra_clauses else ""
 
         if grid_degrees is not None and grid_degrees > 0:
@@ -6770,6 +6797,7 @@ class CatalogRepository:
                     MAX(m.location_name) AS location_name
                 FROM media_rtree r
                 JOIN media m ON m.id = r.id
+                JOIN folders f ON f.id = m.folder_id
                 WHERE r.max_lat >= ? AND r.min_lat <= ?
                   AND r.max_lon >= ? AND r.min_lon <= ?{extra_sql}
                 GROUP BY CAST(FLOOR(r.min_lat / ?) AS INTEGER), CAST(FLOOR(r.min_lon / ?) AS INTEGER);
@@ -6804,6 +6832,7 @@ class CatalogRepository:
             SELECT m.id, m.filename, m.lat, m.lon, m.location_name, m.date_taken, m.rating
             FROM media_rtree r
             JOIN media m ON m.id = r.id
+            JOIN folders f ON f.id = m.folder_id
             WHERE r.max_lat >= ? AND r.min_lat <= ?
               AND r.max_lon >= ? AND r.min_lon <= ?{extra_sql};
             """,
@@ -6846,10 +6875,7 @@ class CatalogRepository:
         extra_clauses, extra_params = self.build_map_filter_clauses(
             year=year, person_id=person_id, min_rating=min_rating, alias="m"
         )
-        if not self.include_private:
-            extra_clauses.append(
-                "NOT EXISTS (SELECT 1 FROM folders f_priv WHERE f_priv.id = m.folder_id AND COALESCE(f_priv.is_private, 0) = 1)"
-            )
+        extra_clauses.append(self._private_folder_clause("f"))
         extra_clauses.append("COALESCE(m.is_missing, 0) = 0")
         extra_clauses.append("NOT (ABS(r.min_lat) < 0.0001 AND ABS(r.min_lon) < 0.0001)")
         scope_sql = self._apply_map_scope_ids(conn, scope_media_ids)
@@ -6871,6 +6897,7 @@ class CatalogRepository:
                 MAX(m.location_name) AS location_name
             FROM media_rtree r
             JOIN media m ON m.id = r.id
+            JOIN folders f ON f.id = m.folder_id
             WHERE r.min_lat BETWEEN -85.0 AND 85.0
               AND r.min_lon BETWEEN -180.0 AND 180.0{extra_sql}
             GROUP BY ROUND(r.min_lat, 2), ROUND(r.min_lon, 2);
@@ -6916,10 +6943,7 @@ class CatalogRepository:
         extra_clauses, extra_params = self.build_map_filter_clauses(
             year=year, person_id=person_id, min_rating=min_rating, alias="m"
         )
-        if not self.include_private:
-            extra_clauses.append(
-                "NOT EXISTS (SELECT 1 FROM folders f_priv WHERE f_priv.id = m.folder_id AND COALESCE(f_priv.is_private, 0) = 1)"
-            )
+        extra_clauses.append(self._private_folder_clause("f"))
         extra_clauses.append("COALESCE(m.is_missing, 0) = 0")
         scope_sql = self._apply_map_scope_ids(conn, scope_media_ids)
         extra_sql = (" AND " + " AND ".join(extra_clauses)) if extra_clauses else ""
@@ -6938,6 +6962,7 @@ class CatalogRepository:
             SELECT m.id
             FROM media_rtree r
             JOIN media m ON m.id = r.id
+            JOIN folders f ON f.id = m.folder_id
             WHERE r.max_lat >= ? AND r.min_lat <= ?
               AND r.max_lon >= ? AND r.min_lon <= ?{extra_sql}
             ORDER BY COALESCE(m.date_taken, m.mtime, 0) DESC, m.id ASC;
@@ -7451,13 +7476,15 @@ class CatalogRepository:
     def get_album_cover_candidates(self, album_id: int) -> list[dict[str, Any]]:
         """Returns non-missing media items in an album for cover selection, current cover first."""
         conn = self.engine.catalog_conn()
+        priv_clause = self._private_folder_clause("f")
         rows = conn.execute(
-            """
+            f"""
             SELECT m.id, m.filename, a.cover_media_id
             FROM album_items ai
             JOIN albums a ON a.id = ai.album_id
             JOIN media m ON m.id = ai.media_id
-            WHERE ai.album_id = ? AND COALESCE(m.is_missing, 0) = 0
+            JOIN folders f ON f.id = m.folder_id
+            WHERE ai.album_id = ? AND COALESCE(m.is_missing, 0) = 0 AND {priv_clause}
             ORDER BY CASE WHEN m.id = a.cover_media_id THEN 0 ELSE 1 END ASC,
                      ai.sort_order ASC, m.date_taken DESC, m.id DESC;
             """,
@@ -7475,13 +7502,15 @@ class CatalogRepository:
     def get_album_preview_media_ids(self, album_id: int, limit: int = 3) -> list[int]:
         """Return up to `limit` non-missing media IDs for an album's stack preview, cover first."""
         conn = self.engine.catalog_conn()
+        priv_clause = self._private_folder_clause("f")
         rows = conn.execute(
-            """
+            f"""
             SELECT m.id
             FROM album_items ai
             JOIN albums a ON a.id = ai.album_id
             JOIN media m ON m.id = ai.media_id
-            WHERE ai.album_id = ? AND COALESCE(m.is_missing, 0) = 0
+            JOIN folders f ON f.id = m.folder_id
+            WHERE ai.album_id = ? AND COALESCE(m.is_missing, 0) = 0 AND {priv_clause}
             ORDER BY CASE WHEN m.id = a.cover_media_id THEN 0 ELSE 1 END ASC,
                      ai.sort_order ASC, m.date_taken DESC, m.id DESC
             LIMIT ?;
@@ -7648,11 +7677,13 @@ class CatalogRepository:
         else:
             order_sql = "ORDER BY m.date_taken DESC, m.id DESC"
             q_params = (*params, int(limit))
+        priv_clause = self._private_folder_clause("f")
         rows = conn.execute(
             f"""
             SELECT m.id, m.filename
             FROM media m
-            WHERE COALESCE(m.is_missing, 0) = 0 AND ({where_sql})
+            JOIN folders f ON f.id = m.folder_id
+            WHERE COALESCE(m.is_missing, 0) = 0 AND {priv_clause} AND ({where_sql})
             {order_sql}
             LIMIT ?;
             """,
@@ -7800,62 +7831,12 @@ class CatalogRepository:
         ).fetchall()
         return [str(r[0]) for r in rows if r[0]]
 
-    def set_media_doc_override(self, media_ids: Sequence[int], override: int | None) -> int:
-        from src.core.screenshot_detector import set_media_doc_override_db
-        return set_media_doc_override_db(self.engine, media_ids, override)
-
 
 class ThumbnailRepository:
     """High-speed BLOB repository for thumbnails.db (256x256 WebP blobs)."""
 
     def __init__(self, engine: DualDatabaseEngine) -> None:
         self.engine = engine
-        self.include_private: bool = False
-        self._has_ocr_fts: bool | None = None
-
-    def _supports_ocr_fts(self) -> bool:
-        if self._has_ocr_fts is None:
-            try:
-                row = self.engine.catalog_conn().execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_ocr_fts';"
-                ).fetchone()
-                self._has_ocr_fts = row is not None
-            except Exception:
-                self._has_ocr_fts = False
-        return bool(self._has_ocr_fts)
-
-    def set_include_private(self, include_private: bool) -> None:
-        """Toggle session visibility of Private Folders across all catalog queries."""
-        self.include_private = bool(include_private)
-        self._restricted_pids_cache = None
-
-    def has_private_folders(self) -> bool:
-        """Returns True if at least one folder in catalog.db is marked is_private = 1."""
-        conn = self.engine.catalog_conn()
-        row = conn.execute(
-            "SELECT 1 FROM folders WHERE COALESCE(is_private, 0) = 1 LIMIT 1;"
-        ).fetchone()
-        return row is not None
-
-    def _private_folder_clause(self, alias: str = "f") -> str:
-        """SQL predicate enforcing excluded-folder and Private Folder session isolation."""
-        base = f"COALESCE({alias}.monitor_mode, 'always') != 'excluded'"
-        if self.include_private:
-            return base
-        return f"({base} AND COALESCE({alias}.is_private, 0) = 0)"
-
-    def _get_hidden_folder_ids(self) -> tuple[int, ...]:
-        """Returns folder IDs excluded from normal queries (excluded monitor_mode and/or private folders)."""
-        conn = self.engine.catalog_conn()
-        if self.include_private:
-            rows = conn.execute(
-                "SELECT id FROM folders WHERE COALESCE(monitor_mode, 'always') = 'excluded';"
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT id FROM folders WHERE COALESCE(monitor_mode, 'always') = 'excluded' OR COALESCE(is_private, 0) = 1;"
-            ).fetchall()
-        return tuple(int(r[0]) for r in rows)
 
     @property
     def _write_lock(self) -> Any:
@@ -8211,25 +8192,44 @@ class ThumbnailRepository:
                 tconn = self.engine.thumbnails_conn()
                 cat_path = getattr(self.engine, "catalog_path", None)
                 if cat_path and Path(cat_path).exists():
-                    clean_cat = str(cat_path).replace("\\", "/")
-                    tconn.execute(f"ATTACH DATABASE '{clean_cat}' AS cat_db;")
-                    cur = tconn.cursor()
-                    cur.execute(
-                        """
-                        DELETE FROM thumbnails
-                        WHERE media_id IN (
-                            SELECT t.media_id
-                            FROM thumbnails t
-                            JOIN cat_db.media m ON t.media_id = m.id
-                            WHERE (m.orientation IN (6, 8) AND t.width > t.height)
-                               OR (m.orientation IN (1, 3) AND m.width > m.height AND t.height > t.width)
-                        );
-                        """
-                    )
-                    count = cur.rowcount
-                    tconn.commit()
-                    tconn.execute("DETACH DATABASE cat_db;")
-                    return max(0, count)
+                    attached = False
+                    try:
+                        try:
+                            tconn.rollback()
+                        except Exception:
+                            pass
+                        try:
+                            tconn.execute("DETACH DATABASE cat_db;")
+                        except Exception:
+                            pass
+                        tconn.execute("ATTACH DATABASE ? AS cat_db;", (str(cat_path),))
+                        attached = True
+                        cur = tconn.cursor()
+                        cur.execute(
+                            """
+                            DELETE FROM thumbnails
+                            WHERE media_id IN (
+                                SELECT t.media_id
+                                FROM thumbnails t
+                                JOIN cat_db.media m ON t.media_id = m.id
+                                WHERE (m.orientation IN (6, 8) AND t.width > t.height)
+                                   OR (m.orientation IN (1, 3) AND m.width > m.height AND t.height > t.width)
+                            );
+                            """
+                        )
+                        count = cur.rowcount
+                        tconn.commit()
+                        return max(0, count)
+                    finally:
+                        if attached:
+                            try:
+                                tconn.rollback()
+                            except Exception:
+                                pass
+                            try:
+                                tconn.execute("DETACH DATABASE cat_db;")
+                            except Exception:
+                                pass
         except Exception:
             pass
         return 0
@@ -8403,12 +8403,10 @@ def _compile_single_smart_rule(
             return f"({has_dt} AND ({hr_expr} >= 21 OR {hr_expr} <= 4))", []
         return None
 
+    eff_dt = f"COALESCE({alias}.date_taken, {alias}.mtime, 0)"
     # 5. On This Day
     if raw_field == "on_this_day":
-        sql = (
-            f"({alias}.date_taken IS NOT NULL AND {alias}.date_taken != 0 "
-            f"AND strftime('%m-%d', {alias}.date_taken, 'unixepoch', 'localtime') = strftime('%m-%d', 'now', 'localtime'))"
-        )
+        sql = f"({eff_dt} != 0 AND strftime('%m-%d', {eff_dt}, 'unixepoch', 'localtime') = strftime('%m-%d', 'now', 'localtime'))"
         return ("NOT " + sql if op in ("is_not", "neq") else sql), []
 
     # 6. Year
@@ -8420,56 +8418,40 @@ def _compile_single_smart_rule(
             y1, y2 = int(pair[0]), int(pair[1])
             s_ts, _ = _compute_date_bounds_utc(y1)
             _, e_ts = _compute_date_bounds_utc(y2)
-            return f"({alias}.date_taken BETWEEN ? AND ?)", [s_ts, e_ts]
+            return f"({eff_dt} BETWEEN ? AND ?)", [s_ts, e_ts]
         try:
             yr = int(val_str)
         except ValueError:
             return None
         s_ts, e_ts = _compute_date_bounds_utc(yr)
         if op in ("neq", "!=", "is_not"):
-            return f"({alias}.date_taken IS NULL OR {alias}.date_taken NOT BETWEEN ? AND ?)", [s_ts, e_ts]
+            return f"({eff_dt} = 0 OR {eff_dt} NOT BETWEEN ? AND ?)", [s_ts, e_ts]
         if op in ("gte", ">="):
-            return f"({alias}.date_taken >= ?)", [s_ts]
+            return f"({eff_dt} >= ?)", [s_ts]
         if op in ("lte", "<="):
-            return f"({alias}.date_taken IS NOT NULL AND {alias}.date_taken != 0 AND {alias}.date_taken <= ?)", [e_ts]
-        return f"({alias}.date_taken BETWEEN ? AND ?)", [s_ts, e_ts]
+            return f"({eff_dt} != 0 AND {eff_dt} <= ?)", [e_ts]
+        return f"({eff_dt} BETWEEN ? AND ?)", [s_ts, e_ts]
 
     # 7. Month
     if raw_field == "month":
         m_num = _parse_month_number(val)
         if m_num is None:
             return None
-        has_dt = f"({alias}.date_taken IS NOT NULL AND {alias}.date_taken != 0)"
-        m_expr = f"CAST(strftime('%m', {alias}.date_taken, 'unixepoch', 'localtime') AS INTEGER)"
+        has_dt = f"({eff_dt} != 0)"
+        m_expr = f"CAST(strftime('%m', {eff_dt}, 'unixepoch', 'localtime') AS INTEGER)"
         if op in ("neq", "!=", "is_not"):
             return f"({has_dt} AND {m_expr} != ?)", [m_num]
         return f"({has_dt} AND {m_expr} = ?)", [m_num]
 
-    # 8. Date Taken (YYYY-MM-DD exact/range)
-    if raw_field in ("date_taken", "date"):
-        has_dt = f"({alias}.date_taken IS NOT NULL AND {alias}.date_taken != 0)"
-        d_expr = f"date({alias}.date_taken, 'unixepoch', 'localtime')"
-        if op == "between":
-            if isinstance(val, (list, tuple)) and len(val) >= 2:
-                d1, d2 = str(val[0]).strip(), str(val[1]).strip()
-            else:
-                parts = [p.strip() for p in re.split(r"\s*(?:to|\.\.|,)\s*", val_str) if p.strip()]
-                if len(parts) < 2:
-                    return None
-                d1, d2 = parts[0], parts[1]
-            return f"({has_dt} AND {d_expr} BETWEEN ? AND ?)", [min(d1, d2), max(d1, d2)]
-        if not val_str:
-            return None
-        # Support passing just a 4-digit year string in unified Year / Date UI field
-        if re.fullmatch(r"\d{4}", val_str):
-            return _compile_single_smart_rule({"field": "year", "op": op, "value": int(val_str)}, alias=alias)
-        if op in ("gte", ">=", "after"):
-            return f"({has_dt} AND {d_expr} >= ?)", [val_str]
-        if op in ("lte", "<=", "before"):
-            return f"({has_dt} AND {d_expr} <= ?)", [val_str]
-        if op in ("neq", "!=", "is_not"):
-            return f"({has_dt} AND {d_expr} != ?)", [val_str]
-        return f"({has_dt} AND {d_expr} = ?)", [val_str]
+    # 8. Date Taken & Date Modified (relative presets + YYYY-MM-DD exact/range)
+    if raw_field in ("date_taken", "date", "date_modified", "mtime"):
+        from src.db.hybrid_sql_filters import compile_smart_date_rule
+        return compile_smart_date_rule(raw_field, op, val, val_str, alias=alias, year_compiler=_compile_single_smart_rule)
+
+    # 8b. Static Album membership
+    if raw_field in ("album", "albums"):
+        from src.db.hybrid_sql_filters import compile_smart_album_rule
+        return compile_smart_album_rule(op, val, val_str, alias=alias)
 
     # 9. Camera (Make / Model)
     if raw_field == "camera":

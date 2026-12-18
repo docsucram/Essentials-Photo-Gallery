@@ -83,6 +83,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.db.repository import ArrangeMode
+from src.ui.ribbon_flyout import RibbonFlyoutController
 from src.utils.paths import get_icons_dir
 
 import src.ui.icon_provider as icon_provider
@@ -572,6 +573,7 @@ class RibbonToolbar(QWidget):
 
         # Above Ribbon Header Bar (Integrated Custom Title Bar)
         self.top_header = _RibbonTitleBar(self)
+        self.top_header.setFixedHeight(32)
         self.top_hbox = QHBoxLayout(self.top_header)
         self.top_hbox.setContentsMargins(6, 0, 0, 0)
         self.top_hbox.setSpacing(3)
@@ -769,6 +771,7 @@ class RibbonToolbar(QWidget):
         self.tab_widget.setCornerWidget(right_corner, Qt.TopRightCorner)
 
         main_vbox.addWidget(self.tab_widget)
+        self._flyout = RibbonFlyoutController(self)
 
         # 1.5. Dedicated Quick Access Toolbar Below Ribbon (Authentic WLPG Option)
         self.below_ribbon_bar = QWidget(self)
@@ -2322,21 +2325,26 @@ class RibbonToolbar(QWidget):
         import time
         self._last_double_click_time = time.monotonic()
         self._last_double_click_index = index
+        if hasattr(self, "_flyout"):
+            self._flyout.dismiss(animate=False)
         self._toggle_ribbon_collapse()
 
+    def _collapsed_tab_height(self) -> int:
+        return max(24, self.tab_widget.tabBar().sizeHint().height()) + 1
+
     def _on_tab_bar_clicked(self, index: int) -> None:
-        """When ribbon is collapsed, clicking another tab header restores it."""
+        """When ribbon is collapsed, clicking a tab header shows its floating flyout."""
         import time
         if (
             index == getattr(self, "_last_double_click_index", -1)
             and time.monotonic() - getattr(self, "_last_double_click_time", 0.0) < 0.35
         ):
             return
-        if self.tab_widget.height() <= 36:
-            self.tab_widget.setFixedHeight(120)
-            self.btn_collapse_ribbon.setText("▲")
-            if hasattr(self, "act_qat_minimize"):
-                self.act_qat_minimize.setChecked(False)
+        if self._ribbon_collapsed:
+            if hasattr(self, "_flyout"):
+                self._flyout.show_for_tab(index)
+            else:
+                self.set_ribbon_collapsed(False)
 
     @property
     def _ribbon_collapsed(self) -> bool:
@@ -2347,29 +2355,29 @@ class RibbonToolbar(QWidget):
         return self.btn_collapse_ribbon
 
     def _toggle_ribbon_collapse(self) -> None:
-        if self.tab_widget.height() > 36:
-            self.tab_widget.setFixedHeight(28)
-            self.btn_collapse_ribbon.setText("▼")
-            if hasattr(self, "act_qat_minimize"):
-                self.act_qat_minimize.setChecked(True)
-        else:
-            self.tab_widget.setFixedHeight(120)
-            self.btn_collapse_ribbon.setText("▲")
-            if hasattr(self, "act_qat_minimize"):
-                self.act_qat_minimize.setChecked(False)
-        self._save_qat_settings()
+        self.set_ribbon_collapsed(not self._ribbon_collapsed)
 
     def set_ribbon_collapsed(self, collapsed: bool) -> None:
+        if hasattr(self, "_flyout"):
+            self._flyout.dismiss(animate=False)
+        cur_page = self.tab_widget.currentWidget()
         if collapsed:
-            self.tab_widget.setFixedHeight(28)
+            if cur_page is not None:
+                cur_page.hide()
+            self.tab_widget.setFixedHeight(self._collapsed_tab_height())
             self.btn_collapse_ribbon.setText("▼")
             if hasattr(self, "act_qat_minimize"):
                 self.act_qat_minimize.setChecked(True)
         else:
+            if cur_page is not None:
+                cur_page.show()
             self.tab_widget.setFixedHeight(120)
             self.btn_collapse_ribbon.setText("▲")
             if hasattr(self, "act_qat_minimize"):
                 self.act_qat_minimize.setChecked(False)
+        self.updateGeometry()
+        if self.parentWidget() is not None:
+            self.parentWidget().updateGeometry()
         self._save_qat_settings()
 
     def _toggle_qat_position(self) -> None:
@@ -3141,7 +3149,13 @@ class RibbonToolbar(QWidget):
             self.edited_filter_selected.emit(False)
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(350, 88)
+        h = (
+            (self.top_header.height() if self.top_header.isVisible() else 0)
+            + (self.tab_widget.height() if self.tab_widget.isVisible() else 0)
+            + (self.below_ribbon_bar.height() if self.below_ribbon_bar.isVisible() else 0)
+            + (self.scope_bar.height() if hasattr(self, "scope_bar") and self.scope_bar.isVisible() else 0)
+        )
+        return QSize(350, max(32, h))
 
     @staticmethod
     def _wrap_tab_page(page: QWidget) -> QWidget:
@@ -5426,15 +5440,27 @@ class RibbonToolbar(QWidget):
 
     def _build_duplicates_tab(self) -> QWidget:
         """Contextual 'Duplicates' Ribbon tab for Find Duplicates & Similar Photos."""
+        from PySide6.QtCore import QSettings
+        from PySide6.QtWidgets import QCheckBox
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(getattr(self, "_current_theme_mode", "wlpg_aero"))
         page = _RibbonPage()
         hbox = QHBoxLayout(page)
         hbox.setContentsMargins(2, 2, 2, 2)
         hbox.setSpacing(2)
 
-        # Group 1: Scan & Similarity
-        self.grp_dup_scan = _RibbonGroupBox("Scan & Similarity", page)
+        # Group 1: Scan
+        self.grp_dup_scan = _RibbonGroupBox("Scan", page)
+        self._dup_scanning = False
 
-        from PySide6.QtWidgets import QCheckBox
+        self.btn_dup_scope = self._make_btn("Scope:\nAll Photos ▾", "folder", self.grp_dup_scan, large=True)
+        self.btn_dup_scope._orig_min_w = 96
+        self.btn_dup_scope.setFixedWidth(96)
+        self.btn_dup_scope.setToolTip("Scan Scope\nChoose which photos, folders, or albums to scan.")
+        self.btn_dup_scope.clicked.connect(lambda: self.action_triggered.emit("dup_open_scope_menu"))
+        self.grp_dup_scan.content_layout.addWidget(self.btn_dup_scope)
+
         checks_col = QWidget(self.grp_dup_scan)
         checks_v = QVBoxLayout(checks_col)
         checks_v.setContentsMargins(4, 2, 4, 2)
@@ -5483,9 +5509,7 @@ class RibbonToolbar(QWidget):
         sim_hints = QHBoxLayout()
         sim_hints.setContentsMargins(0, 0, 0, 0)
         lbl_loose = QLabel("65%", sim_col)
-        lbl_loose.setStyleSheet("font-size: 9px; color: #64748B;")
         lbl_strict = QLabel("98%", sim_col)
-        lbl_strict.setStyleSheet("font-size: 9px; color: #64748B;")
         sim_hints.addWidget(lbl_loose)
         sim_hints.addStretch(1)
         sim_hints.addWidget(lbl_strict)
@@ -5503,68 +5527,55 @@ class RibbonToolbar(QWidget):
         self.btn_dup_scan.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.btn_dup_scan.setFixedSize(112, 40)
         self.btn_dup_scan.setIconSize(QSize(24, 24))
-        self.btn_dup_scan.setStyleSheet(
-            "QToolButton { background-color: rgba(0, 120, 212, 24); border: 1px solid rgba(0, 120, 212, 110); "
-            "border-radius: 4px; font-weight: 700; font-size: 12px; padding: 4px 10px; }"
-            "QToolButton:hover { background-color: rgba(0, 120, 212, 46); border-color: #0078D4; }"
-            "QToolButton:disabled { background-color: rgba(148, 163, 184, 24); border: 1px solid rgba(148, 163, 184, 120); color: #94A3B8; }"
-        )
-        self.btn_dup_scan.setToolTip("Scan for Duplicates\nRun exact, visual similarity, and burst detection across the selected scope in the left pane.")
-        self.btn_dup_scan.clicked.connect(lambda: self.action_triggered.emit("dup_scan"))
+        self.btn_dup_scan.setToolTip("Scan for Duplicates\nRun exact, visual similarity, and burst detection across the selected scope.")
+        self.btn_dup_scan.clicked.connect(self._on_dup_scan_clicked)
         scan_v.addWidget(self.btn_dup_scan)
         scan_v.addStretch(1)
         self.grp_dup_scan.content_layout.addWidget(scan_col)
 
+        # Hidden compatibility attribute for any legacy callers/tests
         self.btn_dup_stop = self._make_btn("Stop\nScan", "reject", self.grp_dup_scan, large=True)
-        self.btn_dup_stop.setToolTip("Stop Scan\nCancel the active duplicate scan.")
         self.btn_dup_stop.setEnabled(False)
+        self.btn_dup_stop.setVisible(False)
         self.btn_dup_stop.clicked.connect(lambda: self.action_triggered.emit("dup_stop"))
-        self.grp_dup_scan.content_layout.addWidget(self.btn_dup_stop)
 
         self.grp_dup_scan.adjust_to_content()
         hbox.addWidget(self.grp_dup_scan)
 
-        # Group 2: View & Compare
-        self.grp_dup_view = _RibbonGroupBox("View & Compare", page)
-        self.btn_dup_compare = self._make_btn("Compare\nSelected", "compare", self.grp_dup_view, large=True)
-        self.btn_dup_compare.setToolTip(
-            "Open in Light Table Compare Mode\n"
-            "Inspect the active duplicate group side-by-side (2-Up, 3-Up, 2×2 Quad, Wipe Slider, Focus Peaking).\n"
-            "Tip: Double-click any photo card to compare its group."
-        )
-        self.btn_dup_compare.clicked.connect(lambda: self.action_triggered.emit("dup_compare_selected"))
+        # Group 2: View
+        self.grp_dup_view = _RibbonGroupBox("View", page)
+        self._dup_mode_group = QButtonGroup(self.grp_dup_view)
+        self._dup_mode_group.setExclusive(True)
 
-        zoom_col = QWidget(self.grp_dup_view)
-        zoom_v = QVBoxLayout(zoom_col)
-        zoom_v.setContentsMargins(3, 1, 3, 1)
-        zoom_v.setSpacing(4)
-        zoom_v.addStretch(1)
-        self.btn_dup_zoom_in = self._make_btn("Zoom In", "zoom_in", zoom_col, large=False)
-        self.btn_dup_zoom_in.setFixedWidth(90)
-        self.btn_dup_zoom_in.setToolTip("Increase card thumbnail size.")
-        self.btn_dup_zoom_in.clicked.connect(lambda: self.action_triggered.emit("dup_zoom_in"))
-        self.btn_dup_zoom_out = self._make_btn("Zoom Out", "zoom_out", zoom_col, large=False)
-        self.btn_dup_zoom_out.setFixedWidth(90)
-        self.btn_dup_zoom_out.setToolTip("Decrease card thumbnail size.")
-        self.btn_dup_zoom_out.clicked.connect(lambda: self.action_triggered.emit("dup_zoom_out"))
-        zoom_v.addWidget(self.btn_dup_zoom_in)
-        zoom_v.addWidget(self.btn_dup_zoom_out)
-        zoom_v.addStretch(1)
+        self.btn_dup_mode_focus = self._make_btn("Side-by-\nSide", "compare", self.grp_dup_view, large=True, checkable=True)
+        self.btn_dup_mode_focus.setToolTip("Side-by-Side Mode\nInspect one duplicate group at a time with synchronized zoom and pan.")
+        self.btn_dup_mode_focus.setChecked(True)
+        self.btn_dup_mode_focus.clicked.connect(lambda: self.action_triggered.emit("dup_mode:focus"))
+        self._dup_mode_group.addButton(self.btn_dup_mode_focus)
+
+        self.btn_dup_mode_all = self._make_btn("Grid", "layout_grid", self.grp_dup_view, large=True, checkable=True)
+        self.btn_dup_mode_all.setToolTip("Grid Mode\nBrowse all duplicate and burst groups together in a scrolling grid.")
+        self.btn_dup_mode_all.clicked.connect(lambda: self.action_triggered.emit("dup_mode:all"))
+        self._dup_mode_group.addButton(self.btn_dup_mode_all)
+
+        # Hidden compatibility attribute (Compare remains accessible via 'C', triage bar, and context menu)
+        self.btn_dup_compare = self._make_btn("Compare", "compare", self.grp_dup_view, large=True)
+        self.btn_dup_compare.setVisible(False)
+        self.btn_dup_compare.clicked.connect(lambda: self.action_triggered.emit("dup_compare_selected"))
 
         self.btn_dup_tag_pane = self._make_btn("Info\nPane", "tag_caption_pane", self.grp_dup_view, large=True, checkable=True)
         self.btn_dup_tag_pane.setChecked(False)
-        self.btn_dup_tag_pane.setToolTip("Show Info Pane\nInspect and edit tags, people, ratings, and captions for the selected duplicate card.")
+        self.btn_dup_tag_pane.setToolTip("Show Info Pane\nInspect and edit tags, people, ratings, and captions for the selected duplicate.")
         self.btn_dup_tag_pane.toggled.connect(
             lambda checked: self.action_triggered.emit(f"dup_toggle_tag_pane:{1 if checked else 0}")
         )
 
-        self.grp_dup_view.content_layout.addWidget(self.btn_dup_compare)
-        self.grp_dup_view.content_layout.addWidget(zoom_col)
-        self.grp_dup_view.content_layout.addWidget(self.btn_dup_tag_pane)
+        for b in (self.btn_dup_mode_focus, self.btn_dup_mode_all, self.btn_dup_tag_pane):
+            self.grp_dup_view.content_layout.addWidget(b)
         self.grp_dup_view.adjust_to_content()
         hbox.addWidget(self.grp_dup_view)
 
-        # Group 2b: Organize (single square button, arrow inline on line 2, never 3rd line)
+        # Group 3: Organize
         self.grp_dup_sort = _RibbonGroupBox("Organize", page)
         self.btn_dup_sort_group = self._make_btn("Sort &\nGroup ▾", "sort", self.grp_dup_sort, large=True)
         self.btn_dup_sort_group.setMinimumWidth(68)
@@ -5610,8 +5621,8 @@ class RibbonToolbar(QWidget):
         self.grp_dup_sort.adjust_to_content()
         hbox.addWidget(self.grp_dup_sort)
 
-        # Group 3: Auto-Pick & Clean Up
-        self.grp_dup_clean = _RibbonGroupBox("Auto-Pick & Clean Up", page)
+        # Group 4: Clean Up
+        self.grp_dup_clean = _RibbonGroupBox("Clean Up", page)
         self._dup_rule_short_labels = {
             "Highest Resolution": "Highest Res",
             "Largest File": "Largest File",
@@ -5626,19 +5637,20 @@ class RibbonToolbar(QWidget):
         pick_grid.setHorizontalSpacing(6)
         pick_grid.setVerticalSpacing(4)
 
-        lbl_ap = QLabel("Auto-Pick:", pick_col)
-        lbl_ap.setStyleSheet("font-size: 11px; color: #475569; font-weight: 600;")
-        self.btn_dup_autopick = self._make_btn("Highest Res", "star", pick_col, large=False)
-        self.btn_dup_autopick.setFixedWidth(122)
+        lbl_ap = QLabel("Auto-Select:", pick_col)
+        self.btn_dup_autopick = self._make_btn("Select Duplicates", "star", pick_col, large=False)
+        self.btn_dup_autopick.setFixedWidth(142)
         self.btn_dup_autopick.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.btn_dup_autopick.setToolTip("Auto-Pick Rule\nChoose which photo to keep in every group (applies immediately across all groups).")
+        self.btn_dup_autopick.setToolTip("Auto-Select Duplicates\nTick duplicate copies in the currently visible groups while keeping the best copy.")
         autopick_menu = QMenu(self.btn_dup_autopick)
         for rule_label in ("Highest Resolution", "Largest File", "Oldest Date", "Most Metadata", "Best Sharpness", "Original Filename"):
-            act = autopick_menu.addAction(rule_label)
+            act = autopick_menu.addAction(f"Keep {rule_label}")
             act.triggered.connect(lambda _=False, r=rule_label: self._on_dup_autopick_selected(r))
+        autopick_menu.addSeparator()
+        act_unmark = autopick_menu.addAction("Clear Selection")
+        act_unmark.triggered.connect(lambda: self.action_triggered.emit("dup_unmark_all"))
         self.btn_dup_autopick.setMenu(autopick_menu)
 
-        from PySide6.QtCore import QSettings
         saved_meta_mode = str(QSettings("PhotoGallery64", "PhotoGallery64").value("ui/dup_metadata_mode", "ask") or "ask")
         self._dup_meta_short_labels = {
             "ask": "Ask on Delete",
@@ -5646,14 +5658,13 @@ class RibbonToolbar(QWidget):
             "never": "Don't Merge",
         }
         lbl_mm = QLabel("Metadata:", pick_col)
-        lbl_mm.setStyleSheet("font-size: 11px; color: #475569; font-weight: 600;")
         self.btn_dup_meta_mode = self._make_btn(
             self._dup_meta_short_labels.get(saved_meta_mode, "Ask on Delete"),
             "tag",
             pick_col,
             large=False,
         )
-        self.btn_dup_meta_mode.setFixedWidth(122)
+        self.btn_dup_meta_mode.setFixedWidth(142)
         self.btn_dup_meta_mode.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.btn_dup_meta_mode.setToolTip(
             "Metadata Merge Policy\n"
@@ -5675,19 +5686,19 @@ class RibbonToolbar(QWidget):
         pick_grid.addWidget(lbl_mm, 1, 0)
         pick_grid.addWidget(self.btn_dup_meta_mode, 1, 1)
 
-        self.btn_dup_backup = self._make_btn("Move\nDuplicates...", "folder_open", self.grp_dup_clean, large=True)
+        self.btn_dup_backup = self._make_btn("Move\nSelected…", "folder_open", self.grp_dup_clean, large=True)
         self.btn_dup_backup.setEnabled(False)
         self.btn_dup_backup.setToolTip(
-            "Move Duplicate Photos to Folder\n"
-            "Archive all duplicate photos (marked REMOVE) to a folder outside your library and remove them from the catalog."
+            "Move Selected Photos to Folder\n"
+            "Archive all selected duplicate photos to a folder outside your library and remove them from the catalog."
         )
         self.btn_dup_backup.clicked.connect(lambda: self.action_triggered.emit("dup_backup"))
 
-        self.btn_dup_recycle = self._make_btn("Delete All\nDuplicates", "recycle_bin", self.grp_dup_clean, large=True)
+        self.btn_dup_recycle = self._make_btn("Delete\nSelected", "recycle_bin", self.grp_dup_clean, large=True)
         self.btn_dup_recycle.setEnabled(False)
         self.btn_dup_recycle.setToolTip(
-            "Delete All Duplicates\n"
-            "Move all duplicate photos (marked REMOVE) to the Windows Recycle Bin while keeping your best originals."
+            "Delete Selected Duplicates\n"
+            "Move all selected duplicate photos to the Windows Recycle Bin while keeping your best originals."
         )
         self.btn_dup_recycle.clicked.connect(lambda: self.action_triggered.emit("dup_recycle"))
 
@@ -5696,7 +5707,7 @@ class RibbonToolbar(QWidget):
         self.grp_dup_clean.adjust_to_content()
         hbox.addWidget(self.grp_dup_clean)
 
-        # Group 4: Close
+        # Group 5: Close
         self.grp_dup_close = _RibbonGroupBox("Close", page)
         self.btn_dup_close = self._make_btn("Close\nView", "close_file", self.grp_dup_close, large=True)
         self.btn_dup_close.setToolTip("Close Duplicate Finder (Esc)\nReturn to the photo gallery.")
@@ -5705,8 +5716,70 @@ class RibbonToolbar(QWidget):
         self.grp_dup_close.adjust_to_content()
         hbox.addWidget(self.grp_dup_close)
 
+        self._dup_hint_labels = (lbl_loose, lbl_strict)
+        self._dup_field_labels = (lbl_ap, lbl_mm)
+        self._apply_duplicates_tab_theme(tok)
+        self.update_duplicates_state(scanning=False, marked_count=0)
+
         hbox.addStretch(1)
         return page
+
+    def _on_dup_scan_clicked(self) -> None:
+        self.action_triggered.emit("dup_stop" if getattr(self, "_dup_scanning", False) else "dup_scan")
+
+    def set_duplicates_scope_label(self, label: str) -> None:
+        if hasattr(self, "btn_dup_scope"):
+            short = (label or "All Photos").strip()
+            if len(short) > 14:
+                short = short[:13] + "…"
+            self.btn_dup_scope.setText(f"Scope:\n{short} ▾")
+            self.btn_dup_scope._orig_min_w = 96
+            self.btn_dup_scope.setFixedWidth(96)
+
+    def set_duplicates_view_mode(self, mode: str) -> None:
+        is_all = (mode == "all")
+        if hasattr(self, "btn_dup_mode_focus"):
+            self.btn_dup_mode_focus.blockSignals(True)
+            self.btn_dup_mode_focus.setChecked(not is_all)
+            self.btn_dup_mode_focus.blockSignals(False)
+        if hasattr(self, "btn_dup_mode_all"):
+            self.btn_dup_mode_all.blockSignals(True)
+            self.btn_dup_mode_all.setChecked(is_all)
+            self.btn_dup_mode_all.blockSignals(False)
+
+    def _apply_duplicates_tab_theme(self, tok: Any) -> None:
+        for lbl in getattr(self, "_dup_hint_labels", ()):
+            lbl.setStyleSheet(f"font-size: 9px; color: {tok.text_secondary}; background: transparent;")
+        for lbl in getattr(self, "_dup_field_labels", ()):
+            lbl.setStyleSheet(f"font-size: 11px; color: {tok.text_secondary}; font-weight: 600; background: transparent;")
+        if hasattr(self, "lbl_dup_sim"):
+            self.lbl_dup_sim.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {tok.text_primary}; background: transparent;")
+        self._style_dup_scan_button(getattr(self, "_dup_scanning", False), tok)
+
+    def _style_dup_scan_button(self, scanning: bool, tok: Any | None = None) -> None:
+        if not hasattr(self, "btn_dup_scan"):
+            return
+        if tok is None:
+            from src.ui.theme_tokens import get_theme_tokens
+            tok = get_theme_tokens(getattr(self, "_current_theme_mode", "wlpg_aero"))
+        if scanning:
+            self.btn_dup_scan.setText("Stop Scan")
+            self.btn_dup_scan.setIcon(make_wlpg_icon("reject", 24))
+            self.btn_dup_scan.setToolTip("Stop Scan\nCancel the active duplicate scan.")
+            self.btn_dup_scan.setStyleSheet(
+                f"QToolButton {{ background-color: {tok.danger}; color: #FFFFFF; border: 1px solid {tok.danger_hover}; "
+                "border-radius: 4px; font-weight: 700; font-size: 12px; padding: 4px 10px; }"
+                f"QToolButton:hover {{ background-color: {tok.danger_hover}; }}"
+            )
+        else:
+            self.btn_dup_scan.setText("Scan Now")
+            self.btn_dup_scan.setIcon(make_wlpg_icon("duplicates", 24))
+            self.btn_dup_scan.setToolTip("Scan for Duplicates\nRun exact, visual similarity, and burst detection across the selected scope.")
+            self.btn_dup_scan.setStyleSheet(
+                f"QToolButton {{ background-color: {tok.accent}; color: {tok.text_on_accent}; border: 1px solid {tok.accent_hover}; "
+                "border-radius: 4px; font-weight: 700; font-size: 12px; padding: 4px 10px; }"
+                f"QToolButton:hover {{ background-color: {tok.accent_hover}; }}"
+            )
 
     def _on_dup_autopick_selected(self, rule_label: str) -> None:
         if hasattr(self, "btn_dup_autopick"):
@@ -5737,13 +5810,15 @@ class RibbonToolbar(QWidget):
 
     def update_duplicates_state(self, *, scanning: bool, marked_count: int = 0) -> None:
         """Synchronize contextual Duplicates Ribbon buttons with DuplicateFinderView state."""
-        if hasattr(self, "btn_dup_scan"):
-            self.btn_dup_scan.setEnabled(not scanning)
+        self._dup_scanning = bool(scanning)
+        self._style_dup_scan_button(self._dup_scanning)
         if hasattr(self, "btn_dup_stop"):
-            self.btn_dup_stop.setEnabled(scanning)
+            self.btn_dup_stop.setEnabled(self._dup_scanning)
         if hasattr(self, "btn_dup_recycle"):
             self.btn_dup_recycle.setEnabled(marked_count > 0)
-            self.btn_dup_recycle.setText(f"Delete All\nDuplicates ({marked_count})" if marked_count > 0 else "Delete All\nDuplicates")
+            self.btn_dup_recycle.setText(f"Delete\nSelected ({marked_count})" if marked_count > 0 else "Delete\nSelected")
+        if hasattr(self, "btn_dup_autopick") and marked_count == 0:
+            self.btn_dup_autopick.setText("Select Duplicates")
         if hasattr(self, "btn_dup_backup"):
             self.btn_dup_backup.setEnabled(marked_count > 0)
 
@@ -8972,8 +9047,12 @@ class RibbonToolbar(QWidget):
                 btn._theme_mode = "aero"
             btn.update()
         self._apply_markup_tab_theme(False)
+        if hasattr(self, "_flyout"):
+            self._flyout.apply_theme("wlpg_aero")
         self._apply_file_menu_stylesheet(False)
         self._apply_popup_themes(getattr(self, "_current_theme_mode", "wlpg_aero"))
+        if hasattr(self, "_flyout"):
+            self._flyout.apply_theme("modern")
 
     def _apply_corner_buttons_theme(self, is_dark: bool) -> None:
         """Keep ribbon corner buttons transparent at rest with crisp high-contrast cog, help (?) & chevron."""
@@ -9181,6 +9260,10 @@ class RibbonToolbar(QWidget):
             self.tab_widget.tabBar().update()
         if hasattr(self, "map_search_box") and hasattr(self.map_search_box, "apply_theme_mode"):
             self.map_search_box.apply_theme_mode(tok.name)
+        if hasattr(self, "_apply_duplicates_tab_theme"):
+            self._apply_duplicates_tab_theme(tok)
+        if hasattr(self, "_flyout"):
+            self._flyout.apply_theme(tok.name)
 
     def _apply_fluent_stylesheet(self) -> None:
         self._dark_mode = False
@@ -9208,8 +9291,12 @@ class RibbonToolbar(QWidget):
                 btn._theme_mode = "modern"
             btn.update()
         self._apply_markup_tab_theme(False)
+        if hasattr(self, "_flyout"):
+            self._flyout.apply_theme("wlpg_aero")
         self._apply_file_menu_stylesheet(False)
         self._apply_popup_themes(getattr(self, "_current_theme_mode", "wlpg_aero"))
+        if hasattr(self, "_flyout"):
+            self._flyout.apply_theme("modern")
 
 
 # Backwards compatibility alias

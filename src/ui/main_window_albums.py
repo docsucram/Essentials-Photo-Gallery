@@ -271,6 +271,8 @@ def _on_edit_smart_album_requested(mw: Any, smart_album_id: int) -> None:
     if mw.left_nav_dock.current_filter_state().get("smart_album_id") == int(smart_album_id):
         mw.left_nav_dock._smart_album_name = dlg.get_name()
         mw._update_scope_bar_visibility()
+        mw._last_applied_smart_album_defaults_id = None
+        apply_smart_album_view_defaults(mw, int(smart_album_id))
         mw.rebuild_and_run_query()
     mw._refresh_albums_ui()
 
@@ -429,3 +431,64 @@ def activate_builtin_smart_album(mw: Any, key: str) -> None:
                 tree.blockSignals(False)
                 break
     mw.show_grid_view()
+
+
+def apply_smart_album_view_defaults(mw: Any, smart_album_id: int) -> None:
+    """Apply optional per-album sort_by, sort_order, and group_by defaults on single Smart Album activation."""
+    sid = int(smart_album_id)
+    if getattr(mw, "_last_applied_smart_album_defaults_id", None) == sid:
+        return
+    mw._last_applied_smart_album_defaults_id = sid
+    repo = getattr(mw, "catalog_repo", None)
+    if repo is None:
+        return
+    row = repo.get_smart_album(sid)
+    if not row:
+        return
+    rules_dict = row.get("rules")
+    if not isinstance(rules_dict, dict):
+        try:
+            rules_dict = json.loads(row.get("rules_json") or "{}")
+        except Exception:
+            return
+    if not isinstance(rules_dict, dict):
+        return
+
+    sort_by = rules_dict.get("sort_by")
+    sort_order = rules_dict.get("sort_order")
+    group_by = rules_dict.get("group_by")
+    if sort_by is None and sort_order is None and group_by is None:
+        return
+
+    if sort_by is not None:
+        mw._sort_by = str(sort_by).strip().lower()
+    if sort_order in ("asc", "desc"):
+        eff_sort = str(getattr(mw, "_sort_by", "date")).lower()
+        mw._sort_reverse = (sort_order == "desc") if eff_sort == "name" else (sort_order == "asc")
+    if group_by is not None:
+        g_low = str(group_by).strip().lower()
+        mw._group_by = g_low
+        mw._arrange_by = "date" if g_low in ("month", "auto") else g_low
+
+    ribbon = getattr(mw, "ribbon", None)
+    if ribbon is not None:
+        ribbon._arrange_by = getattr(mw, "_group_by", "month")
+        if hasattr(ribbon, "sync_group_sort_state"):
+            ribbon.sync_group_sort_state(
+                getattr(mw, "_group_by", "month"),
+                bool(getattr(mw, "_group_reverse", False)),
+                getattr(mw, "_sort_by", "date"),
+                bool(getattr(mw, "_sort_reverse", False)),
+            )
+    scope_bar = getattr(mw, "scope_bar", None)
+    if scope_bar is not None:
+        if hasattr(scope_bar, "sync_quick_group_state"):
+            scope_bar.sync_quick_group_state(
+                getattr(mw, "_group_by", "month"),
+                bool(getattr(mw, "_group_reverse", False)),
+            )
+        if hasattr(scope_bar, "sync_quick_sort_state"):
+            scope_bar.sync_quick_sort_state(
+                getattr(mw, "_sort_by", "date"),
+                bool(getattr(mw, "_sort_reverse", False)),
+            )

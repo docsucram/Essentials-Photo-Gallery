@@ -345,6 +345,11 @@ def ensure_duplicate_finder_view(mw: Any) -> Any:
     v.compare_group_requested.connect(mw._on_duplicates_compare_group_requested)
     v.zoom_changed.connect(mw._on_duplicates_zoom_changed)
     v.media_selected.connect(mw._on_duplicates_media_selected)
+    if hasattr(mw, "ribbon"):
+        if hasattr(mw.ribbon, "set_duplicates_scope_label"):
+            v.scope_label_changed.connect(mw.ribbon.set_duplicates_scope_label)
+        if hasattr(mw.ribbon, "set_duplicates_view_mode"):
+            v.view_mode_changed.connect(mw.ribbon.set_duplicates_view_mode)
     mw.central_stack.addWidget(v)
     mw._duplicate_finder_view = v
     _sync_view_theme(mw, v)

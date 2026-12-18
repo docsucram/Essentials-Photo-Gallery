@@ -18,8 +18,12 @@ Provides:
 
 from __future__ import annotations
 
+import ctypes
+import logging
 import os
 import shutil
+import sys
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -74,7 +78,18 @@ from PySide6.QtWidgets import (
 from src.db.repository import CatalogRepository
 from src.imaging.image_loader import JXR_DOT_EXT_SET, NEXTGEN_DOT_EXT_SET, RAW_DOT_EXT_SET
 from src.ui.icon_provider import make_wlpg_icon
+from src.ui.theme_tokens import (
+    ThemeTokens,
+    build_combobox_qss,
+    button_qss,
+    dialog_base_qss,
+    get_theme_tokens,
+    scrollbar_qss,
+)
+from src.ui.win32_frame import apply_windows_dark_titlebar
 from src.utils.wpd_mtp import MtpDeviceSession, enumerate_mtp_devices
+
+logger = logging.getLogger(__name__)
 
 
 SUPPORTED_PHOTO_EXTS = {
@@ -182,6 +197,19 @@ def resolve_target_filename(
     return candidate
 
 
+def _is_removable_drive(root: Path) -> bool:
+    """Return True if *root* is a removable drive (DRIVE_REMOVABLE == 2) on Windows."""
+    if sys.platform == "win32":
+        try:
+            root_str = str(root)
+            if len(root_str) == 2 and root_str[1] == ":":
+                root_str += "\\"
+            return int(ctypes.windll.kernel32.GetDriveTypeW(root_str)) == 2
+        except Exception:
+            return False
+    return True
+
+
 def detect_available_sources() -> list[tuple[str, Path, bool]]:
     """Discovers removable volumes, DCIM directories, and standard photo staging folders."""
     sources: list[tuple[str, Path, bool]] = []
@@ -197,6 +225,9 @@ def detect_available_sources() -> list[tuple[str, Path, bool]]:
 
         dcim = root / "DCIM"
         has_dcim = dcim.exists() and dcim.is_dir()
+        if sys.platform == "win32" and not _is_removable_drive(root) and not has_dcim:
+            continue
+
         name = v.displayName() or v.name() or "Removable Disk"
         root_str = str(root).rstrip("\\/")
         if has_dcim:
@@ -233,8 +264,8 @@ def detect_all_import_sources() -> list[ImportSource]:
                     mtp_device_name=dev.friendly_name or dev.description or "Portable Device",
                 )
             )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed to enumerate MTP/PTP devices: %s", exc)
 
     # 2. Mounted volumes, DCIM memory cards, and standard user folders
     for label, path, has_dcim in detect_available_sources():
@@ -251,9 +282,9 @@ def detect_all_import_sources() -> list[ImportSource]:
 
 
 class _ScannerSignals(QObject):
-    finished = Signal(list, int)  # (items: list[DiscoveredItem], duplicate_count: int)
-    progress = Signal(int)
-    error = Signal(str)
+    finished = Signal(list, int, int)  # (items: list[DiscoveredItem], duplicate_count: int, generation: int)
+    progress = Signal(int, int)        # (count: int, generation: int)
+    error = Signal(str, int)           # (err_msg: str, generation: int)
 
 
 class _BackgroundScanner(QRunnable):
@@ -265,14 +296,37 @@ class _BackgroundScanner(QRunnable):
         signals: _ScannerSignals,
         mtp_device_id: str | None = None,
         mtp_device_name: str | None = None,
+        generation: int = 0,
+        cancel_flag: threading.Event | None = None,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.source_dir = source_dir
         self.existing_name_size = existing_name_size
         self.existing_size_date = existing_size_date
         self.signals = signals
         self.mtp_device_id = mtp_device_id
         self.mtp_device_name = mtp_device_name or "Device"
+        self.generation = generation
+        self._cancel_flag = cancel_flag or threading.Event()
+
+    def _emit_progress(self, count: int) -> None:
+        try:
+            self.signals.progress.emit(count, self.generation)
+        except RuntimeError:
+            pass
+
+    def _emit_finished(self, items: list[DiscoveredItem], dup_count: int) -> None:
+        try:
+            self.signals.finished.emit(items, dup_count, self.generation)
+        except RuntimeError:
+            pass
+
+    def _emit_error(self, err_msg: str) -> None:
+        try:
+            self.signals.error.emit(err_msg, self.generation)
+        except RuntimeError:
+            pass
 
     def _is_duplicate(self, fname: str, size: int, dt: datetime) -> bool:
         dt_epoch = int(dt.timestamp())
@@ -288,9 +342,12 @@ class _BackgroundScanner(QRunnable):
             mtp_items = sess.scan_media(
                 SUPPORTED_EXTS,
                 SUPPORTED_VIDEO_EXTS,
-                progress_cb=self.signals.progress.emit,
+                progress_cb=self._emit_progress,
+                cancel_check=self._cancel_flag.is_set,
             )
             for obj in mtp_items:
+                if self._cancel_flag.is_set():
+                    break
                 is_dup = self._is_duplicate(obj.filename, obj.file_size, obj.date_taken)
                 if is_dup:
                     dup_count += 1
@@ -315,27 +372,38 @@ class _BackgroundScanner(QRunnable):
         discovered: list[DiscoveredItem] = []
         dup_count = 0
         try:
+            if self._cancel_flag.is_set():
+                return
+
             if self.mtp_device_id:
                 try:
                     discovered, dup_count = self._run_mtp_scan()
                 except Exception as exc:
-                    self.signals.error.emit(str(exc))
+                    if not self._cancel_flag.is_set():
+                        self._emit_error(str(exc))
                     return
-                self.signals.finished.emit(discovered, dup_count)
+                if not self._cancel_flag.is_set():
+                    self._emit_finished(discovered, dup_count)
                 return
 
             if not self.source_dir:
-                self.signals.finished.emit([], 0)
+                self._emit_finished([], 0)
                 return
 
             entries: list[Path] = []
             for root, _, files in os.walk(self.source_dir):
+                if self._cancel_flag.is_set():
+                    return
                 for f in files:
+                    if self._cancel_flag.is_set():
+                        return
                     p = Path(root) / f
                     if p.suffix.lower() in SUPPORTED_EXTS:
                         entries.append(p)
 
             for i, p in enumerate(entries):
+                if self._cancel_flag.is_set():
+                    return
                 try:
                     st = p.stat()
                     size = st.st_size
@@ -361,11 +429,12 @@ class _BackgroundScanner(QRunnable):
                     pass
 
                 if i % 25 == 0:
-                    self.signals.progress.emit(i)
+                    self._emit_progress(i)
         except Exception:
             pass
 
-        self.signals.finished.emit(discovered, dup_count)
+        if not self._cancel_flag.is_set():
+            self._emit_finished(discovered, dup_count)
 
 
 class ImportCopySignals(QObject):
@@ -385,6 +454,7 @@ class SafeCopyWorker(QRunnable):
         signals: ImportCopySignals,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.dest_root = dest_root
         self.template_idx = template_idx
         self.renaming_idx = renaming_idx
@@ -451,11 +521,20 @@ class SafeCopyWorker(QRunnable):
 
                     imported_entries.append((dest, tags))
                     copied += 1
-                    self.signals.progress.emit(copied, total_items, item.filename)
+                    try:
+                        self.signals.progress.emit(copied, total_items, item.filename)
+                    except RuntimeError:
+                        pass
 
-            self.signals.finished.emit(list(created_folders), imported_entries)
+            try:
+                self.signals.finished.emit(list(created_folders), imported_entries)
+            except RuntimeError:
+                pass
         except Exception as exc:
-            self.signals.error.emit(str(exc))
+            try:
+                self.signals.error.emit(str(exc))
+            except RuntimeError:
+                pass
         finally:
             for sess in mtp_sessions.values():
                 try:
@@ -469,21 +548,28 @@ class _ThumbnailItemWidget(QFrame):
 
     selection_changed = Signal(bool)
 
-    def __init__(self, item: DiscoveredItem, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        item: DiscoveredItem,
+        parent: QWidget | None = None,
+        *,
+        tok: ThemeTokens | None = None,
+    ) -> None:
         super().__init__(parent)
         self.item = item
+        t = tok or get_theme_tokens()
         self.setFixedSize(92, 108)
         self.setStyleSheet(
-            """
-            _ThumbnailItemWidget {
-                background: #FFFFFF;
-                border: 1px solid #D5DFEB;
-                border-radius: 3px;
-            }
-            _ThumbnailItemWidget:hover {
-                background: #F0F6FC;
-                border: 1px solid #70A6E8;
-            }
+            f"""
+            _ThumbnailItemWidget {{
+                background: {t.bg_card};
+                border: 1px solid {t.border_subtle};
+                border-radius: {t.radius_sm}px;
+            }}
+            _ThumbnailItemWidget:hover {{
+                background: {t.bg_hover};
+                border: 1px solid {t.accent};
+            }}
             """
         )
         layout = QVBoxLayout(self)
@@ -501,7 +587,7 @@ class _ThumbnailItemWidget(QFrame):
 
         if item.is_video:
             lbl_vid = QLabel("▶", self)
-            lbl_vid.setStyleSheet("color: #0078D7; font-size: 8pt; font-weight: bold;")
+            lbl_vid.setStyleSheet(f"color: {t.accent}; font-size: 8pt; font-weight: bold; background: transparent;")
             h_top.addWidget(lbl_vid)
         layout.addLayout(h_top)
 
@@ -509,14 +595,14 @@ class _ThumbnailItemWidget(QFrame):
         self.lbl_thumb = QLabel(self)
         self.lbl_thumb.setFixedSize(84, 58)
         self.lbl_thumb.setAlignment(Qt.AlignCenter)
-        self.lbl_thumb.setStyleSheet("background: #EAEFF5; border-radius: 2px;")
+        self.lbl_thumb.setStyleSheet(f"background: {t.bg_surface}; color: {t.text_secondary}; border-radius: 2px;")
         layout.addWidget(self.lbl_thumb)
 
         # Bottom label: name or time
         time_str = item.date_taken.strftime("%H:%M:%S")
         self.lbl_text = QLabel(time_str, self)
         self.lbl_text.setAlignment(Qt.AlignCenter)
-        self.lbl_text.setStyleSheet("font-size: 7.5pt; color: #444444;")
+        self.lbl_text.setStyleSheet(f"font-size: 7.5pt; color: {t.text_secondary}; background: transparent;")
         self.lbl_text.setToolTip(f"{item.filename} ({item.file_size // 1024:,} KB)")
         layout.addWidget(self.lbl_text)
 
@@ -562,19 +648,27 @@ class _DateGroupCard(QFrame):
 
     counts_changed = Signal()
 
-    def __init__(self, date_str: str, items: list[DiscoveredItem], parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        date_str: str,
+        items: list[DiscoveredItem],
+        parent: QWidget | None = None,
+        *,
+        tok: ThemeTokens | None = None,
+    ) -> None:
         super().__init__(parent)
         self.date_str = date_str
         self.items = items
         self.is_collapsed: bool = False
+        t = tok or get_theme_tokens()
 
         self.setStyleSheet(
-            """
-            _DateGroupCard {
-                background: #FFFFFF;
-                border: 1px solid #C4D5E8;
-                border-radius: 4px;
-            }
+            f"""
+            _DateGroupCard {{
+                background: {t.bg_elevated};
+                border: 1px solid {t.border_subtle};
+                border-radius: {t.radius_md}px;
+            }}
             """
         )
         v_layout = QVBoxLayout(self)
@@ -582,9 +676,11 @@ class _DateGroupCard(QFrame):
         v_layout.setSpacing(6)
 
         # Header Frame
+        hdr_bg = t.bg_header or t.bg_card
         self.header_frame = QFrame(self)
         self.header_frame.setStyleSheet(
-            "QFrame { background-color: #F4F7FB; border: 1px solid #D0DBE5; border-radius: 3px; padding: 2px; }"
+            f"QFrame {{ background-color: {hdr_bg}; border: 1px solid {t.border_subtle}; "
+            f"border-radius: {t.radius_sm}px; padding: 2px; }}"
         )
         h_head = QHBoxLayout(self.header_frame)
         h_head.setContentsMargins(6, 4, 6, 4)
@@ -592,34 +688,40 @@ class _DateGroupCard(QFrame):
 
         self.btn_toggle = QToolButton(self.header_frame)
         self.btn_toggle.setText("▼")
-        self.btn_toggle.setStyleSheet("border: none; font-size: 9pt; color: #444444;")
+        self.btn_toggle.setStyleSheet(f"border: none; font-size: 9pt; color: {t.text_secondary}; background: transparent;")
         self.btn_toggle.clicked.connect(self._toggle_collapse)
         h_head.addWidget(self.btn_toggle)
 
         self.chk_group = QCheckBox(self.header_frame)
-        self.chk_group.setStyleSheet("font-weight: bold; color: #1E395B; font-size: 9.5pt;")
+        self.chk_group.setStyleSheet(f"font-weight: bold; color: {t.text_primary}; font-size: 9.5pt; background: transparent;")
         self.chk_group.setChecked(True)
         self.chk_group.toggled.connect(self._on_group_toggled)
         h_head.addWidget(self.chk_group)
 
         # Inline Event Name input
         lbl_ev = QLabel("Event / Folder Name:", self.header_frame)
-        lbl_ev.setStyleSheet("color: #445566; font-size: 8.5pt;")
+        lbl_ev.setStyleSheet(f"color: {t.text_secondary}; font-size: 8.5pt; background: transparent;")
         h_head.addWidget(lbl_ev)
         self.txt_event_name = QLineEdit(self.header_frame)
         self.txt_event_name.setPlaceholderText("e.g. Dorset Trip")
         self.txt_event_name.setFixedWidth(160)
-        self.txt_event_name.setStyleSheet("background: #FFFFFF; border: 1px solid #B0C4DE; padding: 2px 4px; border-radius: 2px;")
+        self.txt_event_name.setStyleSheet(
+            f"background: {t.bg_input}; color: {t.text_primary}; border: 1px solid {t.border_subtle}; "
+            f"padding: 2px 4px; border-radius: {t.radius_sm}px;"
+        )
         h_head.addWidget(self.txt_event_name)
 
         # Inline Tags input
         lbl_tags = QLabel("Tags:", self.header_frame)
-        lbl_tags.setStyleSheet("color: #445566; font-size: 8.5pt;")
+        lbl_tags.setStyleSheet(f"color: {t.text_secondary}; font-size: 8.5pt; background: transparent;")
         h_head.addWidget(lbl_tags)
         self.txt_tags = QLineEdit(self.header_frame)
         self.txt_tags.setPlaceholderText("e.g. Holiday, Beach")
         self.txt_tags.setFixedWidth(140)
-        self.txt_tags.setStyleSheet("background: #FFFFFF; border: 1px solid #B0C4DE; padding: 2px 4px; border-radius: 2px;")
+        self.txt_tags.setStyleSheet(
+            f"background: {t.bg_input}; color: {t.text_primary}; border: 1px solid {t.border_subtle}; "
+            f"padding: 2px 4px; border-radius: {t.radius_sm}px;"
+        )
         h_head.addWidget(self.txt_tags)
 
         h_head.addStretch(1)
@@ -627,6 +729,7 @@ class _DateGroupCard(QFrame):
 
         # Items flow grid
         self.grid_container = QWidget(self)
+        self.grid_container.setStyleSheet("background: transparent;")
         self.grid_layout = QGridLayout(self.grid_container)
         self.grid_layout.setContentsMargins(4, 4, 4, 4)
         self.grid_layout.setSpacing(6)
@@ -636,7 +739,7 @@ class _DateGroupCard(QFrame):
         row = 0
         max_cols = 8
         for it in self.items:
-            w = _ThumbnailItemWidget(it, self.grid_container)
+            w = _ThumbnailItemWidget(it, self.grid_container, tok=t)
             w.selection_changed.connect(self._on_item_selection_changed)
             self.item_widgets.append(w)
             self.grid_layout.addWidget(w, row, col)
@@ -717,15 +820,29 @@ class ImportMediaDialog(QDialog):
 
         self._thread_pool = QThreadPool(self)
         self._thread_pool.setMaxThreadCount(3)
-        self._scanner_signals = _ScannerSignals()
-        self._scanner_signals.finished.connect(self._on_scan_finished)
-        self._scanner_signals.progress.connect(self._on_scan_progress)
-        self._scanner_signals.error.connect(self._on_scan_error)
+        self._scan_generation: int = 0
+        self._scan_cancel_flag: threading.Event | None = None
+        self._active_workers: set[QRunnable] = set()
 
-        self._copy_signals = ImportCopySignals()
-        self._copy_signals.progress.connect(self._on_copy_progress)
-        self._copy_signals.finished.connect(self._on_copy_finished)
-        self._copy_signals.error.connect(self._on_copy_error)
+        self._scanner_signals = _ScannerSignals(parent=self)
+        self._scanner_signals.finished.connect(self._on_scan_finished, Qt.ConnectionType.QueuedConnection)
+        self._scanner_signals.progress.connect(self._on_scan_progress, Qt.ConnectionType.QueuedConnection)
+        self._scanner_signals.error.connect(self._on_scan_error, Qt.ConnectionType.QueuedConnection)
+
+        self._copy_signals = ImportCopySignals(parent=self)
+        self._copy_signals.progress.connect(self._on_copy_progress, Qt.ConnectionType.QueuedConnection)
+        self._copy_signals.finished.connect(self._on_copy_finished, Qt.ConnectionType.QueuedConnection)
+        self._copy_signals.error.connect(self._on_copy_error, Qt.ConnectionType.QueuedConnection)
+
+        theme_name = getattr(parent, "current_theme", None)
+        if not theme_name:
+            try:
+                v = QSettings("PhotoGallery64", "PhotoGallery64").value("ui/theme", None)
+                theme_name = str(v) if v else None
+            except Exception:
+                theme_name = None
+        is_dark_hint = False if theme_name else bool(self.palette().window().color().lightness() < 128)
+        self._tok = get_theme_tokens(theme_name, is_dark=is_dark_hint)
 
         self._all_items: list[DiscoveredItem] = []
         self._group_cards: list[_DateGroupCard] = []
@@ -736,12 +853,33 @@ class ImportMediaDialog(QDialog):
         self._load_catalog_cache()
 
         self._build_ui()
+        apply_windows_dark_titlebar(self, self._tok.is_dark)
         self._load_settings()
 
         if initial_source and initial_source.exists():
             self._set_source_path(initial_source)
         else:
             self._populate_sources()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        apply_windows_dark_titlebar(self, self._tok.is_dark)
+
+    def _cancel_active_scans(self, wait_ms: int = 0) -> None:
+        self._scan_generation += 1
+        if self._scan_cancel_flag is not None:
+            self._scan_cancel_flag.set()
+        if wait_ms > 0:
+            self._thread_pool.waitForDone(wait_ms)
+            self._active_workers.clear()
+
+    def reject(self) -> None:
+        self._cancel_active_scans(wait_ms=2000)
+        super().reject()
+
+    def closeEvent(self, event) -> None:
+        self._cancel_active_scans(wait_ms=2000)
+        super().closeEvent(event)
 
     def _load_catalog_cache(self) -> None:
         """Caches existing media (filename, size) and (size, date_taken) for instant deduplication."""
@@ -759,6 +897,12 @@ class ImportMediaDialog(QDialog):
             pass
 
     def _build_ui(self) -> None:
+        tok = self._tok
+        self.setStyleSheet(dialog_base_qss(theme_name=tok.name) + scrollbar_qss(theme_name=tok.name))
+        combo_qss = build_combobox_qss(is_dark=tok.is_dark)
+        sec_btn_qss = button_qss("secondary", theme_name=tok.name, compact=True)
+        pri_btn_qss = button_qss("primary", theme_name=tok.name)
+
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(12, 12, 12, 12)
         main_layout.setSpacing(8)
@@ -767,38 +911,34 @@ class ImportMediaDialog(QDialog):
         # 1. Top Source & Deduplication Bar
         # ---------------------------------------------------------------------
         top_frame = QFrame(self)
+        top_bg = tok.bg_header or tok.bg_card
         top_frame.setStyleSheet(
-            "QFrame { background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FDFEFE, stop:1 #EBF2F9); "
-            "border: 1px solid #D5DFEB; border-radius: 4px; padding: 4px; }"
+            f"QFrame {{ background-color: {top_bg}; border: 1px solid {tok.border_subtle}; "
+            f"border-radius: {tok.radius_md}px; padding: 4px; }}"
         )
         h_top = QHBoxLayout(top_frame)
         h_top.setContentsMargins(8, 6, 8, 6)
         h_top.setSpacing(8)
 
         lbl_src = QLabel("<b>Source:</b>", top_frame)
-        lbl_src.setStyleSheet("color: #1E395B; font-size: 9pt;")
+        lbl_src.setStyleSheet(f"color: {tok.text_primary}; font-size: 9pt; background: transparent;")
         h_top.addWidget(lbl_src)
 
         self.combo_source = QComboBox(top_frame)
         self.combo_source.setMinimumWidth(320)
         self.combo_source.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.combo_source.setStyleSheet(combo_qss)
         self.combo_source.currentIndexChanged.connect(self._on_source_combo_changed)
         h_top.addWidget(self.combo_source)
 
         self.btn_browse_source = QPushButton("Browse for Folder...", top_frame)
-        self.btn_browse_source.setStyleSheet(
-            "QPushButton { background-color: #FFFFFF; border: 1px solid #B0C4DE; padding: 4px 10px; border-radius: 2px; }"
-            "QPushButton:hover { background-color: #E2EBF5; }"
-        )
+        self.btn_browse_source.setStyleSheet(sec_btn_qss)
         self.btn_browse_source.clicked.connect(self._browse_source_folder)
         h_top.addWidget(self.btn_browse_source)
 
         self.btn_refresh_sources = QPushButton("Refresh", top_frame)
         self.btn_refresh_sources.setToolTip("Re-scan for connected cameras, smartphones (MTP/PTP), and drives")
-        self.btn_refresh_sources.setStyleSheet(
-            "QPushButton { background-color: #FFFFFF; border: 1px solid #B0C4DE; padding: 4px 10px; border-radius: 2px; }"
-            "QPushButton:hover { background-color: #E2EBF5; }"
-        )
+        self.btn_refresh_sources.setStyleSheet(sec_btn_qss)
         self.btn_refresh_sources.clicked.connect(self._populate_sources)
         h_top.addWidget(self.btn_refresh_sources)
 
@@ -806,7 +946,7 @@ class ImportMediaDialog(QDialog):
 
         self.chk_skip_duplicates = QCheckBox("Skip files already in catalog", top_frame)
         self.chk_skip_duplicates.setChecked(True)
-        self.chk_skip_duplicates.setStyleSheet("font-weight: bold; color: #1E395B; font-size: 9pt;")
+        self.chk_skip_duplicates.setStyleSheet(f"font-weight: bold; color: {tok.text_primary}; font-size: 9pt; background: transparent;")
         self.chk_skip_duplicates.toggled.connect(self._on_skip_duplicates_toggled)
         h_top.addWidget(self.chk_skip_duplicates)
 
@@ -815,7 +955,7 @@ class ImportMediaDialog(QDialog):
 
         # Status Summary Label
         self.lbl_status = QLabel("Ready to scan", self)
-        self.lbl_status.setStyleSheet("color: #445566; font-size: 9pt; padding-left: 4px;")
+        self.lbl_status.setStyleSheet(f"color: {tok.text_secondary}; font-size: 9pt; padding-left: 4px;")
         main_layout.addWidget(self.lbl_status)
 
         # ---------------------------------------------------------------------
@@ -823,9 +963,13 @@ class ImportMediaDialog(QDialog):
         # ---------------------------------------------------------------------
         self.scroll_area = QScrollArea(self)
         self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setStyleSheet("QScrollArea { background: #F8FAFD; border: 1px solid #D5DFEB; border-radius: 4px; }")
+        self.scroll_area.setStyleSheet(
+            f"QScrollArea {{ background: {tok.bg_surface}; border: 1px solid {tok.border_subtle}; "
+            f"border-radius: {tok.radius_md}px; }}" + scrollbar_qss(theme_name=tok.name)
+        )
 
         self.scroll_content = QWidget()
+        self.scroll_content.setStyleSheet(f"background: {tok.bg_surface};")
         self.groups_vbox = QVBoxLayout(self.scroll_content)
         self.groups_vbox.setContentsMargins(8, 8, 8, 8)
         self.groups_vbox.setSpacing(8)
@@ -838,7 +982,9 @@ class ImportMediaDialog(QDialog):
         # ---------------------------------------------------------------------
         self.grp_settings = QGroupBox("Import Settings", self)
         self.grp_settings.setStyleSheet(
-            "QGroupBox { font-weight: bold; color: #1E395B; border: 1px solid #D0DBE5; border-radius: 4px; margin-top: 6px; padding-top: 10px; }"
+            f"QGroupBox {{ font-weight: bold; color: {tok.text_primary}; border: 1px solid {tok.border_subtle}; "
+            f"border-radius: {tok.radius_md}px; margin-top: 6px; padding-top: 10px; background: {tok.bg_card}; }}"
+            f"QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 4px; }}"
         )
         s_layout = QVBoxLayout(self.grp_settings)
         s_layout.setContentsMargins(10, 8, 10, 8)
@@ -849,18 +995,19 @@ class ImportMediaDialog(QDialog):
         h_dest.setSpacing(8)
         lbl_dest = QLabel("Import to:", self.grp_settings)
         lbl_dest.setFixedWidth(70)
+        lbl_dest.setStyleSheet("background: transparent;")
         h_dest.addWidget(lbl_dest)
 
         self.txt_dest_root = QLineEdit(self.grp_settings)
         self.txt_dest_root.setReadOnly(True)
-        self.txt_dest_root.setStyleSheet("background: #FFFFFF; border: 1px solid #B0C4DE; padding: 3px 6px; border-radius: 2px;")
+        self.txt_dest_root.setStyleSheet(
+            f"background: {tok.bg_input}; color: {tok.text_primary}; border: 1px solid {tok.border_subtle}; "
+            f"padding: 3px 6px; border-radius: {tok.radius_sm}px;"
+        )
         h_dest.addWidget(self.txt_dest_root, 1)
 
         self.btn_browse_dest = QPushButton("Browse...", self.grp_settings)
-        self.btn_browse_dest.setStyleSheet(
-            "QPushButton { background-color: #FFFFFF; border: 1px solid #B0C4DE; padding: 3px 10px; border-radius: 2px; }"
-            "QPushButton:hover { background-color: #E2EBF5; }"
-        )
+        self.btn_browse_dest.setStyleSheet(sec_btn_qss)
         self.btn_browse_dest.clicked.connect(self._browse_dest_root)
         h_dest.addWidget(self.btn_browse_dest)
         s_layout.addLayout(h_dest)
@@ -870,28 +1017,32 @@ class ImportMediaDialog(QDialog):
         h_tmpl.setSpacing(12)
 
         lbl_t1 = QLabel("Folder structure:", self.grp_settings)
+        lbl_t1.setStyleSheet("background: transparent;")
         h_tmpl.addWidget(lbl_t1)
         self.combo_subfolder = QComboBox(self.grp_settings)
         self.combo_subfolder.addItems(self.SUBFOLDER_TEMPLATES)
+        self.combo_subfolder.setStyleSheet(combo_qss)
         self.combo_subfolder.currentIndexChanged.connect(self._update_live_preview)
         h_tmpl.addWidget(self.combo_subfolder, 1)
 
         lbl_t2 = QLabel("File naming:", self.grp_settings)
+        lbl_t2.setStyleSheet("background: transparent;")
         h_tmpl.addWidget(lbl_t2)
         self.combo_renaming = QComboBox(self.grp_settings)
         self.combo_renaming.addItems(self.RENAMING_TEMPLATES)
+        self.combo_renaming.setStyleSheet(combo_qss)
         self.combo_renaming.currentIndexChanged.connect(self._update_live_preview)
         h_tmpl.addWidget(self.combo_renaming, 1)
         s_layout.addLayout(h_tmpl)
 
         # Live Path Preview Label
         self.lbl_preview = QLabel("Preview:", self.grp_settings)
-        self.lbl_preview.setStyleSheet("color: #2E6DA4; font-family: 'Segoe UI'; font-size: 8.5pt;")
+        self.lbl_preview.setStyleSheet(f"color: {tok.accent}; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent;")
         s_layout.addWidget(self.lbl_preview)
 
         # Delete Option
         self.chk_delete_source = QCheckBox("Delete original files after verifying import", self.grp_settings)
-        self.chk_delete_source.setStyleSheet("color: #660000; font-size: 8.5pt;")
+        self.chk_delete_source.setStyleSheet(f"color: {tok.danger}; font-size: 8.5pt; background: transparent;")
         s_layout.addWidget(self.chk_delete_source)
 
         main_layout.addWidget(self.grp_settings)
@@ -907,8 +1058,10 @@ class ImportMediaDialog(QDialog):
         self.progress_bar.setVisible(False)
         self.progress_bar.setTextVisible(True)
         self.progress_bar.setStyleSheet(
-            "QProgressBar { border: 1px solid #B0C4DE; border-radius: 3px; text-align: center; height: 20px; }"
-            "QProgressBar::chunk { background-color: #2E8B57; }"
+            f"QProgressBar {{ background: {tok.bg_card}; color: {tok.text_primary}; "
+            f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; "
+            f"text-align: center; height: 20px; }}"
+            f"QProgressBar::chunk {{ background-color: {tok.success}; border-radius: {tok.radius_sm}px; }}"
         )
         b_bar.addWidget(self.progress_bar, 1)
 
@@ -916,16 +1069,13 @@ class ImportMediaDialog(QDialog):
 
         self.btn_cancel = QPushButton("Cancel", self)
         self.btn_cancel.setFixedWidth(80)
+        self.btn_cancel.setStyleSheet(button_qss("secondary", theme_name=tok.name))
         self.btn_cancel.clicked.connect(self.reject)
         b_bar.addWidget(self.btn_cancel)
 
         self.btn_import = QPushButton("Import", self)
         self.btn_import.setFixedWidth(130)
-        self.btn_import.setStyleSheet(
-            "QPushButton { background-color: #0078D7; color: white; font-weight: bold; border-radius: 3px; padding: 6px 12px; }"
-            "QPushButton:hover { background-color: #1A88E1; }"
-            "QPushButton:disabled { background-color: #A0C5E8; color: #E0E0E0; }"
-        )
+        self.btn_import.setStyleSheet(pri_btn_qss)
         self.btn_import.clicked.connect(self._start_import)
         b_bar.addWidget(self.btn_import)
 
@@ -998,6 +1148,10 @@ class ImportMediaDialog(QDialog):
 
     def _start_scan_source(self, src: ImportSource) -> None:
         if src.source_type == "mtp" and src.mtp_device_id:
+            self._cancel_active_scans()
+            gen = self._scan_generation
+            cancel_flag = threading.Event()
+            self._scan_cancel_flag = cancel_flag
             dev_label = src.mtp_device_name or src.label
             self.lbl_status.setText(f"Scanning '{dev_label}' (MTP/PTP) for photos and videos...")
             self.btn_import.setEnabled(False)
@@ -1009,7 +1163,10 @@ class ImportMediaDialog(QDialog):
                 signals=self._scanner_signals,
                 mtp_device_id=src.mtp_device_id,
                 mtp_device_name=dev_label,
+                generation=gen,
+                cancel_flag=cancel_flag,
             )
+            self._active_workers.add(worker)
             self._thread_pool.start(worker)
         elif src.path is not None:
             self._start_scan(src.path)
@@ -1018,6 +1175,10 @@ class ImportMediaDialog(QDialog):
         if not source_dir.exists():
             self.lbl_status.setText(f"Source folder not found: {source_dir}")
             return
+        self._cancel_active_scans()
+        gen = self._scan_generation
+        cancel_flag = threading.Event()
+        self._scan_cancel_flag = cancel_flag
         self.lbl_status.setText(f"Scanning '{source_dir.name}' for photos and videos...")
         self.btn_import.setEnabled(False)
         self._clear_groups()
@@ -1027,13 +1188,20 @@ class ImportMediaDialog(QDialog):
             existing_name_size=self._existing_name_size,
             existing_size_date=self._existing_size_date,
             signals=self._scanner_signals,
+            generation=gen,
+            cancel_flag=cancel_flag,
         )
+        self._active_workers.add(worker)
         self._thread_pool.start(worker)
 
-    def _on_scan_progress(self, count: int) -> None:
+    def _on_scan_progress(self, count: int, generation: int = 0) -> None:
+        if generation != self._scan_generation:
+            return
         self.lbl_status.setText(f"Scanning... ({count:,} files examined)")
 
-    def _on_scan_error(self, err_msg: str) -> None:
+    def _on_scan_error(self, err_msg: str, generation: int = 0) -> None:
+        if generation != self._scan_generation:
+            return
         self._all_items = []
         self._duplicate_count = 0
         self._clear_groups()
@@ -1042,7 +1210,9 @@ class ImportMediaDialog(QDialog):
             f"Could not read device ({err_msg}). Unlock your phone/camera, enable File Transfer (MTP), and click Refresh."
         )
 
-    def _on_scan_finished(self, items: list[DiscoveredItem], dup_count: int) -> None:
+    def _on_scan_finished(self, items: list[DiscoveredItem], dup_count: int, generation: int = 0) -> None:
+        if generation != self._scan_generation:
+            return
         self._all_items = items
         self._duplicate_count = dup_count
         self._rebuild_groups()
@@ -1071,7 +1241,7 @@ class ImportMediaDialog(QDialog):
 
         # Sort dates descending (newest first)
         for d_str in sorted(grouped.keys(), reverse=True):
-            card = _DateGroupCard(d_str, grouped[d_str], self.scroll_content)
+            card = _DateGroupCard(d_str, grouped[d_str], self.scroll_content, tok=self._tok)
             card.counts_changed.connect(self._update_counts)
             self._group_cards.append(card)
             self.groups_vbox.insertWidget(self.groups_vbox.count() - 1, card)
@@ -1147,6 +1317,7 @@ class ImportMediaDialog(QDialog):
             groups_data=groups_data,
             signals=self._copy_signals,
         )
+        self._active_workers.add(worker)
         self._thread_pool.start(worker)
 
     def _on_copy_progress(self, current: int, total: int, fname: str) -> None:
