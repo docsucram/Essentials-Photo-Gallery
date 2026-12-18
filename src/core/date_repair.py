@@ -17,19 +17,57 @@ PRE_1980_CUTOFF_TS = 315_532_800
 # Facebook-style numeric IDs such as n502123069_149532_6269 or 10494840_10204460385416653_12345_n
 _FB_NUMERIC_ID_RE = re.compile(r"^(?:n?\d{6,}_\d{5,}(?:_\d+)*(?:_[a-z])?)$", re.IGNORECASE)
 
-# YYYY-MM-DD HH.MM.SS / YYYY-MM-DD HH-MM-SS / YYYY_MM_DD_HH_MM_SS / Screenshot_YYYY-MM-DD-HH-MM-SS
+# 1a. Natural "at" phrasing (WhatsApp Desktop/Web & macOS):
+#     YYYY-MM-DD at HH.MM.SS [AM/PM] or YYYY-MM-DD at H.MM.SS PM
+_AT_DT_RE = re.compile(
+    r"(?<!\d)(\d{4})[-_.](\d{2})[-_.](\d{2})\s+at\s+(\d{1,2})[.:_-](\d{2})[.:_-](\d{2})(?:\s*(AM|PM))?(?!\d)",
+    re.IGNORECASE,
+)
+
+# 1b. Year-first delimited date + delimited or compact time:
+#     YYYY-MM-DD HH.MM.SS, YYYY-MM-DD HH-MM-SS, YYYY_MM_DD_HH_MM_SS, YYYY-MM-DDTHH-MM-SS,
+#     Screenshot 2024-03-15 142210, signal-2023-05-14-182210, photo_2023-05-14_18-22-10
 _SEPARATED_DT_RE = re.compile(
-    r"(?:^|[^0-9])(\d{4})[-_](\d{2})[-_](\d{2})[\s_T.-](\d{2})[-_.](\d{2})[-_.](\d{2})(?:[^0-9]|$)"
+    r"(?<!\d)(\d{4})[-_.](\d{2})[-_.](\d{2})[\s_T.-](\d{2})[-_.:]?(\d{2})[-_.:]?(\d{2})(?!\d)"
 )
 
-# IMG_YYYYMMDD_HHMMSS / VID_YYYYMMDD_HHMMSS / PXL_YYYYMMDD_HHMMSS / Screenshot_YYYYMMDD-HHMMSS
+# 1c. Compact YYYYMMDD + delimited or compact time (with optional trailing milliseconds):
+#     20210814_153022, IMG_20210814_153022, PXL_20210814_153022123, 20230514T182210, WP_20140719_14_22_10_Pro
 _COMPACT_DT_RE = re.compile(
-    r"(?:^|[^0-9])(\d{4})(\d{2})(\d{2})[-_T](\d{2})(\d{2})(\d{2})(?:[^0-9]|$)"
+    r"(?<!\d)(\d{4})(\d{2})(\d{2})[-_T\s](\d{2})[-_.:]?(\d{2})[-_.:]?(\d{2})(?:\d{3})?(?!\d)"
 )
 
-# IMG-YYYYMMDD-WAxxxx / VID-YYYYMMDD-WAxxxx (WhatsApp)
-_WHATSAPP_DT_RE = re.compile(
-    r"(?:^|[^0-9A-Za-z])(?:IMG|VID)[-_](\d{4})(\d{2})(\d{2})[-_]WA\d+",
+# 1d. 14 contiguous digits (camera prefix or standalone boundary):
+#     IMG20210814153022, VID20210814153022, 20210814153022
+_CONTIGUOUS_14_DT_RE = re.compile(
+    r"(?<!\d)(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?!\d)"
+)
+
+# 2a. Compact 8-digit DDMMYYYY/MMDDYYYY + required 6-digit time (delimited or compact):
+#     capture_03052009_221630, 03052009-221630, 03052009_22-16-30
+_COMPACT_DMY_DT_RE = re.compile(
+    r"(?<!\d)(\d{2})(\d{2})(\d{4})[-_T\s](\d{2})[-_.:]?(\d{2})[-_.:]?(\d{2})(?!\d)"
+)
+
+# 2b. Delimited DD-MM-YYYY / DD_MM_YYYY / DD.MM.YYYY with optional time
+_DELIM_DMY_DT_RE = re.compile(
+    r"(?<!\d)(\d{2})([-_.])(\d{2})\2(\d{4})(?:[\s_T.-](\d{2})[-_.:]?(\d{2})[-_.:]?(\d{2}))?(?!\d)"
+)
+
+# 3a. IMG-YYYYMMDD-WAxxxx / VID-YYYYMMDD-WAxxxx / WP_YYYYMMDD_001
+_WA_OR_WP_DATE_RE = re.compile(
+    r"(?:^|[^0-9A-Za-z])(?:(?:IMG|VID)[-_](\d{4})(\d{2})(\d{2})[-_]WA\d+|WP[-_](\d{4})(\d{2})(\d{2})(?:[-_]\d+)?)(?:[^0-9]|$)",
+    re.IGNORECASE,
+)
+
+# 3b. Year-first delimited date-only: YYYY-MM-DD / YYYY_MM_DD / YYYY.MM.DD
+_YMD_DATE_ONLY_RE = re.compile(
+    r"(?<!\d)(\d{4})([-_.])(\d{2})\2(\d{2})(?!\d)"
+)
+
+# 3c. Strictly prefixed FB_IMG_<13-digit-epoch-ms>
+_FB_EPOCH_MS_RE = re.compile(
+    r"(?:^|[^0-9A-Za-z])FB_IMG_(\d{13})(?!\d)",
     re.IGNORECASE,
 )
 
@@ -51,7 +89,18 @@ def _naive_utc_ts(y: int, m: int, d: int, hh: int = 12, mi: int = 0, ss: int = 0
     return int(calendar.timegm(dt.timetuple()))
 
 
-def parse_date_from_filename(filename: str) -> int | None:
+def _resolve_dmy_or_mdy(p1: int, p2: int, *, day_first: bool) -> tuple[int, int] | None:
+    """Disambiguates (p1, p2) into (month, day)."""
+    if p1 > 12 and 1 <= p2 <= 12:
+        return p2, p1
+    if p2 > 12 and 1 <= p1 <= 12:
+        return p1, p2
+    if 1 <= p1 <= 12 and 1 <= p2 <= 12:
+        return (p2, p1) if day_first else (p1, p2)
+    return None
+
+
+def parse_date_from_filename(filename: str, *, day_first: bool = True) -> int | None:
     """
     Parses capture timestamps from common camera/WhatsApp/screenshot filenames
     when EXIF is absent (returning naive UTC calendar seconds matching media_metadata.py).
@@ -63,6 +112,23 @@ def parse_date_from_filename(filename: str) -> int | None:
     if not stem or _FB_NUMERIC_ID_RE.match(stem):
         return None
 
+    # 1a. Natural "at" phrasing (24h & 12h AM/PM)
+    m_at = _AT_DT_RE.search(stem)
+    if m_at:
+        y, mo, d, hh, mi, ss = (int(g) for g in m_at.groups()[:6])
+        ampm = (m_at.group(7) or "").upper()
+        if ampm:
+            if not (1 <= hh <= 12):
+                hh = -1
+            elif ampm == "AM":
+                hh = 0 if hh == 12 else hh
+            elif ampm == "PM":
+                hh = 12 if hh == 12 else hh + 12
+        ts = _naive_utc_ts(y, mo, d, hh, mi, ss)
+        if ts is not None:
+            return ts
+
+    # 1b. Year-first delimited date + delimited/compact time
     m_sep = _SEPARATED_DT_RE.search(stem)
     if m_sep:
         y, mo, d, hh, mi, ss = (int(g) for g in m_sep.groups())
@@ -70,6 +136,7 @@ def parse_date_from_filename(filename: str) -> int | None:
         if ts is not None:
             return ts
 
+    # 1c. Compact YYYYMMDD + time (with optional ms)
     m_cmp = _COMPACT_DT_RE.search(stem)
     if m_cmp:
         y, mo, d, hh, mi, ss = (int(g) for g in m_cmp.groups())
@@ -77,12 +144,66 @@ def parse_date_from_filename(filename: str) -> int | None:
         if ts is not None:
             return ts
 
-    m_wa = _WHATSAPP_DT_RE.search(stem)
+    # 1d. 14 contiguous digits (camera prefix or standalone boundary)
+    m_14 = _CONTIGUOUS_14_DT_RE.search(stem)
+    if m_14:
+        y, mo, d, hh, mi, ss = (int(g) for g in m_14.groups())
+        ts = _naive_utc_ts(y, mo, d, hh, mi, ss)
+        if ts is not None:
+            return ts
+
+    # 2a. Compact 8-digit DMY/MDY + required 6-digit time
+    m_dmy_cmp = _COMPACT_DMY_DT_RE.search(stem)
+    if m_dmy_cmp:
+        p1, p2, y, hh, mi, ss = (int(g) for g in m_dmy_cmp.groups())
+        md = _resolve_dmy_or_mdy(p1, p2, day_first=day_first)
+        if md is not None:
+            ts = _naive_utc_ts(y, md[0], md[1], hh, mi, ss)
+            if ts is not None:
+                return ts
+
+    # 2b. Delimited DD-MM-YYYY / DD_MM_YYYY / DD.MM.YYYY with optional time
+    m_dmy_del = _DELIM_DMY_DT_RE.search(stem)
+    if m_dmy_del:
+        p1 = int(m_dmy_del.group(1))
+        p2 = int(m_dmy_del.group(3))
+        y = int(m_dmy_del.group(4))
+        hh = int(m_dmy_del.group(5)) if m_dmy_del.group(5) is not None else 12
+        mi = int(m_dmy_del.group(6)) if m_dmy_del.group(6) is not None else 0
+        ss = int(m_dmy_del.group(7)) if m_dmy_del.group(7) is not None else 0
+        md = _resolve_dmy_or_mdy(p1, p2, day_first=day_first)
+        if md is not None:
+            ts = _naive_utc_ts(y, md[0], md[1], hh, mi, ss)
+            if ts is not None:
+                return ts
+
+    # 3a. IMG-YYYYMMDD-WAxxxx / VID-YYYYMMDD-WAxxxx / WP_YYYYMMDD_001
+    m_wa = _WA_OR_WP_DATE_RE.search(stem)
     if m_wa:
-        y, mo, d = (int(g) for g in m_wa.groups())
+        groups = [g for g in m_wa.groups() if g is not None]
+        if len(groups) == 3:
+            y, mo, d = (int(g) for g in groups)
+            ts = _naive_utc_ts(y, mo, d, 12, 0, 0)
+            if ts is not None:
+                return ts
+
+    # 3b. Delimited YYYY-MM-DD date-only
+    m_ymd = _YMD_DATE_ONLY_RE.search(stem)
+    if m_ymd:
+        y = int(m_ymd.group(1))
+        mo = int(m_ymd.group(3))
+        d = int(m_ymd.group(4))
         ts = _naive_utc_ts(y, mo, d, 12, 0, 0)
         if ts is not None:
             return ts
+
+    # 3c. Strictly prefixed FB_IMG_<13-digit-epoch-ms>
+    m_fb = _FB_EPOCH_MS_RE.search(stem)
+    if m_fb:
+        ms = int(m_fb.group(1))
+        dt = datetime.datetime.fromtimestamp(ms / 1000.0, tz=datetime.timezone.utc)
+        if 2000 <= dt.year <= _current_utc_year() + 1:
+            return _naive_utc_ts(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
 
     return None
 

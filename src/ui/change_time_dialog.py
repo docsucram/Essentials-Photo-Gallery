@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QDate, QObject, QRunnable, QSettings, QThreadPool, QTime, Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -34,7 +34,15 @@ from PySide6.QtWidgets import (
 
 from src.core.date_repair import compute_batch_date_plan, parse_folder_date_parts
 from src.db.repository import _EPOCH_UTC, _epoch_to_datetime_utc
-from src.ui.theme_tokens import get_theme_tokens
+from src.ui.theme_tokens import (
+    build_combobox_qss,
+    button_qss,
+    dialog_base_qss,
+    get_theme_tokens,
+    resolve_chevron_svg_url,
+    scrollbar_qss,
+)
+from src.ui.win32_frame import apply_windows_dark_titlebar
 
 _MODE_ITEMS: list[tuple[str, str]] = [
     ("Shift all by the same amount", "shift"),
@@ -110,7 +118,7 @@ class ChangeTimeTakenDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Change Time Taken")
-        self.setFixedWidth(460)
+        self.setFixedWidth(560)
 
         self.lead_filename = lead_filename
         self.lead_date_taken = int(lead_date_taken)
@@ -276,7 +284,7 @@ class ChangeTimeTakenDialog(QDialog):
         if not self._write_back_paused:
             self.chk_write_files.setChecked(True)
         else:
-            saved_val = QSettings("EssentialsPhotoGallery", "MainWindow").value("ui/change_time_write_files", False)
+            saved_val = QSettings("PhotoGallery64", "PhotoGallery64").value("ui/change_time_write_files", False)
             self.chk_write_files.setChecked(str(saved_val).lower() in ("1", "true", "yes"))
         vbox.addWidget(self.chk_write_files)
 
@@ -302,6 +310,9 @@ class ChangeTimeTakenDialog(QDialog):
         vbox.addWidget(self.lbl_format_note)
 
         self.button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
+        ok_btn = self.button_box.button(QDialogButtonBox.Ok)
+        if ok_btn is not None:
+            ok_btn.setStyleSheet(button_qss("primary", theme_name=tok.name, is_dark=tok.is_dark))
         self.button_box.accepted.connect(self.accept)
         self.button_box.rejected.connect(self.reject)
         vbox.addWidget(self.button_box)
@@ -310,11 +321,23 @@ class ChangeTimeTakenDialog(QDialog):
         self._refresh_preview()
         self.adjustSize()
 
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        apply_windows_dark_titlebar(self, self._tokens.is_dark)
+
     def _apply_theme_qss(self, tok: Any) -> None:
+        chevron_url = resolve_chevron_svg_url(tok.is_dark)
+        base_qss = dialog_base_qss(theme_name=tok.name, is_dark=tok.is_dark)
+        combo_qss = build_combobox_qss(tok.is_dark, compact=False)
+        scroll_qss = scrollbar_qss(theme_name=tok.name, is_dark=tok.is_dark)
         self.setStyleSheet(
-            f"""
-            QDialog {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }}
-            QLabel {{ color: {tok.text_primary}; background: transparent; }}
+            base_qss
+            + "\n"
+            + combo_qss
+            + "\n"
+            + scroll_qss
+            + "\n"
+            + f"""
             QLabel#HeaderLabel {{ color: {tok.text_primary}; }}
             QLabel#CurrentTimeLabel, QLabel#MutedNote {{ color: {tok.text_secondary}; font-size: 8.5pt; }}
             QFrame#StatusFrame {{
@@ -329,12 +352,61 @@ class ChangeTimeTakenDialog(QDialog):
                 font-size: 9pt;
             }}
             QCheckBox:disabled {{ color: {tok.text_secondary}; }}
-            QDateEdit, QTimeEdit, QComboBox {{
+            QDateEdit, QTimeEdit {{
                 background-color: {tok.bg_input};
                 color: {tok.text_primary};
                 border: 1px solid {tok.border_subtle};
                 border-radius: {tok.radius_sm}px;
                 padding: 3px 6px;
+            }}
+            QDateEdit::drop-down {{
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 20px;
+                border-left: 1px solid {tok.border_subtle};
+                background-color: {tok.bg_elevated};
+                border-top-right-radius: {tok.radius_sm}px;
+                border-bottom-right-radius: {tok.radius_sm}px;
+            }}
+            QDateEdit::drop-down:hover {{
+                background-color: {tok.bg_hover};
+            }}
+            QDateEdit::down-arrow {{
+                image: url({chevron_url});
+                width: 10px;
+                height: 10px;
+            }}
+            QTimeEdit::up-button, QTimeEdit::down-button {{
+                background-color: {tok.bg_elevated};
+                border-left: 1px solid {tok.border_subtle};
+                width: 16px;
+            }}
+            QTimeEdit::up-button:hover, QTimeEdit::down-button:hover {{
+                background-color: {tok.bg_hover};
+            }}
+            QCalendarWidget QWidget {{
+                background-color: {tok.bg_surface};
+                color: {tok.text_primary};
+            }}
+            QCalendarWidget QWidget#qt_calendar_navigationbar {{
+                background-color: {tok.bg_elevated};
+                border-bottom: 1px solid {tok.border_subtle};
+            }}
+            QCalendarWidget QToolButton {{
+                color: {tok.text_primary};
+                background: transparent;
+                border-radius: {tok.radius_sm}px;
+                padding: 3px 6px;
+            }}
+            QCalendarWidget QToolButton:hover {{
+                background-color: {tok.bg_hover};
+            }}
+            QCalendarWidget QAbstractItemView {{
+                background-color: {tok.bg_card};
+                color: {tok.text_primary};
+                selection-background-color: {tok.accent};
+                selection-color: #FFFFFF;
+                outline: 0;
             }}
             QTableWidget {{
                 background-color: {tok.bg_card};
@@ -434,7 +506,6 @@ class ChangeTimeTakenDialog(QDialog):
         arrow = "▾" if expanded else "▸"
         self.btn_toggle_preview.setText(f"{arrow} Preview changes ({self.selected_count} {file_word})")
         self.preview_container.setVisible(expanded)
-        self.setFixedWidth(560 if expanded else 460)
         self.adjustSize()
 
     def is_exact_mode(self) -> bool:
@@ -493,6 +564,18 @@ class ChangeTimeTakenDialog(QDialog):
         else:
             self.lbl_preview_summary.setText(f"Updating {upd_count} of {len(plan)} files")
 
+        mode = self.current_mode()
+        ok_btn = self.button_box.button(QDialogButtonBox.Ok)
+        if mode in _AUTO_FILL_MODES and upd_count == 0:
+            if ok_btn is not None:
+                ok_btn.setEnabled(False)
+            self.lbl_status.setText("ⓘ  No parseable dates found in the selected filenames.")
+        else:
+            if ok_btn is not None:
+                ok_btn.setEnabled(True)
+            if mode in _AUTO_FILL_MODES:
+                self.lbl_status.setText(f"ⓘ  {self.cmb_mode.currentText()}.")
+
     def _on_picker_changed(self) -> None:
         mode = self.current_mode()
         if mode in _AUTO_FILL_MODES:
@@ -547,20 +630,40 @@ class _DirectWriteSignals(QObject):
 
 
 class _DirectWriteRunnable(QRunnable):
-    def __init__(self, engine: Any, media_ids: list[int], update_file_mtime: bool, signals: _DirectWriteSignals) -> None:
+    def __init__(
+        self,
+        engine: Any,
+        media_ids: list[int],
+        write_metadata: bool,
+        update_file_mtime: bool,
+        signals: _DirectWriteSignals,
+    ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.media_ids = media_ids
-        self.update_file_mtime = update_file_mtime
+        self.write_metadata = bool(write_metadata)
+        self.update_file_mtime = bool(update_file_mtime)
         self.signals = signals
 
     def run(self) -> None:
         from src.workers.xmp_sync_worker import write_date_taken_directly
 
-        written, cat_only = write_date_taken_directly(
-            self.engine, self.media_ids, update_file_mtime=self.update_file_mtime
-        )
-        self.signals.finished.emit(len(self.media_ids), written, cat_only)
+        try:
+            written, cat_only = write_date_taken_directly(
+                self.engine,
+                self.media_ids,
+                write_metadata=self.write_metadata,
+                update_file_mtime=self.update_file_mtime,
+            )
+            try:
+                self.signals.finished.emit(len(self.media_ids), written, cat_only)
+            except RuntimeError:
+                pass
+        finally:
+            close_fn = getattr(self.engine, "close_thread_connections", None)
+            if callable(close_fn):
+                close_fn()
 
 
 def _gather_items_and_format_summary(repo: Any, selected_ids: Sequence[int]) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -658,18 +761,22 @@ def execute_change_time_taken_dialog(
     main_window.right_tag_dock.bind_selection(selected_ids, summary)
 
     if wb_paused:
-        QSettings("EssentialsPhotoGallery", "MainWindow").setValue(
+        QSettings("PhotoGallery64", "PhotoGallery64").setValue(
             "ui/change_time_write_files", dlg.should_write_to_files()
         )
 
     if id_to_ts and (dlg.should_write_to_files() or dlg.should_update_mtime()):
         target_ids = list(id_to_ts.keys())
+        write_meta = dlg.should_write_to_files()
         upd_mtime = dlg.should_update_mtime()
         if len(target_ids) <= 15:
             from src.workers.xmp_sync_worker import write_date_taken_directly
 
             written, cat_only = write_date_taken_directly(
-                main_window.db_engine, target_ids, update_file_mtime=upd_mtime
+                main_window.db_engine,
+                target_ids,
+                write_metadata=write_meta,
+                update_file_mtime=upd_mtime,
             )
             if hasattr(main_window, "statusBar") and main_window.statusBar() is not None:
                 main_window.statusBar().showMessage(
@@ -680,16 +787,24 @@ def execute_change_time_taken_dialog(
             if hasattr(main_window, "statusBar") and main_window.statusBar() is not None:
                 main_window.statusBar().showMessage(f"Writing updated dates to {len(target_ids)} files…", 0)
             sigs = _DirectWriteSignals(main_window)
-            sigs.finished.connect(
-                lambda total, w, c: (
-                    main_window.statusBar().showMessage(
-                        f"✓ Updated dates on {total} file(s) ({w} written to disk, {c} catalog-only)", 5000
-                    )
-                    if hasattr(main_window, "statusBar") and main_window.statusBar() is not None
-                    else None
-                )
-            )
-            QThreadPool.globalInstance().start(
-                _DirectWriteRunnable(main_window.db_engine, target_ids, upd_mtime, sigs)
-            )
+            runnable = _DirectWriteRunnable(main_window.db_engine, target_ids, write_meta, upd_mtime, sigs)
+            retain_fn = getattr(main_window, "_retain_pool_worker", None)
+            release_fn = getattr(main_window, "_release_pool_worker", None)
+            if callable(retain_fn):
+                retain_fn(runnable, sigs)
+
+            def _on_direct_write_done(total: int, w: int, c: int) -> None:
+                if callable(release_fn):
+                    release_fn(runnable)
+                try:
+                    sb = main_window.statusBar() if hasattr(main_window, "statusBar") else None
+                    if sb is not None:
+                        sb.showMessage(
+                            f"✓ Updated dates on {total} file(s) ({w} written to disk, {c} catalog-only)", 5000
+                        )
+                except RuntimeError:
+                    pass
+
+            sigs.finished.connect(_on_direct_write_done, Qt.ConnectionType.QueuedConnection)
+            QThreadPool.globalInstance().start(runnable)
     return dlg

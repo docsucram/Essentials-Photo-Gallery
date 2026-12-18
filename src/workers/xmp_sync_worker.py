@@ -1179,10 +1179,13 @@ def write_date_taken_directly(
     engine: DualDatabaseEngine,
     media_ids: Sequence[int],
     *,
+    write_metadata: bool = True,
     update_file_mtime: bool = False,
 ) -> tuple[int, int]:
     """
     Targeted direct date write for selected media IDs without unpausing MetadataSyncDaemon.
+    When write_metadata=False and update_file_mtime=True, skips EXIF/XMP writes and only
+    updates filesystem mtime and catalog.db media.mtime.
     Returns (written_count, catalog_only_count).
     """
     written_count = 0
@@ -1195,11 +1198,14 @@ def write_date_taken_directly(
         except KeyError:
             continue
         item = dict(detail)
-        if int(item.get("is_video") or 0) == 0 and item.get("width") is None:
-            item["width"] = 0
-        res_mtime = _sync_single_media_item(item, engine=engine)
-        if res_mtime is not None:
-            written_count += 1
+        if write_metadata:
+            if int(item.get("is_video") or 0) == 0 and item.get("width") is None:
+                item["width"] = 0
+            res_mtime = _sync_single_media_item(item, engine=engine)
+            if res_mtime is not None:
+                written_count += 1
+            else:
+                catalog_only_count += 1
         else:
             catalog_only_count += 1
 
