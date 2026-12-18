@@ -53,6 +53,7 @@ _MODE_ITEMS: list[tuple[str, str]] = [
     ("Lock in file created date", "lock_ctime"),
 ]
 _AUTO_FILL_MODES = frozenset({"filename", "folder", "lock_mtime", "lock_ctime"})
+_MAX_PREVIEW_ROWS = 500
 
 
 def _resolve_dialog_is_dark(parent: QWidget | None) -> bool | None:
@@ -252,7 +253,9 @@ class ChangeTimeTakenDialog(QDialog):
         self.preview_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.preview_table.setSelectionMode(QAbstractItemView.NoSelection)
         self.preview_table.setFocusPolicy(Qt.NoFocus)
-        self.preview_table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.preview_table.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.preview_table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.preview_table.setTextElideMode(Qt.ElideMiddle)
         self.preview_table.verticalHeader().setVisible(False)
         self.preview_table.verticalHeader().setDefaultSectionSize(24)
         hdr = self.preview_table.horizontalHeader()
@@ -534,9 +537,9 @@ class ChangeTimeTakenDialog(QDialog):
 
     def _refresh_preview(self) -> None:
         plan = self.get_batch_plan(self._preview_items)
-        sample = plan[:5]
-        self.preview_table.setRowCount(len(sample))
-        for row_idx, entry in enumerate(sample):
+        rows = plan[:_MAX_PREVIEW_ROWS]
+        self.preview_table.setRowCount(len(rows))
+        for row_idx, entry in enumerate(rows):
             fn_item = QTableWidgetItem(entry["filename"])
             if entry["old_ts"]:
                 src_tag = "EXIF" if entry["old_source"] == "EXIF" else "File mtime"
@@ -551,25 +554,32 @@ class ChangeTimeTakenDialog(QDialog):
             self.preview_table.setItem(row_idx, 2, new_item)
 
         hdr_h = max(24, self.preview_table.horizontalHeader().height())
-        table_h = hdr_h + max(1, len(sample)) * 24 + 4
+        visible_rows = min(max(1, len(rows)), 7)
+        table_h = hdr_h + visible_rows * 24 + 4
         self.preview_table.setFixedHeight(table_h)
 
         upd_count = sum(1 for p in plan if p["status"] == "update")
         skip_count = len(plan) - upd_count
-        total_count = max(self.selected_count, len(plan))
-        if len(plan) < self.selected_count and plan:
-            self.lbl_preview_summary.setText(f"Previewing {len(sample)} of {total_count} selected files")
-        elif skip_count > 0:
-            self.lbl_preview_summary.setText(f"Updating {upd_count} of {len(plan)} files ({skip_count} skipped)")
-        else:
-            self.lbl_preview_summary.setText(f"Updating {upd_count} of {len(plan)} files")
+        summary_text = (
+            f"Updating {upd_count} of {len(plan)} files ({skip_count} skipped)"
+            if skip_count > 0
+            else f"Updating {upd_count} of {len(plan)} files"
+        )
+        if len(plan) > len(rows):
+            summary_text += f" (showing first {len(rows)})"
+        self.lbl_preview_summary.setText(summary_text)
 
         mode = self.current_mode()
         ok_btn = self.button_box.button(QDialogButtonBox.Ok)
         if mode in _AUTO_FILL_MODES and upd_count == 0:
             if ok_btn is not None:
                 ok_btn.setEnabled(False)
-            self.lbl_status.setText("ⓘ  No parseable dates found in the selected filenames.")
+            if mode == "filename":
+                self.lbl_status.setText("ⓘ  No parseable dates found in the selected filenames.")
+            elif mode == "folder":
+                self.lbl_status.setText("ⓘ  No parseable dates found in the selected folder names.")
+            else:
+                self.lbl_status.setText("ⓘ  No valid dates available for the selected files.")
         else:
             if ok_btn is not None:
                 ok_btn.setEnabled(True)
