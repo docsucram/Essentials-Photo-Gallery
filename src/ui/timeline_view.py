@@ -672,7 +672,7 @@ class TimelineView(QWidget):
     """Mylio-style Visual Timeline View (Level 1: Decade/Years -> Level 2: Months + 365-day heatmap)."""
 
     MIN_CARD_SIZE = 160
-    MAX_CARD_SIZE = 340
+    MAX_CARD_SIZE = 442
     DEFAULT_CARD_SIZE = 220
 
     open_year_in_gallery_requested = Signal(int)
@@ -705,7 +705,7 @@ class TimelineView(QWidget):
         self._level: str = "years"
         self._active_year: int | None = None
         self._years_scroll_pos: int = 0
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         try:
             raw_sz = int(settings.value("ui/timeline_card_size", self.DEFAULT_CARD_SIZE))
         except (TypeError, ValueError):
@@ -785,7 +785,7 @@ class TimelineView(QWidget):
         clamped = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, int(size_px)))
         changed = clamped != self._card_size
         self._card_size = clamped
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/timeline_card_size", clamped)
+        QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/timeline_card_size", clamped)
         self._relayout_responsive_grid()
         if changed:
             self.card_size_changed.emit(clamped)
@@ -806,7 +806,10 @@ class TimelineView(QWidget):
         avail_w = max(320, (vp_w if vp_w > 40 else max(320, self.width() - 32)) - 20)
         min_w = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, self._card_size))
         cols = max(1, int((avail_w + _GRID_GAP) // (min_w + _GRID_GAP)))
-        card_w = max(min_w, (avail_w - _GRID_GAP * (cols - 1)) // cols)
+        if cols == 1:
+            card_w = min(avail_w, min_w)
+        else:
+            card_w = min(int(min_w * 1.25), max(min_w, (avail_w - _GRID_GAP * (cols - 1)) // cols))
         card_h = max(100, round(card_w * 10 / 16))
         return cols, card_w, card_h
 
@@ -944,7 +947,7 @@ class TimelineView(QWidget):
         self._cancel_workers()
 
     def _load_custom_covers(self) -> dict[str, int]:
-        s = QSettings("PhotoGallery64", "PhotoGallery64")
+        s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         s.beginGroup(_SETTINGS_GROUP)
         out: dict[str, int] = {}
         for k in s.childKeys():
@@ -956,7 +959,7 @@ class TimelineView(QWidget):
         return out
 
     def _save_custom_cover(self, key: str, media_id: int | None) -> None:
-        s = QSettings("PhotoGallery64", "PhotoGallery64")
+        s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         s.beginGroup(_SETTINGS_GROUP)
         if media_id is None:
             s.remove(key)

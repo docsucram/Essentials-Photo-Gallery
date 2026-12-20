@@ -216,7 +216,7 @@ class DuplicateFinderView(QWidget):
         self._use_ribbon_mode: bool = False
         self._similarity_threshold: float = 0.96
         self._metadata_mode: str = str(
-            QSettings("PhotoGallery64", "PhotoGallery64").value("ui/dup_metadata_mode", "ask") or "ask"
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/dup_metadata_mode", "ask") or "ask"
         )
         if self._metadata_mode not in ("ask", "always", "never"):
             self._metadata_mode = "ask"
@@ -224,7 +224,7 @@ class DuplicateFinderView(QWidget):
             self._metadata_mode == "always"
             or (
                 self._metadata_mode == "ask"
-                and bool(QSettings("PhotoGallery64", "PhotoGallery64").value("ui/dup_merge_metadata", True, type=bool))
+                and bool(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/dup_merge_metadata", True, type=bool))
             )
         )
         self._banner_dismissed: bool = True
@@ -237,11 +237,11 @@ class DuplicateFinderView(QWidget):
         self._flat_flow_layout: _FlowLayout | None = None
         self._feed_active_flow_container: QWidget | None = None
         self._feed_active_flow_layout: _FlowLayout | None = None
-        saved_mode = str(QSettings("PhotoGallery64", "PhotoGallery64").value("ui/dup_view_mode", "focus") or "focus")
+        saved_mode = str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/dup_view_mode", "focus") or "focus")
         self._view_mode: str = saved_mode if saved_mode in ("focus", "all") else "focus"
         try:
             saved_sz = int(
-                QSettings("PhotoGallery64", "PhotoGallery64").value("ui/dup_card_size", self.DEFAULT_CARD_SIZE, type=int)
+                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/dup_card_size", self.DEFAULT_CARD_SIZE, type=int)
             )
         except Exception:
             saved_sz = self.DEFAULT_CARD_SIZE
@@ -1744,7 +1744,7 @@ class DuplicateFinderView(QWidget):
         """Switch between 'focus' (Face-to-Face) and 'all' (All-in-One) modes."""
         mode = "all" if mode == "all" else "focus"
         self._view_mode = mode
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/dup_view_mode", mode)
+        QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/dup_view_mode", mode)
         if hasattr(self, "btn_mode_focus"):
             self.btn_mode_focus.setChecked(mode == "focus")
         if hasattr(self, "btn_mode_all"):
@@ -2171,14 +2171,14 @@ class DuplicateFinderView(QWidget):
     def set_metadata_mode(self, mode: str) -> None:
         mode = mode if mode in ("ask", "always", "never") else "ask"
         self._metadata_mode = mode
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/dup_metadata_mode", mode)
+        QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/dup_metadata_mode", mode)
         if mode == "always":
             self._merge_metadata_on_clean = True
         elif mode == "never":
             self._merge_metadata_on_clean = False
         else:
             self._merge_metadata_on_clean = bool(
-                QSettings("PhotoGallery64", "PhotoGallery64").value("ui/dup_merge_metadata", True, type=bool)
+                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/dup_merge_metadata", True, type=bool)
             )
 
     def set_sort_by_key(self, sort_key: str) -> None:
@@ -2223,7 +2223,7 @@ class DuplicateFinderView(QWidget):
         if sz == self._card_size and hasattr(self, "slider_zoom") and self.slider_zoom.value() == sz:
             return
         self._card_size = sz
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/dup_card_size", sz)
+        QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/dup_card_size", sz)
         if hasattr(self, "slider_zoom"):
             self.slider_zoom.blockSignals(True)
             self.slider_zoom.setValue(sz)
@@ -2560,7 +2560,7 @@ class DuplicateFinderView(QWidget):
 
         if chk_merge is not None:
             self._merge_metadata_on_clean = bool(chk_merge.isChecked())
-            QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/dup_merge_metadata", self._merge_metadata_on_clean)
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/dup_merge_metadata", self._merge_metadata_on_clean)
         elif self._metadata_mode == "always":
             self._merge_metadata_on_clean = True
         else:
@@ -2776,7 +2776,7 @@ class DuplicateFinderDialog(QDialog):
         theme_name: str | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Find Duplicates & Bursts — PhotoGallery 64")
+        self.setWindowTitle("Find Duplicates & Bursts — Essentials Photo Gallery")
         self.resize(1260, 820)
         self.setMinimumSize(1050, 680)
 

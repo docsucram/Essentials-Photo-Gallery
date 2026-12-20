@@ -86,7 +86,7 @@ def get_write_raw_sidecars_enabled() -> bool:
     """Returns whether opt-in .xmp sidecar creation for Camera RAW files is enabled (default False)."""
     try:
         return bool(
-            QSettings("PhotoGallery64", "PhotoGallery64").value(
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(
                 METADATA_WRITE_RAW_SIDECARS_KEY, False, type=bool
             )
         )

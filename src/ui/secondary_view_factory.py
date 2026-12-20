@@ -158,6 +158,14 @@ def ensure_media_viewer(mw: Any) -> Any:
     dock.fine_tune_optics_changed.connect(mv.set_optics_parameters)
     dock.fine_tune_optics_ext_changed.connect(mv.set_optics_ext_parameters)
     dock.fine_tune_look_profile_changed.connect(mv.set_look_profile_parameters)
+    from src.ui.edit_presets_ui import (
+        apply_user_preset_to_viewer,
+        handle_save_user_preset,
+        refresh_user_presets_in_ui,
+    )
+    dock.fine_tune_save_preset_requested.connect(lambda: handle_save_user_preset(mw))
+    dock.fine_tune_custom_preset_selected.connect(lambda pid: apply_user_preset_to_viewer(mw, pid))
+    dock.fine_tune_presets_changed.connect(lambda: refresh_user_presets_in_ui(mw))
     dock.fine_tune_region_changed.connect(mv.set_region_parameters)
     dock.region_mask_preview_toggled.connect(mv.set_region_mask_preview)
     dock.region_mask_fill_toggled.connect(mv.set_region_mask_fill)
@@ -170,6 +178,7 @@ def ensure_media_viewer(mw: Any) -> Any:
             mv.set_suppress_face_overlays(m in ("fine_tune", "depth_light")),
             mv.set_depth_light_active(m == "depth_light"),
             mw.ribbon.set_edit_pane_mode(m),
+            refresh_user_presets_in_ui(mw) if m == "fine_tune" else None,
         )
     )
     dock.fine_tune_levels_changed.connect(mv.set_levels)

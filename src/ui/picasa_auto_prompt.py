@@ -37,7 +37,7 @@ _VALID_PICASA_POLICIES = {PICASA_POLICY_ASK, PICASA_POLICY_AUTO, PICASA_POLICY_N
 
 def get_picasa_auto_import_policy() -> str:
     """Return the persisted Picasa auto-import policy ('ask', 'auto', or 'never')."""
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     val = str(settings.value(PICASA_AUTO_IMPORT_POLICY_KEY, PICASA_POLICY_ASK) or "").strip().lower()
     return val if val in _VALID_PICASA_POLICIES else PICASA_POLICY_ASK
 
@@ -47,12 +47,12 @@ def set_picasa_auto_import_policy(policy: str) -> str:
     norm = str(policy or "").strip().lower()
     if norm not in _VALID_PICASA_POLICIES:
         norm = PICASA_POLICY_ASK
-    QSettings("PhotoGallery64", "PhotoGallery64").setValue(PICASA_AUTO_IMPORT_POLICY_KEY, norm)
+    QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue(PICASA_AUTO_IMPORT_POLICY_KEY, norm)
     return norm
 
 
 def _load_prompted_roots() -> list[str]:
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     raw_seen = settings.value("picasa_prompted_roots", [])
     if isinstance(raw_seen, (list, tuple)):
         return [str(x) for x in raw_seen if x]
@@ -71,7 +71,7 @@ def _record_prompted_roots(norms: list[str] | set[str]) -> None:
             seen_set.add(n)
             changed = True
     if changed:
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue("picasa_prompted_roots", seen)
+        QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("picasa_prompted_roots", seen)
 
 
 def _elide_folder_label(path: Path, max_chars: int = 58) -> str:

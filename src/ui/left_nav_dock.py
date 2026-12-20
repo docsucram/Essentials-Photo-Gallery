@@ -1750,7 +1750,7 @@ class LeftNavigationDock(QDockWidget):
                 if itm.isExpanded() and itm.data(0, _OLD_PATH_ROLE)
             }
         )
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         settings.setValue("nav/expanded_folder_paths", expanded_paths)
         if hasattr(self, "root_all") and self.root_all is not None:
             settings.setValue("nav/root_all_expanded", bool(self.root_all.isExpanded()))
@@ -1962,7 +1962,7 @@ class LeftNavigationDock(QDockWidget):
                 saved_expanded_paths: set[str] = set()
                 saved_root_exp: bool | None = None
                 if not getattr(self, "_folder_expansion_restored", False):
-                    st = QSettings("PhotoGallery64", "PhotoGallery64")
+                    st = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
                     raw_paths = st.value("nav/expanded_folder_paths", [])
                     if isinstance(raw_paths, str):
                         raw_paths = [raw_paths] if raw_paths else []
@@ -4369,7 +4369,7 @@ class LeftNavigationDock(QDockWidget):
         existing = self._repo.find_child_tag_by_name(target_tag_id, source_name)
         if existing is not None and int(existing["id"]) != source_tag_id:
             existing_tag_id = int(existing["id"])
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             suppress = settings.value("suppress_tag_merge_warning", False, type=bool)
 
             if not suppress:

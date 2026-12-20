@@ -159,7 +159,7 @@ def has_unsaved_adjustments(viewer: Any) -> bool:
 
 def _get_viewer_storage_mode() -> str:
     try:
-        raw = QSettings("PhotoGallery64", "PhotoGallery64").value(
+        raw = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(
             ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL
         )
         return normalize_storage_mode(str(raw) if raw is not None else STORAGE_MODE_CENTRAL)
@@ -611,7 +611,7 @@ def save_as_copy(viewer: Any, forced_target: str | None = None) -> str | None:
 
     viewer.ensure_master_rendered()
 
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     loc_mode = str(settings.value("save_copy_location", "original"))
     custom_folder = str(settings.value("save_copy_custom_folder", "") or "").strip()
     naming_pattern = str(settings.value("save_copy_naming_pattern", "{stem}_edited"))
@@ -877,7 +877,7 @@ def prompt_save_changes_if_needed(viewer: Any, action_name: str = "navigate") ->
 
     from src.ui.dialogs import UnsavedChangesDialog
 
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     action_pref = str(settings.value("unsaved_edits_action", "prompt")).lower()
 
     if action_pref == "overwrite":

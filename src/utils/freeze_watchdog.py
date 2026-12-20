@@ -5,7 +5,7 @@ A QTimer on the Qt main GUI thread updates a monotonic heartbeat timestamp every
 `heartbeat_ms` (default 200 ms). A daemon thread checks that timestamp periodically;
 whenever the main GUI thread fails to respond for >= `threshold_ms` (default 600 ms),
 the watchdog dumps the exact Python stack traces of the main thread and every active
-background thread to `%LOCALAPPDATA%/PhotoGallery/logs/freeze_traces.log`.
+background thread to `%LOCALAPPDATA%/EssentialsPhotoGallery/logs/freeze_traces.log`.
 
 Overhead during normal operation is negligible (one float assignment every 200 ms).
 """

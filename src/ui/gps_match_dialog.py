@@ -56,7 +56,7 @@ def _resolve_theme_tokens(parent: QWidget | None = None) -> ThemeTokens:
                 return get_theme_tokens(tname)
             if hasattr(cand, "_is_dark"):
                 return get_theme_tokens(is_dark=bool(cand._is_dark))
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     return get_theme_tokens(str(settings.value("theme", "wlpg_aero") or "wlpg_aero"))
 
 

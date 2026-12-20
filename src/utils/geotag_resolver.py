@@ -244,7 +244,7 @@ def query_nominatim(
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "PhotoGallery64/1.0 (Desktop Gallery Geotagger)",
+            "User-Agent": "EssentialsPhotoGallery/1.0 (Desktop Gallery Geotagger)",
             "Accept-Language": "en",
         },
     )

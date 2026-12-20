@@ -2,7 +2,7 @@
 ; Essentials Photo Gallery (PhotoGallery64) Windows x64 Installer
 
 #define MyAppName "Essentials Photo Gallery"
-#define MyAppVersion "0.38.0"
+#define MyAppVersion "0.39.0"
 #define MyAppPublisher "Essentials Software"
 #define MyAppURL "https://github.com/docsucram/Essentials-Photo-Gallery"
 #define MyAppExeName "EssentialsPhotoGallery.exe"
@@ -154,11 +154,13 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;
+  LegacyDataDir: String;
 begin
   if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
   begin
-    DataDir := ExpandConstant('{localappdata}\PhotoGallery');
-    if DirExists(DataDir) then
+    DataDir := ExpandConstant('{localappdata}\EssentialsPhotoGallery');
+    LegacyDataDir := ExpandConstant('{localappdata}\PhotoGallery');
+    if DirExists(DataDir) or DirExists(LegacyDataDir) then
     begin
       if MsgBox(
         'Do you also want to remove your local photo catalog database, cached thumbnails, and downloaded AI/OCR add-ons?' + #13#10 + #13#10 +
@@ -166,7 +168,11 @@ begin
         '(Choose No if you plan to reinstall or upgrade later.)',
         mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       begin
-        DelTree(DataDir, True, True, True);
+        if DirExists(DataDir) then
+          DelTree(DataDir, True, True, True);
+        if DirExists(LegacyDataDir) then
+          DelTree(LegacyDataDir, True, True, True);
+        RegDeleteKeyIncludingSubkeys(HKCU, 'Software\EssentialsPhotoGallery\EssentialsPhotoGallery');
         RegDeleteKeyIncludingSubkeys(HKCU, 'Software\PhotoGallery64');
       end;
     end;

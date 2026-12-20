@@ -18,7 +18,7 @@ RECIPE_SCHEMA_VERSION = 1
 RECIPE_ENGINE_VERSION = 1
 
 _CURVE_FIELDS = frozenset({"curve_rgb", "curve_r", "curve_g", "curve_b"})
-_LUT_PREFIX = "lut:"
+_LUT_PREFIXES = ("cube:", "lut:")
 
 
 def _normalize_curve_for_json(pts: Any) -> list[list[float]]:
@@ -175,11 +175,14 @@ def deserialize_recipe_envelope(
 
     missing_lut = False
     eff = kwargs.get("effect", "none")
-    if isinstance(eff, str) and eff.startswith(_LUT_PREFIX):
-        lut_path = Path(eff[len(_LUT_PREFIX) :])
-        if not lut_path.is_file():
-            kwargs["effect"] = "none"
-            missing_lut = True
+    if isinstance(eff, str):
+        for prefix in _LUT_PREFIXES:
+            if eff.startswith(prefix):
+                lut_path = Path(eff[len(prefix) :])
+                if not lut_path.is_file():
+                    kwargs["effect"] = "none"
+                    missing_lut = True
+                break
 
     recipe = PhotoAdjustmentRecipe(**kwargs)
     meta: dict[str, Any] = {

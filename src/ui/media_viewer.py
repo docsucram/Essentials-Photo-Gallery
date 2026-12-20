@@ -4042,7 +4042,7 @@ class SingleMediaViewer(QWidget):
         import json
         from PySide6.QtCore import QSettings
 
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         raw = settings.value("crop/custom_ratios", "[]")
         try:
             items = json.loads(raw) if isinstance(raw, str) else list(raw or [])
@@ -4064,7 +4064,7 @@ class SingleMediaViewer(QWidget):
         import json
         from PySide6.QtCore import QSettings
 
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         settings.setValue("crop/custom_ratios", json.dumps(self._saved_custom_ratios))
 
     def _rebuild_crop_ratio_combo(self, select_text: str | None = None) -> None:
@@ -6620,7 +6620,7 @@ class SingleMediaViewer(QWidget):
             from PySide6.QtCore import QSettings
 
             saved_wm = str(
-                QSettings("PhotoGallery64", "PhotoGallery64").value("markup/watermark_text", "") or ""
+                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("markup/watermark_text", "") or ""
             ).strip()
             if saved_wm:
                 return saved_wm if saved_wm.startswith("©") else f"© {saved_wm}"
@@ -8309,17 +8309,10 @@ class SingleMediaViewer(QWidget):
             y0 = max(0, (th - crop_h) // 2)
             cropped = target_np[y0 : y0 + crop_h, :]
 
+        from src.imaging.look_catalog import BUILTIN_LOOKS
+
         thumb = cv2.resize(cropped, (render_w, render_h), interpolation=cv2.INTER_AREA)
-        effect_keys = [
-            "none",
-            "classic_chrome",
-            "warm_portrait",
-            "vivid_landscape",
-            "matte_vintage",
-            "fine_art_bw",
-            "cool_cinema",
-            "sepia",
-        ]
+        effect_keys = [spec.id for spec in BUILTIN_LOOKS]
         result: dict[str, QPixmap] = {}
         for eff in effect_keys:
             rec = PhotoAdjustmentRecipe(effect=eff)

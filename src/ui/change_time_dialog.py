@@ -287,7 +287,7 @@ class ChangeTimeTakenDialog(QDialog):
         if not self._write_back_paused:
             self.chk_write_files.setChecked(True)
         else:
-            saved_val = QSettings("PhotoGallery64", "PhotoGallery64").value("ui/change_time_write_files", False)
+            saved_val = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/change_time_write_files", False)
             self.chk_write_files.setChecked(str(saved_val).lower() in ("1", "true", "yes"))
         vbox.addWidget(self.chk_write_files)
 
@@ -771,7 +771,7 @@ def execute_change_time_taken_dialog(
     main_window.right_tag_dock.bind_selection(selected_ids, summary)
 
     if wb_paused:
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue(
+        QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue(
             "ui/change_time_write_files", dlg.should_write_to_files()
         )
 

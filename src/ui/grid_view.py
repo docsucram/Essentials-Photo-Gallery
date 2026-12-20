@@ -577,6 +577,7 @@ class MediaCardDelegate(QStyledItemDelegate):
         self._hover_preview_media_id: int | None = None
         self._hover_preview_pixmap: QPixmap | None = None
         self._hover_preview_progress: float = -1.0
+        self._edit_preview_pixmaps: dict[int, QPixmap] = {}
         self.face_crop_person_id: int | None = None
         self.thumb_repo: Any | None = None
         self.dark_mode: bool = False
@@ -1228,14 +1229,18 @@ class MediaCardDelegate(QStyledItemDelegate):
     def _resolve_pixmap(self, media_id: int | None) -> QPixmap | None:
         if media_id is None:
             return None
-        if (
-            self.face_crop_person_id is None
-            and self._hover_preview_media_id is not None
-            and int(media_id) == self._hover_preview_media_id
-            and self._hover_preview_pixmap is not None
-            and not self._hover_preview_pixmap.isNull()
-        ):
-            return self._hover_preview_pixmap
+        mid_int = int(media_id)
+        if self.face_crop_person_id is None:
+            edit_pm = self._edit_preview_pixmaps.get(mid_int)
+            if edit_pm is not None and not edit_pm.isNull():
+                return edit_pm
+            if (
+                self._hover_preview_media_id is not None
+                and mid_int == self._hover_preview_media_id
+                and self._hover_preview_pixmap is not None
+                and not self._hover_preview_pixmap.isNull()
+            ):
+                return self._hover_preview_pixmap
         pixmap: QPixmap | None = None
         if self.face_crop_person_id is not None:
             key = (int(media_id), int(self.face_crop_person_id))
@@ -2156,7 +2161,7 @@ class ThumbnailGridView(QListView):
         self._scroll_indicator_timer.timeout.connect(self._scroll_indicator.hide)
 
         self._group_index_enabled: bool = bool(
-            QSettings("PhotoGallery64", "PhotoGallery64").value("ui/show_group_index", True, type=bool)
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/show_group_index", True, type=bool)
         )
         self._scrubber_rail = GroupScrubberRail(self)
         self._scrubber_rail.hide()
@@ -2399,6 +2404,7 @@ class ThumbnailGridView(QListView):
         if hasattr(bar, "geometry_changed"):
             bar.geometry_changed.connect(self._update_top_bars_geometry)
             bar.geometry_changed.connect(self._sync_metrics_and_scrollbar)
+            bar.geometry_changed.connect(self._scroll_debounce.start)
         self._update_top_bars_geometry()
 
     def set_person_header(self, person_id: int | None) -> None:
@@ -2495,7 +2501,7 @@ class ThumbnailGridView(QListView):
         val = bool(enabled)
         changed = val != getattr(self, "_group_index_enabled", True)
         self._group_index_enabled = val
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/show_group_index", val)
+        QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/show_group_index", val)
         self._sync_scrubber_rail()
         self._sync_metrics_and_scrollbar()
         if changed:
@@ -2672,12 +2678,14 @@ class ThumbnailGridView(QListView):
                 self.card_delegate.set_visible_details(self._stashed_visible_details)
                 delattr(self, "_stashed_visible_details")
             self._grid_spacing = 8
+        self.card_delegate._scaled_pixmap_cache.clear()
         self.card_delegate.set_layout_mode(mode)
         self.catalog_model.set_layout_mode(mode)
         self._sync_metrics_and_scrollbar()
         if prev_selected_ids:
             self.set_selected_media_ids(prev_selected_ids, scroll_lead=False)
         self._restore_viewport_anchor(anchor_mid, anchor_rel_y)
+        self._emit_visible_range()
         self._scroll_debounce.start()
 
     def set_visible_details(self, details: set[str]) -> None:
@@ -2814,8 +2822,13 @@ class ThumbnailGridView(QListView):
             self.card_delegate.paint(painter, opt, idx)
 
             mid = self.catalog_model.media_id_at(idx)
-            if mid is not None and mid not in self.catalog_model.pixmap_cache:
-                missing_mids.append(mid)
+            if mid is not None:
+                crop_pid = getattr(self.card_delegate, "face_crop_person_id", None)
+                if mid not in self.catalog_model.pixmap_cache or (
+                    crop_pid is not None
+                    and (int(mid), int(crop_pid)) not in self.card_delegate._face_crop_cache
+                ):
+                    missing_mids.append(mid)
 
         if missing_mids and not self._scroll_debounce.isActive():
             self._scroll_debounce.start()
@@ -3629,7 +3642,34 @@ class ThumbnailGridView(QListView):
     def hideEvent(self, event: QEvent) -> None:
         if hasattr(self, "hover_preview_controller"):
             self.hover_preview_controller.clear()
+        self.clear_edit_preview_pixmaps()
         super().hideEvent(event)
+
+    def _repaint_media_ids(self, media_ids: set[int]) -> None:
+        if not media_ids or self.catalog_model is None:
+            return
+        vp = self.viewport()
+        for mid in media_ids:
+            idx = self.catalog_model.index_for_media_id(int(mid))
+            if idx.isValid():
+                rect = self.visualRect(idx)
+                if rect.isValid() and not rect.isEmpty():
+                    vp.update(rect)
+
+    def set_edit_preview_pixmaps(self, mapping: dict[int, QPixmap]) -> None:
+        if self.card_delegate is None:
+            return
+        prev_keys = set(self.card_delegate._edit_preview_pixmaps.keys())
+        new_map = {int(k): v for k, v in mapping.items() if v is not None and not v.isNull()}
+        self.card_delegate._edit_preview_pixmaps = new_map
+        self._repaint_media_ids(prev_keys | set(new_map.keys()))
+
+    def clear_edit_preview_pixmaps(self) -> None:
+        if self.card_delegate is None or not self.card_delegate._edit_preview_pixmaps:
+            return
+        prev_keys = set(self.card_delegate._edit_preview_pixmaps.keys())
+        self.card_delegate._edit_preview_pixmaps = {}
+        self._repaint_media_ids(prev_keys)
 
     def leaveEvent(self, event: QEvent) -> None:
         if hasattr(self, "hover_preview_controller"):
@@ -4679,8 +4719,15 @@ class ThumbnailGridView(QListView):
         if self.catalog_model is None or self.catalog_model.rowCount() == 0:
             return []
 
+        if (
+            self.catalog_model.layout_mode in ("mosaic", "masonry")
+            and not self.catalog_model._mosaic_raw
+        ):
+            self._sync_metrics_and_scrollbar()
+
         _, cell_h = self._cell_dimensions()
-        buf_px = max(240, buffer_rows * cell_h)
+        row_h = max(cell_h, self._thumb_size) if self.catalog_model.layout_mode in ("mosaic", "masonry") else cell_h
+        buf_px = max(240, buffer_rows * row_h)
         scroll_y = max(0, self.verticalScrollBar().value())
         vp_h = max(cell_h, self.viewport().height())
 
@@ -4762,6 +4809,7 @@ class ThumbnailGridView(QListView):
     def _on_selection_changed(self, _selected, _deselected) -> None:
         if self.catalog_model is None:
             return
+        self.clear_edit_preview_pixmaps()
         ids = self.selected_media_ids()
         self.catalog_model.set_selected_media_ids(ids)
         lead_id = self.lead_selected_media_id()

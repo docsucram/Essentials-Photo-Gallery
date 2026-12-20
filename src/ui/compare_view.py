@@ -1302,7 +1302,7 @@ class CompareMediaView(QWidget):
         self._repo: Any = None
         self._thumb_repo: Any = None
         self._theme_name: str = "wlpg_aero"
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         self._dark_backdrop: bool = bool(settings.value(self._SETTINGS_DARK_BACKDROP, False, type=bool))
         self._is_dark: bool = False
 
@@ -1388,7 +1388,7 @@ class CompareMediaView(QWidget):
 
     def set_dark_backdrop(self, enabled: bool) -> None:
         self._dark_backdrop = bool(enabled)
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue(self._SETTINGS_DARK_BACKDROP, self._dark_backdrop)
+        QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue(self._SETTINGS_DARK_BACKDROP, self._dark_backdrop)
         self._apply_effective_theme()
         self.controls_state_changed.emit()
 

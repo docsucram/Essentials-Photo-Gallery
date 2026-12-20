@@ -272,7 +272,7 @@ class FaceEngine:
         try:
             from PySide6.QtCore import QSettings
 
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             if min_size is None and settings.contains("face_min_size"):
                 eff_min_size = int(settings.value("face_min_size", 40))
             if min_score is None and settings.contains("face_min_score"):
@@ -317,7 +317,7 @@ class FaceEngine:
     ) -> None:
         try:
             from PySide6.QtCore import QSettings
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             if min_size == 40 and settings.contains("face_min_size"):
                 min_size = int(settings.value("face_min_size", 40))
             if min_score == 0.65 and settings.contains("face_min_score"):

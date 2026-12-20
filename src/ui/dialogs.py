@@ -71,7 +71,7 @@ def _resolve_dialog_is_dark(parent: QWidget | None = None, is_dark: bool | None 
                 return bool(cand._is_dark)
             if getattr(cand, "current_theme", None) is not None:
                 return is_dark_theme(cand.current_theme)
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     return is_dark_theme(str(settings.value("theme", "wlpg_aero") or ""))
 
 
@@ -363,7 +363,7 @@ class AppSettingsDialog(QDialog):
         )
 
         # Load Save as copy settings from QSettings if not explicitly passed
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         self._init_save_copy_location = save_copy_location if save_copy_location is not None else str(settings.value("save_copy_location", "original"))
         self._init_save_copy_custom_folder = save_copy_custom_folder if save_copy_custom_folder is not None else str(settings.value("save_copy_custom_folder", "") or "")
         self._init_save_copy_naming = save_copy_naming if save_copy_naming is not None else str(settings.value("save_copy_naming_pattern", "{stem}_edited"))
@@ -548,7 +548,7 @@ class AppSettingsDialog(QDialog):
             "Also create .xmp sidecar files for Camera RAW files", grp_meta
         )
         self.chk_write_raw_sidecars.setChecked(
-            QSettings("PhotoGallery64", "PhotoGallery64").value("metadata/write_raw_sidecars", False, type=bool)
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("metadata/write_raw_sidecars", False, type=bool)
         )
         self.chk_write_raw_sidecars.setEnabled(self.chk_write_to_files.isChecked())
         self.chk_write_raw_sidecars.setStyleSheet("padding-left: 20px;")
@@ -591,7 +591,7 @@ class AppSettingsDialog(QDialog):
             "Automatically check for updates on startup", grp_updates
         )
         self.chk_auto_check_updates.setChecked(
-            QSettings("PhotoGallery64", "PhotoGallery64").value(AUTO_UPDATE_CHECK_KEY, True, type=bool)
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(AUTO_UPDATE_CHECK_KEY, True, type=bool)
         )
         self.chk_auto_check_updates.setToolTip(
             "Checks for newer releases after launch on the chosen schedule and shows a quiet link in the status bar—no usage data is ever sent (queries GitHub Releases API)."
@@ -664,7 +664,7 @@ class AppSettingsDialog(QDialog):
         v_imp.setContentsMargins(14, 14, 14, 14)
         v_imp.setSpacing(10)
 
-        imp_settings = QSettings("PhotoGallery64", "ImportWizard")
+        imp_settings = QSettings("EssentialsPhotoGallery", "ImportWizard")
 
         imp_group = QGroupBox("Cameras, Phones, SD Cards && USB Drives", tab_import)
         self.imp_frame = imp_group
@@ -1819,7 +1819,7 @@ class AppSettingsDialog(QDialog):
     def _save_copy_preferences(self) -> None:
         from src.version import AUTO_UPDATE_CHECK_KEY, AUTO_UPDATE_FREQ_KEY
 
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         settings.setValue("save_copy_location", self.save_copy_location())
         settings.setValue("save_copy_custom_folder", self.save_copy_custom_folder())
         settings.setValue("save_copy_naming_pattern", self.save_copy_naming_pattern())
@@ -1849,7 +1849,7 @@ class AppSettingsDialog(QDialog):
             self.scheduled_backup_group.save_settings()
         # Persist Import Wizard defaults so Options -> Import directly drives ImportFromDeviceDialog
         if hasattr(self, "cmb_import_dest"):
-            imp_settings = QSettings("PhotoGallery64", "ImportWizard")
+            imp_settings = QSettings("EssentialsPhotoGallery", "ImportWizard")
             dest_val = self.cmb_import_dest.currentData() or self.cmb_import_dest.currentText()
             if dest_val:
                 imp_settings.setValue("dest_root", str(dest_val))
@@ -2004,7 +2004,7 @@ class AppSettingsDialog(QDialog):
                     self.lbl_integrity_badge.setStyleSheet(f"font-size: 8.5pt; font-weight: 600; color: {warn_col};")
                     self.lbl_integrity_badge.setText(f"⚠ Check failed: {err}")
                     return
-                QSettings("PhotoGallery64", "PhotoGallery64").setValue(
+                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue(
                     "db/last_thumb_quick_check_ts",
                     int(datetime.datetime.now(datetime.timezone.utc).timestamp()),
                 )
@@ -3026,7 +3026,7 @@ class ResizePhotoDialog(QDialog):
     # Preset Persistence
     # ------------------------------------------------------------------
     def _load_custom_presets(self) -> list[dict[str, Any]]:
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         raw = settings.value(self._SETTINGS_KEY, "[]")
         try:
             items = json.loads(raw) if isinstance(raw, str) else list(raw or [])
@@ -3035,7 +3035,7 @@ class ResizePhotoDialog(QDialog):
         return [it for it in items if isinstance(it, dict) and "name" in it]
 
     def _save_custom_presets(self) -> None:
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         settings.setValue(self._SETTINGS_KEY, json.dumps(self._custom_presets))
 
     def _rebuild_presets_combo(self, select_index: int | None = None, select_name: str | None = None) -> None:
@@ -3894,7 +3894,7 @@ class UnsavedChangesDialog(QDialog):
         )
 
         _orig_mode = normalize_storage_mode(
-            QSettings("PhotoGallery64", "PhotoGallery64").value(ORIGINALS_STORAGE_MODE_KEY)
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(ORIGINALS_STORAGE_MODE_KEY)
         )
         _backup_loc = ".OriginalFiles/" if _orig_mode == STORAGE_MODE_PER_FOLDER else "Original Images"
 
@@ -4782,7 +4782,7 @@ class AboutDialog(QDialog):
             from src.version import APP_VERSION, AUTO_UPDATE_LAST_CHECK_KEY, is_newer_version
             import time
 
-            QSettings("PhotoGallery64", "PhotoGallery64").setValue(AUTO_UPDATE_LAST_CHECK_KEY, int(time.time()))
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue(AUTO_UPDATE_LAST_CHECK_KEY, int(time.time()))
             latest_ver = str(info.get("version") or "")
             if not is_newer_version(latest_ver, APP_VERSION):
                 self.lbl_update_status.setText(f"✓ You are running the latest version ({APP_VERSION}).")
@@ -4837,7 +4837,7 @@ def prompt_and_download_lama_addon(
     if get_lama_model_status().get("installed"):
         return True
 
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     if bool(settings.value("ai/lama_prompted", False, type=bool)):
         return True
 

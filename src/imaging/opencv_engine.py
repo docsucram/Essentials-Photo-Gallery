@@ -536,107 +536,13 @@ def _apply_effect_grade(rgb_img: np.ndarray, effect_name: str) -> np.ndarray:
     if effect_name in ("none", "as_shot", "", None):
         return rgb_img
 
-    if str(effect_name).startswith("cube:"):
-        return _load_and_apply_cube_lut(rgb_img, str(effect_name)[5:])
+    eff_str = str(effect_name)
+    if eff_str.startswith("cube:"):
+        return _load_and_apply_cube_lut(rgb_img, eff_str[5:])
 
-    if effect_name == "natural":
-        f = rgb_img.astype(np.float32) / 255.0
-        diff = f - 0.5
-        f = np.clip(0.5 + diff * 1.10 - 0.15 * (diff ** 3), 0.0, 1.0)
-        hsv = cv2.cvtColor((f * 255.0).astype(np.uint8), cv2.COLOR_RGB2HSV).astype(np.float32)
-        hsv[:, :, 1] = np.clip(hsv[:, :, 1] * 1.06, 0.0, 255.0)
-        return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
+    from src.imaging.film_looks import apply_builtin_film_look
 
-    if effect_name == "portrait":
-        f = rgb_img.astype(np.float32) / 255.0
-        diff = f - 0.5
-        f = np.clip(0.5 + diff * 0.94 + 0.02, 0.0, 1.0)
-        f[:, :, 0] = np.clip(f[:, :, 0] * 1.04 + 0.01, 0.0, 1.0)
-        f[:, :, 2] = np.clip(f[:, :, 2] * 0.97, 0.0, 1.0)
-        return (f * 255.0).astype(np.uint8)
-
-    # 1. Classic Chrome (Fujifilm style: rich cyan skies, soft warm reds, dense contrast)
-    if effect_name == "classic_chrome":
-        f = rgb_img.astype(np.float32) / 255.0
-        # Boost contrast
-        diff = f - 0.5
-        f = 0.5 + diff * 1.15 - 0.2 * (diff ** 3)
-        # Shift sky cyan and mute reds
-        f[:, :, 0] = np.clip(f[:, :, 0] * 0.96 + 0.02, 0.0, 1.0)
-        f[:, :, 2] = np.clip(f[:, :, 2] * 1.05, 0.0, 1.0)
-        # Gentle desaturation of greens/yellows
-        hsv = cv2.cvtColor((np.clip(f, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2HSV).astype(np.float32)
-        hsv[:, :, 1] *= 0.88
-        return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
-
-    # 2. Warm Portrait / Warm Print (Kodak Portra style: warm golden skin tones, soft pastel highlights)
-    elif effect_name in ("warm_print", "warm_portrait", "warm"):
-        f = rgb_img.astype(np.float32) / 255.0
-        # Warm golden highlight roll-off
-        f[:, :, 0] = np.clip(f[:, :, 0] * 1.08 + 0.02, 0.0, 1.0)
-        f[:, :, 1] = np.clip(f[:, :, 1] * 1.02 + 0.01, 0.0, 1.0)
-        f[:, :, 2] = np.clip(f[:, :, 2] * 0.92, 0.0, 1.0)
-        # Soft contrast
-        f = np.clip(f * 0.95 + 0.05, 0.0, 1.0)
-        return (f * 255.0).astype(np.uint8)
-
-    # 3. Vivid / Vivid Landscape (Velvia style: punchy dynamic range, deep emerald greens, vibrant skies)
-    elif effect_name in ("vivid", "vivid_landscape"):
-        f = rgb_img.astype(np.float32) / 255.0
-        diff = f - 0.5
-        f = 0.5 + diff * 1.25 - 0.3 * (diff ** 3)
-        f = np.clip(f, 0.0, 1.0)
-        u8 = (f * 255.0).astype(np.uint8)
-        hsv = cv2.cvtColor(u8, cv2.COLOR_RGB2HSV).astype(np.float32)
-        hsv[:, :, 1] = np.clip(hsv[:, :, 1] * 1.35, 0.0, 255.0)
-        return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
-
-    # 4. Matte Vintage (Lifted film blacks, subtle warm split shadows)
-    elif effect_name == "matte_vintage":
-        f = rgb_img.astype(np.float32) / 255.0
-        # Lift blacks to ~0.08
-        f = f * 0.88 + 0.08
-        # Warm split toning in shadows
-        shadow_weight = np.clip(1.0 - f, 0.0, 1.0)
-        f[:, :, 0] += shadow_weight[:, :, 0] * 0.04
-        f[:, :, 2] -= shadow_weight[:, :, 2] * 0.03
-        return (np.clip(f, 0.0, 1.0) * 255.0).astype(np.uint8)
-
-    # 5. Monochrome / Fine Art B&W (Acros / Ilford style: deep rich blacks, luminous midtones, crisp microcontrast)
-    elif effect_name in ("monochrome", "fine_art_bw", "bw", "bw_contrast", "high_contrast_bw"):
-        gray = cv2.cvtColor(rgb_img, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255.0
-        diff = gray - 0.5
-        mult = 1.45 if effect_name in ("bw_contrast", "high_contrast_bw") else 1.25
-        gray = np.clip(0.5 + diff * mult - 0.25 * (diff ** 3), 0.0, 1.0)
-        u8_gray = (gray * 255.0).astype(np.uint8)
-        return cv2.cvtColor(u8_gray, cv2.COLOR_GRAY2RGB)
-
-    # 6. Cool Cinema (Teal shadows & warm golden highlights)
-    elif effect_name in ("cool_cinema", "cool", "cyanotype"):
-        f = rgb_img.astype(np.float32) / 255.0
-        lum = 0.2126 * f[:, :, 0] + 0.7152 * f[:, :, 1] + 0.0722 * f[:, :, 2]
-        shadow_mask = np.clip(1.0 - lum / 0.6, 0.0, 1.0)[:, :, None]
-        high_mask = np.clip((lum - 0.4) / 0.6, 0.0, 1.0)[:, :, None]
-        # Teal in shadows
-        f[:, :, 1] += shadow_mask[:, :, 0] * 0.04
-        f[:, :, 2] += shadow_mask[:, :, 0] * 0.12
-        # Warm in highlights
-        f[:, :, 0] += high_mask[:, :, 0] * 0.07
-        f[:, :, 1] += high_mask[:, :, 0] * 0.03
-        return (np.clip(f, 0.0, 1.0) * 255.0).astype(np.uint8)
-
-    # Legacy Sepia
-    elif effect_name == "sepia":
-        sepia_mat = np.array(
-            [[0.393, 0.769, 0.189],
-             [0.349, 0.686, 0.168],
-             [0.272, 0.534, 0.131]],
-            dtype=np.float32,
-        )
-        transformed = cv2.transform(rgb_img, sepia_mat)
-        return np.clip(transformed, 0, 255).astype(np.uint8)
-
-    return rgb_img
+    return apply_builtin_film_look(rgb_img, eff_str, film_grain_fn=_apply_film_grain)
 
 
 def render_adjusted_image(

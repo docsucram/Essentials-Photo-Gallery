@@ -4,6 +4,86 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.39.0
+
+**Essentials Photo Gallery 0.39.0** adds **Gallery-mode Quick Adjustments & live hover previews**, an upgraded 15-look **Curated Film Looks** catalog with six new looks (**Grand Pastel**, **Kodak Gold 200**, **Classic Neg**, **Ilford HP5 B&W**, **Soft Editorial**, and **CineStill 800T**), reusable **Custom User Edit Presets**, Single Person View **Masonry** and **Face Crops** fixes, four-theme People Directory polish, larger secondary-view zoom, and Quick Access Toolbar updates.
+
+### What's New
+
+- **Gallery-Mode Quick Adjustments & Live Hover Previews:** Hid canvas-only tools (Crop, Spot fix, Markup, Fine tune, Depth & light) from the Edit ribbon in Grid View while keeping Auto adjust, Straighten, Colour, Exposure, Copy/Paste edits, Effects, and Revert to original accessible in place; hovering Effects, Exposure, Colour, or saved user presets previews changes live on up to 12 visible selected cached thumbnails without reading from disk, and applying or reverting quick edits stays in Grid View with untouched originals backed up for safe revert.
+- **Curated Film Looks & Unified Catalog:** Unified the Ribbon **Effects** gallery and the Fine Tune **Look** dropdown onto one 15-look catalog—upgrading **Classic Chrome**, **Warm Portrait**, **Vivid Landscape**, **Matte Vintage**, **Acros B&W**, and **Cool Cinema** while adding **Classic Neg**, **Kodak Gold 200**, **Soft Editorial**, **Grand Pastel**, **CineStill 800T**, and **Ilford HP5 B&W**.
+- **Custom User Edit Presets:** Save, rename, and delete your own reusable editing recipes right from Fine Tune → **Presets**, preview and apply them from the **My Presets** section of the Ribbon **Effects** menu (in both Single Image View and Gallery View), and preserve each photo's own crop, straighten, perspective, and selective points automatically.
+
+### Improvements & Fixes
+
+- **Single Person View Masonry & Face Crops Reliability:** Fixed blank thumbnails when scrolling midway through large **Masonry** or **Mosaic** galleries, refreshed visible thumbnails after the person header resizes, kept the **Full Photos** / **Face Crops** toggle synchronized with the grid when switching or refreshing a person, and cleared stale scaled thumbnail caches when toggling between modes or changing layouts.
+- **Person Header Suggestion Counts & Live Sync:** Confirming or rejecting inline face suggestions in the person header now updates the photo grid, header photo count, and Left Navigation People counts together, displays the true total pending suggestion count (such as *Showing 8 of N suggestions*), and decodes cached face-crop thumbnails reliably.
+- **Four-Theme People Directory & Merge Dialog Styling:** Styled the person header bar, inline suggestion cards, *View all suggestions…* link, sort dropdown, *Review Face Suggestions* button, unnamed-person context menu, and both **Merge People** confirmation dialogs across Light Aero, Light Modern, Dark Studio, and Dark Modern themes with matching dark title bars.
+- **People Directory Responsiveness & Consistency:** Kept drag-to-merge responsive by recalculating merged face centroids in the background, aligned Named and Unnamed grid column spacing, cleaned up background database connections when loading the People directory, and made fallback avatar colors deterministic across restarts.
+- **Larger Maximum Zoom in Timeline, People & Albums:** Raised the maximum zoom card size by 30% in the **Visual Timeline**, **People**, and **Albums** views so you can inspect larger covers and avatars with the zoom slider or `Ctrl+Wheel`.
+- **Albums View & People View in Quick Access Toolbar Menus:** Added **Albums View** to the Quick Access Toolbar customize menu, linked the ribbon's **Albums** and **People** buttons to their built-in Quick Access Toolbar entries, and included **Albums View** and **People View** toggles in the Quick Access Toolbar right-click menu.
+- **Gallery Quick-Edit & LUT Fixes:** Fixed Gallery **Auto Straighten** saving its detected angle, fixed Gallery **Auto Adjust** preserving every checked adjustment option, kept legacy look aliases in sync between the Ribbon and Fine Tune pane, and fixed missing `.cube` LUT file detection when reopening saved recipes.
+- **Unified Settings & Local Data Storage:** Standardized settings and local app data under `EssentialsPhotoGallery` (`%LOCALAPPDATA%\EssentialsPhotoGallery`), automatically migrating existing data folders and preferences from earlier installs on first launch.
+- **Change Time Taken Upgrades & Ribbon Height Fix:** Added day-first, WhatsApp, screenshot, and `FB_IMG` filename date parsing, a fixed `560 px` dialog width with a scrollable preview table (up to 500 rows), mode-accurate zero-match status text, full four-theme styling, and decoupled file modified-time-only updates; fixed a ribbon height gap when toggling layouts or removing the embedded scope bar.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Masonry / Mosaic Visibility & Face-Crop Sync (`src/ui/grid_view.py`, `src/ui/main_window.py`):**
+  - Updated `ThumbnailGridView.visible_media_ids()` to ensure `_mosaic_raw` is computed before querying `visible_vrows_in_rect()`, and scaled `buf_px` with `max(cell_h, self._thumb_size)` in `"mosaic"` / `"masonry"` modes.
+  - Connected `PersonHeaderBar.geometry_changed` to `_scroll_debounce.start` in `ThumbnailGridView.set_person_header_bar()`, cleared `card_delegate._scaled_pixmap_cache` and called `_emit_visible_range()` in `set_layout_mode()`, and checked missing `_face_crop_cache` entries in `paintEvent()`.
+  - Added `MainWindow._prefetch_visible_thumbnails()`, cleared `card_delegate._scaled_pixmap_cache` in `_on_person_view_mode_changed()`, triggered `_prefetch_visible_thumbnails()` on view-mode and header-geometry changes, and passed `preserve_view_mode=True` in `invalidate_face_crop_ui()`.
+
+- **`PersonHeaderBar` Signals, Counts & `ThemeTokens` Styling (`src/ui/person_header_bar.py`, `src/db/repository.py`):**
+  - Added `suggestions_updated = Signal(int)` emitted on inline confirm/reject/confirm-all, and extracted `handle_person_suggestions_updated()` + `wire_person_header_signals()` in `src/ui/person_header_bar.py` to sync `MainWindow` navigation, grid, and `refresh_photo_count()`.
+  - Emitted `view_mode_changed.emit("photos")` in `load_unnamed_person()` and `load_person(..., preserve_view_mode=False)`, preserving `"crops"` when `preserve_view_mode=True` for the same person.
+  - Added `CatalogRepository.count_unconfirmed_suggestions_for_person()` to display true total pending counts and `"Showing X of N suggestions"` when `total > 8`.
+  - Added `PersonHeaderBar.apply_theme_mode()` (delegating `set_dark_mode()` to it) using `get_theme_tokens()`, `button_qss()`, `scrollbar_qss()` on `strip_scroll`, and `tok.accent` / `tok.accent_hover` on `btn_review_all`; themed `_QuickFaceSuggestionCard` and `make_square_face_thumbnail(..., is_dark=...)`.
+  - Set `setAutoDelete(False)` on `_FaceSuggestionCropWorker`, retained/released active workers via `_active_crop_workers` and `batch_finished`, connected signals with `Qt.ConnectionType.QueuedConnection`, stripped `PG64THMB` 8-byte headers in `_generate_face_crop_webp()`, and added `from collections.abc import Sequence`.
+
+- **`PeopleDirectoryView` & `people_grid_canvas.py` Fixes (`src/ui/people_directory_view.py`, `src/ui/people_grid_canvas.py`):**
+  - Styled `MergePeopleDialog` and `_MergeConfirmDialog` from `ThemeTokens` (`dialog_base_qss()`, `button_qss()`, `scrollbar_qss()`) and called `apply_windows_dark_titlebar()` in `showEvent()`.
+  - Replaced the hardcoded `#FFFFFF` context menu stylesheet in `_UnnamedPersonCard.contextMenuEvent()` with `menu_stylesheet()`.
+  - Styled `btn_review_suggestions` via `_apply_review_suggestions_style()` (`button_qss()`) and `cmb_sort` via `build_combobox_qss(tok.is_dark, compact=False)`.
+  - Closed thread-local DB connections in `_NamedLoadWorker.run()` `finally:` and connected `sig.done` with `Qt.ConnectionType.QueuedConnection`.
+  - Updated `_on_drag_merge_person()` to pass `recalculate_centroid=False` and call `_schedule_centroid_recalculation()`, aligned `_calc_cols()` spacing with `H_SPACING = 10`, and replaced `hash()` with `zlib.crc32(safe_name.encode("utf-8")) % 360` in `people_grid_canvas._initials_color()`.
+
+- **Gallery-Mode Quick Adjustments & Hover Previews (`src/ui/grid_quick_edit_helper.py`, `src/ui/ribbon_toolbar.py`, `src/ui/ribbon_widgets.py`, `src/ui/grid_view.py`, `src/ui/ribbon_action_dispatcher.py`, `src/ui/main_window.py`):**
+  - Updated `RibbonToolbar._set_edit_tab_mode()` to hide canvas-only controls (`btn_edit_crop`, `btn_edit_spot_fix`/`btn_edit_retouch`/`btn_edit_red_eye`, `btn_edit_markup`, `btn_edit_fine_tune`, `btn_edit_depth_light`) in Grid View, added `can_copy_edits` / `can_revert` flags to `set_edit_grid_selection_enabled()`, and forwarded `effect_preview_requested` / `effect_preview_cancelled` from `_RibbonEffectsGallery`.
+  - Added `MediaCardDelegate._edit_preview_pixmaps` override and targeted `ThumbnailGridView.set_edit_preview_pixmaps()` / `clear_edit_preview_pixmaps()` repaints cleared automatically on hide or selection change.
+  - Added `src/ui/grid_quick_edit_helper.py` with `GridQuickEditPreviewController` (zero-disk-I/O live preview on up to 12 visible selected cached cards), `apply_quick_edit_in_grid()` (background `QRunnable` with `Original Images` vault backup, recipe persistence, and EXIF/ICC preservation), `revert_selection_in_grid()`, `refresh_grid_edit_swatch_thumbnails()`, and `selection_can_copy_and_revert()`.
+
+- **Secondary View Zoom Limits & QAT Menu Integration (`src/ui/timeline_view.py`, `src/ui/people_directory_view.py`, `src/ui/people_grid_canvas.py`, `src/ui/albums_view.py`, `src/ui/ribbon_qat_helpers.py`, `src/ui/ribbon_toolbar.py`, `src/ui/main_window.py`):**
+  - Raised `MAX_CARD_SIZE` / `MAX_AVATAR_SIZE` by 30% and unified clamp bounds in `TimelineView` (`340` → `442`), `PeopleDirectoryView` / `VirtualizedPeopleGridCanvas` (`180` → `234`), and `AlbumsView` (`280` → `364`).
+  - Added `src/ui/ribbon_qat_helpers.py` (`build_qat_action_map()`, `create_qat_albums_button()`, `create_qat_albums_action()`, `add_qat_view_actions_to_context_menu()`) to deduplicate QAT action-map lookups, add `btn_qat_albums` / `act_qat_albums` / `qat_albums_clicked` (wired to `MainWindow.open_albums_view()`), map `btn_view_albums` and `btn_view_people` in `_get_qat_key_for_widget()`, and expose `act_qat_albums` and `act_qat_people` directly in `_show_ribbon_context_menu()`.
+  - Fixed the Ribbon height gap by setting `QSizePolicy.Fixed` vertically and calling `_sync_ribbon_height()` after initialization and scope-bar removal.
+
+- **Unified Film Looks Catalog, Upgraded Grades & Edit Bug Fixes (`src/imaging/look_catalog.py`, `src/imaging/film_looks.py`, `src/imaging/opencv_engine.py`, `src/imaging/recipe_persistence.py`, `src/ui/grid_quick_edit_helper.py`, `src/ui/right_tag_dock.py`, `src/ui/ribbon_widgets.py`):**
+  - Added pure-stdlib `src/imaging/look_catalog.py` (`LookSpec`, `LOOK_ALIASES`, `BUILTIN_LOOKS`, `canonical_look_id()`) with 15 canonical looks and legacy alias resolution (passing `cube:` / `preset:` / `lut:` prefixes through unchanged).
+  - Extracted vectorized float32 NumPy/OpenCV film look math into `src/imaging/film_looks.py` (`apply_builtin_film_look()`), upgrading `classic_chrome`, `warm_portrait`, `vivid_landscape`, `matte_vintage`, `fine_art_bw`, and `cool_cinema` (deep black anchoring, skin-protected LAB vibrance, selective cyan sky shift) and adding `kodak_gold`, `classic_neg`, `ilford_hp5` (with deterministic grain via `_apply_film_grain`), `soft_editorial`, `cinestill_800t`, and `grand_pastel`; delegated `opencv_engine._apply_effect_grade()` to `film_looks`.
+  - Fixed `grid_quick_edit_helper._process_single_photo()` to write `recipe.straighten_deg` (instead of `straighten_angle`) for `auto_straighten` and copy all 15 `analyze_auto_adjust()` fields for `auto_adjust`.
+  - Updated `recipe_persistence.deserialize_recipe_envelope()` to check both `"cube:"` and legacy `"lut:"` prefixes for missing `.cube` LUT files.
+  - Drove both `TagAndCaptionDock.cmb_look_profile`, `_RibbonEffectsGallery._effects_data`, and single-viewer (`src/ui/media_viewer.py`) look thumbnail generation from the unified 15-look `BUILTIN_LOOKS` catalog and normalized look IDs via `canonical_look_id()` in `sync_recipe()` and `set_active_effect()`.
+
+- **Custom User Edit Presets (`src/core/edit_presets.py`, `src/ui/edit_presets_ui.py`, `src/ui/right_tag_dock.py`, `src/ui/ribbon_widgets.py`, `src/ui/grid_quick_edit_helper.py`, `src/ui/secondary_view_factory.py`, `src/ui/ribbon_action_dispatcher.py`, `src/ui/main_window.py`):**
+  - Added Qt-free, `cv2`-free `src/core/edit_presets.py` persisting `UserEditPreset` records atomically to `<get_app_data_dir()>/edit_presets.json` with `sanitize_recipe_for_preset()` (stripping `crop_rect`, `straighten_deg`, `straighten_ai_fill`, `perspective_v`/`h`, `flip_h`/`v`, `selective_points`, and `region_edits[*]["mask_strokes"]`), `apply_preset_to_recipe()`, and CRUD helpers.
+  - Extracted `ThemeTokens`-styled `PresetNameDialog` (using `button_qss("primary" / "secondary", ...)`), overwrite/delete confirmations, `refresh_user_presets_in_ui()`, `handle_save_user_preset()`, `apply_user_preset_to_viewer()`, and `preview_user_preset_in_viewer()` into `src/ui/edit_presets_ui.py` using `apply_windows_dark_titlebar()`.
+  - Added `Save…` (`btn_save_user_preset`) and `⋯` (`btn_manage_user_presets`) controls plus `set_user_presets()` and custom preset signals to `TagAndCaptionDock`; added a themed **My Presets** section with live preview thumbnails to `_RibbonEffectsGallery._show_all_effects_menu()`.
+  - Extended `GridQuickEditPreviewController.preview_effect()` and `_process_single_photo()` to support `"preset:<id>"` hover preview and in-place Gallery apply with original backups; wired lazy preset loading on Edit tab / Fine Tune entry and undoable viewer application + hover preview.
+
+- **Unified Branding, Settings & Local Data Migration (`src/utils/paths.py`, `src/ui/app_state_helper.py`, `main.py`, `src/ui/options_dialog.py`, `installer.iss`, `README.md`):**
+  - Updated canonical AppData directory resolution to `%LOCALAPPDATA%\EssentialsPhotoGallery` (`APP_DATA_DIR_NAME`) and added strictly Qt-free `migrate_legacy_appdata_if_needed()` (atomic `os.rename()` with graceful `OSError` fallback) plus `rewrite_legacy_appdata_prefix()` in `src/utils/paths.py`.
+  - Added `get_app_settings()` returning `QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")` and `migrate_legacy_qsettings_if_needed()` (sentinel `migration/settings_v1_migrated`, non-destructive copy from legacy `("PhotoGallery64", "PhotoGallery64")` and `("EssentialsPhotoGallery", "MainWindow")` stores, custom DB path prefix rewrite) in `src/ui/app_state_helper.py`, skipped automatically when `PYTEST_CURRENT_TEST` is set.
+  - Replaced legacy `QSettings("PhotoGallery64", "PhotoGallery64")`, `QSettings("EssentialsPhotoGallery", "MainWindow")`, `QSettings("PhotoGallery64", "ImportWizard")`, `PhotoGallery` model path, and `PhotoGallery64/1.0` User-Agent references across `src/` and `main.py`; updated `main.py` to set `organizationName="EssentialsPhotoGallery"` and `applicationName="Essentials Photo Gallery"`, and updated `run_fresh_start_extra_cleanup()` to clear both new and legacy `QSettings` stores.
+  - Updated `installer.iss` (keeping `AppId` unchanged) and `README.md` to use `{localappdata}\EssentialsPhotoGallery` with optional uninstall cleanup for legacy `{localappdata}\PhotoGallery`.
+
+- **Change Time Taken Upgrades (`src/core/date_repair.py`, `src/ui/change_time_dialog.py`, `src/workers/xmp_sync_worker.py`):**
+  - Expanded filename date parsing for day-first, WhatsApp, screenshot, and `FB_IMG` patterns, locked `ChangeTimeTakenDialog` to a fixed `560 px` width with a scrollable preview table (up to 500 rows) and mode-accurate zero-match status text, applied four-theme styling, and decoupled mtime-only file timestamp updates.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.38.0
 
 **Essentials Photo Gallery 0.38.0** introduces a photo-first **Duplicate & Burst Finder** overhaul with virtualized Side-by-Side and Grid views, a **redesigned Smart Album Builder** with rolling relative dates and per-album view defaults, **Office-style collapsed-ribbon flyouts**, **consistent Date Taken filtering** for undated files, and **USB camera (MTP/PTP) import** fixes.

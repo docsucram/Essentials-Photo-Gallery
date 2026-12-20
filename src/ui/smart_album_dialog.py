@@ -1139,7 +1139,7 @@ class SmartAlbumDialog(QDialog):
         theme_name = getattr(parent, "current_theme", None)
         if not theme_name:
             try:
-                v = QSettings("PhotoGallery64", "PhotoGallery64").value("ui/theme", None)
+                v = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/theme", None)
                 theme_name = str(v) if v else None
             except Exception:
                 theme_name = None

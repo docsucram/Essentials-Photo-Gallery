@@ -899,7 +899,7 @@ def _query_photon_forward(
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "PhotoGallery64/1.0 (Desktop Gallery Geotagger)",
+            "User-Agent": "EssentialsPhotoGallery/1.0 (Desktop Gallery Geotagger)",
             "Accept-Language": "en",
         },
     )
@@ -963,7 +963,7 @@ def _query_nominatim_forward(
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "PhotoGallery64/1.0 (Desktop Gallery Geotagger)",
+            "User-Agent": "EssentialsPhotoGallery/1.0 (Desktop Gallery Geotagger)",
             "Accept-Language": "en",
         },
     )
@@ -1205,7 +1205,7 @@ def reverse_geocode_online(
         req = urllib.request.Request(
             p_url,
             headers={
-                "User-Agent": "PhotoGallery64/1.0 (Desktop Gallery Geotagger)",
+                "User-Agent": "EssentialsPhotoGallery/1.0 (Desktop Gallery Geotagger)",
                 "Accept-Language": "en",
             },
         )
@@ -1238,7 +1238,7 @@ def reverse_geocode_online(
         req = urllib.request.Request(
             n_url,
             headers={
-                "User-Agent": "PhotoGallery64/1.0 (Desktop Gallery Geotagger)",
+                "User-Agent": "EssentialsPhotoGallery/1.0 (Desktop Gallery Geotagger)",
                 "Accept-Language": "en",
             },
         )

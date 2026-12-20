@@ -105,7 +105,7 @@ Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_
 
 ## Privacy, Backups &amp; Data Ownership
 
-- **Local catalog, relocatable storage:** Your catalog (`catalog.db`) and cached thumbnails (`thumbnails.db`) live in `%LOCALAPPDATA%\PhotoGallery\db\` and can be moved to another drive or backed up automatically on a schedule in **Options → Database**. There is no telemetry; the only optional network check is a configurable GitHub Releases update check (can be disabled in **Options → General**).
+- **Local catalog, relocatable storage:** Your catalog (`catalog.db`) and cached thumbnails (`thumbnails.db`) live in `%LOCALAPPDATA%\EssentialsPhotoGallery\db\` and can be moved to another drive or backed up automatically on a schedule in **Options → Database**. There is no telemetry; the only optional network check is a configurable GitHub Releases update check (can be disabled in **Options → General**).
 - **Catalog-only Safe Mode &amp; clean XMP write-back:** Metadata changes stay strictly in the local catalog unless you turn on **Write metadata to files**. When enabled, ratings, captions, nested keywords, GPS, capture dates, and confirmed MWG face regions embed in-file for JPEG, PNG, and WebP (and HEIC/AVIF/JXL, TIFF, DNG, and MP4/MOV when ExifTool is installed) while preserving third-party Lightroom/darktable fields and distinct `dc:title` values. Camera RAW `.xmp` sidecars remain strictly opt-in (defaulting to standard `photo.xmp` and updating existing `photo.xmp` or `photo.ext.xmp` sidecars in place). Static Albums, Smart Albums, Pick/Reject flags, AI search indexes, and re-editable edit sliders always stay in the local catalog. See the full [Privacy &amp; Data Ownership guide](https://docsucram.github.io/Essentials-Photo-Gallery/privacy/).
 - **Centralized Original Backups:** Before saving image edits, untouched originals are backed up automatically into a single **Original Images** folder alongside your database—keeping your photo folders clean for OneDrive or NAS sync while letting you **Revert to original** anytime (an opt-in per-folder `.OriginalFiles` mode is also available in **Options → Save &amp; Originals**).
 - **OneDrive Files On-Demand safe:** Cloud-only placeholder files are never opened by background scanners, thumbnailers, OCR, face detection, or duplicate hashing.
@@ -119,7 +119,7 @@ Uninstalling Essentials Photo Gallery (or removing its catalog) **never deletes 
 1. Open **Windows Settings → Apps → Installed apps**, find **Essentials Photo Gallery**, and select **Uninstall**.
 2. *(Optional)* To also remove the local catalog, thumbnail cache, logs, and optional downloaded add-ons:
    ```powershell
-   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\PhotoGallery"
+   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\EssentialsPhotoGallery"
    ```
 
 ---

@@ -118,7 +118,7 @@ if TYPE_CHECKING:
     from src.ui.smart_album_dialog import SmartAlbumDialog
     from src.ui.tag_someone_dialog import TagSomeoneDialog
 from src.utils.paths import get_icons_dir, get_themes_dir
-from src.ui.person_header_bar import PersonHeaderBar
+from src.ui.person_header_bar import PersonHeaderBar, wire_person_header_signals
 from src.ui.ribbon_toolbar import RibbonToolbar, make_wlpg_icon
 from src.ui.theme_tokens import is_dark_theme as _is_dark_theme
 from src.ui.right_tag_dock import TagAndCaptionDock
@@ -361,7 +361,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.person_header_bar.back_to_directory_requested.connect(self.open_people_directory_view)
         self.person_header_bar.review_suggestions_requested.connect(lambda pid: self.open_batch_people_view(person_id=pid))
         self.person_header_bar.open_media_requested.connect(self.open_single_viewer)
-        self.person_header_bar.view_mode_changed.connect(self._on_person_view_mode_changed)
+        wire_person_header_signals(self, self.person_header_bar)
         self.person_header_bar.person_renamed.connect(
             lambda pid, name: (self.refresh_navigation_and_autocomplete(), self.left_nav_dock.select_person(pid))
         )
@@ -419,7 +419,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._stacks_only: bool = False
         self._favourites_only: bool = False
         self._hide_docs_screenshots: bool = (
-            bool(QSettings("PhotoGallery64", "PhotoGallery64").value("ui/hide_docs_screenshots", False, type=bool))
+            bool(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/hide_docs_screenshots", False, type=bool))
             if "PYTEST_CURRENT_TEST" not in os.environ
             else False
         )
@@ -510,7 +510,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             try:
                 from src.ui.theme_tokens import get_theme_tokens
 
-                _s = QSettings("PhotoGallery64", "PhotoGallery64")
+                _s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
                 _t = _s.value("theme", type=str)
                 if _t:
                     initial_theme = get_theme_tokens(_t).name
@@ -540,7 +540,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             # exact final size/maximized state with zero resize jump or floating-dock flash.
             if "PYTEST_CURRENT_TEST" not in os.environ:
                 try:
-                    _gs = QSettings("PhotoGallery64", "PhotoGallery64")
+                    _gs = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
                     _geom = _gs.value("geometry")
                     if _geom is not None:
                         self.restoreGeometry(_geom)
@@ -1143,6 +1143,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.ribbon.redo_requested.connect(self._on_redo)
         self.ribbon.qat_thumbnails_clicked.connect(self.trigger_thumbnail_view)
         self.ribbon.qat_map_clicked.connect(self.show_map_view)
+        self.ribbon.qat_albums_clicked.connect(self.open_albums_view)
         self.ribbon.qat_people_clicked.connect(self.open_people_directory_view)
         if hasattr(self.ribbon, "map_location_chosen"):
             self.ribbon.map_location_chosen.connect(self._on_ribbon_map_location_chosen)
@@ -1365,8 +1366,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.ribbon.color_menu_about_to_show.connect(self._on_color_menu_about_to_show)
 
         # Ribbon Effects gallery hover real-time preview connections
-        self.ribbon.effects_gallery.effect_hovered.connect(self._on_effect_hovered)
-        self.ribbon.effects_gallery.effect_unhovered.connect(self._on_preview_cancelled)
+        self.ribbon.effect_preview_requested.connect(self._on_effect_hovered)
+        self.ribbon.effect_preview_cancelled.connect(self._on_preview_cancelled)
 
         # WorldMapView signals connected lazily when view is created in show_map_view()
 
@@ -1714,7 +1715,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 pdv.refresh_directory(force=True)
         try:
             persist_priv = bool(enabled) if (auth_mode == "none" and not has_private_pin()) else False
-            QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/show_private_folders", persist_priv)
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/show_private_folders", persist_priv)
         except Exception:
             pass
         self.statusBar().showMessage(
@@ -2636,7 +2637,7 @@ class PhotoGalleryMainWindow(QMainWindow):
     def _load_saved_mru_tags(self) -> list[str]:
         """Loads persisted most-recently-used descriptive tags from QSettings / settings.json."""
         try:
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             raw = settings.value("recent_descriptive_tags")
             if isinstance(raw, str) and raw.strip():
                 parsed = json.loads(raw)
@@ -2669,7 +2670,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             *[t for t in cur if t.lower() != clean.lower()],
         ][:15]
         try:
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             settings.setValue("recent_descriptive_tags", json.dumps(self._mru_descriptive_tags))
         except Exception:
             pass
@@ -3657,7 +3658,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                     fpath,
                     media_id=mid,
                     existing_backup_path=detail.get("original_backup_path"),
-                    storage_mode=str(QSettings("PhotoGallery64", "PhotoGallery64").value(ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL) or STORAGE_MODE_CENTRAL),
+                    storage_mode=str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL) or STORAGE_MODE_CENTRAL),
                     db_dir=resolve_db_dir_from_repo(self.catalog_repo),
                 )
                 with Image.open(fpath) as im:
@@ -3908,7 +3909,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def _on_nav_section_order_changed(self, order: list[str]) -> None:
         try:
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             settings.setValue("nav_section_order", json.dumps(order))
         except Exception:
             pass
@@ -3971,9 +3972,12 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._active_map_media_ids = None
             self.left_nav_dock.select_person(int(p[0]))
 
+    def _prefetch_visible_thumbnails(self) -> None: self.enqueue_visible_thumbnails(self.grid_view.visible_media_ids(buffer_rows=4))
+
     def _on_person_view_mode_changed(self, mode: str) -> None:
         """Toggles between full photos and face crops in the grid view."""
         self._face_crop_cancel.set()
+        self.card_delegate._scaled_pixmap_cache.clear()
         if mode == "crops":
             selected_pids = self.left_nav_dock.current_filter_state().get("person_ids", ())
             pid = selected_pids[0] if selected_pids else None
@@ -3995,6 +3999,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.card_delegate.set_face_crop_person_id(None)
             self._update_worker_monitor()
         self.grid_view._sync_metrics_and_scrollbar()
+        self._prefetch_visible_thumbnails()
 
     def _on_face_crop_ready(self, media_id: int, person_id: int, webp_blob: bytes) -> None:
         """Stores preloaded face crop pixmap into delegate cache and refreshes view."""
@@ -4041,7 +4046,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             cur_pid = getattr(self.person_header_bar, "current_person_id", None)
             if cur_pid is not None and int(cur_pid) > 0:
                 if not person_ids or int(cur_pid) in {int(p) for p in person_ids if p}:
-                    self.person_header_bar.load_person(int(cur_pid))
+                    self.person_header_bar.load_person(int(cur_pid), preserve_view_mode=True)
 
         active_crop_pid = getattr(self.card_delegate, "face_crop_person_id", None)
         if active_crop_pid is not None and self.central_stack.currentWidget() == self.grid_view:
@@ -4277,7 +4282,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._hide_docs_screenshots = bool(checked)
         if "PYTEST_CURRENT_TEST" not in os.environ:
             try:
-                QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/hide_docs_screenshots", self._hide_docs_screenshots)
+                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/hide_docs_screenshots", self._hide_docs_screenshots)
             except Exception:
                 pass
         if hasattr(self, "scope_bar"):
@@ -5016,7 +5021,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 if hasattr(self, "person_header_bar") and self.person_header_bar.isVisible():
                     cur_pid = getattr(self.person_header_bar, "current_person_id", None)
                     if cur_pid is not None and int(cur_pid) > 0:
-                        self.person_header_bar.load_person(int(cur_pid))
+                        self.person_header_bar.load_person(int(cur_pid), preserve_view_mode=True)
             except Exception:
                 pass
 
@@ -5068,40 +5073,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._grid_effects_preview_timer.stop()
 
     def _refresh_effects_gallery_from_grid_selection(self) -> None:
-        if (
-            not hasattr(self.ribbon, "effects_gallery")
-            or self.central_stack.currentWidget() != self.grid_view
-            or self.ribbon.tab_widget.currentWidget() != self.ribbon.tab_edit
-        ):
+        if self.central_stack.currentWidget() != self.grid_view or self.ribbon.tab_widget.currentWidget() != self.ribbon.tab_edit:
             return
-        mid = getattr(self, "_lead_selected_id", None)
-        if mid is None:
-            return
-        pix = self.pixmap_cache.get(int(mid))
-        if pix is None or pix.isNull():
-            try:
-                blob = self.thumb_repo.get_webp_blob(int(mid))
-                if blob:
-                    p = QPixmap()
-                    if p.loadFromData(blob):
-                        pix = p
-            except Exception:
-                pix = None
-        if pix is None or pix.isNull():
-            return
-        qimg = pix.toImage().convertToFormat(QImage.Format_RGB888)
-        w, h = qimg.width(), qimg.height()
-        if w <= 0 or h <= 0:
-            return
-        import numpy as np
-        from src.ui.media_viewer import SingleMediaViewer
+        from src.ui.grid_quick_edit_helper import refresh_grid_edit_swatch_thumbnails
 
-        ptr = qimg.constBits()
-        arr = np.frombuffer(ptr, dtype=np.uint8, count=h * qimg.bytesPerLine()).reshape((h, qimg.bytesPerLine()))
-        rgb = arr[:, : w * 3].reshape((h, w, 3)).copy()
-        pixmaps = SingleMediaViewer.build_effect_preview_pixmaps_from_rgb(rgb, 53, 64)
-        if pixmaps:
-            self.ribbon.effects_gallery.update_live_thumbnails(pixmaps)
+        refresh_grid_edit_swatch_thumbnails(self)
 
     def _update_status_counts(self) -> None:
         current = self.central_stack.currentWidget() if hasattr(self, "central_stack") else None
@@ -5312,7 +5288,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.left_nav_dock.set_flag_filter(flag_val)
 
     def _save_builtin_smart_albums_prefs(self) -> None:
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         settings.setValue("smart_show_favourites", getattr(self.left_nav_dock, "_show_smart_favourites", True))
         settings.setValue("smart_show_picked", getattr(self.left_nav_dock, "_show_smart_picked", True))
         settings.setValue("smart_show_rejected", getattr(self.left_nav_dock, "_show_smart_rejected", True))
@@ -5541,7 +5517,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def set_auto_group_bursts(self, enabled: bool) -> None:
         self.auto_group_bursts = bool(enabled)
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         settings.setValue("auto_group_bursts", self.auto_group_bursts)
         settings.setValue("photo_stacks_last_bursts", self.auto_group_bursts)
         settings.setValue("photo_stacks_last_raw_jpeg", bool(self.auto_group_raw_jpeg))
@@ -5571,7 +5547,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def set_auto_group_raw_jpeg(self, enabled: bool) -> None:
         self.auto_group_raw_jpeg = bool(enabled)
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         settings.setValue("auto_group_raw_jpeg", self.auto_group_raw_jpeg)
         settings.setValue("photo_stacks_last_bursts", bool(self.auto_group_bursts))
         settings.setValue("photo_stacks_last_raw_jpeg", self.auto_group_raw_jpeg)
@@ -5603,7 +5579,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         - When currently OFF: restores whichever options were last enabled (or turns both ON
           if both were previously turned off), collapses all stacks, and refreshes once.
         """
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         currently_on = bool(self.auto_group_bursts or self.auto_group_raw_jpeg)
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -5804,7 +5780,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 show_people_tags=self._badge_show_people_tags,
             )
         if save:
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             settings.setValue("badge_show_flags", self._badge_show_flags)
             settings.setValue("badge_show_favourites", self._badge_show_favourites)
             settings.setValue("badge_show_groups", self._badge_show_groups)
@@ -7658,7 +7634,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             if hasattr(self, "person_header_bar") and self.person_header_bar.isVisible():
                 cur_pid = getattr(self.person_header_bar, "current_person_id", None)
                 if cur_pid is not None and int(cur_pid) > 0:
-                    self.person_header_bar.load_person(int(cur_pid))
+                    self.person_header_bar.load_person(int(cur_pid), preserve_view_mode=True)
             active_crop_pid = getattr(self.card_delegate, "face_crop_person_id", None)
             if active_crop_pid is not None:
                 self.card_delegate.invalidate_face_crops(person_id=int(active_crop_pid))
@@ -8366,7 +8342,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 fpath,
                 media_id=mid,
                 existing_backup_path=detail.get("original_backup_path"),
-                storage_mode=str(QSettings("PhotoGallery64", "PhotoGallery64").value(ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL) or STORAGE_MODE_CENTRAL),
+                storage_mode=str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL) or STORAGE_MODE_CENTRAL),
                 db_dir=resolve_db_dir_from_repo(self.catalog_repo),
             )
 
@@ -8462,7 +8438,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             except Exception as e:
                 logger.debug("Failed scanning newly saved copy: %s", e)
 
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         switch_view = settings.value("save_copy_switch_view", True, type=bool)
 
         # Seamlessly switch viewer state to the new copy file ONLY if switch_view is True
@@ -10538,7 +10514,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.left_nav_dock.refresh_icons()
 
             raw_sc = dlg.write_raw_sidecars_enabled()
-            QSettings("PhotoGallery64", "PhotoGallery64").setValue("metadata/write_raw_sidecars", raw_sc)
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("metadata/write_raw_sidecars", raw_sc)
             if hasattr(self, "xmp_daemon"):
                 self.xmp_daemon.set_write_raw_sidecars(raw_sc)
             self._cached_dirty_media_ts = 0.0
@@ -10592,7 +10568,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.jpeg_quality = dlg.jpeg_quality()
 
             # Save to QSettings
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             settings.setValue("theme", self.current_theme)
             settings.setValue("icon_theme", getattr(self, "current_icon_theme", "wlpg_aero"))
             settings.setValue("nav_show_dates", self.nav_show_dates)
@@ -10694,7 +10670,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         """Shows the 3-step setup wizard automatically on genuine first launch."""
         if self._is_shutting_down or "PYTEST_CURRENT_TEST" in os.environ:
             return
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         if bool(settings.value("first_run_setup_completed", False, type=bool)):
             return
         # Don't nag upgrading users who already have folders in their catalog
@@ -10707,7 +10683,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         """Opens the 3-step First-Run Setup Wizard and applies the chosen defaults."""
         from src.ui.dialogs import FirstRunSetupWizard
 
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         existing_folders = self._get_included_root_folder_paths()
 
         prev_theme = self.current_theme
@@ -10912,7 +10888,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 2800,
             )
 
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         settings.setValue("write_back_paused", self.write_back_paused)
 
         try:
@@ -11399,7 +11375,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             run_scheduled_backup,
         )
 
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         cfg = load_scheduled_backup_config(settings)
         if not is_backup_due(cfg):
             return
@@ -11420,7 +11396,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         def _on_done(snap_path: str, err: str) -> None:
             if snap_path and not err:
-                QSettings("PhotoGallery64", "PhotoGallery64").setValue(
+                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue(
                     AUTO_BACKUP_LAST_RUN_KEY, time.time()
                 )
                 if hasattr(self, "show_status_message"):
@@ -11751,25 +11727,18 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.ribbon.set_save_enabled(False)
             self.ribbon.set_save_copy_enabled(False)
             sel = self.grid_view.selected_media_ids() if hasattr(self, "grid_view") else []
-            can_revert = False
-            if sel:
-                for mid in sel[:25]:
-                    detail = self.catalog_repo.get_media_detail(mid)
-                    if detail:
-                        db_dir = resolve_db_dir_from_repo(self.catalog_repo)
-                        b_raw = detail.get("original_backup_path") or detail.get("edit_backup_path")
-                        b_resolved = resolve_original_backup_path(
-                            b_raw, media_path=detail.get("file_path"), db_dir=db_dir
-                        )
-                        if b_resolved and b_resolved.exists():
-                            can_revert = True
-                            break
-            self.ribbon.set_revert_enabled(can_revert)
+            from src.ui.grid_quick_edit_helper import selection_can_copy_and_revert
+
+            can_copy, can_revert = selection_can_copy_and_revert(self, sel)
             if hasattr(self.ribbon, "set_edit_grid_selection_enabled"):
                 self.ribbon.set_edit_grid_selection_enabled(
                     bool(sel),
                     has_copied_edits=getattr(self, "_copied_edit_recipe", None) is not None,
+                    can_copy_edits=can_copy,
+                    can_revert=can_revert,
                 )
+            else:
+                self.ribbon.set_revert_enabled(can_revert)
 
     def _on_status_viewer_clicked(self) -> None:
         target = self._lead_selected_id or (self._selected_ids[0] if self._selected_ids else None)
@@ -11782,6 +11751,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         cur_tab = self.ribbon.tab_widget.widget(index)
         if cur_tab == getattr(self.ribbon, "tab_edit", None):
             self._update_revert_button_state()
+            from src.ui.edit_presets_ui import refresh_user_presets_in_ui
+
+            refresh_user_presets_in_ui(self)
             if (
                 self.central_stack.currentWidget() == self.grid_view
                 and getattr(self, "_lead_selected_id", None) is not None
@@ -11983,6 +11955,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             rec.brightness = brightness
             rec.contrast = contrast
             self.media_viewer.preview_recipe(rec)
+        else:
+            from src.ui.grid_quick_edit_helper import get_preview_controller
+
+            get_preview_controller(self).preview_exposure(brightness, contrast)
 
     def _on_auto_exposure_preview(self) -> None:
         if (
@@ -11997,10 +11973,18 @@ class PhotoGalleryMainWindow(QMainWindow):
             rec.highlights = auto_rec.highlights
             rec.shadows = auto_rec.shadows
             self.media_viewer.preview_recipe(rec)
+        else:
+            from src.ui.grid_quick_edit_helper import get_preview_controller
+
+            get_preview_controller(self).preview_auto_exposure()
 
     def _on_preview_cancelled(self) -> None:
         if self._is_active_lazy_view("_media_viewer"):
             self.media_viewer.preview_recipe(None)
+        else:
+            from src.ui.grid_quick_edit_helper import get_preview_controller
+
+            get_preview_controller(self).clear()
 
     def _on_exposure_selected(self, brightness: float, contrast: float) -> None:
         if hasattr(self.ribbon, "menu_exposure"):
@@ -12011,16 +11995,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             new_rec.contrast = contrast
             self.media_viewer.apply_recipe_adjustment(new_rec, "Adjust Exposure")
         else:
-            sel = self.grid_view.selected_media_ids()
-            if sel:
-                from src.imaging.opencv_engine import render_adjusted_image, PhotoAdjustmentRecipe
+            from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
 
-                def _adjust(rgb: np.ndarray) -> np.ndarray:
-                    return render_adjusted_image(
-                        rgb, PhotoAdjustmentRecipe(brightness=brightness, contrast=contrast)
-                    )
-
-                self._batch_apply_image_adjustment(sel, "Adjust Exposure", _adjust)
+            apply_quick_edit_in_grid(self, "exposure", brightness=brightness, contrast=contrast)
 
     def _on_auto_exposure_selected(self) -> None:
         if hasattr(self.ribbon, "menu_exposure"):
@@ -12028,21 +12005,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         if self._is_active_lazy_view("_media_viewer"):
             self.media_viewer.apply_auto_exposure()
         else:
-            sel = self.grid_view.selected_media_ids()
-            if sel:
-                from src.imaging.opencv_engine import analyze_auto_adjust, render_adjusted_image, PhotoAdjustmentRecipe
+            from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
 
-                def _adjust(rgb: np.ndarray) -> np.ndarray:
-                    auto_rec = analyze_auto_adjust(rgb)
-                    exp_rec = PhotoAdjustmentRecipe(
-                        brightness=auto_rec.brightness,
-                        contrast=auto_rec.contrast,
-                        highlights=auto_rec.highlights,
-                        shadows=auto_rec.shadows,
-                    )
-                    return render_adjusted_image(rgb, exp_rec)
-
-                self._batch_apply_image_adjustment(sel, "Auto Adjust Exposure", _adjust)
+            apply_quick_edit_in_grid(self, "auto_exposure")
 
     def _on_exposure_menu_about_to_show(self) -> None:
         base_img = None
@@ -12064,6 +12029,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             rec.temperature = temp
             rec.tint = tint
             self.media_viewer.preview_recipe(rec)
+        else:
+            from src.ui.grid_quick_edit_helper import get_preview_controller
+
+            get_preview_controller(self).preview_color(temp, tint)
 
     def _on_auto_color_preview(self) -> None:
         if (
@@ -12077,6 +12046,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             rec.tint = auto_rec.tint
             rec.saturation = auto_rec.saturation
             self.media_viewer.preview_recipe(rec)
+        else:
+            from src.ui.grid_quick_edit_helper import get_preview_controller
+
+            get_preview_controller(self).preview_auto_color()
 
     def _on_color_selected(self, temp: float, tint: float) -> None:
         if hasattr(self.ribbon, "menu_color"):
@@ -12087,16 +12060,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             new_rec.tint = tint
             self.media_viewer.apply_recipe_adjustment(new_rec, "Adjust Color")
         else:
-            sel = self.grid_view.selected_media_ids()
-            if sel:
-                from src.imaging.opencv_engine import render_adjusted_image, PhotoAdjustmentRecipe
+            from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
 
-                def _adjust(rgb: np.ndarray) -> np.ndarray:
-                    return render_adjusted_image(
-                        rgb, PhotoAdjustmentRecipe(temperature=temp, tint=tint)
-                    )
-
-                self._batch_apply_image_adjustment(sel, "Adjust Color", _adjust)
+            apply_quick_edit_in_grid(self, "color", temperature=temp, tint=tint)
 
     def _on_auto_color_selected(self) -> None:
         if hasattr(self.ribbon, "menu_color"):
@@ -12104,20 +12070,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         if self._is_active_lazy_view("_media_viewer"):
             self.media_viewer.apply_auto_color()
         else:
-            sel = self.grid_view.selected_media_ids()
-            if sel:
-                from src.imaging.opencv_engine import analyze_auto_adjust, render_adjusted_image, PhotoAdjustmentRecipe
+            from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
 
-                def _adjust(rgb: np.ndarray) -> np.ndarray:
-                    auto_rec = analyze_auto_adjust(rgb)
-                    col_rec = PhotoAdjustmentRecipe(
-                        temperature=auto_rec.temperature,
-                        tint=auto_rec.tint,
-                        saturation=auto_rec.saturation,
-                    )
-                    return render_adjusted_image(rgb, col_rec)
-
-                self._batch_apply_image_adjustment(sel, "Auto Adjust Color", _adjust)
+            apply_quick_edit_in_grid(self, "auto_color")
 
     def _on_color_menu_about_to_show(self) -> None:
         base_img = None
@@ -12135,9 +12090,18 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def _on_effect_hovered(self, eff_id: str) -> None:
         if self._is_active_lazy_view("_media_viewer"):
+            if str(eff_id).startswith("preset:"):
+                from src.ui.edit_presets_ui import preview_user_preset_in_viewer
+
+                preview_user_preset_in_viewer(self, str(eff_id)[7:])
+                return
             rec = self.media_viewer.current_recipe.copy()
             rec.effect = eff_id
             self.media_viewer.preview_recipe(rec)
+        else:
+            from src.ui.grid_quick_edit_helper import get_preview_controller
+
+            get_preview_controller(self).preview_effect(eff_id)
 
     def _on_icon_theme_changed(self, _theme_name: str = "") -> None:
         """Refreshes status bar and right dock icons when the icon theme changes in Options."""
@@ -12224,7 +12188,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 return
             if not ok or not isinstance(info, dict):
                 return
-            QSettings("PhotoGallery64", "PhotoGallery64").setValue(AUTO_UPDATE_LAST_CHECK_KEY, int(time.time()))
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue(AUTO_UPDATE_LAST_CHECK_KEY, int(time.time()))
             latest_ver = str(info.get("version") or "").strip().lstrip("vV")
             if not latest_ver or not is_newer_version(latest_ver, APP_VERSION):
                 return
@@ -12256,7 +12220,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         if str(getattr(self.engine, "catalog_path", ":memory:")) == ":memory:":
             return
 
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         now_ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
         last_thumb_ts = int(settings.value("db/last_thumb_quick_check_ts", 0) or 0)
         check_thumbs = (now_ts - last_thumb_ts) >= (7 * 86400)
@@ -12298,7 +12262,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             if getattr(self, "_is_shutting_down", False):
                 return
             if checked_t and t_ok:
-                QSettings("PhotoGallery64", "PhotoGallery64").setValue("db/last_thumb_quick_check_ts", now_ts)
+                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("db/last_thumb_quick_check_ts", now_ts)
             if not c_ok:
                 self.show_status_message(f"⚠ Catalog integrity warning: {c_msg}", 9000)
                 QMessageBox.warning(
@@ -12784,7 +12748,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         if not force and "PYTEST_CURRENT_TEST" in os.environ:
             return
         try:
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             settings.setValue("geometry", self.saveGeometry())
             settings.setValue("windowState", self.saveState())
             filter_state = self.left_nav_dock.current_filter_state()
@@ -12844,7 +12808,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             settings.setValue("theme", self.current_theme)
             settings.setValue("icon_theme", getattr(self, "current_icon_theme", "wlpg_aero"))
 
-            # Also persist core user preferences to %LOCALAPPDATA%/PhotoGallery/settings.json
+            # Also persist core user preferences to %LOCALAPPDATA%/EssentialsPhotoGallery/settings.json
             # ensuring they survive application reinstalls, updates, and registry resets.
             try:
                 from src.utils.paths import get_app_data_dir
@@ -12886,8 +12850,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         if not force and "PYTEST_CURRENT_TEST" in os.environ:
             return
         try:
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
-            # Load backup preferences from %LOCALAPPDATA%/PhotoGallery/settings.json if present
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
+            # Load backup preferences from %LOCALAPPDATA%/EssentialsPhotoGallery/settings.json if present
             backup_prefs: dict[str, Any] = {}
             try:
                 from src.utils.paths import get_app_data_dir

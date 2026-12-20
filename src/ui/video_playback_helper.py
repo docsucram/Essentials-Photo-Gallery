@@ -9,7 +9,7 @@ Addresses two Windows video issues without inflating `media_viewer.py` or `main_
    (e.g. 2160x3840) on `LoadedMedia`, which with `QSizePolicy.Preferred` can
    disturb parent layouts. `BoundedVideoWidget` locks size policy to `Ignored`
    with bounded size hints and logs unexpected window/codec anomalies to
-   `%LOCALAPPDATA%/PhotoGallery/logs/video_playback.log`.
+   `%LOCALAPPDATA%/EssentialsPhotoGallery/logs/video_playback.log`.
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ class BoundedVideoWidget(QVideoWidget):
 
 
 def get_video_playback_log_path(base_dir: Path | str | None = None) -> Path:
-    """Return path to `%LOCALAPPDATA%/PhotoGallery/logs/video_playback.log`."""
+    """Return path to `%LOCALAPPDATA%/EssentialsPhotoGallery/logs/video_playback.log`."""
     root = Path(base_dir) if base_dir is not None else get_app_data_dir()
     logs_dir = root / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)

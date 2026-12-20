@@ -96,6 +96,12 @@ from src.ui.icon_provider import (
     make_wlpg_icon,
 )
 from src.ui.wlpg_icons import _ICON_CACHE, _render_aero_raw
+from src.ui.ribbon_qat_helpers import (
+    add_qat_view_actions_to_context_menu,
+    build_qat_action_map,
+    create_qat_albums_action,
+    create_qat_albums_button,
+)
 
 from src.ui.ribbon_widgets import (
     _AdaptiveStackedWidget,
@@ -188,6 +194,7 @@ class RibbonToolbar(QWidget):
     redo_requested = Signal()
     qat_thumbnails_clicked = Signal()
     qat_map_clicked = Signal()
+    qat_albums_clicked = Signal()
     qat_people_clicked = Signal()
     filter_month_selected = Signal(int)                     # 0 for all, 1..12
 
@@ -202,6 +209,8 @@ class RibbonToolbar(QWidget):
     auto_color_preview_requested = Signal()
     color_preview_cancelled = Signal()
     color_adjustment_selected = Signal(float, float)        # (temperature, tint)
+    effect_preview_requested = Signal(str)
+    effect_preview_cancelled = Signal()
     map_location_chosen = Signal(float, float, str)         # (lat, lon, label)
     map_location_search_requested = Signal(str)             # fallback text search
     map_filters_changed = Signal(object, object, object)    # (year, person_id, min_rating)
@@ -303,6 +312,7 @@ class RibbonToolbar(QWidget):
         self._search_timer.timeout.connect(self._emit_search_text)
 
         self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         main_vbox = QVBoxLayout(self)
         main_vbox.setContentsMargins(0, 0, 0, 0)
         main_vbox.setSpacing(0)
@@ -397,6 +407,8 @@ class RibbonToolbar(QWidget):
         self.btn_qat_map.setVisible(False)
         self.btn_qat_map.clicked.connect(self.qat_map_clicked.emit)
         self.qat_layout.addWidget(self.btn_qat_map)
+
+        self.btn_qat_albums = create_qat_albums_button(self)
 
         # People View button
         self.btn_qat_people = QToolButton(self.qat_container)
@@ -521,6 +533,8 @@ class RibbonToolbar(QWidget):
         self.act_qat_map.setChecked(False)
         self.act_qat_map.toggled.connect(self.btn_qat_map.setVisible)
         self.act_qat_map.toggled.connect(self._save_qat_settings)
+
+        self.act_qat_albums = create_qat_albums_action(self, qat_menu)
 
         self.act_qat_people = qat_menu.addAction("People View")
         self.act_qat_people.setCheckable(True)
@@ -851,6 +865,7 @@ class RibbonToolbar(QWidget):
         if not self._defer_stylesheet:
             self._apply_aero_stylesheet()
         self._apply_exit_immersive_theme(False, "wlpg_aero")
+        self._sync_ribbon_height()
 
     def remove_embedded_scope_bar(self) -> None:
         """Removes the embedded ribbon scope bar so only the central one above the grid is used."""
@@ -859,6 +874,7 @@ class RibbonToolbar(QWidget):
             self.scope_bar.setVisible(False)
             if hasattr(self, "main_vbox") and self.main_vbox is not None:
                 self.main_vbox.removeWidget(self.scope_bar)
+        self._sync_ribbon_height()
 
     def hide_search_scope(self) -> None:
         if hasattr(self, "scope_bar") and self.scope_bar is not None:
@@ -868,6 +884,7 @@ class RibbonToolbar(QWidget):
                 self.txt_search.clear()
             except RuntimeError:
                 pass
+        self._sync_ribbon_height()
 
     def show_search_scope(self) -> None:
         if hasattr(self, "scope_bar") and self.scope_bar is not None:
@@ -878,6 +895,7 @@ class RibbonToolbar(QWidget):
                 self.txt_search.selectAll()
             except RuntimeError:
                 pass
+        self._sync_ribbon_height()
 
     def toggle_search_scope(self) -> None:
         if hasattr(self, "scope_bar") and self.scope_bar is not None and self.scope_bar.isVisible():
@@ -1357,7 +1375,7 @@ class RibbonToolbar(QWidget):
         import json
         from src.imaging.recipe_constants import DEFAULT_AUTO_ADJUST_OPTIONS
 
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         raw = settings.value("edit/auto_adjust_options", "")
         saved: dict[str, bool] = dict(DEFAULT_AUTO_ADJUST_OPTIONS)
         if isinstance(raw, str) and raw.strip():
@@ -1405,7 +1423,7 @@ class RibbonToolbar(QWidget):
         self._auto_adjust_actions: dict[str, QAction] = {}
 
         def _persist_and_emit() -> None:
-            QSettings("PhotoGallery64", "PhotoGallery64").setValue(
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue(
                 "edit/auto_adjust_options", json.dumps(self._auto_adjust_options)
             )
             self.auto_adjust_options_changed.emit(dict(self._auto_adjust_options))
@@ -1943,6 +1961,8 @@ class RibbonToolbar(QWidget):
                 self.btn_qat_thumbnails.setIcon(make_wlpg_icon("thumbnail_view", 18))
             if hasattr(self, "btn_qat_map"):
                 self.btn_qat_map.setIcon(make_wlpg_icon("globe", 18))
+            if hasattr(self, "btn_qat_albums"):
+                self.btn_qat_albums.setIcon(make_wlpg_icon("pictures_library", 18))
             if hasattr(self, "btn_qat_people"):
                 self.btn_qat_people.setIcon(make_wlpg_icon("person", 18))
             if hasattr(self, "btn_qat_rot_left"):
@@ -2375,9 +2395,7 @@ class RibbonToolbar(QWidget):
             self.btn_collapse_ribbon.setText("▲")
             if hasattr(self, "act_qat_minimize"):
                 self.act_qat_minimize.setChecked(False)
-        self.updateGeometry()
-        if self.parentWidget() is not None:
-            self.parentWidget().updateGeometry()
+        self._sync_ribbon_height()
         self._save_qat_settings()
 
     def _toggle_qat_position(self) -> None:
@@ -2409,6 +2427,7 @@ class RibbonToolbar(QWidget):
             self.below_ribbon_bar.hide()
             self.act_qat_position.setText("Show below the Ribbon")
         self._save_qat_settings()
+        self._sync_ribbon_height()
 
     def _on_win_min_clicked(self) -> None:
         win = self.window()
@@ -2441,22 +2460,9 @@ class RibbonToolbar(QWidget):
 
     def _save_qat_settings(self) -> None:
         try:
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             visible: list[str] = []
-            action_map = {
-                "print": getattr(self, "act_qat_print", None),
-                "back": getattr(self, "act_qat_back", None),
-                "forward": getattr(self, "act_qat_forward", None),
-                "undo": getattr(self, "act_qat_undo", None),
-                "redo": getattr(self, "act_qat_redo", None),
-                "thumbnails": getattr(self, "act_qat_thumbnails", None),
-                "map": getattr(self, "act_qat_map", None),
-                "people": getattr(self, "act_qat_people", None),
-                "rotate_left": getattr(self, "act_qat_rot_left", None),
-                "rotate_right": getattr(self, "act_qat_rot_right", None),
-                "delete": getattr(self, "act_qat_delete", None),
-                "slideshow": getattr(self, "act_qat_slideshow", None),
-            }
+            action_map = build_qat_action_map(self)
             for key, act in action_map.items():
                 if act and act.isChecked():
                     visible.append(key)
@@ -2469,20 +2475,7 @@ class RibbonToolbar(QWidget):
 
     def reset_qat_to_defaults(self) -> None:
         """Resets Quick Access Toolbar to the authentic default actions: Back, Forward, Undo, Redo."""
-        action_map = {
-            "print": getattr(self, "act_qat_print", None),
-            "back": getattr(self, "act_qat_back", None),
-            "forward": getattr(self, "act_qat_forward", None),
-            "undo": getattr(self, "act_qat_undo", None),
-            "redo": getattr(self, "act_qat_redo", None),
-            "thumbnails": getattr(self, "act_qat_thumbnails", None),
-            "map": getattr(self, "act_qat_map", None),
-            "people": getattr(self, "act_qat_people", None),
-            "rotate_left": getattr(self, "act_qat_rot_left", None),
-            "rotate_right": getattr(self, "act_qat_rot_right", None),
-            "delete": getattr(self, "act_qat_delete", None),
-            "slideshow": getattr(self, "act_qat_slideshow", None),
-        }
+        action_map = build_qat_action_map(self)
         for key, act in action_map.items():
             if act:
                 act.setChecked(key in ("back", "forward", "undo", "redo"))
@@ -2492,7 +2485,7 @@ class RibbonToolbar(QWidget):
 
     def _load_qat_settings(self) -> None:
         try:
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             # Migration check: v2 defaults ensure clean back, forward, undo, redo defaults
             v2_flag = settings.value("qat_defaults_v2", None)
             if v2_flag is None:
@@ -2500,20 +2493,7 @@ class RibbonToolbar(QWidget):
                 settings.setValue("qat_visible_actions", "back,forward,undo,redo")
 
             raw_visible = settings.value("qat_visible_actions", None)
-            action_map = {
-                "print": getattr(self, "act_qat_print", None),
-                "back": getattr(self, "act_qat_back", None),
-                "forward": getattr(self, "act_qat_forward", None),
-                "undo": getattr(self, "act_qat_undo", None),
-                "redo": getattr(self, "act_qat_redo", None),
-                "thumbnails": getattr(self, "act_qat_thumbnails", None),
-                "map": getattr(self, "act_qat_map", None),
-                "people": getattr(self, "act_qat_people", None),
-                "rotate_left": getattr(self, "act_qat_rot_left", None),
-                "rotate_right": getattr(self, "act_qat_rot_right", None),
-                "delete": getattr(self, "act_qat_delete", None),
-                "slideshow": getattr(self, "act_qat_slideshow", None),
-            }
+            action_map = build_qat_action_map(self)
             if raw_visible is not None:
                 if isinstance(raw_visible, str):
                     visible_set = set(raw_visible.split(",")) if raw_visible else set()
@@ -2670,7 +2650,9 @@ class RibbonToolbar(QWidget):
                 return "thumbnails"
             if target in (getattr(self, "btn_qat_map", None), getattr(self, "btn_map", None)):
                 return "map"
-            if target in (getattr(self, "btn_qat_people", None), getattr(self, "btn_people_tag", None)):
+            if target in (getattr(self, "btn_qat_albums", None), getattr(self, "btn_view_albums", None)):
+                return "albums"
+            if target in (getattr(self, "btn_qat_people", None), getattr(self, "btn_people_tag", None), getattr(self, "btn_view_people", None)):
                 return "people"
             target = target.parentWidget()
         return None
@@ -2682,20 +2664,7 @@ class RibbonToolbar(QWidget):
         target = clicked_widget or QApplication.widgetAt(global_pos)
         qat_key = self._get_qat_key_for_widget(target)
 
-        action_map = {
-            "print": getattr(self, "act_qat_print", None),
-            "back": getattr(self, "act_qat_back", None),
-            "forward": getattr(self, "act_qat_forward", None),
-            "undo": getattr(self, "act_qat_undo", None),
-            "redo": getattr(self, "act_qat_redo", None),
-            "thumbnails": getattr(self, "act_qat_thumbnails", None),
-            "map": getattr(self, "act_qat_map", None),
-            "people": getattr(self, "act_qat_people", None),
-            "rotate_left": getattr(self, "act_qat_rot_left", None),
-            "rotate_right": getattr(self, "act_qat_rot_right", None),
-            "delete": getattr(self, "act_qat_delete", None),
-            "slideshow": getattr(self, "act_qat_slideshow", None),
-        }
+        action_map = build_qat_action_map(self)
 
         if qat_key and action_map.get(qat_key):
             act = action_map[qat_key]
@@ -2718,6 +2687,8 @@ class RibbonToolbar(QWidget):
             else:
                 a_dummy = menu.addAction("Add to Quick Access Toolbar")
                 a_dummy.setEnabled(False)
+
+        add_qat_view_actions_to_context_menu(self, menu)
 
         menu.addSeparator()
 
@@ -2827,7 +2798,12 @@ class RibbonToolbar(QWidget):
             self.set_revert_enabled(False)
 
     def set_edit_grid_selection_enabled(
-        self, has_selection: bool, *, has_copied_edits: bool = False
+        self,
+        has_selection: bool,
+        *,
+        has_copied_edits: bool = False,
+        can_copy_edits: bool = False,
+        can_revert: bool = False,
     ) -> None:
         """Consistently enable/grey out Edit ribbon photo actions in Grid View based on selection."""
         on = bool(has_selection)
@@ -2860,11 +2836,9 @@ class RibbonToolbar(QWidget):
                 elif not getattr(self, "_is_video_viewer_mode", False):
                     tw.setGraphicsEffect(None)
 
-        # In Grid View, Copy edits only works in Single Image View; Paste edits requires both selection & copied edits
-        self.set_copy_edits_enabled(False)
+        self.set_copy_edits_enabled(on and bool(can_copy_edits))
         self.set_paste_edits_enabled(on and bool(has_copied_edits))
-        if not on:
-            self.set_revert_enabled(False)
+        self.set_revert_enabled(on and bool(can_revert))
         if getattr(self, "act_file_export", None) is not None:
             self.act_file_export.setEnabled(on)
 
@@ -2889,10 +2863,7 @@ class RibbonToolbar(QWidget):
                 self.btn_exit_immersive.show()
             if hasattr(self, "top_header"):
                 self.top_header.show()
-                self.setFixedHeight(self.top_header.height())
         else:
-            self.setMinimumHeight(0)
-            self.setMaximumHeight(16777215)
             if hasattr(self, "btn_exit_immersive"):
                 self.btn_exit_immersive.hide()
             if hasattr(self, "tab_widget"):
@@ -2906,7 +2877,7 @@ class RibbonToolbar(QWidget):
                 self.header_div.setVisible(not below)
             if hasattr(self, "below_ribbon_bar"):
                 self.below_ribbon_bar.setVisible(below)
-        self.updateGeometry()
+        self._sync_ribbon_height()
 
     def set_flag_state(self, is_flagged: bool) -> None:
         """Updates the highlighted check state of the Flag ribbon buttons in Home & Edit ribbons."""
@@ -3148,14 +3119,23 @@ class RibbonToolbar(QWidget):
             self.edited_filter_mode_selected.emit(None)
             self.edited_filter_selected.emit(False)
 
+    def _desired_height(self) -> int:
+        h = sum(w.height() for w in (self.top_header, self.tab_widget, self.below_ribbon_bar) if not w.isHidden())
+        if hasattr(self, "scope_bar") and self.scope_bar is not None and not self.scope_bar.isHidden() and self.main_vbox.indexOf(self.scope_bar) >= 0:
+            h += self.scope_bar.height()
+        return max(32, h)
+
+    def _sync_ribbon_height(self) -> None:
+        self.setFixedHeight(self._desired_height())
+        self.updateGeometry()
+        if (parent := self.parentWidget()) is not None:
+            parent.updateGeometry()
+
     def minimumSizeHint(self) -> QSize:
-        h = (
-            (self.top_header.height() if self.top_header.isVisible() else 0)
-            + (self.tab_widget.height() if self.tab_widget.isVisible() else 0)
-            + (self.below_ribbon_bar.height() if self.below_ribbon_bar.isVisible() else 0)
-            + (self.scope_bar.height() if hasattr(self, "scope_bar") and self.scope_bar.isVisible() else 0)
-        )
-        return QSize(350, max(32, h))
+        return QSize(350, self._desired_height())
+
+    def sizeHint(self) -> QSize:
+        return QSize(max(350, super().sizeHint().width()), self._desired_height())
 
     @staticmethod
     def _wrap_tab_page(page: QWidget) -> QWidget:
@@ -3703,6 +3683,8 @@ class RibbonToolbar(QWidget):
         self.effects_gallery.effect_selected.connect(
             lambda eff: self.action_triggered.emit(f"effect_{eff}")
         )
+        self.effects_gallery.effect_hovered.connect(self.effect_preview_requested.emit)
+        self.effects_gallery.effect_hover_cleared.connect(self.effect_preview_cancelled.emit)
         self.grp_edit_effects.content_layout.addWidget(self.effects_gallery)
         hbox.addWidget(self.grp_edit_effects)
 
@@ -3775,44 +3757,33 @@ class RibbonToolbar(QWidget):
         is_viewer = (mode == "viewer")
         if not is_viewer:
             self.set_edit_pane_mode("")
-        if hasattr(self, "grp_edit_iterate"):
-            self.grp_edit_iterate.setVisible(is_viewer)
-        if hasattr(self, "col_grid_manage"):
-            self.col_grid_manage.setVisible(not is_viewer)
-        if hasattr(self, "grp_edit_properties"):
-            self.grp_edit_properties.setVisible(not is_viewer)
-        if hasattr(self, "grp_edit_organize"):
-            self.grp_edit_organize.setVisible(is_viewer)
-        # Canvas tools remain accessible in Grid View, routing to Single Viewer with the tool active
-        if hasattr(self, "btn_edit_crop"):
-            self.btn_edit_crop.setVisible(True)
-        if hasattr(self, "btn_edit_red_eye"):
-            self.btn_edit_red_eye.setVisible(True)
-        if hasattr(self, "btn_edit_retouch"):
-            self.btn_edit_retouch.setVisible(True)
+        for _attr, _vis in (
+            ("grp_edit_iterate", is_viewer), ("col_grid_manage", not is_viewer),
+            ("grp_edit_properties", not is_viewer), ("grp_edit_organize", is_viewer),
+            ("btn_edit_crop", is_viewer), ("btn_edit_spot_fix", is_viewer),
+            ("btn_edit_red_eye", is_viewer), ("btn_edit_retouch", is_viewer),
+            ("btn_edit_markup", is_viewer), ("btn_edit_fine_tune", is_viewer),
+            ("btn_edit_depth_light", is_viewer), ("grp_edit_save", is_viewer),
+            ("btn_edit_view_file", not is_viewer), ("btn_edit_close_file", is_viewer),
+        ):
+            if hasattr(self, _attr):
+                getattr(self, _attr).setVisible(_vis)
         if hasattr(self, "btn_edit_straighten"):
             self.btn_edit_straighten.setVisible(True)
-        if hasattr(self, "btn_edit_fine_tune"):
-            self.btn_edit_fine_tune.setVisible(True)
-        if hasattr(self, "btn_edit_depth_light"):
-            self.btn_edit_depth_light.setVisible(True)
-        if hasattr(self, "grp_edit_save"):
-            self.grp_edit_save.setVisible(is_viewer)
-        if hasattr(self, "btn_edit_view_file"):
-            self.btn_edit_view_file.setVisible(not is_viewer)
-        if hasattr(self, "btn_edit_close_file"):
-            self.btn_edit_close_file.setVisible(is_viewer)
+            self.btn_edit_straighten.setToolTip(
+                "Straighten photo horizon / vertical alignment" if is_viewer else "Auto-straighten horizon on selected photo(s)"
+            )
         if hasattr(self, "grp_edit_adjust"):
             self.grp_edit_adjust.setTitle("Adjustments" if is_viewer else "Quick adjustments")
         if hasattr(self, "grp_edit_close"):
             self.grp_edit_close.setTitle("Close" if is_viewer else "View")
-
-        # Re-apply responsive layout to resize group boxes snugly around visible controls
-        if hasattr(self, "grp_edit_manage"):
-            self.grp_edit_manage.content_widget.setMinimumWidth(0)
-            self.grp_edit_manage.setMinimumWidth(0)
+        for _grp in ("grp_edit_manage", "grp_edit_adjust"):
+            if hasattr(self, _grp):
+                g = getattr(self, _grp)
+                g.content_widget.setMinimumWidth(0)
+                g.setMinimumWidth(0)
         if self.isVisible():
-            self._apply_responsive_layout(self.width())
+            self._apply_responsive_layout(self.width(), force=True)
 
     def _build_find_tab(self) -> QWidget:
         """
@@ -5651,7 +5622,7 @@ class RibbonToolbar(QWidget):
         act_unmark.triggered.connect(lambda: self.action_triggered.emit("dup_unmark_all"))
         self.btn_dup_autopick.setMenu(autopick_menu)
 
-        saved_meta_mode = str(QSettings("PhotoGallery64", "PhotoGallery64").value("ui/dup_metadata_mode", "ask") or "ask")
+        saved_meta_mode = str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/dup_metadata_mode", "ask") or "ask")
         self._dup_meta_short_labels = {
             "ask": "Ask on Delete",
             "always": "Auto-Merge",
@@ -7521,13 +7492,13 @@ class RibbonToolbar(QWidget):
         self.txt_mk_watermark.setFixedWidth(134)
         self.txt_mk_watermark.setFixedHeight(23)
         self.txt_mk_watermark.setToolTip("Edit stamp text before inserting (press Enter or click Insert)")
-        saved_wm = str(QSettings("PhotoGallery64", "PhotoGallery64").value("markup/watermark_text", "") or "")
+        saved_wm = str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("markup/watermark_text", "") or "")
         if saved_wm:
             self.txt_mk_watermark.setText(saved_wm)
 
         def _on_stamp_text_edited(txt: str) -> None:
             if getattr(self, "_mk_active_stamp_kind", "watermark") == "watermark":
-                QSettings("PhotoGallery64", "PhotoGallery64").setValue("markup/watermark_text", txt.strip())
+                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("markup/watermark_text", txt.strip())
 
         self.txt_mk_watermark.textChanged.connect(_on_stamp_text_edited)
 
@@ -7535,7 +7506,7 @@ class RibbonToolbar(QWidget):
             kind = getattr(self, "_mk_active_stamp_kind", "watermark") or "watermark"
             txt_val = self.txt_mk_watermark.text().strip()
             if kind == "watermark":
-                qs = QSettings("PhotoGallery64", "PhotoGallery64")
+                qs = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
                 qs.setValue("markup/watermark_text", txt_val)
                 qs.sync()
             self.markup_stamp_requested.emit(kind, txt_val)

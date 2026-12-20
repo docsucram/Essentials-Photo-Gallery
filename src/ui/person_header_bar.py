@@ -8,6 +8,7 @@ when viewing a specific person:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import io
 import logging
 import os
@@ -45,6 +46,7 @@ from PySide6.QtWidgets import (
 
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository, ThumbnailRepository
+from src.ui.theme_tokens import ThemeTokens, button_qss, get_theme_tokens, scrollbar_qss
 from src.utils.paths import is_cloud_only_file
 
 logger = logging.getLogger(__name__)
@@ -53,6 +55,7 @@ logger = logging.getLogger(__name__)
 class _FaceCropFallbackSignals(QObject):
     crop_ready = Signal(int, int, bytes)  # generation, face_id, webp_bytes
     crop_failed = Signal(int, int)        # generation, face_id
+    batch_finished = Signal(object)       # worker reference
 
 
 def _generate_face_crop_webp(
@@ -78,6 +81,8 @@ def _generate_face_crop_webp(
         thumb_repo = ThumbnailRepository(engine)
         blob = thumb_repo.get_webp_blob(mid) if mid > 0 else None
         if blob:
+            if blob[:8] == b"PG64THMB":
+                blob = blob[8:]
             with Image.open(io.BytesIO(blob)) as im:
                 pil_img = im.convert("RGB")
     except Exception:
@@ -126,6 +131,7 @@ class _FaceSuggestionCropWorker(QRunnable):
         signals: _FaceCropFallbackSignals,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.generation = int(generation)
         self.items = list(items)
@@ -162,6 +168,10 @@ class _FaceSuggestionCropWorker(QRunnable):
                     self.engine.close_thread_connections()
                 except Exception:
                     pass
+            try:
+                self.signals.batch_finished.emit(self)
+            except RuntimeError:
+                pass
 
 
 def make_circular_avatar(blob: bytes | None, name: str, size: int = 52) -> QPixmap:
@@ -219,16 +229,18 @@ def make_circular_avatar(blob: bytes | None, name: str, size: int = 52) -> QPixm
     return result
 
 
-def make_square_face_thumbnail(blob: bytes | None, size: int = 60) -> QPixmap:
+def make_square_face_thumbnail(
+    blob: bytes | None, size: int = 60, *, is_dark: bool = False
+) -> QPixmap:
     """Renders a crisp square face crop thumbnail filling the square without letterboxing."""
     pm = QPixmap()
     if blob:
         pm.loadFromData(blob)
     if pm.isNull():
         pm = QPixmap(size, size)
-        pm.fill(QColor("#E2E8F0"))
+        pm.fill(QColor("#242A36" if is_dark else "#E2E8F0"))
         p = QPainter(pm)
-        p.setPen(QColor("#64748B"))
+        p.setPen(QColor("#94A3B8" if is_dark else "#64748B"))
         p.setFont(QFont("Segoe UI", 12))
         p.drawText(QRect(0, 0, size, size), Qt.AlignmentFlag.AlignCenter, "?")
         p.end()
@@ -293,6 +305,9 @@ class _QuickFaceSuggestionCard(QFrame):
         confidence: float,
         parent: QWidget | None = None,
         media_id: int = 0,
+        *,
+        theme_name: str | None = None,
+        is_dark: bool = False,
     ) -> None:
         super().__init__(parent)
         self.face_id = face_id
@@ -300,13 +315,11 @@ class _QuickFaceSuggestionCard(QFrame):
         self.thumb_blob = thumb_blob
         self.confidence = confidence
         self.crop_failed: bool = False
+        self._is_dark: bool = bool(is_dark)
+        self._theme_name: str | None = theme_name
         self.setFixedSize(66, 66)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click photo to inspect • Click ✓ to confirm or ✕ to reject")
-        self.setStyleSheet(
-            "_QuickFaceSuggestionCard { background-color: #FFFFFF; border: 1px solid #CBD5E1; border-radius: 4px; }"
-            "_QuickFaceSuggestionCard:hover { border: 2px solid #2563EB; background-color: #F8FAFC; }"
-        )
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
@@ -315,7 +328,7 @@ class _QuickFaceSuggestionCard(QFrame):
         # Avatar Label
         self.lbl_avatar = QLabel(self)
         self.lbl_avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        pix = make_square_face_thumbnail(thumb_blob, size=60)
+        pix = make_square_face_thumbnail(thumb_blob, size=60, is_dark=self._is_dark)
         self.lbl_avatar.setPixmap(pix)
         layout.addWidget(self.lbl_avatar)
 
@@ -342,11 +355,26 @@ class _QuickFaceSuggestionCard(QFrame):
         )
         self.btn_yes.move(46, 46)
         self.btn_yes.clicked.connect(self._on_confirm_clicked)
+        self.apply_theme(get_theme_tokens(theme_name, is_dark=self._is_dark))
+
+    def apply_theme(self, tokens: ThemeTokens) -> None:
+        self._is_dark = tokens.is_dark
+        self._theme_name = tokens.name
+        self.setStyleSheet(
+            f"_QuickFaceSuggestionCard {{ background-color: {tokens.bg_card}; border: 1px solid {tokens.border_subtle}; border-radius: 4px; }}"
+            f"_QuickFaceSuggestionCard:hover {{ border: 2px solid {tokens.accent}; background-color: {tokens.bg_hover}; }}"
+        )
+        if not self.thumb_blob:
+            self.lbl_avatar.setPixmap(
+                make_square_face_thumbnail(None, size=60, is_dark=self._is_dark)
+            )
 
     def set_thumb_blob(self, blob: bytes) -> None:
         self.thumb_blob = blob
         self.crop_failed = False
-        self.lbl_avatar.setPixmap(make_square_face_thumbnail(blob, size=60))
+        self.lbl_avatar.setPixmap(
+            make_square_face_thumbnail(blob, size=60, is_dark=self._is_dark)
+        )
         self.btn_yes.setEnabled(True)
 
     def mark_crop_failed(self) -> None:
@@ -383,6 +411,7 @@ class PersonHeaderBar(QFrame):
     cover_face_changed = Signal(int)            # person_id
     unnamed_person_named = Signal(str, list)    # (name, face_ids)
     open_media_requested = Signal(int)          # media_id
+    suggestions_updated = Signal(int)           # person_id
     geometry_changed = Signal()
 
     def __init__(
@@ -398,13 +427,25 @@ class PersonHeaderBar(QFrame):
         self.current_person_name: str = ""
         self.current_unnamed_face_ids: list[int] = []
         self.current_view_mode: str = "photos"
+        self._theme_name: str = "wlpg_aero"
+        self._is_dark: bool = False
+        self._dark_mode: bool = False
+        self._total_suggestion_count: int = 0
         self._crop_gen: int = 0
         self._card_by_face_id: dict[int, _QuickFaceSuggestionCard] = {}
+        self._active_crop_workers: set[_FaceSuggestionCropWorker] = set()
         self._crop_pool = QThreadPool(self)
         self._crop_pool.setMaxThreadCount(2)
         self._crop_signals = _FaceCropFallbackSignals(self)
-        self._crop_signals.crop_ready.connect(self._on_fallback_crop_ready)
-        self._crop_signals.crop_failed.connect(self._on_fallback_crop_failed)
+        self._crop_signals.crop_ready.connect(
+            self._on_fallback_crop_ready, Qt.ConnectionType.QueuedConnection
+        )
+        self._crop_signals.crop_failed.connect(
+            self._on_fallback_crop_failed, Qt.ConnectionType.QueuedConnection
+        )
+        self._crop_signals.batch_finished.connect(
+            self._on_crop_worker_finished, Qt.ConnectionType.QueuedConnection
+        )
 
         self._setup_ui()
 
@@ -570,70 +611,71 @@ class PersonHeaderBar(QFrame):
 
         v_banner.addWidget(self.strip_scroll)
         main_layout.addWidget(self.banner_frame)
+        self.apply_theme_mode(self._theme_name)
+
+    def apply_theme_mode(self, theme_name: str) -> None:
+        tok = get_theme_tokens(theme_name)
+        self._theme_name = tok.name
+        self._is_dark = tok.is_dark
+        self._dark_mode = tok.is_dark
+
+        self.setStyleSheet(
+            f"#PersonHeaderBar {{ background-color: {tok.bg_surface}; border-bottom: 1px solid {tok.border_subtle}; }}"
+        )
+        self.btn_back_people.setStyleSheet(
+            button_qss("secondary", theme_name=tok.name, is_dark=tok.is_dark, compact=True)
+        )
+        self.txt_name.setStyleSheet(
+            f"QLineEdit {{ border: 1px solid transparent; background: transparent; color: {tok.text_primary}; padding: 0px; margin: 0px; border-radius: 3px; }}"
+            f"QLineEdit:hover {{ border-color: {tok.border_subtle}; background: {tok.bg_input}; padding: 0px 4px; }}"
+            f"QLineEdit:focus {{ border-color: {tok.accent}; background: {tok.bg_elevated}; padding: 0px 4px; }}"
+        )
+        self.lbl_photo_count.setStyleSheet(
+            f"background: transparent; color: {tok.text_secondary}; font-size: 11px; padding: 0px; margin: 0px;"
+        )
+        self.btn_full_photos.setStyleSheet(
+            f"QPushButton {{ background-color: {tok.bg_elevated}; border: 1px solid {tok.border_subtle}; "
+            f"border-top-left-radius: 4px; border-bottom-left-radius: 4px; "
+            f"padding: 5px 12px; font-size: 11px; color: {tok.text_primary}; }}"
+            f"QPushButton:hover {{ background-color: {tok.bg_hover}; }}"
+            f"QPushButton:checked {{ background-color: {tok.accent}; color: {tok.text_on_accent}; border-color: {tok.accent}; font-weight: bold; }}"
+        )
+        self.btn_face_crops.setStyleSheet(
+            f"QPushButton {{ background-color: {tok.bg_elevated}; border: 1px solid {tok.border_subtle}; border-left: none; "
+            f"border-top-right-radius: 4px; border-bottom-right-radius: 4px; "
+            f"padding: 5px 12px; font-size: 11px; color: {tok.text_primary}; }}"
+            f"QPushButton:hover {{ background-color: {tok.bg_hover}; }}"
+            f"QPushButton:checked {{ background-color: {tok.accent}; color: {tok.text_on_accent}; border-color: {tok.accent}; font-weight: bold; }}"
+        )
+        banner_bg = "#1A2433" if tok.is_dark else "#F0F6FF"
+        banner_bdr = "#2E4057" if tok.is_dark else "#C7D9EE"
+        self.banner_frame.setStyleSheet(
+            f"#SuggestionBanner {{ background-color: {banner_bg}; border: 1px solid {banner_bdr}; border-radius: 6px; padding: 4px; }}"
+        )
+        self.lbl_banner_title.setStyleSheet(
+            f"background: transparent; font-weight: bold; color: {tok.text_primary}; font-size: 12px;"
+        )
+        self.lbl_banner_count.setStyleSheet(
+            f"background: transparent; color: {tok.text_secondary}; font-size: 11px;"
+        )
+        self.btn_review_all.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {tok.accent}; font-size: 11px; text-decoration: underline; border: none; padding: 2px 6px; }}"
+            f"QPushButton:hover {{ color: {tok.accent_hover}; }}"
+        )
+        self.strip_scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }\n"
+            + scrollbar_qss(theme_name=tok.name, is_dark=tok.is_dark)
+        )
+        for card in self._card_by_face_id.values():
+            card.apply_theme(tok)
 
     def set_dark_mode(self, is_dark: bool) -> None:
-        self._dark_mode = bool(is_dark)
-        self._is_dark = self._dark_mode
-        if not self._dark_mode:
-            self.setStyleSheet(
-                "#PersonHeaderBar { background-color: #F8FAFC; border-bottom: 1px solid #DDE4ED; }"
-            )
-            self.btn_back_people.setStyleSheet(
-                "QPushButton { background-color: #FFFFFF; border: 1px solid #CBD5E1; color: #1E395B; "
-                "font-weight: bold; padding: 4px 10px; border-radius: 4px; font-size: 11px; }"
-                "QPushButton:hover { background-color: #EDF2F7; border-color: #94A3B8; }"
-            )
-            self.txt_name.setStyleSheet(
-                "QLineEdit { border: 1px solid transparent; background: transparent; color: #0F172A; padding: 0px; margin: 0px; border-radius: 3px; }"
-                "QLineEdit:hover { border-color: #CBD5E1; background: #FFFFFF; padding: 0px 4px; }"
-                "QLineEdit:focus { border-color: #3B82F6; background: #FFFFFF; padding: 0px 4px; }"
-            )
-            self.lbl_photo_count.setStyleSheet("background: transparent; color: #64748B; font-size: 11px; padding: 0px; margin: 0px;")
-            self.btn_full_photos.setStyleSheet(
-                "QPushButton { background-color: #FFFFFF; border: 1px solid #CBD5E1; border-top-left-radius: 4px; border-bottom-left-radius: 4px; "
-                "padding: 5px 12px; font-size: 11px; color: #334155; }"
-                "QPushButton:checked { background-color: #1E395B; color: #FFFFFF; border-color: #1E395B; font-weight: bold; }"
-            )
-            self.btn_face_crops.setStyleSheet(
-                "QPushButton { background-color: #FFFFFF; border: 1px solid #CBD5E1; border-left: none; border-top-right-radius: 4px; border-bottom-right-radius: 4px; "
-                "padding: 5px 12px; font-size: 11px; color: #334155; }"
-                "QPushButton:checked { background-color: #1E395B; color: #FFFFFF; border-color: #1E395B; font-weight: bold; }"
-            )
-            self.banner_frame.setStyleSheet(
-                "#SuggestionBanner { background-color: #F0F6FF; border: 1px solid #C7D9EE; border-radius: 6px; padding: 4px; }"
-            )
-            self.lbl_banner_title.setStyleSheet("background: transparent; font-weight: bold; color: #1E395B; font-size: 12px;")
-            self.lbl_banner_count.setStyleSheet("background: transparent; color: #64748B; font-size: 11px;")
+        current = get_theme_tokens(getattr(self, "_theme_name", None))
+        if current.is_dark == bool(is_dark):
+            target = current.name
         else:
-            self.setStyleSheet(
-                "#PersonHeaderBar { background-color: #1E2228; border-bottom: 1px solid #2E3440; }"
-            )
-            self.btn_back_people.setStyleSheet(
-                "QPushButton { background-color: #262C36; border: 1px solid #3E4756; color: #E2E8F0; "
-                "font-weight: bold; padding: 4px 10px; border-radius: 4px; font-size: 11px; }"
-                "QPushButton:hover { background-color: #323946; border-color: #60A5FA; }"
-            )
-            self.txt_name.setStyleSheet(
-                "QLineEdit { border: 1px solid transparent; background: transparent; color: #F1F5F9; padding: 0px; margin: 0px; border-radius: 3px; }"
-                "QLineEdit:hover { border-color: #475569; background: #14171B; padding: 0px 4px; }"
-                "QLineEdit:focus { border-color: #3B82F6; background: #14171B; padding: 0px 4px; }"
-            )
-            self.lbl_photo_count.setStyleSheet("background: transparent; color: #94A3B8; font-size: 11px; padding: 0px; margin: 0px;")
-            self.btn_full_photos.setStyleSheet(
-                "QPushButton { background-color: #262C36; border: 1px solid #3E4756; border-top-left-radius: 4px; border-bottom-left-radius: 4px; "
-                "padding: 5px 12px; font-size: 11px; color: #CBD5E1; }"
-                "QPushButton:checked { background-color: #2563EB; color: #FFFFFF; border-color: #2563EB; font-weight: bold; }"
-            )
-            self.btn_face_crops.setStyleSheet(
-                "QPushButton { background-color: #262C36; border: 1px solid #3E4756; border-left: none; border-top-right-radius: 4px; border-bottom-right-radius: 4px; "
-                "padding: 5px 12px; font-size: 11px; color: #CBD5E1; }"
-                "QPushButton:checked { background-color: #2563EB; color: #FFFFFF; border-color: #2563EB; font-weight: bold; }"
-            )
-            self.banner_frame.setStyleSheet(
-                "#SuggestionBanner { background-color: #1A2433; border: 1px solid #2E4057; border-radius: 6px; padding: 4px; }"
-            )
-            self.lbl_banner_title.setStyleSheet("background: transparent; font-weight: bold; color: #93C5FD; font-size: 12px;")
-            self.lbl_banner_count.setStyleSheet("background: transparent; color: #94A3B8; font-size: 11px;")
+            target = "dark" if is_dark else "wlpg_aero"
+        self.apply_theme_mode(target)
 
     def load_unnamed_person(
         self,
@@ -658,6 +700,7 @@ class PersonHeaderBar(QFrame):
         self.btn_full_photos.setChecked(True)
         self.btn_face_crops.setChecked(False)
         self.current_view_mode = "photos"
+        self.view_mode_changed.emit("photos")
         self.banner_frame.hide()
         self.updateGeometry()
         self.geometry_changed.emit()
@@ -671,15 +714,21 @@ class PersonHeaderBar(QFrame):
     def minimumSizeHint(self) -> QSize:
         return self.sizeHint()
 
-    def load_person(self, person_id: int) -> None:
+    def load_person(self, person_id: int, *, preserve_view_mode: bool = False) -> None:
         """Loads person data, updates avatar, counts, and inline suggestions banner."""
         self.current_unnamed_face_ids = []
         if not self.repo:
             return
+        same_person = self.current_person_id == person_id
         self.current_person_id = person_id
-        self.btn_full_photos.setChecked(True)
-        self.btn_face_crops.setChecked(False)
-        self.current_view_mode = "photos"
+        if preserve_view_mode and same_person and self.current_view_mode == "crops":
+            self.btn_full_photos.setChecked(False)
+            self.btn_face_crops.setChecked(True)
+        else:
+            self.btn_full_photos.setChecked(True)
+            self.btn_face_crops.setChecked(False)
+            self.current_view_mode = "photos"
+            self.view_mode_changed.emit("photos")
         conn = self.repo.engine.catalog_conn()
         p_row = conn.execute(
             """
@@ -717,10 +766,22 @@ class PersonHeaderBar(QFrame):
 
         # Check for pending suggestions
         suggestions = self.repo.get_unconfirmed_suggestions_for_person(person_id, limit=12)
+        total_cnt = (
+            self.repo.count_unconfirmed_suggestions_for_person(person_id)
+            if hasattr(self.repo, "count_unconfirmed_suggestions_for_person")
+            else len(suggestions)
+        )
+        self._total_suggestion_count = max(len(suggestions), total_cnt)
         if suggestions:
-            s_cnt = len(suggestions)
-            self.lbl_banner_title.setText(f"Are these {self.current_person_name}? ({self.current_person_name} has {s_cnt} unconfirmed face suggestion{'s' if s_cnt != 1 else ''})")
-            self.lbl_banner_count.setText(f"{s_cnt} suggestion{'s' if s_cnt != 1 else ''}")
+            s_cnt = self._total_suggestion_count
+            shown_cnt = min(8, len(suggestions))
+            self.lbl_banner_title.setText(
+                f"Are these {self.current_person_name}? ({self.current_person_name} has {s_cnt} unconfirmed face suggestion{'s' if s_cnt != 1 else ''})"
+            )
+            if s_cnt > 8:
+                self.lbl_banner_count.setText(f"Showing {shown_cnt} of {s_cnt} suggestions")
+            else:
+                self.lbl_banner_count.setText(f"{s_cnt} suggestion{'s' if s_cnt != 1 else ''}")
             self._populate_suggestion_strip(suggestions)
             self.banner_frame.show()
         else:
@@ -729,6 +790,25 @@ class PersonHeaderBar(QFrame):
         self.updateGeometry()
         self.geometry_changed.emit()
         self.show()
+
+    def refresh_photo_count(self, person_id: int) -> None:
+        """Refreshes only the photo count label for person_id without rebuilding suggestions."""
+        if not self.repo or self.current_person_id != person_id:
+            return
+        conn = self.repo.engine.catalog_conn()
+        row = conn.execute(
+            """
+            SELECT p.confirmed_count, COUNT(DISTINCT mp.media_id) AS photo_count
+            FROM people p
+            LEFT JOIN media_people mp ON mp.person_id = p.id AND mp.state = 1
+            WHERE p.id = ?
+            GROUP BY p.id;
+            """,
+            (person_id,),
+        ).fetchone()
+        if row:
+            photo_cnt = int(row["photo_count"] or row["confirmed_count"] or 0)
+            self.lbl_photo_count.setText(f"{photo_cnt:,} photo{'s' if photo_cnt != 1 else ''}")
 
     def _populate_suggestion_strip(self, suggestions: list[dict[str, Any]]) -> None:
         """Populates the inline face cards in the suggestions banner and backfills missing crops async."""
@@ -754,7 +834,15 @@ class PersonHeaderBar(QFrame):
             mid = int(s.get("media_id") or 0)
             thumb_blob = cached_blobs.get(fid)
             conf = float(s.get("confidence") or 0.0)
-            card = _QuickFaceSuggestionCard(fid, thumb_blob, conf, self.strip_content, media_id=mid)
+            card = _QuickFaceSuggestionCard(
+                fid,
+                thumb_blob,
+                conf,
+                self.strip_content,
+                media_id=mid,
+                theme_name=self._theme_name,
+                is_dark=self._is_dark,
+            )
             card.confirmed.connect(self._on_quick_confirm)
             card.rejected.connect(self._on_quick_reject)
             card.preview_requested.connect(self.open_media_requested.emit)
@@ -767,7 +855,12 @@ class PersonHeaderBar(QFrame):
             worker = _FaceSuggestionCropWorker(
                 self.engine, cur_gen, missing_crop_items, self._crop_signals
             )
+            self._active_crop_workers.add(worker)
             self._crop_pool.start(worker)
+
+    @Slot(object)
+    def _on_crop_worker_finished(self, worker: object) -> None:
+        self._active_crop_workers.discard(worker)  # type: ignore[arg-type]
 
     @Slot(int, int, bytes)
     def _on_fallback_crop_ready(self, generation: int, face_id: int, webp_bytes: bytes) -> None:
@@ -787,16 +880,21 @@ class PersonHeaderBar(QFrame):
 
     def _on_quick_confirm(self, face_id: int) -> None:
         if self.repo and self.current_person_id:
-            self.repo.confirm_faces([face_id], self.current_person_id)
+            pid = self.current_person_id
+            self.repo.confirm_faces([face_id], pid)
             # Remove confirmed card
             self._remove_card_from_strip(face_id)
+            self.suggestions_updated.emit(pid)
 
     def _on_quick_reject(self, face_id: int) -> None:
         if self.repo and self.current_person_id:
-            self.repo.reject_face_suggestion(face_id, self.current_person_id)
+            pid = self.current_person_id
+            self.repo.reject_face_suggestion(face_id, pid)
             self._remove_card_from_strip(face_id)
+            self.suggestions_updated.emit(pid)
 
     def _remove_card_from_strip(self, face_id: int) -> None:
+        self._card_by_face_id.pop(int(face_id), None)
         for i in range(self.strip_layout.count() - 1):
             w = self.strip_layout.itemAt(i).widget()
             if isinstance(w, _QuickFaceSuggestionCard) and w.face_id == face_id:
@@ -808,30 +906,40 @@ class PersonHeaderBar(QFrame):
             if isinstance(self.strip_layout.itemAt(i).widget(), _QuickFaceSuggestionCard)
             and self.strip_layout.itemAt(i).widget().face_id != face_id
         )
+        self._total_suggestion_count = max(remaining, self._total_suggestion_count - 1)
+        total = self._total_suggestion_count
+        if remaining <= 0 and total > 0 and self.current_person_id is not None:
+            self.load_person(self.current_person_id, preserve_view_mode=True)
+            return
         if remaining <= 0:
             self.banner_frame.hide()
             self.updateGeometry()
             self.geometry_changed.emit()
         else:
             self.lbl_banner_title.setText(
-                f"Are these {self.current_person_name}? ({self.current_person_name} has {remaining} unconfirmed face suggestion{'s' if remaining != 1 else ''})"
+                f"Are these {self.current_person_name}? ({self.current_person_name} has {total} unconfirmed face suggestion{'s' if total != 1 else ''})"
             )
-            self.lbl_banner_count.setText(f"{remaining} suggestion{'s' if remaining != 1 else ''}")
+            if total > remaining:
+                self.lbl_banner_count.setText(f"Showing {remaining} of {total} suggestions")
+            else:
+                self.lbl_banner_count.setText(f"{total} suggestion{'s' if total != 1 else ''}")
 
     def _on_confirm_all_clicked(self) -> None:
         """Confirms all visible face suggestion cards for this person at once."""
         if not self.repo or not self.current_person_id:
             return
+        pid = self.current_person_id
         fids = []
         for i in range(self.strip_layout.count() - 1):
             w = self.strip_layout.itemAt(i).widget()
             if isinstance(w, _QuickFaceSuggestionCard) and not w.crop_failed:
                 fids.append(w.face_id)
         if fids:
-            self.repo.confirm_faces(fids, self.current_person_id)
-            self.load_person(self.current_person_id)
+            self.repo.confirm_faces(fids, pid)
+            self.load_person(pid, preserve_view_mode=True)
             self.updateGeometry()
             self.geometry_changed.emit()
+            self.suggestions_updated.emit(pid)
 
     def _on_review_all_clicked(self) -> None:
         if self.current_person_id:
@@ -913,3 +1021,22 @@ class PersonHeaderBar(QFrame):
         if not self.current_person_id or not self.repo:
             return
         self.cover_face_changed.emit(self.current_person_id)
+
+
+def handle_person_suggestions_updated(main_win: Any, person_id: int) -> None:
+    """Keeps grid, photo count, and Left Nav People counts in sync after inline confirm/reject."""
+    main_win.refresh_navigation_and_autocomplete()
+    if getattr(main_win, "_people_directory_view", None) is not None:
+        main_win._people_directory_view._directory_dirty = True
+    if main_win.central_stack.currentWidget() == main_win.grid_view:
+        main_win.rebuild_and_run_query()
+    bar = getattr(main_win, "person_header_bar", None)
+    if bar is not None and bar.isVisible() and getattr(bar, "current_person_id", None) == person_id:
+        bar.refresh_photo_count(person_id)
+
+
+def wire_person_header_signals(main_win: Any, bar: PersonHeaderBar) -> None:
+    """Connects PersonHeaderBar signals to MainWindow handlers."""
+    bar.view_mode_changed.connect(main_win._on_person_view_mode_changed)
+    bar.geometry_changed.connect(main_win._prefetch_visible_thumbnails)
+    bar.suggestions_updated.connect(lambda pid: handle_person_suggestions_updated(main_win, pid))

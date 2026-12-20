@@ -40,11 +40,11 @@ SET_DIRTY_IF_WRITABLE_SQL = (
 
 
 def read_write_raw_sidecars_pref() -> bool:
-    """Reads QSettings('PhotoGallery64', 'PhotoGallery64') metadata/write_raw_sidecars (default False)."""
+    """Reads QSettings('EssentialsPhotoGallery', 'EssentialsPhotoGallery') metadata/write_raw_sidecars (default False)."""
     try:
         from PySide6.QtCore import QSettings
 
-        return bool(QSettings("PhotoGallery64", "PhotoGallery64").value("metadata/write_raw_sidecars", False, type=bool))
+        return bool(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("metadata/write_raw_sidecars", False, type=bool))
     except Exception:
         return False
 

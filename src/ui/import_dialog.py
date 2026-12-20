@@ -837,7 +837,7 @@ class ImportMediaDialog(QDialog):
         theme_name = getattr(parent, "current_theme", None)
         if not theme_name:
             try:
-                v = QSettings("PhotoGallery64", "PhotoGallery64").value("ui/theme", None)
+                v = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/theme", None)
                 theme_name = str(v) if v else None
             except Exception:
                 theme_name = None
@@ -1082,7 +1082,7 @@ class ImportMediaDialog(QDialog):
         main_layout.addLayout(b_bar)
 
     def _load_settings(self) -> None:
-        settings = QSettings("PhotoGallery64", "ImportWizard")
+        settings = QSettings("EssentialsPhotoGallery", "ImportWizard")
         def_dest = settings.value("dest_root")
         if not def_dest or not Path(def_dest).exists():
             # Fallback to library root or Pictures
@@ -1098,7 +1098,7 @@ class ImportMediaDialog(QDialog):
         self._update_live_preview()
 
     def _save_settings(self) -> None:
-        settings = QSettings("PhotoGallery64", "ImportWizard")
+        settings = QSettings("EssentialsPhotoGallery", "ImportWizard")
         settings.setValue("dest_root", self.txt_dest_root.text())
         settings.setValue("subfolder_template", self.combo_subfolder.currentIndex())
         settings.setValue("renaming_template", self.combo_renaming.currentIndex())

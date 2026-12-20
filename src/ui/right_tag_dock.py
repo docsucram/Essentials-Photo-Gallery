@@ -197,6 +197,9 @@ class TagAndCaptionDock(QDockWidget):
     region_mask_invert_requested = Signal(str)                     # region
     wb_eyedropper_toggled = Signal(bool)
     fine_tune_look_profile_changed = Signal(str, int)              # effect_key_or_cube, intensity (0..200)
+    fine_tune_save_preset_requested = Signal()
+    fine_tune_custom_preset_selected = Signal(str)                 # preset_id
+    fine_tune_presets_changed = Signal()
     fine_tune_optics_changed = Signal(int)                         # vignette
     fine_tune_optics_ext_changed = Signal(int, int, int, int)      # vignette, vignette_feather, orton_glow, golden_hour
     fine_tune_levels_changed = Signal(int, int)                    # black_point, white_point
@@ -1594,15 +1597,10 @@ class TagAndCaptionDock(QDockWidget):
         look_top.addWidget(lbl_look)
         self.cmb_look_profile = QComboBox(self.look_profile_widget)
         self.cmb_look_profile.setFixedHeight(22)
-        for lbl_p, key_p in (
-            ("As Shot", "none"),
-            ("Natural", "natural"),
-            ("Warm Print", "warm_print"),
-            ("Vivid", "vivid"),
-            ("Portrait", "portrait"),
-            ("Monochrome", "monochrome"),
-        ):
-            self.cmb_look_profile.addItem(lbl_p, key_p)
+        from src.imaging.look_catalog import BUILTIN_LOOKS
+
+        for spec in BUILTIN_LOOKS:
+            self.cmb_look_profile.addItem(spec.name, spec.id)
         self.cmb_look_profile.setToolTip("Apply a non-destructive color look profile or .cube 3D LUT")
         self.cmb_look_profile.currentIndexChanged.connect(self._on_look_profile_combo_changed)
         look_top.addWidget(self.cmb_look_profile, 1)
@@ -1614,6 +1612,27 @@ class TagAndCaptionDock(QDockWidget):
         self.btn_import_cube_lut.setToolTip("Import a .cube 3D LUT file")
         self.btn_import_cube_lut.clicked.connect(self._on_import_cube_lut_clicked)
         look_top.addWidget(self.btn_import_cube_lut)
+
+        self.btn_save_user_preset = QPushButton("Save…", self.look_profile_widget)
+        self.btn_save_user_preset.setObjectName("FineTuneSubBtn")
+        self.btn_save_user_preset.setFixedHeight(22)
+        self.btn_save_user_preset.setCursor(Qt.PointingHandCursor)
+        self.btn_save_user_preset.setToolTip("Save current Fine Tune adjustments as a reusable preset")
+        self.btn_save_user_preset.clicked.connect(self.fine_tune_save_preset_requested.emit)
+        look_top.addWidget(self.btn_save_user_preset)
+
+        self.btn_manage_user_presets = QToolButton(self.look_profile_widget)
+        self.btn_manage_user_presets.setObjectName("FineTuneSubBtn")
+        self.btn_manage_user_presets.setText("⋯")
+        self.btn_manage_user_presets.setFixedSize(22, 22)
+        self.btn_manage_user_presets.setCursor(Qt.PointingHandCursor)
+        self.btn_manage_user_presets.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_manage_user_presets.setToolTip("Rename or delete saved presets")
+        self.menu_manage_user_presets = QMenu(self.btn_manage_user_presets)
+        self.menu_manage_user_presets.aboutToShow.connect(self._populate_manage_user_presets_menu)
+        self.btn_manage_user_presets.setMenu(self.menu_manage_user_presets)
+        look_top.addWidget(self.btn_manage_user_presets)
+        self._user_presets: list[Any] = []
         look_vbox.addLayout(look_top)
 
         self.ft_slider_look_amount = self._make_aero_slider(0, 200, 100)
@@ -2164,7 +2183,7 @@ class TagAndCaptionDock(QDockWidget):
         try:
             from PySide6.QtCore import QSettings
 
-            qs = QSettings("PhotoGallery64", "PhotoGallery64")
+            qs = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             saved_adv = bool(qs.value("ui/fine_tune_advanced", False, type=bool))
             saved_pin = bool(qs.value("ui/fine_tune_pin_histogram", True, type=bool))
         except Exception:
@@ -2293,7 +2312,7 @@ class TagAndCaptionDock(QDockWidget):
             try:
                 from PySide6.QtCore import QSettings
 
-                QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/fine_tune_advanced", adv)
+                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/fine_tune_advanced", adv)
             except Exception:
                 pass
 
@@ -2308,7 +2327,7 @@ class TagAndCaptionDock(QDockWidget):
             try:
                 from PySide6.QtCore import QSettings
 
-                QSettings("PhotoGallery64", "PhotoGallery64").setValue(
+                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue(
                     "ui/fine_tune_pin_histogram", self._histogram_pinned
                 )
             except Exception:
@@ -3702,10 +3721,101 @@ class TagAndCaptionDock(QDockWidget):
                 self._on_fine_tune_slider_released("White Balance Preset")
                 break
 
+    def set_user_presets(self, presets: Sequence[Any]) -> None:
+        """Rebuild ``cmb_look_profile`` with built-in looks plus saved user presets."""
+        from src.imaging.look_catalog import BUILTIN_LOOKS
+
+        self._user_presets = list(presets)
+        if not hasattr(self, "cmb_look_profile"):
+            return
+        cur_data = str(self.cmb_look_profile.currentData() or "none")
+        cube_items: list[tuple[str, str]] = []
+        for i in range(self.cmb_look_profile.count()):
+            d = str(self.cmb_look_profile.itemData(i) or "")
+            if d.startswith("cube:"):
+                cube_items.append((self.cmb_look_profile.itemText(i), d))
+
+        self.cmb_look_profile.blockSignals(True)
+        self.cmb_look_profile.clear()
+        for spec in BUILTIN_LOOKS:
+            self.cmb_look_profile.addItem(spec.name, spec.id)
+        for lbl_c, key_c in cube_items:
+            self.cmb_look_profile.addItem(lbl_c, key_c)
+        if self._user_presets:
+            self.cmb_look_profile.insertSeparator(self.cmb_look_profile.count())
+            for p in self._user_presets:
+                self.cmb_look_profile.addItem(f"★ {p.name}", f"preset:{p.id}")
+        idx = self.cmb_look_profile.findData(cur_data)
+        self.cmb_look_profile.setCurrentIndex(max(0, idx))
+        self.cmb_look_profile.blockSignals(False)
+
+    def _populate_manage_user_presets_menu(self) -> None:
+        from src.ui.theme_tokens import menu_stylesheet
+
+        theme_mode = getattr(self, "_theme_name", "dark" if getattr(self, "_is_dark", False) else "wlpg_aero")
+        menu = self.menu_manage_user_presets
+        menu.clear()
+        menu.setStyleSheet(menu_stylesheet(theme_mode))
+
+        cur_data = str(self.cmb_look_profile.currentData() or "") if hasattr(self, "cmb_look_profile") else ""
+        active_id = cur_data[7:] if cur_data.startswith("preset:") else ""
+
+        act_ren = menu.addAction("Rename selected preset…")
+        act_ren.setEnabled(bool(active_id))
+        act_ren.triggered.connect(lambda: self._rename_user_preset_ui(active_id))
+
+        act_del = menu.addAction("Delete selected preset…")
+        act_del.setEnabled(bool(active_id))
+        act_del.triggered.connect(lambda: self._delete_user_preset_ui(active_id))
+
+        if self._user_presets:
+            menu.addSeparator()
+            del_sub = menu.addMenu("Delete preset")
+            del_sub.setStyleSheet(menu_stylesheet(theme_mode))
+            for p in self._user_presets:
+                a = del_sub.addAction(p.name)
+                a.triggered.connect(lambda _c=False, pid=p.id: self._delete_user_preset_ui(pid))
+
+    def _rename_user_preset_ui(self, preset_id: str) -> None:
+        from src.core.edit_presets import rename_user_preset
+        from src.ui.edit_presets_ui import prompt_preset_name
+
+        if not preset_id:
+            return
+        cur = next((p for p in self._user_presets if p.id == preset_id), None)
+        theme_mode = getattr(self, "_theme_name", "dark" if getattr(self, "_is_dark", False) else "wlpg_aero")
+        new_name = prompt_preset_name(
+            self,
+            "Rename Preset",
+            "Enter a new name for this preset:",
+            initial_name=cur.name if cur else "",
+            theme_mode=theme_mode,
+        )
+        if new_name and rename_user_preset(preset_id, new_name):
+            self.fine_tune_presets_changed.emit()
+
+    def _delete_user_preset_ui(self, preset_id: str) -> None:
+        from src.core.edit_presets import delete_user_preset
+        from src.ui.edit_presets_ui import confirm_preset_action
+
+        if not preset_id:
+            return
+        cur = next((p for p in self._user_presets if p.id == preset_id), None)
+        label = f"'{cur.name}'" if cur else "this preset"
+        theme_mode = getattr(self, "_theme_name", "dark" if getattr(self, "_is_dark", False) else "wlpg_aero")
+        if confirm_preset_action(self, "Delete Preset", f"Delete {label}?", theme_mode=theme_mode):
+            if delete_user_preset(preset_id):
+                self.fine_tune_presets_changed.emit()
+
     def _on_look_profile_combo_changed(self, idx: int) -> None:
         if self._updating_ui or not hasattr(self, "cmb_look_profile"):
             return
         effect_key = str(self.cmb_look_profile.itemData(idx) or "none")
+        if effect_key.startswith("preset:"):
+            if hasattr(self, "ft_slider_look_amount"):
+                self.ft_slider_look_amount.setEnabled(False)
+            self.fine_tune_custom_preset_selected.emit(effect_key[7:])
+            return
         if hasattr(self, "ft_slider_look_amount"):
             self.ft_slider_look_amount.setEnabled(effect_key not in ("none", "as_shot", ""))
         intensity = self.ft_slider_look_amount.value() if hasattr(self, "ft_slider_look_amount") else 100
@@ -4496,7 +4606,9 @@ class TagAndCaptionDock(QDockWidget):
                 self._sync_wb_preset_combo()
                 if hasattr(self, "cmb_look_profile"):
                     from pathlib import Path
-                    eff_val = "none" if recipe is None else str(getattr(recipe, "effect", "none") or "none")
+                    from src.imaging.look_catalog import canonical_look_id
+                    raw_eff = "none" if recipe is None else str(getattr(recipe, "effect", "none") or "none")
+                    eff_val = canonical_look_id(raw_eff)
                     eff_int = 100 if recipe is None else int(round(getattr(recipe, "effect_intensity", 100.0)))
                     self.cmb_look_profile.blockSignals(True)
                     idx = self.cmb_look_profile.findData(eff_val)

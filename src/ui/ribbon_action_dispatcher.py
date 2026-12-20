@@ -109,7 +109,7 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         else:
             mw.current_icon_theme = action_id.split(":", 1)[1]
             icon_provider.set_icon_theme(mw.current_icon_theme)
-        _s = QSettings("PhotoGallery64", "PhotoGallery64")
+        _s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         _s.setValue("theme", mw.current_theme)
         _s.setValue("icon_theme", getattr(mw, "current_icon_theme", "wlpg_aero"))
         mw._on_icon_theme_changed(mw.current_icon_theme)
@@ -557,12 +557,9 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         if mw._is_active_lazy_view("_media_viewer"):
             mw.media_viewer.apply_auto_adjust()
         else:
-            sel = mw.grid_view.selected_media_ids() or list(mw._selected_ids)
-            if len(sel) > 1:
-                mw._batch_auto_adjust(sel)
-            elif len(sel) == 1:
-                mw.open_single_viewer(sel[0])
-                mw.media_viewer.apply_auto_adjust()
+            from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
+
+            apply_quick_edit_in_grid(mw, "auto_adjust")
     elif action_id == "crop_photo":
         if not mw._is_active_lazy_view("_media_viewer"):
             sel = mw.grid_view.selected_media_ids() or list(mw._selected_ids)
@@ -575,42 +572,22 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         if mw._is_active_lazy_view("_media_viewer"):
             mw.media_viewer.revert_to_original()
         else:
-            sel = mw.grid_view.selected_media_ids()
-            if sel:
-                for mid in sel:
-                    detail = mw.catalog_repo.get_media_detail(mid)
-                    if not detail:
-                        continue
-                    folder_p = detail.get("folder_path")
-                    fname = detail.get("filename")
-                    fpath_str = detail.get("file_path")
-                    if not fpath_str and folder_p and fname:
-                        fpath_str = str(Path(folder_p) / fname)
-                    if not fpath_str:
-                        continue
-                    fpath = Path(fpath_str)
-                    db_dir = resolve_db_dir_from_repo(mw.catalog_repo)
-                    b_raw = detail.get("original_backup_path") or detail.get("edit_backup_path")
-                    b_resolved = resolve_original_backup_path(
-                        b_raw, media_path=str(fpath), db_dir=db_dir
-                    )
-                    if b_resolved and b_resolved.exists():
-                        shutil.copy2(b_resolved, fpath)
-                        delete_original_backup(b_raw, media_path=str(fpath), db_dir=db_dir)
-                        mw._on_pixel_edit_reverted(mid)
-                mw.rebuild_and_run_query()
-                mw._update_revert_button_state()
+            from src.ui.grid_quick_edit_helper import revert_selection_in_grid
+
+            revert_selection_in_grid(mw)
     elif action_id.startswith("effect_"):
         eff_name = action_id.split("_", 1)[1]
         if mw._is_active_lazy_view("_media_viewer"):
-            mw.media_viewer.apply_preset_effect(eff_name)
-        else:
-            sel = mw.grid_view.selected_media_ids() or list(mw._selected_ids)
-            if len(sel) > 1:
-                mw._batch_apply_effect(sel, eff_name)
-            elif len(sel) == 1:
-                mw.open_single_viewer(sel[0])
+            if eff_name.startswith("preset:"):
+                from src.ui.edit_presets_ui import apply_user_preset_to_viewer
+
+                apply_user_preset_to_viewer(mw, eff_name[7:])
+            else:
                 mw.media_viewer.apply_preset_effect(eff_name)
+        else:
+            from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
+
+            apply_quick_edit_in_grid(mw, "effect", effect_id=eff_name)
     elif action_id == "make_copy":
         mw.make_copy_of_selection()
     elif action_id == "view_file":
@@ -622,15 +599,16 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
     elif action_id == "resize_photo":
         mw.open_resize_dialog()
     elif action_id == "straighten":
-        if not mw._is_active_lazy_view("_media_viewer"):
-            sel = mw.grid_view.selected_media_ids() or list(mw._selected_ids)
-            if sel:
-                mw.open_single_viewer(sel[0])
-        angle = float(mw.media_viewer.apply_auto_straighten() or 0.0)
-        if abs(angle) >= 0.05:
-            mw.show_status_message(f"✓ Auto straightened ({angle:+.1f}°)", 3000)
+        if mw._is_active_lazy_view("_media_viewer"):
+            angle = float(mw.media_viewer.apply_auto_straighten() or 0.0)
+            if abs(angle) >= 0.05:
+                mw.show_status_message(f"✓ Auto straightened ({angle:+.1f}°)", 3000)
+            else:
+                mw.show_status_message("Photo is already level (0.0°)", 3000)
         else:
-            mw.show_status_message("Photo is already level (0.0°)", 3000)
+            from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
+
+            apply_quick_edit_in_grid(mw, "auto_straighten")
     elif action_id == "noise_reduction":
         if not mw._is_active_lazy_view("_media_viewer"):
             sel = mw.grid_view.selected_media_ids() or list(mw._selected_ids)

@@ -59,7 +59,7 @@ class FaceRecognitionOptionsTab(QWidget):
         super().__init__(parent)
         self.engine = engine
         self.repo = CatalogRepository(engine) if engine is not None else None
-        self._settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        self._settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         self._face_dl_thread: Any = None
         self._face_models_installed: bool = False
 
@@ -703,7 +703,7 @@ class ScheduledBackupGroupBox(QGroupBox):
         self._engine = engine
         self._is_dark = bool(is_dark)
         self._theme_name = theme_name or ("dark" if self._is_dark else "wlpg_aero")
-        self._settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        self._settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         self._default_catalog_path = (
             Path(engine.catalog_path)
             if engine is not None and getattr(engine, "catalog_path", None)
@@ -1656,7 +1656,7 @@ def build_originals_options_group(dialog: QWidget, parent: QWidget, retention_da
     )
     vault_dir = get_originals_vault_dir(resolve_db_dir_from_repo(getattr(dialog, "engine", None)))
     cur_mode = normalize_storage_mode(
-        str(QSettings("PhotoGallery64", "PhotoGallery64").value(ORIGINALS_STORAGE_MODE_KEY, "") or "")
+        str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(ORIGINALS_STORAGE_MODE_KEY, "") or "")
     )
 
     orig_group = QGroupBox("Original photos", parent)
@@ -1963,12 +1963,25 @@ def run_fresh_start_extra_cleanup(main_win: Any) -> None:
 
     main_win.engine.reset_all_databases()
 
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    from src.ui.app_state_helper import LEGACY_SETTINGS_STORES, get_app_settings
+
+    settings = get_app_settings()
     custom_db = settings.value("db/custom_dir", None)
+    custom_storage_db = settings.value("storage/custom_db_dir", None)
     settings.clear()
     if custom_db:
         settings.setValue("db/custom_dir", custom_db)
+    if custom_storage_db:
+        settings.setValue("storage/custom_db_dir", custom_storage_db)
     settings.sync()
+
+    for org, app_name in LEGACY_SETTINGS_STORES:
+        try:
+            legacy_settings = QSettings(org, app_name)
+            legacy_settings.clear()
+            legacy_settings.sync()
+        except Exception:
+            pass
 
     try:
         from src.utils.paths import get_app_data_dir
@@ -2399,7 +2412,7 @@ def build_database_tab(dialog: Any) -> QWidget:
     maint_grid.addWidget(dialog.btn_refresh_places, 1, 1)
     maint_layout.addLayout(maint_grid)
 
-    last_chk_ts = int(QSettings("PhotoGallery64", "PhotoGallery64").value("db/last_thumb_quick_check_ts", 0) or 0)
+    last_chk_ts = int(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("db/last_thumb_quick_check_ts", 0) or 0)
     if last_chk_ts > 0:
         chk_dt = datetime.datetime.fromtimestamp(last_chk_ts).strftime("%Y-%m-%d %H:%M")
         init_chk_txt = f"Last integrity check: {chk_dt}"

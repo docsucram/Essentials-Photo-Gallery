@@ -84,7 +84,7 @@ def get_custom_exiftool_path() -> str:
     try:
         from PySide6.QtCore import QSettings
 
-        raw = QSettings("PhotoGallery64", "PhotoGallery64").value(EXIFTOOL_CUSTOM_PATH_KEY, "")
+        raw = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(EXIFTOOL_CUSTOM_PATH_KEY, "")
         return str(raw or "").strip()
     except Exception:
         return ""
@@ -104,7 +104,7 @@ def set_custom_exiftool_path(path: Path | str | None) -> None:
     """Persist or clear `exiftool/custom_path` in QSettings."""
     from PySide6.QtCore import QSettings
 
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     if path is None or not str(path).strip():
         settings.remove(EXIFTOOL_CUSTOM_PATH_KEY)
     else:

@@ -9,6 +9,7 @@ and drag-to-merge.
 
 from __future__ import annotations
 
+import zlib
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -71,7 +72,7 @@ def _coerce_record(item: PersonGridRecord | dict[str, Any]) -> PersonGridRecord:
 
 def _initials_color(name: str) -> QColor:
     safe_name = (name or "").strip() or "Unknown"
-    hue = abs(hash(safe_name)) % 360
+    hue = zlib.crc32(safe_name.encode("utf-8")) % 360
     return QColor.fromHsl(hue, 110, 140)
 
 
@@ -87,7 +88,7 @@ class VirtualizedPeopleGridCanvas(QWidget):
     CARD_HEIGHT = 198
     AVATAR_SIZE = 120
     MIN_AVATAR_SIZE = 72
-    MAX_AVATAR_SIZE = 180
+    MAX_AVATAR_SIZE = 234
     H_SPACING = 10
     V_SPACING = 10
     MIN_COLS = 2

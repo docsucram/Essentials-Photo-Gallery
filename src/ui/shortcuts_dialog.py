@@ -82,7 +82,7 @@ SHORTCUT_CATALOG: list[tuple[str, str, str]] = [
 
 def load_quick_tag_hotkeys() -> dict[int, str]:
     """Load `{slot (1..9): tag_name}` quick-tag hotkey assignments from QSettings."""
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     raw = settings.value(_QUICK_TAG_SETTINGS_KEY, "{}")
     try:
         parsed = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
@@ -112,7 +112,7 @@ def save_quick_tag_hotkeys(mapping: dict[int, str]) -> None:
         name = str(v or "").strip()
         if 1 <= slot <= 9 and name:
             cleaned[str(slot)] = name
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     settings.setValue(_QUICK_TAG_SETTINGS_KEY, json.dumps(cleaned))
 
 

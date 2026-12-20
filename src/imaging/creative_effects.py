@@ -875,7 +875,7 @@ class DepthAndMatteEngine:
         except Exception:
             pass
 
-        # 2. User AppData models/ (%LOCALAPPDATA%/PhotoGallery/models)
+        # 2. User AppData models/ (%LOCALAPPDATA%/EssentialsPhotoGallery/models)
         try:
             from src.utils.paths import get_app_data_dir
             app_data_models = get_app_data_dir() / "models"
@@ -889,7 +889,7 @@ class DepthAndMatteEngine:
         # AppData models/
         local_app_data = os.environ.get("LOCALAPPDATA")
         if local_app_data:
-            self.search_dirs.append(Path(local_app_data) / "PhotoGallery" / "models")
+            self.search_dirs.append(Path(local_app_data) / "EssentialsPhotoGallery" / "models")
             self.search_dirs.append(Path(local_app_data) / "WindowsMediaGallery" / "models")
         # Relative to project root
         project_root = Path(__file__).resolve().parent.parent.parent
@@ -2713,7 +2713,7 @@ class LaMaInpaintEngine:
         except Exception:
             pass
 
-        # 2. User AppData models/ (%LOCALAPPDATA%/PhotoGallery/models)
+        # 2. User AppData models/ (%LOCALAPPDATA%/EssentialsPhotoGallery/models)
         try:
             from src.utils.paths import get_app_data_dir
             app_data_models = get_app_data_dir() / "models"
@@ -2725,7 +2725,7 @@ class LaMaInpaintEngine:
         self.search_dirs.append(Path("models").resolve())
         local_app_data = os.environ.get("LOCALAPPDATA")
         if local_app_data:
-            self.search_dirs.append(Path(local_app_data) / "PhotoGallery" / "models")
+            self.search_dirs.append(Path(local_app_data) / "EssentialsPhotoGallery" / "models")
             self.search_dirs.append(Path(local_app_data) / "WindowsMediaGallery" / "models")
         project_root = Path(__file__).resolve().parent.parent.parent
         self.search_dirs.append(project_root / "models")
@@ -2753,7 +2753,7 @@ class LaMaInpaintEngine:
         dirs.append(Path("models").resolve())
         local_app_data = os.environ.get("LOCALAPPDATA")
         if local_app_data:
-            dirs.append(Path(local_app_data) / "PhotoGallery" / "models")
+            dirs.append(Path(local_app_data) / "EssentialsPhotoGallery" / "models")
             dirs.append(Path(local_app_data) / "WindowsMediaGallery" / "models")
         project_root = Path(__file__).resolve().parent.parent.parent
         dirs.append(project_root / "models")
@@ -3060,7 +3060,7 @@ def _get_lama_appdata_dir() -> Path:
     except Exception:
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
-            return Path(local_app) / "PhotoGallery" / "models"
+            return Path(local_app) / "EssentialsPhotoGallery" / "models"
         return Path("models").resolve()
 
 
@@ -3069,7 +3069,7 @@ def is_lama_enabled() -> bool:
     try:
         from PySide6.QtCore import QSettings
 
-        s = QSettings("PhotoGallery64", "PhotoGallery64")
+        s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         return bool(s.value("ai/lama_enabled", True, type=bool))
     except Exception:
         return True
@@ -3080,7 +3080,7 @@ def set_lama_enabled(enabled: bool) -> None:
     try:
         from PySide6.QtCore import QSettings
 
-        s = QSettings("PhotoGallery64", "PhotoGallery64")
+        s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         s.setValue("ai/lama_enabled", bool(enabled))
     except Exception:
         pass

@@ -1065,6 +1065,7 @@ class _RibbonEffectsGallery(QFrame):
     effect_selected = Signal(str)
     effect_hovered = Signal(str)
     effect_unhovered = Signal()
+    effect_hover_cleared = Signal()
 
     CARD_WIDTH = 55
     CARD_HEIGHT = 66
@@ -1101,18 +1102,15 @@ class _RibbonEffectsGallery(QFrame):
         self.btn_group = QButtonGroup(self)
         self.btn_group.setExclusive(True)
 
+        from src.imaging.look_catalog import BUILTIN_LOOKS
+
         self._effects_data = [
-            ("none", "None", "None — Original photo with no effect"),
-            ("classic_chrome", "Chrome", "Classic Chrome — Fujifilm documentary style"),
-            ("warm_portrait", "Portrait", "Warm Portrait — Portra warm golden skin tones"),
-            ("vivid_landscape", "Vivid", "Vivid Landscape — Punchy Velvia saturated colors"),
-            ("matte_vintage", "Matte", "Matte Vintage — Lifted film blacks & retro fade"),
-            ("fine_art_bw", "B&W Art", "Fine Art B&W — Deep Acros monochrome tonal scale"),
-            ("cool_cinema", "Cinema", "Cool Cinema — Teal & orange cinematic grade"),
-            ("sepia", "Sepia", "Sepia — Warm antique photographic tone"),
+            (spec.id, spec.short_label, f"{spec.name} — {spec.description}")
+            for spec in BUILTIN_LOOKS
         ]
 
         self.buttons: dict[str, _HoverableToolButton] = {}
+        self._user_presets: list[Any] = []
         self._icons_initialized = False
 
         card_btn_style = """
@@ -1147,11 +1145,21 @@ class _RibbonEffectsGallery(QFrame):
             btn.setToolTip(tip)
             btn.setStyleSheet(card_btn_style)
             btn.hovered.connect(lambda eff=eff_id: self.effect_hovered.emit(eff))
-            btn.unhovered.connect(self.effect_unhovered.emit)
+            btn.unhovered.connect(self._emit_hover_cleared)
             btn.clicked.connect(lambda _, eff=eff_id: self.effect_selected.emit(eff))
             self.btn_group.addButton(btn)
             self.cards_layout.addWidget(btn)
             self.buttons[eff_id] = btn
+
+        # Legacy alias mappings so old effect keys resolve to canonical gallery buttons
+        for alias_id, target_id in (
+            ("cool", "cool_cinema"),
+            ("bw", "fine_art_bw"),
+            ("bw_contrast", "fine_art_bw"),
+            ("warm", "warm_portrait"),
+        ):
+            if target_id in self.buttons:
+                self.buttons[alias_id] = self.buttons[target_id]
 
         self.cards_layout.addStretch(1)
 
@@ -1397,6 +1405,33 @@ class _RibbonEffectsGallery(QFrame):
             self._scroll_index += 1
             self._update_scroll_buttons()
 
+    def set_user_presets(self, presets: Sequence[Any]) -> None:
+        """Store user-saved edit presets for display in the Effects dropdown menu."""
+        self._user_presets = list(presets)
+
+    def _make_preset_preview_pixmap(self, preset: Any, base_rgb: Any | None = None) -> QPixmap:
+        """Render a cropped 84x54 thumbnail preview for a saved user preset."""
+        try:
+            from src.core.edit_presets import deserialize_recipe_envelope
+            from src.imaging.opencv_engine import render_adjusted_image
+        except Exception:
+            return QPixmap()
+        if base_rgb is None:
+            base_rgb = make_default_variation_base_image(84, 54)
+        rec, _meta = deserialize_recipe_envelope(getattr(preset, "recipe_json", ""))
+        if rec is None:
+            rendered = base_rgb
+        else:
+            rendered = render_adjusted_image(base_rgb, rec)
+        h, w = rendered.shape[:2]
+        qimg = QImage(rendered.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
+        scaled = QPixmap.fromImage(qimg).scaled(
+            84, 54, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation
+        )
+        cx = max(0, (scaled.width() - 84) // 2)
+        cy = max(0, (scaled.height() - 54) // 2)
+        return scaled.copy(cx, cy, 84, 54)
+
     def _show_all_effects_menu(self) -> None:
         tok = get_theme_tokens(getattr(self, "_theme_mode", "dark" if getattr(self, "_is_dark", False) else "wlpg_aero"))
         menu = QMenu(self)
@@ -1412,6 +1447,91 @@ class _RibbonEffectsGallery(QFrame):
                 break
 
         from PySide6.QtWidgets import QWidgetAction
+
+        def _add_section_header(title: str) -> None:
+            hdr_act = QWidgetAction(menu)
+            hdr = QLabel(title, menu)
+            hdr.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
+            hdr.setStyleSheet(
+                f"color: {tok.text_secondary}; padding: 4px 10px 2px 10px; background: transparent;"
+            )
+            hdr_act.setDefaultWidget(hdr)
+            hdr_act.setEnabled(False)
+            menu.addAction(hdr_act)
+
+        def _make_row_handlers(target_eff: str, item_widget: QWidget) -> None:
+            def enter(_ev: Any) -> None:
+                item_widget.setStyleSheet(f"background-color: {tok.bg_hover}; border-radius: 3px;")
+                self.effect_hovered.emit(target_eff)
+
+            def leave(_ev: Any) -> None:
+                item_widget.setStyleSheet("background-color: transparent;")
+                self._emit_hover_cleared()
+
+            def click(_ev: Any) -> None:
+                menu.close()
+                self._select_from_menu(target_eff)
+
+            item_widget.enterEvent = enter
+            item_widget.leaveEvent = leave
+            item_widget.mousePressEvent = click
+
+        user_presets = getattr(self, "_user_presets", [])
+        if user_presets:
+            _add_section_header("MY PRESETS")
+            lead_base_rgb = None
+            live_none = getattr(self, "_live_thumbnails", {}).get("none")
+            if live_none and not live_none.isNull():
+                import numpy as np
+
+                qimg = live_none.toImage().convertToFormat(QImage.Format.Format_RGB888)
+                bpl = qimg.bytesPerLine()
+                arr = np.frombuffer(qimg.constBits(), dtype=np.uint8, count=qimg.height() * bpl).reshape(
+                    (qimg.height(), bpl)
+                )
+                lead_base_rgb = arr[:, : qimg.width() * 3].reshape((qimg.height(), qimg.width(), 3)).copy()
+
+            for p in user_presets:
+                eff_key = f"preset:{p.id}"
+                action = QWidgetAction(menu)
+                w = QWidget(menu)
+                w.setCursor(Qt.PointingHandCursor)
+                w.setFixedHeight(62)
+                w_layout = QHBoxLayout(w)
+                w_layout.setContentsMargins(8, 3, 10, 3)
+                w_layout.setSpacing(12)
+
+                lbl_icon = QLabel(w)
+                lbl_icon.setFixedSize(84, 54)
+                lbl_icon.setStyleSheet(f"border: 1px solid {tok.border_subtle}; border-radius: 2px;")
+                lbl_icon.setPixmap(self._make_preset_preview_pixmap(p, lead_base_rgb))
+                lbl_icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                w_layout.addWidget(lbl_icon)
+
+                v_text = QVBoxLayout()
+                v_text.setContentsMargins(0, 0, 0, 0)
+                v_text.setSpacing(2)
+                lbl_name = QLabel(f"★ {p.name}", w)
+                lbl_name.setFont(QFont("Segoe UI", 9.5, QFont.Weight.Bold))
+                lbl_name.setStyleSheet(f"color: {tok.text_primary}; background: transparent;")
+                lbl_name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                v_text.addWidget(lbl_name)
+
+                lbl_desc = QLabel("Custom user preset", w)
+                lbl_desc.setFont(QFont("Segoe UI", 8.5))
+                lbl_desc.setStyleSheet(f"color: {tok.text_secondary}; background: transparent;")
+                lbl_desc.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                v_text.addWidget(lbl_desc)
+                w_layout.addLayout(v_text, 1)
+
+                _make_row_handlers(eff_key, w)
+                action.setDefaultWidget(w)
+                action.setData(eff_key)
+                action.triggered.connect(lambda checked=False, e=eff_key: self._select_from_menu(e))
+                menu.addAction(action)
+
+            menu.addSeparator()
+            _add_section_header("BUILT-IN LOOKS")
 
         for eff_id, label, tip in self._effects_data:
             btn = self.buttons[eff_id]
@@ -1481,7 +1601,7 @@ class _RibbonEffectsGallery(QFrame):
                     self.effect_hovered.emit(target_eff)
                 def leave(ev):
                     item_widget.setStyleSheet("background-color: transparent;")
-                    self.effect_unhovered.emit()
+                    self._emit_hover_cleared()
                 def click(ev):
                     menu.close()
                     self._select_from_menu(target_eff)
@@ -1491,10 +1611,12 @@ class _RibbonEffectsGallery(QFrame):
 
             make_handlers(eff_id, w)
             action.setDefaultWidget(w)
+            action.setData(eff_id)
             action.triggered.connect(lambda checked=False, e=eff_id: self._select_from_menu(e))
             menu.addAction(action)
 
-        menu.aboutToHide.connect(self.effect_unhovered.emit)
+        menu.hovered.connect(lambda act: self.effect_hovered.emit(str(act.data())) if act and act.data() else None)
+        menu.aboutToHide.connect(self._emit_hover_cleared)
         if not getattr(self, "_suppress_menu_exec", False):
             pos = self.mapToGlobal(QPoint(0, self.height()))
             screen = self.screen() or (QApplication.primaryScreen() if QApplication.instance() else None)
@@ -1505,12 +1627,19 @@ class _RibbonEffectsGallery(QFrame):
                     pos.setX(max(10, avail_w - menu_w - 10))
             menu.exec(pos)
 
+    def _emit_hover_cleared(self) -> None:
+        self.effect_unhovered.emit()
+        self.effect_hover_cleared.emit()
+
     def _select_from_menu(self, eff_id: str) -> None:
         self.set_active_effect(eff_id)
         self.effect_selected.emit(eff_id)
 
     def set_active_effect(self, eff_id: str) -> None:
-        target = eff_id if eff_id in self.buttons else "none"
+        from src.imaging.look_catalog import canonical_look_id
+
+        canon = canonical_look_id(eff_id)
+        target = canon if canon in self.buttons else (eff_id if eff_id in self.buttons else "none")
         btn = self.buttons.get(target)
         if btn:
             btn.setChecked(True)
@@ -1519,11 +1648,16 @@ class _RibbonEffectsGallery(QFrame):
         """Updates the effect buttons with live thumbnail previews of the active image."""
         self._live_thumbnails = dict(pixmap_dict)
         self._icons_initialized = True
-        for eff_id, pix in pixmap_dict.items():
+        for eff_id, _label, _tip in self._effects_data:
             btn = self.buttons.get(eff_id)
-            if btn and not pix.isNull():
+            if not btn:
+                continue
+            pix = pixmap_dict.get(eff_id)
+            if pix is not None and not pix.isNull():
                 btn.setIcon(QIcon(pix))
                 btn.setIconSize(QSize(53, 64))
+            else:
+                btn.setIcon(QIcon())
 
 
 class _RibbonGroupBox(QFrame):

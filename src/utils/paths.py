@@ -4,9 +4,14 @@ Path and resource resolution helpers for development and frozen PyInstaller bund
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from pathlib import Path
+
+APP_DATA_DIR_NAME = "EssentialsPhotoGallery"
+LEGACY_APP_DATA_DIR_NAME = "PhotoGallery"
+_log = logging.getLogger(__name__)
 
 
 def is_frozen() -> bool:
@@ -38,22 +43,78 @@ def get_resource_path(relative_path: str | Path) -> Path:
     return get_bundle_dir() / relative_path
 
 
-def get_app_data_dir() -> Path:
-    """
-    Returns the persistent user data directory in %LOCALAPPDATA%/PhotoGallery
-    (or ~/.local/share/PhotoGallery on Linux). Creates the directory if missing.
-    """
+def _resolve_app_data_dir(dir_name: str) -> Path:
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
         if base:
-            p = Path(base) / "PhotoGallery"
-        else:
-            p = Path.home() / "AppData" / "Local" / "PhotoGallery"
-    else:
-        p = Path.home() / ".local" / "share" / "PhotoGallery"
+            return Path(base) / dir_name
+        return Path.home() / "AppData" / "Local" / dir_name
+    return Path.home() / ".local" / "share" / dir_name
 
+
+def migrate_legacy_appdata_if_needed(
+    *,
+    legacy_dir: Path | None = None,
+    new_dir: Path | None = None,
+) -> bool:
+    """
+    One-time silent migration renaming legacy %LOCALAPPDATA%/PhotoGallery to
+    %LOCALAPPDATA%/EssentialsPhotoGallery when the new directory does not yet exist.
+    Strictly Qt-free. Returns True if migration succeeded, False otherwise.
+    """
+    if legacy_dir is None and new_dir is None and "PYTEST_CURRENT_TEST" in os.environ:
+        return False
+
+    legacy = Path(legacy_dir) if legacy_dir is not None else _resolve_app_data_dir(LEGACY_APP_DATA_DIR_NAME)
+    target = Path(new_dir) if new_dir is not None else _resolve_app_data_dir(APP_DATA_DIR_NAME)
+
+    if target.exists() or not legacy.exists():
+        return False
+
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(legacy, target)
+        _log.info("Migrated legacy AppData directory from %s to %s", legacy, target)
+        return True
+    except OSError as exc:
+        _log.warning(
+            "Failed to migrate legacy AppData directory %s -> %s (%s); keeping legacy folder intact.",
+            legacy,
+            target,
+            exc,
+        )
+        return False
+
+
+def get_app_data_dir() -> Path:
+    """
+    Returns the persistent user data directory in %LOCALAPPDATA%/EssentialsPhotoGallery
+    (or ~/.local/share/EssentialsPhotoGallery on Linux). Creates the directory if missing.
+    """
+    p = _resolve_app_data_dir(APP_DATA_DIR_NAME)
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def rewrite_legacy_appdata_prefix(path_str: str) -> str:
+    """
+    If *path_str* points inside the legacy AppData folder (%LOCALAPPDATA%/EssentialsPhotoGallery/...),
+    rewrite that prefix to %LOCALAPPDATA%/EssentialsPhotoGallery/... preserving the suffix.
+    """
+    raw = str(path_str or "").strip()
+    if not raw:
+        return raw
+    legacy_root = _resolve_app_data_dir(LEGACY_APP_DATA_DIR_NAME)
+    new_root = _resolve_app_data_dir(APP_DATA_DIR_NAME)
+    legacy_norm = os.path.normcase(os.path.normpath(str(legacy_root)))
+    cand_norm = os.path.normcase(os.path.normpath(raw))
+    sep = os.sep
+    if cand_norm == legacy_norm:
+        return str(new_root)
+    if cand_norm.startswith(legacy_norm.rstrip("\\/") + sep):
+        rel = os.path.normpath(raw)[len(os.path.normpath(str(legacy_root)).rstrip("\\/")) + 1 :]
+        return str(new_root / rel)
+    return raw
 
 
 def get_custom_db_dir() -> Path | None:
@@ -61,7 +122,7 @@ def get_custom_db_dir() -> Path | None:
     try:
         from PySide6.QtCore import QSettings
 
-        raw = str(QSettings("PhotoGallery64", "PhotoGallery64").value("storage/custom_db_dir", "") or "").strip()
+        raw = str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("storage/custom_db_dir", "") or "").strip()
         if raw:
             return Path(raw)
     except Exception:
@@ -73,7 +134,7 @@ def set_custom_db_dir(path: Path | str | None) -> None:
     """Persists or clears the custom database directory in QSettings."""
     from PySide6.QtCore import QSettings
 
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     if path is None or not str(path).strip():
         settings.remove("storage/custom_db_dir")
     else:
@@ -98,7 +159,7 @@ def get_default_db_dir(*, ignore_custom: bool = False) -> Path:
     """
     Returns the directory where catalog.db and thumbnails.db should be stored.
     Respects ``storage/custom_db_dir`` when configured (outside pytest unless ``ignore_custom=True``).
-    In frozen/production mode, defaults to %LOCALAPPDATA%/PhotoGallery/db to avoid
+    In frozen/production mode, defaults to %LOCALAPPDATA%/EssentialsPhotoGallery/db to avoid
     Windows 'Program Files' write-permission errors. In dev mode, prefers local 'db/'
     if writable, falling back to user AppData.
     """

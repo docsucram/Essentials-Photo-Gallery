@@ -69,7 +69,7 @@ def _resolve_theme_tokens(parent: QWidget | None = None) -> ThemeTokens:
                 return get_theme_tokens(tname)
             if hasattr(cand, "_is_dark"):
                 return get_theme_tokens(is_dark=bool(cand._is_dark))
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     return get_theme_tokens(str(settings.value("theme", "wlpg_aero") or "wlpg_aero"))
 
 _NODE_TYPE_ROLE = 256
@@ -550,7 +550,7 @@ class TagHierarchyDialog(QDialog):
         existing = self.repo.find_child_tag_by_name(target_tag_id, source_name)
         if existing is not None and int(existing["id"]) != source_tag_id:
             existing_tag_id = int(existing["id"])
-            settings = QSettings("PhotoGallery64", "PhotoGallery64")
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             suppress = settings.value("suppress_tag_merge_warning", False, type=bool)
 
             if not suppress:

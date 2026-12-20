@@ -49,7 +49,7 @@ from src.ui.theme_tokens import set_ui_role
 
 
 def _privacy_settings() -> QSettings:
-    return QSettings("PhotoGallery64", "PhotoGallery64")
+    return QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
 
 
 def has_private_pin() -> bool:

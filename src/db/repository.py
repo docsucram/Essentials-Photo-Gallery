@@ -5026,6 +5026,24 @@ class CatalogRepository:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def count_unconfirmed_suggestions_for_person(self, person_id: int) -> int:
+        """Returns the total count of pending suggestions (state = 0) for person_id."""
+        conn = self.engine.catalog_conn()
+        priv_clause = self._private_folder_clause("f")
+        row = conn.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM media_people mp
+            JOIN media m ON m.id = mp.media_id
+            JOIN folders f ON f.id = m.folder_id
+            WHERE mp.state = 0 AND mp.suggested_person_id = ?
+              AND mp.rect_w > 0.001 AND mp.rect_h > 0.001
+              AND COALESCE(m.is_missing, 0) = 0 AND {priv_clause};
+            """,
+            (int(person_id),),
+        ).fetchone()
+        return int(row[0]) if row else 0
+
     def set_person_thumbnail_blob(self, person_id: int, thumb_blob: bytes) -> None:
         """Sets the cover thumbnail blob for person_id."""
         with self.engine.write_lock:

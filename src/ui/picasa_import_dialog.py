@@ -34,7 +34,7 @@ def _norm_folder_key(path: str | Path) -> str:
 
 def get_imported_picasa_folders() -> set[str]:
     """Returns normalized folder paths whose Picasa metadata has already been imported."""
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     raw = settings.value("picasa_imported_folders", [])
     if isinstance(raw, (list, tuple)):
         return {_norm_folder_key(p) for p in raw if p}
@@ -51,7 +51,7 @@ def mark_picasa_folders_imported(paths: list[str | Path] | set[str | Path]) -> N
     for p in paths:
         if p:
             existing.add(_norm_folder_key(p))
-    settings = QSettings("PhotoGallery64", "PhotoGallery64")
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     settings.setValue("picasa_imported_folders", sorted(existing))
 
 

@@ -1968,7 +1968,7 @@ class BatchPeopleView(QWidget):
         self.pixmap_cache = LruCache(5000)
 
         from PySide6.QtCore import QSettings
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         self._min_confidence_threshold: float = float(settings.value("face_match_threshold", 0.52))
         try:
             raw_sz = int(settings.value("ui/batch_people_thumb_size", self.DEFAULT_CARD_SIZE))
@@ -1986,7 +1986,7 @@ class BatchPeopleView(QWidget):
         self._scan_current: int = 0
         self._scan_total: int = 0
         self._sort_mode: str = str(
-            QSettings("PhotoGallery64", "PhotoGallery64").value("people/review_sort", "count_desc")
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("people/review_sort", "count_desc")
             or "count_desc"
         )
         self._last_render_signature: Any = None
@@ -2434,7 +2434,7 @@ class BatchPeopleView(QWidget):
         clamped = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, int(size_px)))
         if clamped != self._card_size:
             self._card_size = clamped
-            QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/batch_people_thumb_size", clamped)
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/batch_people_thumb_size", clamped)
             self.card_size_changed.emit(clamped)
         tile_w, tile_h, thumb_sz = self._card_metrics(clamped)
         for sec in getattr(self, "_sections", {}).values():
@@ -2848,7 +2848,7 @@ class BatchPeopleView(QWidget):
     def _on_sort_changed(self, _idx: int = -1) -> None:
         key = str(self.cmb_sort.currentData() or "count_desc")
         self._sort_mode = key
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue("people/review_sort", key)
+        QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("people/review_sort", key)
         self.refresh_suggestions(debounce=False)
 
     def _sort_person_ids(

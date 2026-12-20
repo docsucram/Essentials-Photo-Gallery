@@ -53,6 +53,15 @@ from src.db.repository import CatalogRepository, ThumbnailRepository
 from src.ui.people_grid_canvas import PersonGridRecord, VirtualizedPeopleGridCanvas
 from src.ui.person_header_bar import _AutoPopupLineEdit, make_circular_avatar
 from src.ui.icon_provider import make_wlpg_icon
+from src.ui.theme_tokens import (
+    build_combobox_qss,
+    button_qss,
+    dialog_base_qss,
+    get_theme_tokens,
+    menu_stylesheet,
+    scrollbar_qss,
+)
+from src.ui.win32_frame import apply_windows_dark_titlebar
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +80,9 @@ class MergePeopleDialog(QDialog):
         source_photo_count: int = 0,
         source_thumb_blob: bytes | None = None,
         parent: QWidget | None = None,
+        *,
+        theme_name: str | None = None,
+        is_dark: bool | None = None,
     ) -> None:
         super().__init__(parent)
         self.source_person_name = source_person_name
@@ -78,17 +90,16 @@ class MergePeopleDialog(QDialog):
         self.source_photo_count = source_photo_count
         self.source_thumb_blob = source_thumb_blob
         self.candidates = candidates
+        if theme_name is None and parent is not None:
+            theme_name = getattr(parent, "_theme_name", None)
+        if is_dark is None and parent is not None:
+            is_dark = getattr(parent, "_is_dark", None)
+        tok = get_theme_tokens(theme_name, is_dark=is_dark)
+        self._tok = tok
 
         self.setWindowTitle(f"Merge '{source_person_name}'")
         self.setFixedSize(460, 480)
-        self.setStyleSheet(
-            """
-            QDialog {
-                background-color: #FFFFFF;
-                border-radius: 8px;
-            }
-            """
-        )
+        self.setStyleSheet(dialog_base_qss(theme_name=tok.name, is_dark=tok.is_dark))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 18, 20, 18)
@@ -107,13 +118,13 @@ class MergePeopleDialog(QDialog):
         v_src_txt.setSpacing(2)
         lbl_title = QLabel(f"Merge <b>{source_person_name}</b> into:", self)
         lbl_title.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
-        lbl_title.setStyleSheet("color: #0F172A;")
+        lbl_title.setStyleSheet(f"color: {tok.text_primary}; background: transparent;")
         v_src_txt.addWidget(lbl_title)
 
         cnt_str = f"{source_photo_count} photo{'s' if source_photo_count != 1 else ''}"
         lbl_sub = QLabel(f"All photos ({cnt_str}) and face tags will be consolidated.", self)
         lbl_sub.setFont(QFont("Segoe UI", 9))
-        lbl_sub.setStyleSheet("color: #64748B;")
+        lbl_sub.setStyleSheet(f"color: {tok.text_secondary}; background: transparent;")
         v_src_txt.addWidget(lbl_sub)
         h_src.addLayout(v_src_txt, 1)
 
@@ -122,7 +133,7 @@ class MergePeopleDialog(QDialog):
         # 2. Searchable Name Input (single unified list below)
         lbl_prompt = QLabel("Type to filter contacts or enter a new name:", self)
         lbl_prompt.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        lbl_prompt.setStyleSheet("color: #334155; margin-top: 4px;")
+        lbl_prompt.setStyleSheet(f"color: {tok.text_primary}; background: transparent; margin-top: 4px;")
         layout.addWidget(lbl_prompt)
 
         self.txt_target = QLineEdit(self)
@@ -130,19 +141,9 @@ class MergePeopleDialog(QDialog):
         self.txt_target.setFont(QFont("Segoe UI", 10))
         self.txt_target.setFixedHeight(34)
         self.txt_target.setStyleSheet(
-            """
-            QLineEdit {
-                border: 1px solid #CBD5E1;
-                border-radius: 6px;
-                padding: 4px 8px;
-                background-color: #F8FAFC;
-                color: #0F172A;
-            }
-            QLineEdit:focus {
-                border-color: #2563EB;
-                background-color: #FFFFFF;
-            }
-            """
+            f"QLineEdit {{ border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; "
+            f"padding: 4px 8px; background-color: {tok.bg_input}; color: {tok.text_primary}; }}"
+            f"QLineEdit:focus {{ border-color: {tok.accent}; background-color: {tok.bg_elevated}; }}"
         )
         self.txt_target.textChanged.connect(self._on_text_changed)
         layout.addWidget(self.txt_target)
@@ -151,28 +152,14 @@ class MergePeopleDialog(QDialog):
         self.list_candidates = QListWidget(self)
         self.list_candidates.setIconSize(QSize(28, 28))
         self.list_candidates.setStyleSheet(
-            """
-            QListWidget {
-                border: 1px solid #CBD5E1;
-                border-radius: 6px;
-                background-color: #FFFFFF;
-                color: #0F172A;
-            }
-            QListWidget::item {
-                padding: 5px 8px;
-                border-bottom: 1px solid #F1F5F9;
-                border-radius: 4px;
-            }
-            QListWidget::item:hover {
-                background-color: #F1F5F9;
-            }
-            QListWidget::item:selected {
-                background-color: #EFF6FF;
-                color: #1D4ED8;
-                border: 1px solid #BFDBFE;
-                font-weight: bold;
-            }
-            """
+            f"QListWidget {{ border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; "
+            f"background-color: {tok.bg_elevated}; color: {tok.text_primary}; }}"
+            f"QListWidget::item {{ padding: 5px 8px; border-bottom: 1px solid {tok.border_subtle}; "
+            f"border-radius: {tok.radius_sm}px; color: {tok.text_primary}; }}"
+            f"QListWidget::item:hover {{ background-color: {tok.bg_hover}; }}"
+            f"QListWidget::item:selected {{ background-color: {tok.selection_bg}; color: {tok.selection_text}; "
+            f"border: 1px solid {tok.accent}; font-weight: bold; }}"
+            + scrollbar_qss(theme_name=tok.name, is_dark=tok.is_dark)
         )
         self._populate_candidate_list(self.candidates)
         self.list_candidates.itemClicked.connect(self._on_list_item_clicked)
@@ -182,7 +169,7 @@ class MergePeopleDialog(QDialog):
         self.lbl_preview = QLabel(self)
         self.lbl_preview.setFont(QFont("Segoe UI", 9))
         self.lbl_preview.setWordWrap(True)
-        self.lbl_preview.setStyleSheet("color: #475569; padding: 2px;")
+        self.lbl_preview.setStyleSheet(f"color: {tok.text_secondary}; background: transparent; padding: 2px;")
         layout.addWidget(self.lbl_preview)
 
         # 5. Buttons
@@ -192,43 +179,13 @@ class MergePeopleDialog(QDialog):
 
         self.btn_cancel = QPushButton("Cancel", self)
         self.btn_cancel.setFixedSize(80, 32)
-        self.btn_cancel.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #FFFFFF;
-                border: 1px solid #CBD5E1;
-                border-radius: 6px;
-                color: #334155;
-                font-weight: 600;
-            }
-            QPushButton:hover {
-                background-color: #F1F5F9;
-            }
-            """
-        )
+        self.btn_cancel.setStyleSheet(button_qss("secondary", theme_name=tok.name, is_dark=tok.is_dark))
         self.btn_cancel.clicked.connect(self.reject)
         h_btn.addWidget(self.btn_cancel)
 
         self.btn_action = QPushButton("Merge", self)
         self.btn_action.setFixedSize(110, 32)
-        self.btn_action.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #2563EB;
-                border: none;
-                border-radius: 6px;
-                color: #FFFFFF;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #1D4ED8;
-            }
-            QPushButton:disabled {
-                background-color: #94A3B8;
-                color: #E2E8F0;
-            }
-            """
-        )
+        self.btn_action.setStyleSheet(button_qss("primary", theme_name=tok.name, is_dark=tok.is_dark))
         self.btn_action.setEnabled(False)
         self.btn_action.clicked.connect(self.accept)
         h_btn.addWidget(self.btn_action)
@@ -237,6 +194,10 @@ class MergePeopleDialog(QDialog):
 
         # Initial state update
         self._update_preview()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        apply_windows_dark_titlebar(self, self._tok.is_dark)
 
     def _populate_candidate_list(self, items: list[dict[str, Any]]) -> None:
         self.list_candidates.clear()
@@ -284,7 +245,7 @@ class MergePeopleDialog(QDialog):
             return
 
         if txt.lower() == self.source_person_name.lower():
-            self.lbl_preview.setText("<span style='color: #DC2626;'>Cannot merge a person into themselves.</span>")
+            self.lbl_preview.setText(f"<span style='color: {self._tok.danger};'>Cannot merge a person into themselves.</span>")
             self.btn_action.setEnabled(False)
             return
 
@@ -333,18 +294,20 @@ class _MergeConfirmDialog(QDialog):
         existing_person_name: str,
         existing_thumb_blob: bytes | None,
         parent: QWidget | None = None,
+        *,
+        theme_name: str | None = None,
+        is_dark: bool | None = None,
     ) -> None:
         super().__init__(parent)
+        if theme_name is None and parent is not None:
+            theme_name = getattr(parent, "_theme_name", None)
+        if is_dark is None and parent is not None:
+            is_dark = getattr(parent, "_is_dark", None)
+        tok = get_theme_tokens(theme_name, is_dark=is_dark)
+        self._tok = tok
         self.setWindowTitle("Merge People")
         self.setFixedSize(380, 240)
-        self.setStyleSheet(
-            """
-            QDialog {
-                background-color: #FFFFFF;
-                border-radius: 12px;
-            }
-            """
-        )
+        self.setStyleSheet(dialog_base_qss(theme_name=tok.name, is_dark=tok.is_dark))
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
@@ -362,7 +325,7 @@ class _MergeConfirmDialog(QDialog):
         h_avatars.addWidget(lbl_av1)
 
         lbl_arrow = QLabel("➔", self)
-        lbl_arrow.setStyleSheet("font-size: 16px; color: #94A3B8; font-weight: bold;")
+        lbl_arrow.setStyleSheet(f"font-size: 16px; color: {tok.text_secondary}; font-weight: bold; background: transparent;")
         h_avatars.addWidget(lbl_arrow)
 
         lbl_av2 = QLabel(self)
@@ -376,13 +339,13 @@ class _MergeConfirmDialog(QDialog):
         lbl_title = QLabel("Are these the same person?", self)
         lbl_title.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
         lbl_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_title.setStyleSheet("color: #0F172A;")
+        lbl_title.setStyleSheet(f"color: {tok.text_primary}; background: transparent;")
         layout.addWidget(lbl_title)
 
         lbl_desc = QLabel(f"These photos will be merged into <b>{existing_person_name}</b>.", self)
         lbl_desc.setFont(QFont("Segoe UI", 9))
         lbl_desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl_desc.setStyleSheet("color: #64748B;")
+        lbl_desc.setStyleSheet(f"color: {tok.text_secondary}; background: transparent;")
         lbl_desc.setWordWrap(True)
         layout.addWidget(lbl_desc)
 
@@ -395,45 +358,21 @@ class _MergeConfirmDialog(QDialog):
 
         btn_no = QPushButton("No", self)
         btn_no.setFixedSize(85, 32)
-        btn_no.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #FFFFFF;
-                border: 1px solid #CBD5E1;
-                border-radius: 16px;
-                color: #334155;
-                font-weight: bold;
-                font-size: 11px;
-            }
-            QPushButton:hover {
-                background-color: #F1F5F9;
-            }
-            """
-        )
+        btn_no.setStyleSheet(button_qss("secondary", theme_name=tok.name, is_dark=tok.is_dark))
         btn_no.clicked.connect(self.reject)
         h_btn.addWidget(btn_no)
 
         btn_yes = QPushButton("Yes, Merge", self)
         btn_yes.setFixedSize(95, 32)
-        btn_yes.setStyleSheet(
-            """
-            QPushButton {
-                background-color: #2563EB;
-                border: none;
-                border-radius: 16px;
-                color: #FFFFFF;
-                font-weight: bold;
-                font-size: 11px;
-            }
-            QPushButton:hover {
-                background-color: #1D4ED8;
-            }
-            """
-        )
+        btn_yes.setStyleSheet(button_qss("primary", theme_name=tok.name, is_dark=tok.is_dark))
         btn_yes.clicked.connect(self.accept)
         h_btn.addWidget(btn_yes)
 
         layout.addLayout(h_btn)
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        apply_windows_dark_titlebar(self, self._tok.is_dark)
 
 
 class _AvatarDecodeSignals(QObject):
@@ -521,6 +460,7 @@ class _UnnamedPersonCard(QFrame):
         parent: QWidget | None = None,
         *,
         is_dark: bool = False,
+        theme_name: str | None = None,
         avatar_size: int = 120,
         existing_people_counts: list[tuple[str, int]] | None = None,
     ) -> None:
@@ -529,6 +469,8 @@ class _UnnamedPersonCard(QFrame):
         self.face_ids = face_ids
         self.face_count = face_count
         self.thumb_blob = thumb_blob
+        self._is_dark: bool = bool(is_dark)
+        self._theme_name: str | None = theme_name
         self._existing_names: list[str] = list(existing_names) if existing_names else []
         self._existing_people_counts: list[tuple[str, int]] = (
             list(existing_people_counts)
@@ -536,7 +478,7 @@ class _UnnamedPersonCard(QFrame):
             else [(n, 0) for n in self._existing_names]
         )
         self._completer_installed: bool = False
-        self._avatar_size: int = max(72, min(180, int(avatar_size)))
+        self._avatar_size: int = max(PeopleDirectoryView.MIN_CARD_SIZE, min(PeopleDirectoryView.MAX_CARD_SIZE, int(avatar_size)))
 
         card_w = self._avatar_size + 42
         card_h = self._avatar_size + 78
@@ -563,11 +505,11 @@ class _UnnamedPersonCard(QFrame):
         v_layout.setSpacing(4)
         v_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        # 1. Avatar (circular face photo decoded at 180x180 and scaled smoothly)
+        # 1. Avatar (circular face photo decoded at max card size and scaled smoothly)
         self.lbl_avatar = QLabel(self)
         self.lbl_avatar.setFixedSize(self._avatar_size, self._avatar_size)
         self.lbl_avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._base_avatar_pixmap = make_circular_avatar(thumb_blob, "?", size=180)
+        self._base_avatar_pixmap = make_circular_avatar(thumb_blob, "?", size=PeopleDirectoryView.MAX_CARD_SIZE)
         self.lbl_avatar.setPixmap(
             self._base_avatar_pixmap.scaled(
                 self._avatar_size,
@@ -640,7 +582,7 @@ class _UnnamedPersonCard(QFrame):
         v_layout.addWidget(self.lbl_count)
 
     def set_card_size(self, avatar_size: int) -> None:
-        sz = max(72, min(180, int(avatar_size)))
+        sz = max(PeopleDirectoryView.MIN_CARD_SIZE, min(PeopleDirectoryView.MAX_CARD_SIZE, int(avatar_size)))
         if sz == self._avatar_size:
             return
         self._avatar_size = sz
@@ -694,32 +636,7 @@ class _UnnamedPersonCard(QFrame):
 
     def contextMenuEvent(self, event: Any) -> None:
         menu = QMenu(self)
-        menu.setStyleSheet(
-            """
-            QMenu {
-                background-color: #FFFFFF;
-                border: 1px solid #CBD5E1;
-                border-radius: 6px;
-                padding: 4px;
-                color: #0F172A;
-                font-family: 'Segoe UI', sans-serif;
-                font-size: 12px;
-            }
-            QMenu::item {
-                padding: 6px 20px 6px 12px;
-                border-radius: 4px;
-            }
-            QMenu::item:selected {
-                background-color: #F1F5F9;
-                color: #0F172A;
-            }
-            QMenu::separator {
-                height: 1px;
-                background-color: #E2E8F0;
-                margin: 4px 6px;
-            }
-            """
-        )
+        menu.setStyleSheet(menu_stylesheet(theme_name=self._theme_name, is_dark=self._is_dark))
         act_view = menu.addAction("View photos")
         act_name = menu.addAction("Add name...")
         menu.addSeparator()
@@ -804,7 +721,7 @@ class PeopleDirectoryView(QWidget):
     """
 
     MIN_CARD_SIZE = 72
-    MAX_CARD_SIZE = 180
+    MAX_CARD_SIZE = 234
     DEFAULT_CARD_SIZE = 120
 
     person_selected = Signal(int)              # Navigates to person's photo timeline
@@ -827,7 +744,7 @@ class PeopleDirectoryView(QWidget):
         self.thumb_repo = ThumbnailRepository(engine)
         self._all_named_people: list[dict[str, Any]] = []
         self._all_unnamed_clusters: list[dict[str, Any]] = []
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         self._sort_mode: str = str(
             settings.value("people/directory_sort", "count_desc")
             or "count_desc"
@@ -921,6 +838,7 @@ class PeopleDirectoryView(QWidget):
         else:
             self._sort_mode = "count_desc"
         self.cmb_sort.currentIndexChanged.connect(self._on_sort_changed)
+        self.cmb_sort.setStyleSheet(build_combobox_qss(bool(getattr(self, "_is_dark", False)), compact=False))
         h_layout.addWidget(self.cmb_sort)
 
         h_layout.addStretch(1)
@@ -931,27 +849,7 @@ class PeopleDirectoryView(QWidget):
         self.btn_review_suggestions.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_review_suggestions.setIcon(make_wlpg_icon("batch_people", 16))
         self.btn_review_suggestions.setIconSize(QSize(16, 16))
-        self.btn_review_suggestions.setStyleSheet(
-            """
-            QPushButton#btnReviewSuggestions {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2E79BA, stop:1 #1E5C94);
-                border: 1px solid #184E80;
-                border-radius: 4px;
-                color: #FFFFFF;
-                font-family: 'Segoe UI';
-                font-size: 9pt;
-                font-weight: 600;
-                padding: 5px 14px;
-            }
-            QPushButton#btnReviewSuggestions:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3D8CCD, stop:1 #256BA6);
-                border-color: #1F5F9E;
-            }
-            QPushButton#btnReviewSuggestions:pressed {
-                background: #184E80;
-            }
-            """
-        )
+        self._apply_review_suggestions_style(0)
         self.btn_review_suggestions.clicked.connect(self.review_suggestions_requested.emit)
         h_layout.addWidget(self.btn_review_suggestions)
 
@@ -1120,7 +1018,7 @@ class PeopleDirectoryView(QWidget):
         clamped = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, int(size_px)))
         changed = clamped != self._card_size
         self._card_size = clamped
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/people_card_size", clamped)
+        QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/people_card_size", clamped)
         self.named_canvas.set_avatar_size(clamped)
         self._sync_sec1_height()
 
@@ -1195,7 +1093,7 @@ class PeopleDirectoryView(QWidget):
 
         now = time.monotonic()
         try:
-            min_conf = float(QSettings("PhotoGallery64", "PhotoGallery64").value("face_match_threshold", 0.52))
+            min_conf = float(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("face_match_threshold", 0.52))
         except Exception:
             min_conf = 0.52
 
@@ -1233,6 +1131,11 @@ class PeopleDirectoryView(QWidget):
                         rows = self._repo.get_named_people_directory_data(min_confidence=self._conf)
                     except Exception:
                         rows = []
+                    finally:
+                        try:
+                            self._repo.engine.close_thread_connections()
+                        except Exception:
+                            pass
                     self._sig.done.emit(self._gen, rows)
 
             if not hasattr(self, "_named_load_workers"):
@@ -1269,7 +1172,7 @@ class PeopleDirectoryView(QWidget):
                     unnamed_cache_fresh=ucf,
                 )
 
-            sig.done.connect(_on_named_loaded)
+            sig.done.connect(_on_named_loaded, Qt.ConnectionType.QueuedConnection)
             QThreadPool.globalInstance().start(worker)
             return
 
@@ -1300,50 +1203,10 @@ class PeopleDirectoryView(QWidget):
         total_suggestions = sum(p.get("suggestion_count", 0) for p in self._all_named_people)
         if total_suggestions > 0:
             self.btn_review_suggestions.setText(f"Review Suggestions ({total_suggestions})")
-            self.btn_review_suggestions.setIcon(make_wlpg_icon("batch_people", 16))
-            self.btn_review_suggestions.setStyleSheet(
-                """
-                QPushButton#btnReviewSuggestions {
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2E79BA, stop:1 #1E5C94);
-                    border: 1px solid #184E80;
-                    border-radius: 4px;
-                    color: #FFFFFF;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    font-weight: 600;
-                    padding: 5px 14px;
-                }
-                QPushButton#btnReviewSuggestions:hover {
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3D8CCD, stop:1 #256BA6);
-                    border-color: #1F5F9E;
-                }
-                QPushButton#btnReviewSuggestions:pressed {
-                    background: #184E80;
-                }
-                """
-            )
         else:
             self.btn_review_suggestions.setText("Review Face Suggestions")
-            self.btn_review_suggestions.setIcon(make_wlpg_icon("batch_people", 16))
-            self.btn_review_suggestions.setStyleSheet(
-                """
-                QPushButton#btnReviewSuggestions {
-                    background-color: #FFFFFF;
-                    border: 1px solid #CBD5E1;
-                    border-radius: 4px;
-                    color: #475569;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    font-weight: normal;
-                    padding: 5px 14px;
-                }
-                QPushButton#btnReviewSuggestions:hover {
-                    background-color: #F8FAFC;
-                    border-color: #94A3B8;
-                    color: #1E293B;
-                }
-                """
-            )
+        self.btn_review_suggestions.setIcon(make_wlpg_icon("batch_people", 16))
+        self._apply_review_suggestions_style(total_suggestions)
 
         # Update Section 1 immediately; Section 2 either stays as-is or updates once worker finishes
         if not named_cache_fresh:
@@ -1407,7 +1270,7 @@ class PeopleDirectoryView(QWidget):
         # Always subtract 10px to account for vertical scrollbar and prevent horizontal scrollbar triggering
         vw = self.scroll_area.viewport().width() if self.scroll_area.viewport().width() > 100 else self.width()
         avail_w = max(200, vw - 10)
-        step_x = self._card_size + 42 + 12
+        step_x = self._card_size + 42 + 10
         return max(2, (avail_w - 40) // step_x)
 
     def _update_empty_state(self) -> None:
@@ -1434,7 +1297,7 @@ class PeopleDirectoryView(QWidget):
     def _on_sort_changed(self, _idx: int = -1) -> None:
         key = str(self.cmb_sort.currentData() or "count_desc")
         self._sort_mode = key
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue("people/directory_sort", key)
+        QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("people/directory_sort", key)
         self._render_named_grid()
 
     def _sort_named_people(self, people: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1648,6 +1511,7 @@ class PeopleDirectoryView(QWidget):
                 existing_names=card_names,
                 parent=self.unnamed_grid_container,
                 is_dark=is_dark,
+                theme_name=getattr(self, "_theme_name", None),
                 avatar_size=self._card_size,
                 existing_people_counts=card_counts,
             )
@@ -1774,12 +1638,10 @@ class PeopleDirectoryView(QWidget):
             f"QLineEdit {{ border: 1px solid {tok.border_subtle}; border-radius: 16px; padding: 5px 12px; "
             f"background: {tok.bg_input}; color: {tok.text_primary}; }}"
             f"QLineEdit:focus {{ border-color: {tok.accent}; background: {tok.bg_elevated}; }}"
-            f"QComboBox#cmbPeopleSort {{ border: 1px solid {tok.border_subtle}; border-radius: 6px; padding: 4px 10px; "
-            f"background: {tok.bg_input}; color: {tok.text_primary}; font-size: 9pt; }}"
-            f"QComboBox#cmbPeopleSort:hover {{ border-color: {tok.accent}; }}"
-            f"QComboBox#cmbPeopleSort QAbstractItemView {{ background: {tok.bg_elevated}; color: {tok.text_primary}; "
-            f"selection-background-color: {tok.accent}; selection-color: #FFFFFF; }}"
         )
+        self.cmb_sort.setStyleSheet(build_combobox_qss(tok.is_dark, compact=False))
+        total_suggestions = sum(p.get("suggestion_count", 0) for p in self._all_named_people)
+        self._apply_review_suggestions_style(total_suggestions)
         self.btn_refresh.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))
         self.scroll_area.setStyleSheet(
             "QScrollArea { background-color: transparent; border: none; }\n"
@@ -1789,6 +1651,17 @@ class PeopleDirectoryView(QWidget):
         self.named_canvas.apply_theme(tok)
         if self.isVisible() and not getattr(self, "_loading_named", False) and getattr(self, "_has_loaded_once", False):
             self._render_unnamed_grid()
+
+    def _apply_review_suggestions_style(self, total_suggestions: int) -> None:
+        role = "primary" if total_suggestions > 0 else "secondary"
+        self.btn_review_suggestions.setStyleSheet(
+            button_qss(
+                role,
+                theme_name=getattr(self, "_theme_name", None),
+                is_dark=bool(getattr(self, "_is_dark", False)),
+                compact=False,
+            )
+        )
 
     def _apply_face_banner_theme(self, is_dark: bool) -> None:
         """Styles the amber face-model notice banner from ThemeTokens."""
@@ -2061,9 +1934,10 @@ class PeopleDirectoryView(QWidget):
         if src_id == dst_id:
             return
         try:
-            self.repo.merge_people(src_id, dst_id)
+            self.repo.merge_people(src_id, dst_id, recalculate_centroid=False)
             self._apply_merge_in_place(src_id, dst_id)
             self._emit_directory_updated_debounced()
+            self._schedule_centroid_recalculation(int(dst_id))
         except Exception as e:
             QMessageBox.warning(self, "Merge Failed", f"Could not merge people: {e}")
 

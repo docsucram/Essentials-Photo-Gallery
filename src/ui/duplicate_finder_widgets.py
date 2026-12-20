@@ -125,7 +125,7 @@ _CARD_DETAIL_KEYS: tuple[tuple[str, str], ...] = (
 
 
 def _get_card_detail_prefs() -> dict[str, bool]:
-    s = QSettings("PhotoGallery64", "PhotoGallery64")
+    s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     return {
         k: bool(s.value(f"dup_finder/show_{k}", True, type=bool))
         for k, _ in _CARD_DETAIL_KEYS
@@ -133,7 +133,7 @@ def _get_card_detail_prefs() -> dict[str, bool]:
 
 
 def _set_card_detail_pref(key: str, enabled: bool) -> None:
-    s = QSettings("PhotoGallery64", "PhotoGallery64")
+    s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
     s.setValue(f"dup_finder/show_{key}", bool(enabled))
 
 

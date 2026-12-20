@@ -442,7 +442,7 @@ class _AlbumStackCard(QFrame):
         self._apply_style()
 
     def set_card_width(self, card_width: int) -> None:
-        self._card_width = max(140, min(280, int(card_width)))
+        self._card_width = max(AlbumsView.MIN_CARD_SIZE, min(AlbumsView.MAX_CARD_SIZE, int(card_width)))
         card_h = round(self._card_width * 204 / 194)
         stack_w = max(96, self._card_width - 18)
         stack_h = max(72, round(stack_w * 136 / 176))
@@ -580,7 +580,7 @@ class _CreateAlbumCard(QFrame):
         self._apply_style()
 
     def set_card_width(self, card_width: int) -> None:
-        w = max(140, min(280, int(card_width)))
+        w = max(AlbumsView.MIN_CARD_SIZE, min(AlbumsView.MAX_CARD_SIZE, int(card_width)))
         self.setFixedSize(w, round(w * 204 / 194))
 
     def _apply_style(self) -> None:
@@ -607,7 +607,7 @@ class AlbumsView(QWidget):
     """
 
     MIN_CARD_SIZE = 140
-    MAX_CARD_SIZE = 280
+    MAX_CARD_SIZE = 364
     DEFAULT_CARD_SIZE = 194
 
     album_selected = Signal(int, str)          # (album_id, album_name)
@@ -645,7 +645,7 @@ class AlbumsView(QWidget):
         self._cover_pool = QThreadPool(self)
         self._cover_pool.setMaxThreadCount(1)
 
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         try:
             raw_sz = int(settings.value("ui/albums_card_size", self.DEFAULT_CARD_SIZE))
         except (TypeError, ValueError):
@@ -741,7 +741,7 @@ class AlbumsView(QWidget):
         clamped = max(self.MIN_CARD_SIZE, min(self.MAX_CARD_SIZE, int(size_px)))
         changed = clamped != self._card_size
         self._card_size = clamped
-        QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/albums_card_size", clamped)
+        QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/albums_card_size", clamped)
         for grid in (self.static_grid, self.smart_grid):
             for i in range(grid.count()):
                 w = grid.itemAt(i).widget()

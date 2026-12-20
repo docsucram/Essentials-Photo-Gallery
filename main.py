@@ -43,6 +43,7 @@ from src.utils.paths import (
     get_default_db_dir,
     get_resource_path,
     is_volume_offline,
+    migrate_legacy_appdata_if_needed,
     set_custom_db_dir,
 )
 
@@ -91,9 +92,16 @@ def create_app(argv: list[str] | None = None, *, defer_startup_hooks: bool = Fal
     app = QApplication(argv if argv is not None else sys.argv)
     from src.version import APP_MUTEX_NAME, APP_NAME, APP_VERSION
 
-    app.setApplicationName(APP_NAME)
-    app.setOrganizationName(APP_NAME)
+    app.setApplicationName("Essentials Photo Gallery")
+    app.setOrganizationName("EssentialsPhotoGallery")
     app.setApplicationVersion(APP_VERSION)
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        try:
+            from src.ui.app_state_helper import migrate_legacy_qsettings_if_needed
+
+            migrate_legacy_qsettings_if_needed()
+        except Exception:
+            pass
     if sys.platform == "win32":
         try:
             import ctypes
@@ -111,9 +119,9 @@ def create_app(argv: list[str] | None = None, *, defer_startup_hooks: bool = Fal
     init_theme = "wlpg_aero"
     if "PYTEST_CURRENT_TEST" not in os.environ:
         try:
-            from PySide6.QtCore import QSettings
+            from src.ui.app_state_helper import get_app_settings
 
-            saved_t = QSettings("PhotoGallery64", "PhotoGallery64").value("theme", type=str)
+            saved_t = get_app_settings().value("theme", type=str)
             if saved_t:
                 init_theme = str(saved_t)
         except Exception:
@@ -130,6 +138,7 @@ def create_app(argv: list[str] | None = None, *, defer_startup_hooks: bool = Fal
 
 
 def main(argv: list[str] | None = None) -> int:
+    migrate_legacy_appdata_if_needed()
     install_global_crash_logger()
 
     parser = argparse.ArgumentParser(
@@ -146,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         "--db-dir",
         type=Path,
         default=None,
-        help="Directory for catalog.db and thumbnails.db (defaults to %LOCALAPPDATA%/PhotoGallery/db or local db/)",
+        help="Directory for catalog.db and thumbnails.db (defaults to %LOCALAPPDATA%/EssentialsPhotoGallery/db or local db/)",
     )
     parser.add_argument(
         "--scan-folder",

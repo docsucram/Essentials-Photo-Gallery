@@ -49,7 +49,7 @@ def _get_rapidocr_appdata_dir() -> Path:
     except Exception:
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
-            return Path(local_app) / "PhotoGallery" / "models" / "ocr"
+            return Path(local_app) / "EssentialsPhotoGallery" / "models" / "ocr"
         return Path("models/ocr").resolve()
 
 
@@ -331,7 +331,7 @@ class OcrEngine:
         try:
             from PySide6.QtCore import QSettings
 
-            s = QSettings("PhotoGallery64", "PhotoGallery64")
+            s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             val = str(s.value("ocr/preferred_backend", "auto", type=str) or "auto").strip().lower()
             return val or "auto"
         except Exception:
@@ -343,7 +343,7 @@ class OcrEngine:
         try:
             from PySide6.QtCore import QSettings
 
-            s = QSettings("PhotoGallery64", "PhotoGallery64")
+            s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             s.setValue("ocr/preferred_backend", str(backend or "auto").strip().lower())
         except Exception:
             pass
@@ -354,7 +354,7 @@ class OcrEngine:
         try:
             from PySide6.QtCore import QSettings
 
-            s = QSettings("PhotoGallery64", "PhotoGallery64")
+            s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             m_dir = s.value("ocr/custom_model_dir", "", type=str) or None
             t_cmd = s.value("ocr/tesseract_path", "", type=str) or None
             return m_dir, t_cmd
@@ -371,7 +371,7 @@ class OcrEngine:
         try:
             from PySide6.QtCore import QSettings
 
-            s = QSettings("PhotoGallery64", "PhotoGallery64")
+            s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
             if custom_model_dir is not None:
                 s.setValue("ocr/custom_model_dir", custom_model_dir)
             if tesseract_path is not None:

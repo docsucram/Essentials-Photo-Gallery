@@ -6,7 +6,81 @@ Persistence helpers for Essentials Photo Gallery grid/view preferences
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
+
+SETTINGS_ORG = "EssentialsPhotoGallery"
+SETTINGS_APP = "EssentialsPhotoGallery"
+SETTINGS_MIGRATED_KEY = "migration/settings_v1_migrated"
+
+LEGACY_SETTINGS_STORES: tuple[tuple[str, str], ...] = (
+    ("PhotoGallery64", "PhotoGallery64"),
+    ("EssentialsPhotoGallery", "MainWindow"),
+)
+
+_DB_PATH_KEYS = ("storage/custom_db_dir", "db/custom_dir")
+
+
+def get_app_settings() -> Any:
+    """Return the canonical QSettings('EssentialsPhotoGallery', 'EssentialsPhotoGallery') store."""
+    from PySide6.QtCore import QSettings
+
+    return QSettings(SETTINGS_ORG, SETTINGS_APP)
+
+
+def migrate_legacy_qsettings_if_needed(
+    *,
+    target_settings: Any | None = None,
+    legacy_stores: list[Any] | tuple[Any, ...] | None = None,
+) -> bool:
+    """
+    One-time silent migration copying keys from legacy QSettings stores
+    ('PhotoGallery64'/'PhotoGallery64' and 'EssentialsPhotoGallery'/'MainWindow')
+    into the canonical 'EssentialsPhotoGallery'/'EssentialsPhotoGallery' store
+    without overwriting any key already set in the target store.
+    Also rewrites legacy %LOCALAPPDATA%/PhotoGallery prefixes in custom DB path keys.
+    Legacy keys are intentionally left intact for rollback safety (Fresh Start clears them).
+    Returns True if migration executed, False if skipped or already migrated.
+    """
+    if target_settings is None and legacy_stores is None and "PYTEST_CURRENT_TEST" in os.environ:
+        return False
+
+    from src.utils.paths import rewrite_legacy_appdata_prefix
+
+    target = target_settings if target_settings is not None else get_app_settings()
+    if bool(target.value(SETTINGS_MIGRATED_KEY, False, type=bool)):
+        return False
+
+    if legacy_stores is None:
+        from PySide6.QtCore import QSettings
+
+        stores = [QSettings(org, app) for org, app in LEGACY_SETTINGS_STORES]
+    else:
+        stores = list(legacy_stores)
+
+    for legacy in stores:
+        try:
+            keys = legacy.allKeys()
+        except Exception:
+            continue
+        for key in keys:
+            if not target.contains(key):
+                val = legacy.value(key)
+                if key in _DB_PATH_KEYS and isinstance(val, str) and val.strip():
+                    val = rewrite_legacy_appdata_prefix(val)
+                target.setValue(key, val)
+
+    for path_key in _DB_PATH_KEYS:
+        if target.contains(path_key):
+            raw = target.value(path_key)
+            if isinstance(raw, str) and raw.strip():
+                rewritten = rewrite_legacy_appdata_prefix(raw)
+                if rewritten != raw:
+                    target.setValue(path_key, rewritten)
+
+    target.setValue(SETTINGS_MIGRATED_KEY, True)
+    target.sync()
+    return True
 
 
 def _parse_bool(val: Any, default: bool = False) -> bool:

@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-APP_VERSION = "0.38.0"
+APP_VERSION = "0.39.0"
 APP_NAME = "Essentials Photo Gallery"
 APP_MUTEX_NAME = "EssentialsPhotoGallery_Mutex"
 GITHUB_RELEASES_API = "https://api.github.com/repos/docsucram/Essentials-Photo-Gallery/releases/latest"
@@ -127,7 +127,7 @@ def get_update_check_frequency() -> str:
         from PySide6.QtCore import QSettings
 
         val = str(
-            QSettings("PhotoGallery64", "PhotoGallery64").value(
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(
                 AUTO_UPDATE_FREQ_KEY, DEFAULT_UPDATE_FREQUENCY
             )
             or DEFAULT_UPDATE_FREQUENCY
@@ -158,7 +158,7 @@ def should_run_auto_update_check(
     try:
         from PySide6.QtCore import QSettings
 
-        settings = QSettings("PhotoGallery64", "PhotoGallery64")
+        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         enabled = settings.value(AUTO_UPDATE_CHECK_KEY, True, type=bool)
         if not enabled:
             return False
@@ -177,7 +177,7 @@ def should_run_auto_update_check(
 def get_skipped_update_version() -> str:
     try:
         from PySide6.QtCore import QSettings
-        return str(QSettings("PhotoGallery64", "PhotoGallery64").value(AUTO_UPDATE_SKIPPED_VER_KEY, "") or "").strip()
+        return str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(AUTO_UPDATE_SKIPPED_VER_KEY, "") or "").strip()
     except Exception:
         return ""
 
@@ -185,7 +185,7 @@ def get_skipped_update_version() -> str:
 def set_skipped_update_version(version_str: str | None) -> None:
     try:
         from PySide6.QtCore import QSettings
-        s = QSettings("PhotoGallery64", "PhotoGallery64")
+        s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
         if version_str and str(version_str).strip():
             s.setValue(AUTO_UPDATE_SKIPPED_VER_KEY, str(version_str).strip().lstrip("vV"))
         else:

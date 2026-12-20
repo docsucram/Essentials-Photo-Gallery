@@ -13,6 +13,7 @@ The **Edit & Create Engine** pairs deterministic floating-point / LUT-accelerate
 |                            UI & Viewer Layer                            |
 |  (src/ui/media_viewer.py, src/ui/viewer_save_helper.py,                    |
 |   src/ui/viewer_retouch_controller.py, src/ui/right_tag_dock.py,        |
+|   src/ui/edit_presets_ui.py, src/ui/grid_quick_edit_helper.py,          |
 |   src/ui/crop_tool.py, src/ui/markup_overlay.py,                        |
 |   src/ui/create_studio/, src/ui/ribbon_toolbar.py, src/ui/dialogs.py)   |
 |  - SingleMediaViewer with hardware-accelerated zoom/pan & proxy preview |
@@ -23,9 +24,10 @@ The **Edit & Create Engine** pairs deterministic floating-point / LUT-accelerate
                                      v
 +-------------------------------------------------------------------------+
 |                         Imaging Pipeline Layer                          |
-|  (src/imaging/opencv_engine.py, src/imaging/creative_effects.py,        |
+|  (src/imaging/opencv_engine.py, src/imaging/look_catalog.py,            |
+|   src/imaging/film_looks.py, src/imaging/creative_effects.py,           |
 |   src/imaging/create_tools.py, src/imaging/image_loader.py,             |
-|   src/imaging/video_frame_capture.py,                                   |
+|   src/imaging/video_frame_capture.py, src/core/edit_presets.py,         |
 |   src/imaging/year_in_review_renderer.py)                               |
 |  - Non-destructive PhotoAdjustmentRecipe parametric stack & .cube LUTs  |
 |  - Precomputed sRGB <-> Linear LUTs & unified 256-entry cv2.LUT tonal   |
@@ -50,13 +52,13 @@ The **Edit & Create Engine** pairs deterministic floating-point / LUT-accelerate
 3. **Precomputed Look-Up Tables (`cv2.LUT`):** Levels, Filmic Exposure, and Filmic Contrast combine into a single 256-entry `uint8` LUT executing in **`1.1 ms`**, paired with precomputed sRGB/linear (`_LUT_SRGB_TO_LIN`, `_LUT_LIN_TO_SRGB`, `_VIBRANCE_POW_LUT`) and 4x downsampled base/detail illumination decomposition.
 4. **Non-Destructive File Protocol (`Original Images` Vault, `recipe_json` & Opt-In `.OriginalFiles/`):** Saving over an original file stashes a byte-identical untouched copy via `src/core/originals_vault.py` into `<active_db_dir>/Original Images/YYYY-MM/<media_id>_<filename>` by default (stored as a portable `"vault:..."` reference in `media.original_backup_path`), or `<folder>/.OriginalFiles/<filename>` when `originals/storage_mode` is set to `"per_folder"`, never overwriting an existing backup. Pure-parametric saves also persist a versioned `recipe_json` envelope (`src/imaging/recipe_persistence.py`) + `recipe_file_sig` (`mtime_ns:size`, updated on in-app XMP write-backs) and `orig_face_rects` snapshot so repeat crops re-project face boxes without drift, while destructive pixel edits (Markup, Spot Fix, AI Expand, Remove Background, pixel 90° rotate) clear `recipe_json` so pixel edits are never lost. Reopening a photo keeps `load_media()` fast and lazily hydrates the untouched original + sliders (`hydrate_saved_recipe_if_needed()`) only when entering Fine Tune, Crop, Depth & Light, Quick Adjustments, or `B`/`Y` Compare.
 5. **Embedded JPEG Fast-Path for Camera RAW Files (`decode_raw_embedded_preview`):** Thumbnails and initial Single Image View opens extract the camera's embedded JPEG/bitmap preview (`raw.extract_thumb()` with EXIF orientation) for instant browsing, deferring full `rawpy` demosaicing (`_upgrade_raw_to_full_demosaic_async()`) until active slider editing.
-6. **Two-Tier Fine Tune (`Basic | Advanced`), Look Profiles / `.cube` 3D LUTs & Live Masked Histogram:** Defaults to classic WLPG simplicity with a `94px` single-color luminance histogram (`HistogramWidget`), while toggling **Advanced** unlocks a `128px` multi-channel `R/G/B` histogram, **Presets** (`Look` profiles `As Shot` / `Natural` / `Warm Print` / `Vivid` / `Portrait` / `Monochrome`, importable `.cube` 3D LUTs via `LUT...`, and `Profile amount 0–200%`), **Smart Enhance**, **Whites/Blacks**, content-aware **Structure**, **Tone Curve** (`RGB/R/G/B` + S-Curve), **WB Presets & Pipette Eyedropper**, **8-Band Color Mixer (HSL)**, **Sharpen Radius/Masking**, **Denoise Detail/Color**, **Orton Glow / Golden Hour**, **Film Grain**, and **Regional Masking (`Whole | Subject | Bg | Sky`)** with mask-restricted live histogram updates (`set_histogram_mask`) and neutral red-dot mask fill toggle. `_AeroFineTuneSlider` uses `Qt.StrongFocus` (ignoring wheel events when unfocused unless `Alt` is held, stepping `±1` or `±5` with `Shift`) and propagates disabled states cleanly to paired headers.
+6. **Two-Tier Fine Tune (`Basic | Advanced`), Unified 15-Look Catalog, Custom User Edit Presets & `.cube` 3D LUTs:** Defaults to classic WLPG simplicity with a `94px` single-color luminance histogram (`HistogramWidget`), while toggling **Advanced** unlocks a `128px` multi-channel `R/G/B` histogram, **Presets** (the unified 15-look `BUILTIN_LOOKS` catalog shared with the Ribbon **Effects** gallery, `Save…` / `⋯` Custom User Edit Presets, importable `.cube` 3D LUTs via `LUT...`, and `Profile amount 0–200%`), **Smart Enhance**, **Whites/Blacks**, content-aware **Structure**, **Tone Curve** (`RGB/R/G/B` + S-Curve), **WB Presets & Pipette Eyedropper**, **8-Band Color Mixer (HSL)**, **Sharpen Radius/Masking**, **Denoise Detail/Color**, **Orton Glow / Golden Hour**, **Film Grain**, and **Regional Masking (`Whole | Subject | Bg | Sky`)** with mask-restricted live histogram updates (`set_histogram_mask`) and neutral red-dot mask fill toggle. `_AeroFineTuneSlider` uses `Qt.StrongFocus` (ignoring wheel events when unfocused unless `Alt` is held, stepping `±1` or `±5` with `Shift`) and propagates disabled states cleanly to paired headers.
 
 ---
 
 ## 2. Parametric Recipe Stack (`PhotoAdjustmentRecipe`)
 
-Defined in [`src/imaging/opencv_engine.py`](../src/imaging/opencv_engine.py), all non-destructive tonal, color, geometry, and 3D depth controls serialize cleanly:
+Defined in [`src/imaging/recipe_constants.py`](../src/imaging/recipe_constants.py) (re-exported by [`src/imaging/opencv_engine.py`](../src/imaging/opencv_engine.py)), all non-destructive tonal, color, geometry, and 3D depth controls serialize cleanly:
 
 ```python
 @dataclass
@@ -104,7 +106,7 @@ class PhotoAdjustmentRecipe:
     crop_rect: tuple[int, ...] | None = None  # (left, top, right, bottom)
 
     # Creative Presets, Look Profiles / .cube 3D LUTs & Selective Control Points
-    effect: str = "none"             # Built-in effects, Look profiles ("look:*"), or imported .cube LUTs ("lut:<path>")
+    effect: str = "none"             # Canonical look ID (15-look catalog), .cube LUT ("cube:<path>", legacy "lut:" fallback), or user preset ("preset:<id>")
     effect_intensity: float = 100.0  # 0.0 .. 200.0 (Look / LUT profile amount)
     selective_points: list[dict] = field(default_factory=list)
 
@@ -170,18 +172,32 @@ Resolution-scaled bilateral smoothing separates chrominance (`denoise_chroma`, w
 
 ## 4. Photographic Preset Effects Engine
 
-| Effect ID | Display Name | Emulation Target | Core Formulation |
-| :--- | :--- | :--- | :--- |
-| `none` | **None** | Baseline | Pass-through |
-| `classic_chrome` | **Classic Chrome** | Fujifilm Classic Chrome | Reduced saturation (-18%), midtone contrast boost, warm highlights, teal shadows |
-| `warm_portrait` | **Warm Portrait** | Kodak Portra | Golden highlight glow, lifted shadows, skin protection, gentle micro-contrast |
-| `vivid_landscape` | **Vivid Landscape** | Fujifilm Velvia 50 | Strong saturation (+38%), deepened sky blues, crisp blacks, +25 clarity |
-| `matte_vintage` | **Matte Vintage** | 1970s Matte Print | Raised black point ($L=22$), highlight roll-off, warm cross-fade |
-| `fine_art_bw` | **Fine Art B&W** | Neopan Acros 100 | Panchromatic luminance ($0.299R + 0.587G + 0.114B$), steep S-curve, +30 structure |
-| `cool_cinema` | **Cool Cinema** | 35mm Teal & Orange | Shadow teal split-tone, amber highlight split-tone, filmic curve |
-| `sepia` | **Sepia** | Silver Bromide Print | Panchromatic mono + warm duotone matrix ($R\times 1.15, G\times 0.98, B\times 0.80$) |
+The Ribbon **Effects** gallery and the Fine Tune **Look** dropdown share a single 15-look catalog defined in [`src/imaging/look_catalog.py`](../src/imaging/look_catalog.py) (`BUILTIN_LOOKS`, `LOOK_ALIASES`, `canonical_look_id()`), rendered with vectorized float32 NumPy/OpenCV grading in [`src/imaging/film_looks.py`](../src/imaging/film_looks.py):
 
-All presets blend continuously from $0\%$ to $100\%$ intensity.
+| Effect ID | Display Name | Category | Core Character |
+| :--- | :--- | :--- | :--- |
+| `none` | **As Shot** | `basic` | Original photo with no look applied |
+| `natural` | **Natural** | `basic` | Subtle contrast & balanced everyday colour |
+| `classic_chrome` | **Classic Chrome** | `film` | Documentary muted greens, cyan skies & rich contrast |
+| `classic_neg` | **Classic Neg** | `film` | Punchy street film with cool shadows & warm highlights |
+| `kodak_gold` | **Kodak Gold 200** | `film` | Sunlit golden midtones, warm reds & nostalgic contrast |
+| `warm_portrait` | **Warm Portrait** | `portrait` | Portra-style warm golden skin tones & soft highlights |
+| `soft_editorial` | **Soft Editorial** | `portrait` | Airy lifted midtones, muted greens & clean skin |
+| `grand_pastel` | **Grand Pastel** | `creative` | Storybook pastel pinks, turquoise skies & sunlit warmth |
+| `vivid_landscape` | **Vivid Landscape** | `landscape` | Velvia-style punchy skies & foliage with skin protection |
+| `matte_vintage` | **Matte Vintage** | `vintage` | Soft lifted film blacks & subtle warm shadow fade |
+| `cool_cinema` | **Cool Cinema** | `cinema` | Deep teal shadows & warm golden highlights |
+| `cinestill_800t` | **CineStill 800T** | `cinema` | Tungsten night look with cool cyan shadows & amber highlights |
+| `fine_art_bw` | **Acros B&W** | `bw` | Panchromatic fine-art monochrome with deep blacks |
+| `ilford_hp5` | **Ilford HP5 B&W** | `bw` | Classic journalistic B&W with open shadows & subtle grain |
+| `sepia` | **Sepia** | `bw` | Warm silver-bromide antique monochrome |
+
+All built-in looks and imported `.cube` 3D LUTs blend continuously from `0%` to `200%` intensity (`effect_intensity`).
+
+### 4.1 Custom User Edit Presets (`src/core/edit_presets.py`, `src/ui/edit_presets_ui.py`)
+- Qt-free, `cv2`-free `UserEditPreset` records persist atomically to `<get_app_data_dir()>/edit_presets.json` with CRUD helpers (`Save…`, overwrite, rename, delete).
+- `sanitize_recipe_for_preset()` strips per-photo geometry and local strokes (`crop_rect`, `straighten_deg`, `straighten_ai_fill`, `perspective_v`, `perspective_h`, `flip_h`, `flip_v`, `selective_points`, and `region_edits[*]["mask_strokes"]`) so applying a preset via `apply_preset_to_recipe()` never clobbers a photo's framing or retouching.
+- Accessible as `"preset:<id>"` entries in both Fine Tune → **Presets** and the Ribbon **Effects → My Presets** section (with live hover preview in Single Image View and Gallery View).
 
 ---
 
@@ -243,6 +259,7 @@ Hosted as integrated full-window workspaces (`CreateWorkspaceBase` inside `MainW
 - **WLPG Crop / Uncrop:** Entering Crop mode on previously cropped photos displays the full uncropped image with the existing crop rectangle adjustable outward or resettable via `"Full Image (Uncrop)"`.
 - **Metadata & Face Coordinate Healing:** Spatial edits (crop, straighten, 90° rotate) re-project `[0, 1]` face boxes, purge cached thumbnails, preserve orientation consistency, and mark `metadata_dirty = 1` for XMP/EXIF sync.
 - **Authentic Windows `Open with ▸` & Edit Nomenclature:** Inspects Windows Registry (`QFileIconProvider`) for registered apps, opens native `rundll32 shell32.dll,OpenAs_RunDLL`, standardizes **Colour** spelling, and maintains a self-healing thumbnail paint queue (`visible_media_ids(buffer_rows=4)` + decode error flag cleanup).
+- **Gallery-Mode Quick Adjustments & Live Hover Previews (`src/ui/grid_quick_edit_helper.py`):** In Grid View, canvas-only Edit ribbon controls (Crop, Spot fix, Markup, Fine tune, Depth & light) are hidden while keeping Auto adjust, Straighten, Colour, Exposure, Copy/Paste edits, Effects, **My Presets**, and Revert to original in place. `GridQuickEditPreviewController` previews Effects, Exposure, Colour, and `"preset:<id>"` recipes live on up to 12 visible selected cached thumbnails with zero disk I/O; applying or reverting edits runs on a background `QRunnable` with `Original Images` vault backups and EXIF/ICC preservation.
 - **Single Media Viewer Context Actions & Video Frame Capture (`src/imaging/video_frame_capture.py`):** Unified photo right-click menu with **Flag ▸**, **Edit ▸**, **Scan ▸**, **Find Similar Photos...** (non-blocking progressive search), and **Compare** integration alongside non-destructive Fine Tune, Crop, Spot Fix, and Markup modes. Video playback adds **"Save still frame as photo"**, extracting the current full-resolution frame as a collision-safe JPEG in the same folder with offset EXIF capture date + GPS coordinates and immediate catalog indexing.
 
 ---
@@ -256,5 +273,6 @@ Hosted as integrated full-window workspaces (`CreateWorkspaceBase` inside `MainW
 | **Spot Fix & Brush** | [`tests/test_spot_fix_consolidation_and_brush_scale.py`](../tests/test_spot_fix_consolidation_and_brush_scale.py) | Frequency separation transfer, 1:1 cursor view scale, `[`/`]` shortcuts, dual-mode red eye, `Esc` cascade |
 | **Depth & Light** | [`tests/test_depth_light_and_save_workflow.py`](../tests/test_depth_light_and_save_workflow.py) | `DepthAndMatteEngine` proxy/master cache, bokeh, relight, haze, Save vs Save as Copy, dock bindings |
 | **Re-Editable Recipes (`recipe_json`)** | [`tests/test_v033_reeditable_recipes.py`](../tests/test_v033_reeditable_recipes.py) | Versioned recipe envelope, LUT fallback, lazy hydration, destructive-edit gating, XMP `recipe_file_sig` sync, `orig_face_rects` crop re-projection & cross-session Copy Edits |
+| **Gallery Quick Edits, Film Looks & User Presets** | [`tests/test_v038_gallery_quick_edits.py`](../tests/test_v038_gallery_quick_edits.py), [`tests/test_v039_film_looks_and_fixes.py`](../tests/test_v039_film_looks_and_fixes.py), [`tests/test_v039_custom_edit_presets.py`](../tests/test_v039_custom_edit_presets.py) | Grid-mode quick adjustments & zero-disk-I/O live hover previews, unified 15-look `BUILTIN_LOOKS` catalog & film grades, Auto Straighten / Auto Adjust fixes, legacy `lut:` detection, and atomic `UserEditPreset` CRUD & geometry/mask sanitization |
 | **Create Studio** | [`tests/test_create_tools.py`](../tests/test_create_tools.py), [`tests/test_create_tools_overhaul.py`](../tests/test_create_tools_overhaul.py), [`tests/test_photo_fuse_and_ribbon_effects_fixes.py`](../tests/test_photo_fuse_and_ribbon_effects_fixes.py), [`tests/test_creative_and_markup.py`](../tests/test_creative_and_markup.py), [`tests/test_v032_year_in_review_engine.py`](../tests/test_v032_year_in_review_engine.py), [`tests/test_v032_year_in_review_workspace.py`](../tests/test_v032_year_in_review_workspace.py) | Panorama inscribed crop, Photo Fuse landmark alignment & Laplacian blending, Base Shot caching & UI, Collage face safety, Colour Pop, 3D Motion remap, Year in Review analytics, 12-slide renderer, workspace, slideshow, export & Highlights album |
 | **Orientation, Codecs & Ribbon** | [`tests/test_nextgen_codecs.py`](../tests/test_nextgen_codecs.py), [`tests/test_thumbnail_orientation_and_markup_fit.py`](../tests/test_thumbnail_orientation_and_markup_fit.py), [`tests/test_wp07_drag_openwith_ribbon.py`](../tests/test_wp07_drag_openwith_ribbon.py), [`tests/test_perspective_and_crop_ribbon.py`](../tests/test_perspective_and_crop_ribbon.py) | HEIC/AVIF/JXL + Display P3 ICC + magic-byte sniffing, post-edit orientation preservation, Windows `Open with`, contextual Crop Ribbon & keystone perspective, configurable Auto Adjust |

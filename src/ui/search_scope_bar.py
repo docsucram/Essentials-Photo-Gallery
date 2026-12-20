@@ -428,7 +428,7 @@ class SearchScopeBar(QFrame):
         if "PYTEST_CURRENT_TEST" not in os.environ:
             try:
                 smart_default = bool(
-                    QSettings("PhotoGallery64", "PhotoGallery64").value(
+                    QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(
                         "ui/smart_search_enabled", True, type=bool
                     )
                 )
@@ -969,7 +969,7 @@ class SearchScopeBar(QFrame):
     def _on_smart_search_toggled(self, checked: bool) -> None:
         if "PYTEST_CURRENT_TEST" not in os.environ:
             try:
-                QSettings("PhotoGallery64", "PhotoGallery64").setValue("ui/smart_search_enabled", bool(checked))
+                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/smart_search_enabled", bool(checked))
             except Exception:
                 pass
         self.smart_search_toggled.emit(bool(checked))
