@@ -1067,7 +1067,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.ribbon.text_search_toggle_requested.connect(lambda: self.toggle_search_scope_bar(force_visible=True))
         self.ribbon.find_duplicates_requested.connect(self.open_duplicate_finder)
         self.ribbon.find_subject_selected.connect(self._on_subject_selected)
-        self.ribbon.find_subject_clear_requested.connect(lambda: self.left_nav_dock.set_active_subject(None) or setattr(self, "_active_subject_ids", None) or setattr(self, "_active_subject_label", "") or self._update_scope_bar_visibility() or self.rebuild_and_run_query())
+        self.ribbon.find_subject_clear_requested.connect(self._on_clear_subject_filter)
         self.ribbon.customize_subjects_requested.connect(self.open_customize_subjects_dialog)
         self.ribbon.install_semantic_requested.connect(self._ensure_semantic_addon_with_prompt)
         self.left_nav_dock.customize_subjects_requested.connect(self.open_customize_subjects_dialog)
@@ -1082,6 +1082,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.scope_bar.search_return_pressed.connect(lambda _t: self._hybrid_search.trigger_visual_now())
         self.scope_bar.search_all_requested.connect(self._on_search_all_requested)
         self.scope_bar.location_clear_requested.connect(self._on_clear_location_filter)
+        self.scope_bar.subject_clear_requested.connect(self._on_clear_subject_filter)
         self.scope_bar.similarity_threshold_changed.connect(self._on_similar_threshold_changed)
         self.scope_bar.similar_scan_stop_requested.connect(self._stop_similar_search)
         self.scope_bar.pin_toggled.connect(self._on_scope_bar_pin_toggled)
@@ -1387,11 +1388,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.scan_folder(folder, include_subfolders=True)
 
     def open_import_wizard(self, source_path: Path | None = None) -> None:
-        """Opens the WLPG Camera, Memory Card & Folder Import Wizard."""
-        from src.ui.import_dialog import ImportMediaDialog
-        dlg = ImportMediaDialog(self.catalog_repo, initial_source=source_path, parent=self)
-        dlg.import_completed.connect(self._on_import_wizard_completed)
-        dlg.exec()
+        """Opens the full-window Import Workspace lazily inside central_stack."""
+        from src.ui.secondary_view_factory import open_import_workspace
+        open_import_workspace(self, initial_source=source_path)
 
     def _on_import_wizard_completed(self, created_folders: list[Path]) -> None:
         """Triggered after wizard copies files and creates destination folders."""
@@ -2892,9 +2891,6 @@ class PhotoGalleryMainWindow(QMainWindow):
         cam = state.get("camera_model")
         if cam:
             return f"Camera: {'No Camera Recorded' if cam == '__NO_CAMERA__' else cam}"
-        subj_lbl = getattr(self, "_active_subject_label", "")
-        if subj_lbl:
-            return f"Subject: {subj_lbl}"
         return None
 
     def _active_place_chip_label(self, state: dict[str, Any]) -> str | None:
@@ -2919,6 +2915,15 @@ class PhotoGalleryMainWindow(QMainWindow):
             return f"📍 {', '.join(parts)}"
         return None
 
+    def _on_clear_subject_filter(self) -> None:
+        self.left_nav_dock.set_active_subject(None)
+        self._active_subject_ids = None
+        self._active_subject_label = ""
+        if hasattr(self, "_sync_subjects_menus"):
+            self._sync_subjects_menus()
+        self._update_scope_bar_visibility()
+        self.rebuild_and_run_query()
+
     def _update_scope_bar_visibility(self) -> None:
         state = dict(self.left_nav_dock.current_filter_state())
         state["favourites_only"] = bool(getattr(self, "_favourites_only", False))
@@ -2934,6 +2939,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             location_label=getattr(self, "_active_similar_label", None) or self._active_place_chip_label(state),
             special_people_label=getattr(self, "_active_special_people_label", None),
             date_label=getattr(self, "_active_date_label", None),
+            subject_label=getattr(self, "_active_subject_label", None) or None,
         )
         qf_key = (
             "best_shots" if bool(hasattr(self, "_best_shots_ctrl") and self._best_shots_ctrl.active)
@@ -4199,8 +4205,16 @@ class PhotoGalleryMainWindow(QMainWindow):
         from src.ui.date_heatmap_popover import DateHeatmapPopover
 
         theme_name = getattr(QApplication.instance(), "_active_theme_name", "wlpg_aero")
+        anchor = getattr(self.ribbon, "btn_find_date_taken", None)
         pop = getattr(self, "_date_heatmap_popover", None)
-        if pop is None:
+        if pop is not None:
+            if pop.isVisible():
+                pop.hide()
+                return
+            if pop.should_suppress_reopen(anchor):
+                return
+            pop.apply_theme(theme_name)
+        else:
             pop = DateHeatmapPopover(self, repo=self.catalog_repo, theme_name=theme_name)
             pop.preset_selected.connect(self._on_date_preset_selected)
             pop.date_range_selected.connect(self._on_date_range_selected)
@@ -4210,9 +4224,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             pop.clear_date_requested.connect(self._clear_date_filter)
             pop.open_timeline_requested.connect(self._on_open_visual_timeline_requested)
             self._date_heatmap_popover = pop
-        else:
-            pop.apply_theme(theme_name)
-        pop.refresh_and_show(anchor_widget=getattr(self.ribbon, "btn_find_date_taken", None))
+        pop.refresh_and_show(anchor_widget=anchor)
 
     def _on_open_visual_timeline_requested(self) -> None:
         from src.ui.main_window_nav_helpers import open_timeline_view_with_history; from src.ui.secondary_view_factory import open_timeline_view
@@ -4593,16 +4605,23 @@ class PhotoGalleryMainWindow(QMainWindow):
                 is_library_empty = self.catalog_repo.get_total_media_count() == 0
             except Exception:
                 is_library_empty = False
-        self.grid_view.set_empty_state(
-            is_empty=is_empty,
-            is_search=is_search,
-            is_scoped=is_scoped,
-            is_library_empty=is_library_empty,
-        )
-        if hasattr(self, "welcome_overlay") and self.welcome_overlay is not None:
-            if is_library_empty and self.central_stack.currentWidget() in (self.grid_view, self.welcome_overlay):
-                self.central_stack.setCurrentWidget(self.welcome_overlay)
-            elif not is_library_empty and self.central_stack.currentWidget() == self.welcome_overlay:
+        has_welcome = hasattr(self, "welcome_overlay") and self.welcome_overlay is not None
+        if is_library_empty and has_welcome and self.central_stack.currentWidget() in (self.grid_view, self.welcome_overlay):
+            self.grid_view.set_empty_state(
+                is_empty=False,
+                is_search=False,
+                is_scoped=False,
+                is_library_empty=False,
+            )
+            self.central_stack.setCurrentWidget(self.welcome_overlay)
+        else:
+            self.grid_view.set_empty_state(
+                is_empty=is_empty,
+                is_search=is_search,
+                is_scoped=is_scoped,
+                is_library_empty=is_library_empty,
+            )
+            if has_welcome and not is_library_empty and self.central_stack.currentWidget() == self.welcome_overlay:
                 self.central_stack.setCurrentWidget(self.grid_view)
 
         if preserve_selection and prev_ids:
@@ -5122,6 +5141,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             cnt = len(getattr(dfv, "groups", []))
             marked = sum(1 for g in getattr(dfv, "groups", []) for it in g.items if it.is_selected_for_removal)
             self.lbl_status_counts.setText(f"{cnt:,} {'group' if cnt == 1 else 'groups'} · {marked:,} marked")
+            return
+        iw = getattr(self, "_import_workspace", None)
+        if iw is not None and current == iw:
+            self.lbl_status_counts.setText(iw.status_summary_text())
             return
 
         total = self.catalog_model.total_media_count
@@ -11767,6 +11790,8 @@ class PhotoGalleryMainWindow(QMainWindow):
     def _on_layout_mode_changed(self, mode: str) -> None:
         if self.central_stack.currentWidget() != self.grid_view:
             return
+        if hasattr(self, "ribbon") and hasattr(self.ribbon, "current_visible_details") and self.card_delegate is not None:
+            self.card_delegate.set_visible_details(self.ribbon.current_visible_details())
         self.grid_view.set_layout_mode(mode)
 
     def _on_grid_thumbnail_size_changed(self, size_px: int) -> None:
@@ -12017,10 +12042,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             sel = self.grid_view.selected_media_ids()
             if sel and sel[0] in self.pixmap_cache:
                 pm = self.pixmap_cache[sel[0]]
-                qimg = pm.toImage().convertToFormat(QImage.Format_RGB888)
-                ptr = qimg.bits()
-                ptr.setsize(qimg.sizeInBytes())
-                base_img = np.array(ptr, copy=True).reshape((qimg.height(), qimg.width(), 3))
+                qimg = pm.toImage().convertToFormat(QImage.Format.Format_RGB888)
+                if not qimg.isNull() and (w := qimg.width()) > 0 and (h := qimg.height()) > 0:
+                    import numpy as np
+                    base_img = np.frombuffer(bytes(qimg.constBits()), dtype=np.uint8).reshape((h, qimg.bytesPerLine()))[:, : w * 3].reshape((h, w, 3)).copy()
         self.ribbon.exposure_menu_widget.refresh_thumbnails(base_img)
 
     def _on_color_preview(self, temp: float, tint: float) -> None:
@@ -12082,10 +12107,10 @@ class PhotoGalleryMainWindow(QMainWindow):
             sel = self.grid_view.selected_media_ids()
             if sel and sel[0] in self.pixmap_cache:
                 pm = self.pixmap_cache[sel[0]]
-                qimg = pm.toImage().convertToFormat(QImage.Format_RGB888)
-                ptr = qimg.bits()
-                ptr.setsize(qimg.sizeInBytes())
-                base_img = np.array(ptr, copy=True).reshape((qimg.height(), qimg.width(), 3))
+                qimg = pm.toImage().convertToFormat(QImage.Format.Format_RGB888)
+                if not qimg.isNull() and (w := qimg.width()) > 0 and (h := qimg.height()) > 0:
+                    import numpy as np
+                    base_img = np.frombuffer(bytes(qimg.constBits()), dtype=np.uint8).reshape((h, qimg.bytesPerLine()))[:, : w * 3].reshape((h, w, 3)).copy()
         self.ribbon.color_menu_widget.refresh_thumbnails(base_img)
 
     def _on_effect_hovered(self, eff_id: str) -> None:
@@ -12397,6 +12422,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 getattr(self, "_date_heatmap_popover", None),
                 getattr(self, "_batch_people_view", None),
                 getattr(self, "_duplicate_finder_view", None),
+                getattr(self, "_import_workspace", None),
                 getattr(self, "_compare_view", None),
                 getattr(self, "_map_view", None),
             ):
@@ -13469,6 +13495,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.setWindowTitle("Batch People Tagging - Essentials Photo Gallery")
         elif w == getattr(self, "_duplicate_finder_view", None):
             self.setWindowTitle("Find Duplicates & Bursts - Essentials Photo Gallery")
+        elif w == getattr(self, "_import_workspace", None):
+            self.setWindowTitle("Import - Essentials Photo Gallery")
         else:
             self.setWindowTitle("Essentials Photo Gallery")
 
@@ -13500,6 +13528,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                     return
         if getattr(self, "_single_instance_server", None) is not None: self._single_instance_server.close()
         if getattr(self, "_timeline_view", None) is not None: self._timeline_view.shutdown_workers()
+        if getattr(self, "_import_workspace", None) is not None: self._import_workspace.shutdown_workers()
         if mv_v is not None and hasattr(mv_v, "_prefetch_cache"): mv_v._prefetch_cache.shutdown()
         self._save_app_state()
         self.hide()

@@ -302,6 +302,26 @@ CREATE TABLE IF NOT EXISTS schema_flags (
 );
 
 -- ----------------------------------------------------------------------------
+-- 5d. Persistent Import History Ledger (v0.40.0 Import Overhaul)
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS import_history (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_key      TEXT    NOT NULL,
+    orig_filename   TEXT    NOT NULL,
+    orig_size       INTEGER NOT NULL,
+    orig_date_epoch INTEGER,
+    dest_path       TEXT,
+    dest_media_id   INTEGER,
+    imported_at     INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_import_history_name_size
+    ON import_history(orig_filename, orig_size);
+
+CREATE INDEX IF NOT EXISTS idx_import_history_size_date
+    ON import_history(orig_size, orig_date_epoch);
+
+-- ----------------------------------------------------------------------------
 -- 6. Triggers for Automatic Closure Table, R*Tree, and Dirty Flag Maintenance
 -- ----------------------------------------------------------------------------
 

@@ -855,9 +855,14 @@ class _PersonGroupSectionWidget(QWidget):
         h_layout.setContentsMargins(8, 4, 8, 4)
         h_layout.setSpacing(8)
 
+        from src.ui.theme_tokens import get_theme_tokens, make_chevron_icon
+
+        tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=bool(getattr(self, "_is_dark", False)))
         self.btn_toggle = QToolButton(self.header_frame)
-        self.btn_toggle.setText("▼")
-        self.btn_toggle.setStyleSheet("border: none; font-size: 10px; color: #55687C; background: transparent;")
+        self.btn_toggle.setIcon(make_chevron_icon(expanded=not self.is_collapsed, color=tok.text_secondary, size=12))
+        self.btn_toggle.setIconSize(QSize(12, 12))
+        self.btn_toggle.setFixedSize(20, 20)
+        self.btn_toggle.setStyleSheet("border: none; background: transparent; padding: 0;")
         self.btn_toggle.clicked.connect(self._toggle_collapse)
         h_layout.addWidget(self.btn_toggle)
 
@@ -1135,9 +1140,12 @@ class _PersonGroupSectionWidget(QWidget):
             self.name_cluster_requested.emit(name, face_ids)
 
     def _toggle_collapse(self) -> None:
+        from src.ui.theme_tokens import get_theme_tokens, make_chevron_icon
+
         self.is_collapsed = not self.is_collapsed
         self.list_view.setVisible(not self.is_collapsed)
-        self.btn_toggle.setText("▶" if self.is_collapsed else "▼")
+        tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=bool(getattr(self, "_is_dark", False)))
+        self.btn_toggle.setIcon(make_chevron_icon(expanded=not self.is_collapsed, color=tok.text_secondary, size=12))
         if not self.is_collapsed:
             self.list_view.update_height()
 
@@ -1335,7 +1343,6 @@ class _PersonGroupSectionWidget(QWidget):
                 self.lbl_counts.setStyleSheet("font-size: 11px; color: #94A3B8; background: transparent; border: none;")
             elif hasattr(self, "lbl_title"):
                 self.lbl_title.setStyleSheet("font-weight: bold; font-size: 12px; color: #E2E8F0; background: transparent; border: none;")
-            self.btn_toggle.setStyleSheet("border: none; font-size: 10px; color: #94A3B8; background: transparent;")
         else:
             self.header_frame.setStyleSheet(
                 "QFrame#PersonHeaderFrame { background-color: #F4F7FB; border: 1px solid #D0DBE5; border-radius: 4px; padding: 2px; }"
@@ -1349,11 +1356,12 @@ class _PersonGroupSectionWidget(QWidget):
                 self.lbl_counts.setStyleSheet("font-size: 11px; color: #55687C; background: transparent; border: none;")
             elif hasattr(self, "lbl_title"):
                 self.lbl_title.setStyleSheet("font-weight: bold; font-size: 12px; color: #1E395B; background: transparent; border: none;")
-            self.btn_toggle.setStyleSheet("border: none; font-size: 10px; color: #55687C; background: transparent;")
-        if getattr(self, "txt_name", None) is not None:
-            from src.ui.theme_tokens import get_theme_tokens
+        from src.ui.theme_tokens import get_theme_tokens, make_chevron_icon
 
-            tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=self._is_dark)
+        tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=self._is_dark)
+        self.btn_toggle.setIcon(make_chevron_icon(expanded=not self.is_collapsed, color=tok.text_secondary, size=12))
+        self.btn_toggle.setStyleSheet("border: none; background: transparent; padding: 0;")
+        if getattr(self, "txt_name", None) is not None:
             self.txt_name.setStyleSheet(
                 f"QLineEdit {{ background-color: {tok.bg_input}; color: {tok.text_primary}; "
                 f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; "

@@ -279,6 +279,58 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
             dfv._move_marked_to_recycle_bin()
     elif action_id == "dup_close":
         mw.show_grid_view()
+    elif action_id == "imp_refresh":
+        iw = getattr(mw, "_import_workspace", None)
+        if iw is not None:
+            iw.refresh_sources()
+    elif action_id == "imp_browse_source":
+        iw = getattr(mw, "_import_workspace", None)
+        if iw is not None:
+            iw.browse_source_folder()
+    elif action_id == "imp_toggle_sources":
+        iw = getattr(mw, "_import_workspace", None)
+        if iw is not None:
+            btn = getattr(mw.ribbon, "btn_imp_sources", None)
+            iw.set_sources_pane_visible(bool(btn.isChecked()) if btn is not None else not iw.sources_panel.isVisible())
+    elif action_id == "imp_select_new":
+        iw = getattr(mw, "_import_workspace", None)
+        if iw is not None:
+            iw.select_all_new()
+    elif action_id == "imp_select_none":
+        iw = getattr(mw, "_import_workspace", None)
+        if iw is not None:
+            iw.select_none()
+    elif action_id == "imp_toggle_hide_imported":
+        iw = getattr(mw, "_import_workspace", None)
+        if iw is not None:
+            btn = getattr(mw.ribbon, "btn_imp_hide_imported", None)
+            iw.set_hide_imported(bool(btn.isChecked()) if btn is not None else not iw._hide_imported)
+    elif action_id.startswith("imp_raw_mode:"):
+        iw = getattr(mw, "_import_workspace", None)
+        if iw is not None:
+            mode = action_id.split(":", 1)[1]
+            iw.set_raw_jpeg_mode(mode)
+            if hasattr(mw.ribbon, "update_import_state"):
+                mw.ribbon.update_import_state(raw_mode=mode)
+    elif action_id == "imp_start_import":
+        iw = getattr(mw, "_import_workspace", None)
+        if iw is not None:
+            iw.start_import()
+    elif action_id == "imp_rotate_left":
+        iw = getattr(mw, "_import_workspace", None)
+        if iw is not None:
+            iw.grid_view.rotate_focused(-90)
+    elif action_id == "imp_rotate_right":
+        iw = getattr(mw, "_import_workspace", None)
+        if iw is not None:
+            iw.grid_view.rotate_focused(90)
+    elif action_id == "imp_quick_preview":
+        iw = getattr(mw, "_import_workspace", None)
+        if iw is not None:
+            iw.open_quick_preview()
+    elif action_id == "imp_close":
+        from src.ui.secondary_view_factory import close_import_workspace
+        close_import_workspace(mw)
     elif action_id == "people_tag":
         mw._on_dock_person_tag_mode_requested()
     elif action_id == "toggle_flag":

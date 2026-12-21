@@ -891,42 +891,121 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawLine(QPointF(s * 0.13, s * 0.5), QPointF(s * 0.87, s * 0.5))
 
     elif kind in ("rotate_ccw", "rotate_cw"):
+        p.save()
+        p.scale(s / 32.0, s / 32.0)
+        if kind == "rotate_cw":
+            p.translate(32.0, 0.0)
+            p.scale(-1.0, 1.0)
+
+        small = size <= 18
+        # Classic WLPG rounded photo card positioned cleanly in lower-right
+        card_rect = QRectF(12.0, 12.0, 17.5, 17.0)
+        card_radius = 2.0
+
+        # Subtle soft drop shadow on larger renders
+        if not small:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(15, 23, 42, 30))
+            p.drawRoundedRect(card_rect.translated(0.6, 0.9), card_radius, card_radius)
+
+        # Soft white/silver frame with subtle slate outline
+        frame_grad = QLinearGradient(card_rect.left(), card_rect.top(), card_rect.left(), card_rect.bottom())
+        frame_grad.setColorAt(0.0, QColor("#FFFFFF"))
+        frame_grad.setColorAt(1.0, QColor("#E2E8F0"))
+        p.setPen(QPen(QColor("#64748B"), 1.35 if small else 1.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(frame_grad)
+        p.drawRoundedRect(card_rect, card_radius, card_radius)
+
+        # Inner photo viewport (1.5 px border padding) with sky-blue gradient
+        inner_rect = card_rect.adjusted(1.5, 1.5, -1.5, -1.5)
+        inner_path = QPainterPath()
+        inner_path.addRoundedRect(inner_rect, 0.9, 0.9)
+        sky_grad = QLinearGradient(inner_rect.left(), inner_rect.top(), inner_rect.left(), inner_rect.bottom())
+        sky_grad.setColorAt(0.0, QColor("#7DD3FC"))
+        sky_grad.setColorAt(1.0, QColor("#38BDF8"))
+        p.save()
+        p.setClipPath(inner_path)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#70A4D4"))
-        p.drawPolygon(
-            QPolygonF(
-                [
-                    QPointF(s * 0.16, s * 0.82),
-                    QPointF(s * 0.44, s * 0.50),
-                    QPointF(s * 0.60, s * 0.68),
-                    QPointF(s * 0.84, s * 0.82),
-                ]
-            )
-        )
-        p.setPen(QPen(QColor("#2468A8"), 1.8, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(sky_grad)
+        p.drawRect(inner_rect)
+
+        # Minimal clean landscape hill silhouette at the bottom
+        ix, iy, iw, ih = inner_rect.x(), inner_rect.y(), inner_rect.width(), inner_rect.height()
+        hills = QPainterPath()
+        hills.moveTo(ix - 0.5, iy + ih + 0.5)
+        hills.lineTo(ix - 0.5, iy + ih * 0.72)
+        hills.lineTo(ix + iw * 0.30, iy + ih * 0.44)
+        hills.lineTo(ix + iw * 0.58, iy + ih * 0.70)
+        hills.lineTo(ix + iw * 0.80, iy + ih * 0.52)
+        hills.lineTo(ix + iw + 0.5, iy + ih * 0.74)
+        hills.lineTo(ix + iw + 0.5, iy + ih + 0.5)
+        hills.closeSubpath()
+        hill_grad = QLinearGradient(ix, iy + ih * 0.42, ix, iy + ih)
+        hill_grad.setColorAt(0.0, QColor("#0284C7"))
+        hill_grad.setColorAt(1.0, QColor("#0C4A6E"))
+        p.setBrush(hill_grad)
+        p.drawPath(hills)
+        p.restore()
+
+        # Crisp inner frame rim
+        p.setPen(QPen(QColor(3, 105, 161, 45), 0.6))
         p.setBrush(Qt.NoBrush)
-        rect = QRectF(s * 0.20, s * 0.16, s * 0.60, s * 0.60)
-        if kind == "rotate_ccw":
-            p.drawArc(rect, 30 * 16, 210 * 16)
-            head = QPolygonF(
-                [
-                    QPointF(s * 0.16, s * 0.40),
-                    QPointF(s * 0.34, s * 0.20),
-                    QPointF(s * 0.36, s * 0.44),
-                ]
-            )
+        p.drawRoundedRect(inner_rect, 0.9, 0.9)
+
+        # Smooth curved rotation arrow sweeping around upper-left corner
+        cx, cy, r = 16.0, 16.0, 10.6
+        start_deg = 62.0
+        span_deg = 108.0  # ends at 170°
+        end_rad = math.radians(start_deg + span_deg)
+        end_x = cx + r * math.cos(end_rad)
+        end_y = cy - r * math.sin(end_rad)
+
+        # Unit tangent vector at arc end pointing CCW (increasing math angle)
+        tx = -math.sin(end_rad)
+        ty = -math.cos(end_rad)
+        # Normal perpendicular to tangent
+        nx = -ty
+        ny = tx
+
+        arc_path = QPainterPath()
+        arc_rect = QRectF(cx - r, cy - r, r * 2.0, r * 2.0)
+        arc_path.arcMoveTo(arc_rect, start_deg)
+        arc_path.arcTo(arc_rect, start_deg, span_deg)
+
+        arrow_grad = QLinearGradient(cx + r * 0.5, cy - r, end_x, end_y + 4.0)
+        arrow_grad.setColorAt(0.0, QColor("#38BDF8"))
+        arrow_grad.setColorAt(1.0, QColor("#0284C7"))
+
+        head_len = 4.6
+        head_half_w = 3.4
+        base_x = end_x - tx * 0.4
+        base_y = end_y - ty * 0.4
+        tip = QPointF(base_x + tx * head_len, base_y + ty * head_len)
+        left_pt = QPointF(base_x + nx * head_half_w, base_y + ny * head_half_w)
+        right_pt = QPointF(base_x - nx * head_half_w, base_y - ny * head_half_w)
+        head = QPolygonF([tip, left_pt, right_pt])
+
+        if small:
+            p.setPen(QPen(QColor("#0EA5E9"), 2.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(arc_path)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#0EA5E9"))
+            p.drawPolygon(head)
         else:
-            p.drawArc(rect, -60 * 16, 210 * 16)
-            head = QPolygonF(
-                [
-                    QPointF(s * 0.84, s * 0.40),
-                    QPointF(s * 0.66, s * 0.20),
-                    QPointF(s * 0.64, s * 0.44),
-                ]
-            )
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#2468A8"))
-        p.drawPolygon(head)
+            # Crisp dark azure outer edge
+            p.setPen(QPen(QColor("#0369A1"), 3.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(arc_path)
+            # Glossy Aero azure gradient core
+            p.setPen(QPen(arrow_grad, 2.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawPath(arc_path)
+            # Symmetric filled triangular arrowhead
+            p.setPen(QPen(QColor("#0369A1"), 0.7, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(arrow_grad)
+            p.drawPolygon(head)
+
+        p.restore()
 
     elif kind in ("restore", "reset_angle"):
         # Clean circular counter-clockwise reset arrow (no photo silhouette)
@@ -2299,6 +2378,43 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawLine(QPointF(s * 0.29, s * 0.52), QPointF(s * 0.44, s * 0.68))
         p.drawLine(QPointF(s * 0.44, s * 0.68), QPointF(s * 0.72, s * 0.32))
 
+    elif kind == "deselect_all":
+        # Empty rounded checkbox outline + subtle red/slate × badge in bottom-right
+        p.setPen(QPen(QColor("#64748B"), max(1.4, s * 0.065)))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(QRectF(s * 0.12, s * 0.12, s * 0.68, s * 0.68), s * 0.10, s * 0.10)
+        bx, by, br = s * 0.74, s * 0.74, s * 0.19
+        p.setPen(QPen(QColor("#FFFFFF"), max(1.0, s * 0.045)))
+        p.setBrush(QColor("#DC2626"))
+        p.drawEllipse(QPointF(bx, by), br, br)
+        arm = br * 0.44
+        p.setPen(QPen(QColor("#FFFFFF"), max(1.3, s * 0.065), Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(bx - arm, by - arm), QPointF(bx + arm, by + arm))
+        p.drawLine(QPointF(bx + arm, by - arm), QPointF(bx - arm, by + arm))
+
+    elif kind == "hide_imported":
+        # Crisp blue/slate eye contour with bold diagonal slash across it
+        eye = QPainterPath()
+        eye.moveTo(s * 0.09, s * 0.50)
+        eye.quadTo(s * 0.50, s * 0.14, s * 0.91, s * 0.50)
+        eye.quadTo(s * 0.50, s * 0.86, s * 0.09, s * 0.50)
+        eye.closeSubpath()
+        p.setPen(QPen(QColor("#334155"), max(1.4, s * 0.062), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(QColor("#EBF4FD"))
+        p.drawPath(eye)
+        # Iris / pupil
+        p.setPen(QPen(QColor("#1E40AF"), max(1.0, s * 0.045)))
+        p.setBrush(QColor("#3B82F6"))
+        p.drawEllipse(QPointF(s * 0.50, s * 0.50), s * 0.145, s * 0.145)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QPointF(s * 0.46, s * 0.46), s * 0.045, s * 0.045)
+        # Bold diagonal slash with light halo for readability at 16px and 32px
+        p.setPen(QPen(QColor("#FFFFFF"), max(3.0, s * 0.135), Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(s * 0.18, s * 0.82), QPointF(s * 0.82, s * 0.18))
+        p.setPen(QPen(QColor("#DC2626"), max(1.7, s * 0.075), Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(s * 0.18, s * 0.82), QPointF(s * 0.82, s * 0.18))
+
     elif kind == "cut":
         p.setPen(QPen(QColor("#45729F"), 1.2, Qt.SolidLine, Qt.RoundCap))
         p.drawEllipse(QPointF(s * 0.32, s * 0.72), s * 0.13, s * 0.13)
@@ -3297,6 +3413,27 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawPolyline(tick)
         p.setPen(QPen(QColor("#10B981"), max(1.8, s * 0.095), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.drawPolyline(tick)
+
+    elif kind == "cloud":
+        # Smooth rounded sky-blue Aero cloud readable at 16 px and 32 px
+        cloud = QPainterPath()
+        cloud.moveTo(s * 0.24, s * 0.76)
+        cloud.cubicTo(s * 0.08, s * 0.76, s * 0.06, s * 0.52, s * 0.22, s * 0.48)
+        cloud.cubicTo(s * 0.20, s * 0.28, s * 0.42, s * 0.16, s * 0.56, s * 0.28)
+        cloud.cubicTo(s * 0.68, s * 0.18, s * 0.84, s * 0.30, s * 0.80, s * 0.46)
+        cloud.cubicTo(s * 0.96, s * 0.48, s * 0.94, s * 0.76, s * 0.76, s * 0.76)
+        cloud.closeSubpath()
+        grad = QLinearGradient(0, s * 0.18, 0, s * 0.78)
+        grad.setColorAt(0.0, QColor("#E0F2FE"))
+        grad.setColorAt(0.45, QColor("#7DD3FC"))
+        grad.setColorAt(1.0, QColor("#0EA5E9"))
+        p.setPen(QPen(QColor("#0369A1"), max(1.0, s * 0.06), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(grad)
+        p.drawPath(cloud)
+        # Subtle top gloss highlight
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 165))
+        p.drawEllipse(QRectF(s * 0.32, s * 0.30, s * 0.26, s * 0.14))
 
     elif kind == "crop_reset":
         p.setPen(QPen(QColor("#2563EB"), max(1.3, s * 0.085), Qt.SolidLine, Qt.RoundCap))

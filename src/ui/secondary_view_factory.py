@@ -541,3 +541,79 @@ def open_year_in_review_workspace(mw: Any, *, initial_year: int | None = None) -
     ws.albums_modified.connect(lambda: mw._mark_nav_dirty("albums") if hasattr(mw, "_mark_nav_dirty") else None)
     mw.open_create_workspace(ws)
     return ws
+
+
+def ensure_import_workspace(mw: Any) -> Any:
+    """Lazy-construct ImportWorkspaceView and wire signals once (keeps cold boot clean)."""
+    iw = getattr(mw, "_import_workspace", None)
+    if iw is not None:
+        return iw
+
+    from src.ui.import_workspace import ImportWorkspaceView
+
+    iw = ImportWorkspaceView(mw.catalog_repo, mw.central_stack)
+    iw.import_completed.connect(lambda _folders, _paths: (mw.refresh_navigation_and_autocomplete(), mw.rebuild_and_run_query()))
+    iw.view_imported_requested.connect(lambda folder, album_id: _jump_to_imported_photos(mw, folder, album_id))
+    iw.summary_state_changed.connect(lambda _msg: mw._update_status_counts())
+    iw.close_requested.connect(lambda: close_import_workspace(mw))
+    QShortcut(QKeySequence(Qt.Key.Key_Escape), iw, activated=lambda: close_import_workspace(mw)).setContext(
+        Qt.ShortcutContext.WidgetWithChildrenShortcut
+    )
+    mw.central_stack.addWidget(iw)
+    mw._import_workspace = iw
+    _sync_view_theme(mw, iw)
+    return iw
+
+
+def open_import_workspace(mw: Any, initial_source: Any = None) -> Any:
+    """Opens the full-window Import Workspace inside central_stack with contextual Import ribbon."""
+    iw = ensure_import_workspace(mw)
+    if not getattr(mw, "_is_active_lazy_view", lambda _a: False)("_import_workspace"):
+        mw._nav_dock_was_visible = mw.left_nav_dock.isVisible()
+        mw._tag_dock_was_visible = mw.right_tag_dock.isVisible()
+    mw.left_nav_dock.hide()
+    mw.right_tag_dock.hide()
+    if hasattr(mw, "bottom_dock") and mw.bottom_dock is not None:
+        mw.bottom_dock.hide()
+    _sync_view_theme(mw, iw)
+    mw.central_stack.setCurrentWidget(iw)
+    if hasattr(mw.ribbon, "set_active_mode"):
+        mw.ribbon.set_active_mode("import")
+    from src.ui.batch_people_zoom_helpers import enter_import_zoom
+    enter_import_zoom(mw)
+    if initial_source is not None:
+        iw.select_source_path(initial_source)
+    else:
+        iw.refresh_sources()
+    iw.dest_panel.refresh_albums_list(mw.catalog_repo)
+    mw.setWindowTitle("Import - Essentials Photo Gallery")
+    return iw
+
+
+def _jump_to_imported_photos(mw: Any, folder: Any, album_id: Any) -> None:
+    """Closes Import Workspace and jumps straight to the newly imported folder or album."""
+    close_import_workspace(mw)
+    if hasattr(mw, "refresh_navigation_and_autocomplete"):
+        mw.refresh_navigation_and_autocomplete()
+    if isinstance(album_id, int) and hasattr(mw, "_on_album_filter_selected"):
+        mw._on_album_filter_selected(album_id)
+    elif folder is not None and hasattr(mw, "left_nav_dock"):
+        try:
+            finfo = mw.catalog_repo.get_folder_by_path(str(folder)) if hasattr(mw.catalog_repo, "get_folder_by_path") else None
+            if finfo and hasattr(mw, "_on_folder_selected"):
+                mw._on_folder_selected(int(finfo["id"]))
+                return
+        except Exception:
+            pass
+    if hasattr(mw, "rebuild_and_run_query"):
+        mw.rebuild_and_run_query()
+
+
+def close_import_workspace(mw: Any) -> None:
+    """Exits Import Workspace back to Gallery view and restores zoom slider & docks."""
+    iw = getattr(mw, "_import_workspace", None)
+    if iw is not None:
+        iw.grid_view.cancel_thumbnails()
+    if hasattr(mw.ribbon, "set_import_ribbon_mode"):
+        mw.ribbon.set_import_ribbon_mode(False)
+    mw.show_grid_view()

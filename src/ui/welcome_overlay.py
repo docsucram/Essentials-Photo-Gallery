@@ -32,7 +32,7 @@ class WelcomeEmptyOverlay(QWidget):
         self._theme_name: str = "wlpg_aero"
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(32, 32, 32, 32)
+        outer.setContentsMargins(20, 24, 20, 24)
         outer.setSpacing(0)
         outer.addStretch(2)
 
@@ -51,6 +51,7 @@ class WelcomeEmptyOverlay(QWidget):
         self._lbl_title = QLabel("Essentials Photo Gallery", self)
         self._lbl_title.setFont(QFont("Segoe UI", 17, QFont.Weight.Bold))
         self._lbl_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._lbl_title.setWordWrap(True)
         outer.addWidget(self._lbl_title, 0, Qt.AlignmentFlag.AlignHCenter)
         outer.addSpacing(6)
 
@@ -60,12 +61,13 @@ class WelcomeEmptyOverlay(QWidget):
         )
         self._lbl_sub.setFont(QFont("Segoe UI", 10))
         self._lbl_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._lbl_sub.setWordWrap(True)
         outer.addWidget(self._lbl_sub, 0, Qt.AlignmentFlag.AlignHCenter)
         outer.addSpacing(28)
 
         # 3-Card Row
         cards_row = QHBoxLayout()
-        cards_row.setSpacing(14)
+        cards_row.setSpacing(12)
         cards_row.addStretch(1)
 
         self._cards: list[QFrame] = []
@@ -116,7 +118,8 @@ class WelcomeEmptyOverlay(QWidget):
     def _make_card(self, icon_name: str, title: str, desc: str) -> QFrame:
         card = QFrame(self)
         card.setObjectName("WelcomeCard")
-        card.setFixedSize(232, 186)
+        card.setMinimumSize(160, 186)
+        card.setMaximumWidth(232)
         lay = QVBoxLayout(card)
         lay.setContentsMargins(18, 18, 18, 16)
         lay.setSpacing(8)

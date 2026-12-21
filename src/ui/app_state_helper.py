@@ -107,7 +107,17 @@ def save_view_preferences(mw: Any, settings: Any) -> None:
         )
     if hasattr(mw, "grid_view") and hasattr(mw.grid_view, "is_group_index_enabled"):
         settings.setValue("show_group_index", bool(mw.grid_view.is_group_index_enabled()))
-    if hasattr(mw, "card_delegate") and hasattr(mw.card_delegate, "_visible_details"):
+    if hasattr(mw, "ribbon") and hasattr(mw.ribbon, "grid_visible_details"):
+        settings.setValue(
+            "visible_details",
+            json.dumps(sorted(str(d) for d in mw.ribbon.grid_visible_details())),
+        )
+        if hasattr(mw.ribbon, "photo_layout_visible_details"):
+            settings.setValue(
+                "photo_layout_visible_details",
+                json.dumps(sorted(str(d) for d in mw.ribbon.photo_layout_visible_details())),
+            )
+    elif hasattr(mw, "card_delegate") and hasattr(mw.card_delegate, "_visible_details"):
         settings.setValue(
             "visible_details",
             json.dumps(sorted(str(d) for d in mw.card_delegate._visible_details)),
@@ -200,13 +210,24 @@ def restore_view_preferences(
             if isinstance(parsed, list):
                 detail_set = {str(x) for x in parsed if x}
                 if hasattr(mw, "ribbon") and hasattr(mw.ribbon, "_detail_checkboxes"):
-                    for k, chk in mw.ribbon._detail_checkboxes.items():
-                        chk.blockSignals(True)
-                        chk.setChecked(k in detail_set)
-                        chk.blockSignals(False)
-                    if hasattr(mw.ribbon, "_on_detail_checkbox_toggled"):
-                        mw.ribbon._on_detail_checkbox_toggled()
+                    mw.ribbon._grid_visible_details = set(detail_set)
                 elif hasattr(mw, "_on_details_overlay_changed"):
                     mw._on_details_overlay_changed(detail_set)
         except Exception:
             pass
+
+    raw_photo_details = settings.value("photo_layout_visible_details", type=str)
+    photo_detail_set: set[str] = set()
+    if raw_photo_details:
+        try:
+            parsed_p = json.loads(raw_photo_details)
+            if isinstance(parsed_p, list):
+                photo_detail_set = {str(x) for x in parsed_p if x}
+        except Exception:
+            photo_detail_set = set()
+    if hasattr(mw, "ribbon") and hasattr(mw.ribbon, "_photo_layout_visible_details"):
+        mw.ribbon._photo_layout_visible_details = set(photo_detail_set)
+
+    if hasattr(mw, "ribbon") and hasattr(mw.ribbon, "_sync_detail_buttons_for_layout"):
+        mw.ribbon._sync_detail_buttons_for_layout()
+        mw.ribbon.details_overlay_changed.emit(set(mw.ribbon._visible_details))

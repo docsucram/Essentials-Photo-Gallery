@@ -295,7 +295,9 @@ class RibbonToolbar(QWidget):
         self._last_rated_val: int = -1
         self._current_layout_mode: str = "wlpg_grid"
         self._last_mosaic_mode: Literal["mosaic", "tiles", "masonry"] = "mosaic"
-        self._visible_details: set[str] = {"rating"}
+        self._grid_visible_details: set[str] = {"rating"}
+        self._photo_layout_visible_details: set[str] = set()
+        self._visible_details: set[str] = self._grid_visible_details
         self._detail_checkboxes: dict[str, QAbstractButton] = {}
         self._responsive_large_buttons: list[QToolButton] = []
         self._responsive_secondary_buttons: list[QToolButton] = []
@@ -1740,7 +1742,7 @@ class RibbonToolbar(QWidget):
         btn_bot.setFixedSize(64, 35)
         btn_bot.setCheckable(False)
         btn_bot.setCursor(Qt.PointingHandCursor)
-        btn_bot.setText("Gallery\nLayout ▾")
+        btn_bot.setText("Grid\nlayout ▾")
         btn_bot.setToolTip("Choose Grid, All details, Tiles, Mosaic, or Masonry layout")
         btn_bot.setPopupMode(QToolButton.InstantPopup)
 
@@ -3807,6 +3809,7 @@ class RibbonToolbar(QWidget):
         d_hbox.setSpacing(2)
 
         self.btn_find_date_taken = self._make_tool_btn("Date\ntaken", "dates_grid", grp_dates, large=True)
+        self.btn_find_date_taken.setPopupMode(QToolButton.ToolButtonPopupMode.DelayedPopup)
         self.btn_find_date_taken.setToolTip("Filter by date taken, presets, or calendar heatmap")
         self.btn_find_date_taken.clicked.connect(lambda: self.action_triggered.emit("open_date_heatmap_popover"))
         self.btn_find_dates = self.btn_find_date_taken
@@ -4403,7 +4406,7 @@ class RibbonToolbar(QWidget):
 
         chk_col1 = QVBoxLayout()
         chk_col1.setContentsMargins(0, 0, 0, 0)
-        chk_col1.setSpacing(1)
+        chk_col1.setSpacing(2)
 
         self.chk_all_details = self._make_btn("All details", "detail_all", grp_details, large=False, checkable=True)
         self.chk_filename = self._make_btn("File name", "detail_filename", grp_details, large=False, checkable=True)
@@ -4415,7 +4418,7 @@ class RibbonToolbar(QWidget):
 
         chk_col2 = QVBoxLayout()
         chk_col2.setContentsMargins(0, 0, 0, 0)
-        chk_col2.setSpacing(1)
+        chk_col2.setSpacing(2)
 
         self.chk_date_taken = self._make_btn("Date taken", "detail_date_taken", grp_details, large=False, checkable=True)
         self.chk_dimensions = self._make_btn("Image size", "detail_dimensions", grp_details, large=False, checkable=True)
@@ -4712,49 +4715,37 @@ class RibbonToolbar(QWidget):
         self._reverse_sort = self.chk_reverse_sort.isChecked()
         self.arrange_changed.emit(self._arrange_by, self._reverse_sort)
 
+    def _sync_detail_buttons_for_layout(self) -> None:
+        from src.ui.ribbon_detail_sync import sync_detail_buttons_for_layout
+        sync_detail_buttons_for_layout(self)
+
     def set_detail_flag(self, key: str, enabled: bool) -> None:
-        if key in self._detail_checkboxes:
-            chk = self._detail_checkboxes[key]
-            chk.blockSignals(True)
-            chk.setChecked(bool(enabled))
-            chk.blockSignals(False)
-            self._on_detail_checkbox_toggled()
+        from src.ui.ribbon_detail_sync import set_detail_flag
+        set_detail_flag(self, key, enabled)
 
     def current_visible_details(self) -> set[str]:
         return set(self._visible_details)
 
+    def grid_visible_details(self) -> set[str]:
+        return set(self._grid_visible_details)
+
+    def photo_layout_visible_details(self) -> set[str]:
+        return set(self._photo_layout_visible_details)
+
+    def set_photo_layout_visible_details(self, details: set[str]) -> None:
+        self._photo_layout_visible_details = set(details)
+        if self._current_layout_mode in ("tiles", "mosaic", "masonry"):
+            self._sync_detail_buttons_for_layout()
+            self.details_overlay_changed.emit(set(self._visible_details))
+
     def _on_all_details_toggled(self, checked: bool) -> None:
-        sub_chks = (
-            self.chk_filename,
-            self.chk_filesize,
-            self.chk_date_taken,
-            self.chk_dimensions,
-            self.chk_date_modified,
-        )
-        for chk in sub_chks:
-            chk.blockSignals(True)
-            chk.setChecked(checked)
-            chk.blockSignals(False)
+        for chk in (self.chk_filename, self.chk_filesize, self.chk_date_taken, self.chk_dimensions, self.chk_date_modified):
+            chk.blockSignals(True); chk.setChecked(checked); chk.blockSignals(False)
         self._on_detail_checkbox_toggled()
 
     def _on_detail_checkbox_toggled(self) -> None:
-        active = {
-            k for k, chk in self._detail_checkboxes.items() if chk.isChecked()
-        }
-        self._visible_details = active
-        sub_chks = (
-            self.chk_filename,
-            self.chk_filesize,
-            self.chk_date_taken,
-            self.chk_dimensions,
-            self.chk_date_modified,
-        )
-        all_on = all(c.isChecked() for c in sub_chks)
-        if hasattr(self, "chk_all_details"):
-            self.chk_all_details.blockSignals(True)
-            self.chk_all_details.setChecked(all_on)
-            self.chk_all_details.blockSignals(False)
-        self.details_overlay_changed.emit(set(active))
+        from src.ui.ribbon_detail_sync import on_detail_checkbox_toggled
+        on_detail_checkbox_toggled(self)
 
     def _rebuild_view_group_sort_menus(self) -> None:
         from src.db.repository import GROUP_BY_CRITERIA, SORT_BY_CRITERIA
@@ -4907,15 +4898,23 @@ class RibbonToolbar(QWidget):
             self.btn_layout_mosaic.setToolTip(tip)
             self.btn_layout_mosaic._tooltip_override = tip
             self.btn_layout_mosaic.blockSignals(False)
+        layout_labels = {
+            "wlpg_grid": "Grid\nlayout ▾",
+            "tiles": "Tiles\nlayout ▾",
+            "mosaic": "Mosaic\nlayout ▾",
+            "masonry": "Masonry\nlayout ▾",
+        }
         if hasattr(self, "btn_layout_mosaic_drop"):
             self.btn_layout_mosaic_drop.blockSignals(True)
-            self.btn_layout_mosaic_drop.setText("Gallery\nLayout ▾")
+            self.btn_layout_mosaic_drop.setText(layout_labels[mode])
             self.btn_layout_mosaic_drop.blockSignals(False)
         if active_act is not None:
             active_act.blockSignals(True)
             active_act.setChecked(True)
             active_act.blockSignals(False)
 
+        self._sync_detail_buttons_for_layout()
+        self.details_overlay_changed.emit(set(self._visible_details))
         self.layout_mode_changed.emit(mode)
 
     def set_scope_label(self, text: str) -> None:
@@ -8662,7 +8661,31 @@ class RibbonToolbar(QWidget):
             if obj is not None:
                 obj.setEnabled(bool(enabled))
 
-    def set_active_mode(self, mode: Literal["grid", "viewer", "map", "batch_people", "people", "albums", "compare", "duplicates", "create_studio", "markup", "crop"]) -> None:
+    def set_import_ribbon_mode(self, active: bool) -> None:
+        """Shows or hides the contextual Import Ribbon tab (lazily built on first use)."""
+        if active:
+            if getattr(self, "tab_import", None) is None:
+                from src.ui.import_workspace.import_ribbon import build_import_tab
+                self.tab_import = build_import_tab(self, _RibbonPage, _RibbonGroupBox)
+                self.tab_widget.addTab(self.tab_import, "Import")
+            self._set_tab_visible(self.tab_import, True)
+            self.tab_widget.setCurrentWidget(self.tab_import)
+            for tab in (self.tab_home, self.tab_edit, self.tab_find, self.tab_create, self.tab_view, getattr(self, "tab_map", None), getattr(self, "tab_batch_people", None), getattr(self, "tab_compare", None), getattr(self, "tab_duplicates", None), getattr(self, "tab_create_studio", None), getattr(self, "tab_markup", None), getattr(self, "tab_crop", None)):
+                self._set_tab_visible(tab, False)
+            if hasattr(self, "scope_bar") and self.scope_bar is not None:
+                self.scope_bar.setVisible(False)
+        else:
+            ti = getattr(self, "tab_import", None)
+            if ti is not None:
+                self._set_tab_visible(ti, False)
+        self.tab_widget.tabBar().updateGeometry()
+        self.tab_widget.updateGeometry()
+
+    def update_import_state(self, **kwargs: Any) -> None:
+        from src.ui.import_workspace.import_ribbon import update_import_ribbon_state
+        update_import_ribbon_state(self, **kwargs)
+
+    def set_active_mode(self, mode: Literal["grid", "viewer", "map", "batch_people", "people", "albums", "compare", "duplicates", "create_studio", "markup", "crop", "import"]) -> None:
         """Switches Ribbon context when entering/exiting Single Media Viewer, World Map, People, Compare, Duplicates, Batch People Tagging, Create Studio, Markup, or Crop."""
         self._set_gallery_layout_enabled(mode == "grid")
         tab_map = getattr(self, "tab_map", None)
@@ -8672,6 +8695,10 @@ class RibbonToolbar(QWidget):
         tab_studio = getattr(self, "tab_create_studio", None)
         tab_markup = getattr(self, "tab_markup", None)
         tab_crop = getattr(self, "tab_crop", None)
+
+        if mode == "import":
+            self.set_import_ribbon_mode(True)
+            return
 
         if mode == "crop":
             # Keep Single Image View tabs (Edit | Create | View) alongside contextual Crop tab
@@ -8866,7 +8893,7 @@ class RibbonToolbar(QWidget):
                 or self.tab_widget.currentWidget() in (self.tab_edit, tab_batch, tab_map, tab_compare, tab_duplicates, tab_studio, tab_markup, tab_crop)
             ):
                 self.tab_widget.setCurrentWidget(self.tab_home)
-            for tab in (tab_map, tab_batch, tab_compare, tab_duplicates, tab_studio, tab_markup, tab_crop):
+            for tab in (tab_map, tab_batch, tab_compare, tab_duplicates, tab_studio, tab_markup, tab_crop, getattr(self, "tab_import", None)):
                 self._set_tab_visible(tab, False)
             if hasattr(self, "scope_bar") and self.scope_bar is not None:
                 self.scope_bar.setVisible(True)

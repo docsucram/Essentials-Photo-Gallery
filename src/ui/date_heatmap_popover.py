@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import calendar
 import datetime
+import time
 from typing import Any
 
-from PySide6.QtCore import QEvent, QPoint, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QCursor, QGuiApplication
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -198,6 +199,8 @@ class DateHeatmapPopover(QFrame):
         self._view_month: int = now.month
         self._range_anchor_iso: str | None = None
         self._syncing_combos: bool = False
+        self._anchor_widget: QWidget | None = None
+        self._dismissed_by_anchor_ts: float = 0.0
 
         # Per-open cached counts
         self._year_counts: list[tuple[int, int]] | None = None
@@ -530,8 +533,38 @@ class DateHeatmapPopover(QFrame):
         if self._mode == "days":
             self._render_days_mode()
 
+    def should_suppress_reopen(self, anchor_widget: QWidget | None = None, window_s: float = 0.4) -> bool:
+        """Returns True once if the popup was just dismissed by clicking anchor_widget."""
+        ts = self._dismissed_by_anchor_ts
+        if ts <= 0.0:
+            return False
+        self._dismissed_by_anchor_ts = 0.0
+        if (time.monotonic() - ts) > window_s:
+            return False
+        if anchor_widget is not None and self._anchor_widget is not None and anchor_widget is not self._anchor_widget:
+            return False
+        return True
+
+    def hideEvent(self, event: Any) -> None:
+        anchor = self._anchor_widget
+        if anchor is not None:
+            anchor_global = QRect(anchor.mapToGlobal(QPoint(0, 0)), anchor.size())
+            if anchor_global.contains(QCursor.pos()):
+                self._dismissed_by_anchor_ts = time.monotonic()
+            if hasattr(anchor, "setDown"):
+                anchor.setDown(False)
+            anchor.setAttribute(Qt.WA_UnderMouse, False)
+            anchor.update()
+        super().hideEvent(event)
+
     def refresh_and_show(self, anchor_widget: QWidget | None = None, global_pos: QPoint | None = None) -> None:
-        """Refreshes cached counts from catalog.db and shows the popup anchored to a widget."""
+        """Refreshes cached counts from catalog.db and toggles/shows the popup anchored to a widget."""
+        if self.isVisible():
+            self.hide()
+            return
+        if self.should_suppress_reopen(anchor_widget):
+            return
+        self._anchor_widget = anchor_widget
         self.invalidate_cache()
         self._range_anchor_iso = None
         self._ensure_summary_counts()

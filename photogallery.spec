@@ -41,7 +41,7 @@ try:
 except Exception:
     pass
 
-for pkg in ("pillow_heif", "pillow_jxl", "pillow_avif"):
+for pkg in ("pillow_heif", "pillow_jxl"):
     try:
         datas += collect_data_files(pkg)
     except Exception:
@@ -51,7 +51,7 @@ binaries = []
 binaries += collect_dynamic_libs("cv2")
 binaries += collect_dynamic_libs("onnxruntime")
 
-for pkg in ("pillow_heif", "pillow_jxl", "pillow_avif"):
+for pkg in ("pillow_heif", "pillow_jxl"):
     try:
         binaries += collect_dynamic_libs(pkg)
     except Exception:
@@ -85,12 +85,10 @@ hiddenimports = [
     "rawpy",
     "onnxruntime",
 
-    # Next-Gen Image Codecs (HEIF, AVIF, JPEG XL)
+    # Next-Gen Image Codecs (HEIF, JPEG XL; AVIF is built into Pillow 13+)
     "pillow_heif",
     "pillow_jxl",
     "pillow_jxl.JpegXLImagePlugin",
-    "pillow_avif",
-    "pillow_avif.AvifImagePlugin",
     
     # InsightFace & ML Modules
     "insightface",
@@ -105,7 +103,11 @@ hiddenimports = [
 
 # Collect additional submodules safely
 hiddenimports += collect_submodules("insightface.model_zoo")
-hiddenimports += collect_submodules("onnxruntime")
+hiddenimports += collect_submodules("onnxruntime.capi")
+hiddenimports += collect_submodules("src.db")
+hiddenimports += collect_submodules("src.core")
+hiddenimports += collect_submodules("src.utils")
+hiddenimports += collect_submodules("src.ui.import_workspace")
 
 # 4. Exclusions (developer tooling, unused large frameworks; scipy/skimage replaced by pure NumPy/OpenCV)
 # Note: Do NOT exclude 'unittest' because numpy.testing / insightface import it at runtime.
@@ -119,6 +121,14 @@ excludes = [
     "pandas",
     "scipy",
     "skimage",
+    "numba",
+    "llvmlite",
+    "onnxruntime.transformers",
+    "onnxruntime.quantization",
+    "onnxruntime.tools",
+    "pip",
+    "PySide6.QtDataVisualization",
+    "pillow_avif",
 ]
 
 a = Analysis(
@@ -136,6 +146,19 @@ a = Analysis(
     cipher=None,
     noarchive=False,
 )
+
+# Drop non-English QtWebEngine and PySide6 translation files (~45-50 MB saved)
+def _keep_data_entry(entry) -> bool:
+    dest_norm = str(entry[0]).replace("\\", "/").lower()
+    if "pyside6/translations/qtwebengine_locales/" in dest_norm:
+        filename = dest_norm.rsplit("/", 1)[-1]
+        return filename in ("en-us.pak", "en-gb.pak")
+    if "pyside6/translations/" in dest_norm and dest_norm.endswith(".qm"):
+        filename = dest_norm.rsplit("/", 1)[-1]
+        return filename.endswith("_en.qm") or "_en_" in filename
+    return True
+
+a.datas = [entry for entry in a.datas if _keep_data_entry(entry)]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=None)
 

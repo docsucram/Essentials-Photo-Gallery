@@ -696,7 +696,7 @@ def build_dark_ribbon_qss(icon_check: str, arrow_drop_down: str, extra_qss: str 
             QToolButton#CompactRibbonBtn:checked,
             QToolButton#CompactRibbonToolBtn:checked {
                 background: #1E3A5F;
-                border: 1px solid #3B82F6;
+                border: 1px solid #2F5D99;
                 color: #FFFFFF;
             }
             QCheckBox {

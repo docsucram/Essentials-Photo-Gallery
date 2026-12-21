@@ -6,9 +6,12 @@ and Dark Studio ('dark') themes across both QSS-styled widgets and QPainter dele
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+import functools
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
+    from PySide6.QtCore import QRect, QRectF
+    from PySide6.QtGui import QColor, QIcon, QPainter
     from PySide6.QtWidgets import QWidget
 
 
@@ -500,6 +503,72 @@ def resolve_chevron_svg_url(is_dark: bool = False) -> str:
     return f"{icons_posix}/chevron_down_dark.svg" if is_dark else f"{icons_posix}/chevron_down_light.svg"
 
 
+def draw_chevron(
+    painter: QPainter,
+    rect: QRectF | QRect,
+    *,
+    expanded: bool,
+    color: str | QColor,
+    size: float = 8.0,
+    stroke: float = 1.6,
+) -> None:
+    """Draw a crisp, antialiased, symmetric 90° polyline chevron centered in *rect*."""
+    from PySide6.QtCore import QPointF, QRectF, Qt
+    from PySide6.QtGui import QColor, QPen, QPolygonF
+
+    rf = QRectF(rect)
+    cx, cy = rf.center().x(), rf.center().y()
+    half = float(size) * 0.5
+    q = float(size) * 0.25
+    if expanded:
+        poly = QPolygonF([
+            QPointF(cx - half, cy - q),
+            QPointF(cx, cy + q),
+            QPointF(cx + half, cy - q),
+        ])
+    else:
+        poly = QPolygonF([
+            QPointF(cx - q, cy - half),
+            QPointF(cx + q, cy),
+            QPointF(cx - q, cy + half),
+        ])
+    painter.save()
+    painter.setRenderHint(painter.RenderHint.Antialiasing, True)
+    pen = QPen(QColor(color) if isinstance(color, str) else color, float(stroke))
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawPolyline(poly)
+    painter.restore()
+
+
+@functools.lru_cache(maxsize=64)
+def make_chevron_icon(*, expanded: bool, color: str, size: int = 12) -> QIcon:
+    """Render draw_chevron() onto a 2x DPR transparent QPixmap and return a cached QIcon."""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QIcon, QPainter, QPixmap
+
+    dpr = 2
+    px = max(1, int(size) * dpr)
+    pm = QPixmap(px, px)
+    pm.setDevicePixelRatio(float(dpr))
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    try:
+        draw_chevron(
+            painter,
+            QRectF(0.0, 0.0, float(size), float(size)),
+            expanded=bool(expanded),
+            color=str(color),
+            size=max(5.0, float(size) * 0.62),
+            stroke=1.6,
+        )
+    finally:
+        painter.end()
+    return QIcon(pm)
+
+
 def build_combobox_qss(is_dark: bool = False, *, compact: bool = False) -> str:
     """Single source-of-truth QComboBox style across the entire app (Fine Tune frame + theme chevron)."""
     chevron_svg = resolve_chevron_svg_url(is_dark)
@@ -832,12 +901,14 @@ def popup_chrome_qss(tokens: ThemeTokens | None = None, *, theme_name: str | Non
     tok = tokens or get_theme_tokens(theme_name, is_dark=is_dark)
     bg = tok.bg_elevated
     fg = tok.text_primary
-    brd = tok.border_strong or tok.border_subtle
+    brd = tok.border_subtle or tok.border_strong
+    menu_brd = tok.border_strong or tok.border_subtle
     sel_bg = tok.accent if tok.is_dark else tok.selection_bg
     sel_fg = tok.text_on_accent if tok.is_dark else tok.selection_text
     rad = tok.radius_sm
     return (
-        f"QToolTip {{\n"
+        f"QToolTip,\n"
+        f"QLabel#qtooltip_label {{\n"
         f"    background-color: {bg};\n"
         f"    color: {fg};\n"
         f"    border: 1px solid {brd};\n"
@@ -850,7 +921,7 @@ def popup_chrome_qss(tokens: ThemeTokens | None = None, *, theme_name: str | Non
         f"QMenu {{\n"
         f"    background-color: {bg};\n"
         f"    color: {fg};\n"
-        f"    border: 1px solid {brd};\n"
+        f"    border: 1px solid {menu_brd};\n"
         f"    border-radius: {rad}px;\n"
         f"    padding: 3px 0px;\n"
         f"    font-family: 'Segoe UI', sans-serif;\n"
@@ -926,8 +997,9 @@ def completer_popup_qss(
 
 
 def _build_tooltip_qss(tok: ThemeTokens) -> str:
-    brd = tok.border_strong or tok.border_subtle
+    brd = tok.border_subtle or tok.border_strong
     return (
+        f"QToolTip, QLabel#qtooltip_label {{ "
         f"background-color: {tok.bg_elevated}; "
         f"color: {tok.text_primary}; "
         f"border: 1px solid {brd}; "
@@ -935,7 +1007,7 @@ def _build_tooltip_qss(tok: ThemeTokens) -> str:
         f"padding: 4px 8px; "
         f"font-family: 'Segoe UI', sans-serif; "
         f"font-style: normal; "
-        f"font-weight: normal;"
+        f"font-weight: normal; }}"
     )
 
 
@@ -959,14 +1031,30 @@ def _apply_tooltip_palette_roles(pal: Any, tok: ThemeTokens) -> Any:
     return pal
 
 
+def _is_tooltip_label_widget(obj: Any) -> bool:
+    """Matches Qt's QTipLabel without hijacking QRollEffect animation wrapper widgets."""
+    try:
+        if getattr(obj, "objectName", lambda: "")() == "qtooltip_label":
+            return True
+        mo = obj.metaObject() if hasattr(obj, "metaObject") else None
+        return bool(mo is not None and mo.className() == "QTipLabel")
+    except Exception:
+        return False
+
+
 def sync_app_tooltip_chrome(app: Any, tokens: ThemeTokens | None = None, *, theme_name: str | None = None) -> None:
     """Syncs QApplication / QToolTip palette, stylesheet, and any existing QTipLabel instances."""
     from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QApplication, QToolTip, QWidget
+    from PySide6.QtWidgets import QApplication, QToolTip
 
     cur_app = app or QApplication.instance()
     if cur_app is None:
         return
+    try:
+        # Disable Qt's QRollEffect tooltip animation which can snapshot a black frame on Windows 11.
+        cur_app.setEffectEnabled(Qt.UIEffect.UI_AnimateTooltip, False)
+    except Exception:
+        pass
     tok = tokens or get_theme_tokens(theme_name or getattr(cur_app, "_active_theme_name", None))
     cur_app._active_theme_name = tok.name
     pal = _apply_tooltip_palette_roles(cur_app.palette(), tok)
@@ -976,14 +1064,13 @@ def sync_app_tooltip_chrome(app: Any, tokens: ThemeTokens | None = None, *, them
         cur_app.setStyleSheet(new_qss)
     tooltip_qss = _build_tooltip_qss(tok)
     for w in cur_app.topLevelWidgets():
-        if getattr(w, "objectName", lambda: "")() == "qtooltip_label" or (
-            isinstance(w, QWidget) and w.windowType() == Qt.WindowType.ToolTip
-        ):
+        if _is_tooltip_label_widget(w):
             try:
                 w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
                 w.setPalette(_apply_tooltip_palette_roles(w.palette(), tok))
                 w.setStyleSheet("")
                 w.setStyleSheet(tooltip_qss)
+                w.setAutoFillBackground(True)
             except Exception:
                 pass
 
@@ -1046,9 +1133,7 @@ def install_universal_tooltip_filter(app: object = None) -> object:
                         except Exception:
                             pass
                 return False
-            if getattr(obj, "objectName", lambda: "")() == "qtooltip_label" or (
-                isinstance(obj, QWidget) and obj.windowType() == Qt.WindowType.ToolTip
-            ):
+            if _is_tooltip_label_widget(obj):
                 cur_app = QApplication.instance()
                 t_name = getattr(cur_app, "_active_theme_name", None) if cur_app is not None else None
                 tok = get_theme_tokens(t_name)
@@ -1062,6 +1147,8 @@ def install_universal_tooltip_filter(app: object = None) -> object:
                     if obj.styleSheet() != tooltip_qss:
                         obj.setStyleSheet("")
                         obj.setStyleSheet(tooltip_qss)
+                    if isinstance(obj, QWidget):
+                        obj.setAutoFillBackground(True)
                     if ev_type == QEvent.Type.Show and isinstance(obj, QWidget):
                         obj.adjustSize()
                 except Exception:

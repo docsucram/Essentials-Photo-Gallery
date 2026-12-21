@@ -316,6 +316,7 @@ class SearchScopeBar(QFrame):
     stacks_clear_requested = Signal()
     date_clear_requested = Signal()
     location_clear_requested = Signal()
+    subject_clear_requested = Signal()
     special_people_clear_requested = Signal()
     media_type_clear_requested = Signal()
     orientation_clear_requested = Signal()
@@ -1139,6 +1140,7 @@ class SearchScopeBar(QFrame):
         location_label: str | None = None,
         special_people_label: str | None = None,
         date_label: str | None = None,
+        subject_label: str | None = None,
     ) -> None:
         """Re-renders active People, Tag, Rating, Flag, Date, Location, Media type, and Orientation facet chips matching WLPG."""
         while self.chips_layout.count():
@@ -1293,6 +1295,18 @@ class SearchScopeBar(QFrame):
 
             chip = FilterChip(location_label, self.chips_widget, dark_mode=self._dark_mode)
             chip.remove_clicked.connect(self.location_clear_requested.emit)
+            self.chips_layout.addWidget(chip)
+
+        # 6a. Active Subject Chip
+        subj_text = str(subject_label or "").strip()
+        if not subj_text:
+            subj_keys = list(filter_state.get("active_subject_keys") or ())
+            if subj_keys:
+                subj_text = ", ".join(str(k).replace("_", " ").strip().title() for k in subj_keys if str(k).strip())
+        if subj_text:
+            self.chips_layout.addWidget(self._make_prefix_label("Subject:"))
+            chip = FilterChip(subj_text, self.chips_widget, dark_mode=self._dark_mode)
+            chip.remove_clicked.connect(self.subject_clear_requested.emit)
             self.chips_layout.addWidget(chip)
 
         # 6b. Active Camera Chip(s)

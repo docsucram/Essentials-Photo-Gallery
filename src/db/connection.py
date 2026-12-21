@@ -1044,6 +1044,26 @@ class DualDatabaseEngine:
             )
             cur.execute(
                 """
+                CREATE TABLE IF NOT EXISTS import_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_key TEXT NOT NULL,
+                    orig_filename TEXT NOT NULL,
+                    orig_size INTEGER NOT NULL,
+                    orig_date_epoch INTEGER,
+                    dest_path TEXT,
+                    dest_media_id INTEGER,
+                    imported_at INTEGER NOT NULL
+                );
+                """
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_import_history_name_size ON import_history(orig_filename, orig_size);"
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_import_history_size_date ON import_history(orig_size, orig_date_epoch);"
+            )
+            cur.execute(
+                """
                 CREATE TABLE IF NOT EXISTS smart_albums (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL UNIQUE,

@@ -769,6 +769,7 @@ class _CollapsibleDrawer(QWidget):
         self._title = title
         self._expanded = bool(expanded)
         self._has_active = False
+        self._chevron_color = "#64748B"
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 4, 0, 2)
@@ -778,23 +779,24 @@ class _CollapsibleDrawer(QWidget):
         self.btn_toggle.setObjectName("FineTuneDrawerBtn")
         self.btn_toggle.setCheckable(True)
         self.btn_toggle.setChecked(self._expanded)
+        self.btn_toggle.setIconSize(QSize(12, 12))
         self.btn_toggle.setFixedHeight(24)
         self.btn_toggle.setCursor(Qt.PointingHandCursor)
         self.btn_toggle.setStyleSheet(
             """
             QPushButton#FineTuneDrawerBtn {
                 text-align: left;
-                padding: 2px 8px;
-                background: rgba(128, 145, 165, 0.12);
-                border: 1px solid rgba(128, 145, 165, 0.28);
-                border-radius: 4px;
+                padding: 6px 2px;
+                background: transparent;
+                border: none;
+                border-top: 1px solid rgba(128, 145, 165, 0.25);
+                border-radius: 0px;
                 font-family: 'Segoe UI';
                 font-size: 8.5pt;
                 font-weight: 600;
             }
             QPushButton#FineTuneDrawerBtn:hover {
-                background: rgba(56, 152, 236, 0.14);
-                border-color: rgba(56, 152, 236, 0.45);
+                background: rgba(56, 152, 236, 0.10);
             }
             """
         )
@@ -810,10 +812,18 @@ class _CollapsibleDrawer(QWidget):
         self._refresh_label()
 
     def _refresh_label(self) -> None:
-        arrow = "▾" if self._expanded else "▸"
+        from src.ui.theme_tokens import make_chevron_icon
+
         dot = " ●" if self._has_active else ""
         safe_title = self._title.replace("&&", "&").replace("&", "&&")
-        self.btn_toggle.setText(f"{arrow}  {safe_title}{dot}")
+        self.btn_toggle.setIcon(
+            make_chevron_icon(expanded=self._expanded, color=self._chevron_color, size=12)
+        )
+        self.btn_toggle.setText(f"{safe_title}{dot}")
+
+    def set_chevron_color(self, color: str) -> None:
+        self._chevron_color = str(color)
+        self._refresh_label()
 
     def _on_toggled(self, checked: bool) -> None:
         self._expanded = bool(checked)
@@ -2192,9 +2202,11 @@ class _FineTuneGroup(QFrame):
         outer.setContentsMargins(8, 6, 8, 8)
         outer.setSpacing(4)
 
+        self._chevron_color = "#64748B"
         self.btn_header = QPushButton(title, self)
         self.btn_header.setObjectName("FineTuneGroupTitle")
         self.btn_header.setFlat(True)
+        self.btn_header.setIconSize(QSize(12, 12))
         self.btn_header.setStyleSheet(
             """
             QPushButton#FineTuneGroupTitle {
@@ -2218,15 +2230,24 @@ class _FineTuneGroup(QFrame):
         self._refresh_header()
 
     def _refresh_header(self) -> None:
+        from src.ui.theme_tokens import make_chevron_icon
+
         dot = " ●" if self._has_active else ""
         safe_title = self._title.replace("&&", "&").replace("&", "&&")
         if self._collapsible:
-            arrow = "▾ " if self._expanded else "▸ "
-            self.btn_header.setText(f"{arrow}{safe_title}{dot}")
+            self.btn_header.setIcon(
+                make_chevron_icon(expanded=self._expanded, color=self._chevron_color, size=12)
+            )
+            self.btn_header.setText(f"{safe_title}{dot}")
             self.btn_header.setCursor(Qt.PointingHandCursor)
         else:
+            self.btn_header.setIcon(QIcon())
             self.btn_header.setText(f"{safe_title}{dot}")
             self.btn_header.setCursor(Qt.ArrowCursor)
+
+    def set_chevron_color(self, color: str) -> None:
+        self._chevron_color = str(color)
+        self._refresh_header()
 
     def _on_header_clicked(self) -> None:
         if self._collapsible:

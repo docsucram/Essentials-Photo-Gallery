@@ -88,7 +88,7 @@ Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_
 ### Cull, Clean Up &amp; Import
 - **Fast Culling &amp; Multi-Photo Compare:** Flick through photos with borderless **Spacebar Quick Preview**, `Z`/`X`/`F` Pick/Reject/Favourite shortcuts, a resizable viewer filmstrip, zoom minimap, camera autofocus-point overlay (`A`), and 2-to-4-pane **Compare Mode** with synchronized pan/zoom and wipe slider.
 - **Duplicate Finder &amp; Clutter Filtering:** Reclaim disk space with the **Duplicate &amp; Burst Finder**, locate matching shots with **Find Similar Photos**, and filter or hide **Docs &amp; Screenshots**.
-- **Format Support, `"Open with"` &amp; USB Import:** Handles everyday photos, modern HEIC/AVIF/JXL, major Camera RAW formats (with fast embedded preview browsing and automatic full-detail zoom), Apple Live Photos, Android Motion Photos, and video playback (including frame capture). Open external files via Windows **"Open with"** without cluttering your catalog, or import straight from USB cameras, phones, and SD cards.
+- **Format Support, `"Open with"` &amp; Import Workspace:** Handles everyday photos, modern HEIC/AVIF/JXL, major Camera RAW formats (with fast embedded preview browsing and automatic full-detail zoom), Apple Live Photos, Android Motion Photos, and video playback (including frame capture). Open external files via Windows **"Open with"** without cluttering your catalog, or bring in photos through the full-window **Import Workspace** from USB cameras, phones, SD cards, and cloud sync folders (OneDrive, Dropbox, Google Drive, iCloud Photos) with persistent duplicate history, RAW+JPEG pairing, and custom folder/filename presets.
 
 ---
 

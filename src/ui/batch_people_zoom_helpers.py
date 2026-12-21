@@ -145,6 +145,34 @@ def sync_duplicates_zoom_slider(win: Any, size_px: int) -> None:
     slider.blockSignals(False)
 
 
+def enter_import_zoom(win: Any) -> None:
+    """Backs up gallery zoom slider and configures it for ImportWorkspaceView card sizes."""
+    iw = getattr(win, "_import_workspace", None)
+    slider = getattr(win, "slider_status_zoom", None)
+    if iw is None or slider is None:
+        return
+    if getattr(win, "_gallery_zoom_val_backup", None) is None:
+        win._gallery_zoom_val_backup = int(slider.value())
+    slider.blockSignals(True)
+    slider.setRange(iw.MIN_CARD_SIZE, iw.MAX_CARD_SIZE)
+    slider.setValue(iw.card_size())
+    slider.blockSignals(False)
+    if not getattr(win, "_iw_zoom_connected", False):
+        win._iw_zoom_connected = True
+        iw.card_size_changed.connect(lambda sz: sync_import_zoom_slider(win, sz))
+
+
+def sync_import_zoom_slider(win: Any, size_px: int) -> None:
+    """Syncs status-bar zoom slider when ImportWorkspaceView card size changes."""
+    iw = getattr(win, "_import_workspace", None)
+    slider = getattr(win, "slider_status_zoom", None)
+    if iw is None or slider is None or win.central_stack.currentWidget() != iw:
+        return
+    slider.blockSignals(True)
+    slider.setValue(int(size_px))
+    slider.blockSignals(False)
+
+
 def restore_gallery_zoom_slider(win: Any) -> None:
     """Restores gallery zoom slider range and value after leaving secondary views."""
     slider = getattr(win, "slider_status_zoom", None)
@@ -194,6 +222,12 @@ def step_batch_people_zoom(win: Any, delta: int) -> bool:
         dfv.set_card_size(new_sz)
         sync_duplicates_zoom_slider(win, new_sz)
         return True
+    iw = getattr(win, "_import_workspace", None)
+    if iw is not None and cur == iw:
+        new_sz = max(iw.MIN_CARD_SIZE, min(iw.MAX_CARD_SIZE, iw.card_size() + delta))
+        iw.set_card_size(new_sz)
+        sync_import_zoom_slider(win, new_sz)
+        return True
     return False
 
 
@@ -224,6 +258,11 @@ def handle_ribbon_zoom_changed(win: Any, size_px: int) -> bool:
         dfv.set_card_size(size_px)
         sync_duplicates_zoom_slider(win, dfv.card_size())
         return True
+    iw = getattr(win, "_import_workspace", None)
+    if iw is not None and cur == iw:
+        iw.set_card_size(size_px)
+        sync_import_zoom_slider(win, iw.card_size())
+        return True
     return False
 
 
@@ -248,6 +287,10 @@ def handle_status_zoom_changed(win: Any, size_px: int) -> bool:
     dfv = getattr(win, "_duplicate_finder_view", None)
     if dfv is not None and cur == dfv:
         dfv.set_card_size(size_px)
+        return True
+    iw = getattr(win, "_import_workspace", None)
+    if iw is not None and cur == iw:
+        iw.set_card_size(size_px)
         return True
     return False
 

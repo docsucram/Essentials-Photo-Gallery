@@ -1178,9 +1178,15 @@ class TagAndCaptionDock(QDockWidget):
         ocr_hdr.setContentsMargins(0, 0, 0, 0)
         self.btn_ocr_toggle = QToolButton(self.ocr_section_widget)
         self.btn_ocr_toggle.setObjectName("OcrToggleBtn")
-        self.btn_ocr_toggle.setText("▾ Text in Photo (OCR)")
+        self.btn_ocr_toggle.setText("Text in Photo (OCR)")
+        self.btn_ocr_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.btn_ocr_toggle.setIconSize(QSize(12, 12))
         self.btn_ocr_toggle.setCheckable(True)
         self.btn_ocr_toggle.setChecked(True)
+        from src.ui.theme_tokens import get_theme_tokens, make_chevron_icon
+
+        _ocr_tok = get_theme_tokens(is_dark=bool(getattr(self, "_is_dark", False)))
+        self.btn_ocr_toggle.setIcon(make_chevron_icon(expanded=True, color=_ocr_tok.text_secondary, size=12))
         self.btn_copy_ocr = QToolButton(self.ocr_section_widget)
         self.btn_copy_ocr.setObjectName("OcrCopyBtn")
         self.btn_copy_ocr.setText("Copy Text")
@@ -1244,10 +1250,13 @@ class TagAndCaptionDock(QDockWidget):
                 st.polish(self.txt_ocr_preview)
 
         def _toggle_ocr_box(expanded: bool) -> None:
+            from src.ui.theme_tokens import get_theme_tokens, make_chevron_icon
+
             self.txt_ocr_preview.setVisible(expanded)
             if not expanded and self.ocr_edit_bar.isVisible():
                 _cancel_ocr_edit()
-            self.btn_ocr_toggle.setText("▾ Text in Photo (OCR)" if expanded else "▸ Text in Photo (OCR)")
+            _tok = get_theme_tokens(is_dark=bool(getattr(self, "_is_dark", False)))
+            self.btn_ocr_toggle.setIcon(make_chevron_icon(expanded=bool(expanded), color=_tok.text_secondary, size=12))
 
         def _copy_ocr_text() -> None:
             txt = self.txt_ocr_preview.toPlainText().strip()
@@ -6511,19 +6520,24 @@ class TagAndCaptionDock(QDockWidget):
                 if cmb.view() is not None:
                     cmb.view().setStyleSheet(view_css)
 
+        from src.ui.theme_tokens import get_theme_tokens, make_chevron_icon
+
+        tok = get_theme_tokens(is_dark=is_dark)
         drawer_css = (
-            "QPushButton { text-align: left; padding: 3px 8px; background: #262C36; border: 1px solid #3B4252; "
-            "border-radius: 4px; color: #F1F5F9; font-weight: 600; font-size: 12px; }"
-            "QPushButton:hover { background: #303846; border-color: #60A5FA; }"
-            if is_dark
-            else "QPushButton { text-align: left; padding: 3px 8px; background: #F1F5F9; border: 1px solid #CBD5E1; "
-            "border-radius: 4px; color: #1E293B; font-weight: 600; font-size: 12px; }"
-            "QPushButton:hover { background: #E4F0FC; border-color: #7BA7C9; }"
+            f"QPushButton {{ text-align: left; background: transparent; border: none; "
+            f"border-top: 1px solid {tok.border_subtle}; border-radius: 0px; "
+            f"padding: 6px 2px; color: {tok.text_primary}; font-weight: 600; font-size: 12px; }}"
+            f"QPushButton:hover {{ background: {tok.bg_hover}; }}"
         )
-        for d_attr in ("drawer_tone_curve", "drawer_color_mixer"):
+        for d_attr in ("drawer_tone_curve", "drawer_color_mixer", "dl_drawer_shaping"):
             drw = getattr(self, d_attr, None)
             if drw is not None and hasattr(drw, "btn_toggle"):
                 drw.btn_toggle.setStyleSheet(drawer_css)
+                if hasattr(drw, "set_chevron_color"):
+                    drw.set_chevron_color(tok.text_secondary)
+        ocr_btn = getattr(self, "btn_ocr_toggle", None)
+        if ocr_btn is not None:
+            ocr_btn.setIcon(make_chevron_icon(expanded=ocr_btn.isChecked(), color=tok.text_secondary, size=12))
 
 
 RightTagDock = TagAndCaptionDock

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import sys
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -168,6 +170,9 @@ if IS_WINDOWS:
 
     WPD_RESOURCE_DEFAULT = _pkey("E81E79BE-34F0-41BF-B53F-F1A06AE87842", 0)
     WPD_RESOURCE_THUMBNAIL = _pkey("E81E79BE-34F0-41BF-B53F-F1A06AE87842", 17)
+    # Windows WPD/MTP camera drivers (e.g. Fujifilm X-S20, PTP GetThumb) commonly expose
+    # embedded thumbnails under this GUID (pid=0) rather than WPD_RESOURCE_THUMBNAIL.
+    WPD_RESOURCE_THUMBNAIL_ALT = _pkey("C7C407BA-98FA-46B5-9960-23FEC124CFDE", 0)
 
     # Content-Type GUIDs
     WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT = uuid.UUID("99ED0160-17FF-4C44-9D98-1D7A6F941921")
@@ -258,6 +263,24 @@ class MtpMediaObject:
     is_video: bool
     relative_folder: str = ""
     thumbnail_bytes: bytes | None = None
+
+
+_DISCONNECT_HRESULTS = frozenset({
+    0x80070015,  # ERROR_NOT_READY
+    0x8007048F,  # ERROR_DEVICE_NOT_CONNECTED
+    0x8007001F,  # ERROR_GEN_FAILURE
+    0x80070037,  # ERROR_DEV_NOT_EXIST
+    0x802A0002,  # WPD_ERROR_DEVICE_NOT_CONNECTED
+    0x800701B1,  # ERROR_NO_SUCH_DEVICE
+})
+
+
+class MtpDisconnectedError(OSError):
+    """Raised when an MTP/PTP device is unplugged or goes offline during transfer."""
+
+
+def _is_disconnect_hresult(hr: int) -> bool:
+    return (int(hr) & 0xFFFFFFFF) in _DISCONNECT_HRESULTS
 
 
 def is_wpd_available() -> bool:
@@ -394,6 +417,7 @@ class MtpDeviceSession:
         self._content: ctypes.c_void_p | None = None
         self._properties: ctypes.c_void_p | None = None
         self._resources: ctypes.c_void_p | None = None
+        self._preferred_thumb_key: PROPERTYKEY | None = None
 
     def __enter__(self) -> "MtpDeviceSession":
         if not IS_WINDOWS:
@@ -582,56 +606,190 @@ class MtpDeviceSession:
         finally:
             _release(stream_ptr)
 
-    def copy_object_to_file(self, object_id: str, dest_path: Path, expected_size: int = 0) -> int:
+    def _list_supported_resources(self, object_id: str) -> list[PROPERTYKEY]:
+        if not self._resources:
+            return []
+        keys_ptr = ctypes.c_void_p()
+        try:
+            get_supp = _vcall(
+                self._resources,
+                3,
+                ctypes.c_long,
+                wintypes.LPCWSTR,
+                ctypes.POINTER(ctypes.c_void_p),
+            )
+            hr = get_supp(self._resources, object_id, ctypes.byref(keys_ptr))
+            if hr < 0 or not keys_ptr.value:
+                return []
+            cnt = wintypes.ULONG(0)
+            _vcall(keys_ptr, 3, ctypes.c_long, ctypes.POINTER(wintypes.ULONG))(keys_ptr, ctypes.byref(cnt))
+            get_at = _vcall(keys_ptr, 4, ctypes.c_long, wintypes.ULONG, ctypes.POINTER(PROPERTYKEY))
+            out: list[PROPERTYKEY] = []
+            for i in range(cnt.value):
+                pk = PROPERTYKEY()
+                if get_at(keys_ptr, i, ctypes.byref(pk)) >= 0:
+                    out.append(pk)
+            return out
+        except Exception:
+            return []
+        finally:
+            _release(keys_ptr)
+
+    def fetch_thumbnail(self, object_id: str, max_bytes: int = 512 * 1024) -> bytes | None:
+        """On-demand thumbnail fetch trying session-cached key, standard/PTP keys, then supported resources."""
+        if not self._resources:
+            return None
+
+        default_uuid = WPD_RESOURCE_DEFAULT.fmtid.to_uuid()
+        candidates: list[PROPERTYKEY] = []
+        seen: set[tuple[str, int]] = set()
+
+        def _add_candidate(pk: PROPERTYKEY | None) -> None:
+            if pk is None:
+                return
+            sig = (str(pk.fmtid.to_uuid()), int(pk.pid))
+            if sig == (str(default_uuid), 0) or sig in seen:
+                return
+            seen.add(sig)
+            candidates.append(pk)
+
+        _add_candidate(self._preferred_thumb_key)
+        _add_candidate(WPD_RESOURCE_THUMBNAIL_ALT)
+        _add_candidate(WPD_RESOURCE_THUMBNAIL)
+
+        for pk in candidates:
+            data = self.read_resource_bytes(object_id, pk, max_bytes=max_bytes)
+            if data is not None:
+                self._preferred_thumb_key = pk
+                return data
+
+        # Fallback: inspect GetSupportedResources for any vendor-specific thumbnail resource
+        for pk in self._list_supported_resources(object_id):
+            sig = (str(pk.fmtid.to_uuid()), int(pk.pid))
+            if sig == (str(default_uuid), 0) or sig in seen:
+                continue
+            seen.add(sig)
+            data = self.read_resource_bytes(object_id, pk, max_bytes=max_bytes)
+            if data is not None:
+                self._preferred_thumb_key = pk
+                return data
+
+        logger.debug("No thumbnail resource found for object_id=%s", object_id)
+        return None
+
+    def copy_object_to_file(
+        self,
+        object_id: str,
+        dest_path: Path,
+        expected_size: int = 0,
+        *,
+        capture_dt: datetime | None = None,
+        retries: int = 1,
+    ) -> int:
         if not self._resources:
             raise RuntimeError("WPD resources interface unavailable.")
-        stream_ptr = ctypes.c_void_p()
-        opt_buf = wintypes.DWORD(0)
-        get_stream = _vcall(
-            self._resources,
-            5,
-            ctypes.c_long,
-            wintypes.LPCWSTR,
-            ctypes.POINTER(PROPERTYKEY),
-            wintypes.DWORD,
-            ctypes.POINTER(wintypes.DWORD),
-            ctypes.POINTER(ctypes.c_void_p),
-        )
-        hr = get_stream(
-            self._resources,
-            object_id,
-            ctypes.byref(WPD_RESOURCE_DEFAULT),
-            STGM_READ,
-            ctypes.byref(opt_buf),
-            ctypes.byref(stream_ptr),
-        )
-        if hr < 0 or not stream_ptr.value:
-            raise OSError(f"Failed to open MTP stream for {object_id} (hr=0x{hr & 0xFFFFFFFF:08X})")
+        dest_path = Path(dest_path)
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        max_attempts = max(1, int(retries) + 1)
+        last_exc: Exception | None = None
 
-        total_written = 0
-        try:
-            read_fn = _vcall(stream_ptr, 3, ctypes.c_long, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG))
-            chunk_size = max(opt_buf.value, 262144)  # 256 KB
-            buf = ctypes.create_string_buffer(chunk_size)
-            read_len = wintypes.ULONG(0)
-            with open(dest_path, "wb") as f:
-                while True:
-                    read_len.value = 0
-                    hr = read_fn(stream_ptr, buf, chunk_size, ctypes.byref(read_len))
-                    if hr < 0:
-                        raise OSError(f"Error reading MTP stream (hr=0x{hr & 0xFFFFFFFF:08X})")
-                    if read_len.value == 0:
-                        break
-                    f.write(buf.raw[: read_len.value])
-                    total_written += read_len.value
-                    if hr != 0:
-                        break
-        finally:
-            _release(stream_ptr)
+        for attempt in range(max_attempts):
+            tmp_path = dest_path.parent / f".__imp_{os.getpid()}_{uuid.uuid4().hex[:8]}{dest_path.suffix}"
+            stream_ptr = ctypes.c_void_p()
+            opt_buf = wintypes.DWORD(0)
+            total_written = 0
+            try:
+                get_stream = _vcall(
+                    self._resources,
+                    5,
+                    ctypes.c_long,
+                    wintypes.LPCWSTR,
+                    ctypes.POINTER(PROPERTYKEY),
+                    wintypes.DWORD,
+                    ctypes.POINTER(wintypes.DWORD),
+                    ctypes.POINTER(ctypes.c_void_p),
+                )
+                hr = get_stream(
+                    self._resources,
+                    object_id,
+                    ctypes.byref(WPD_RESOURCE_DEFAULT),
+                    STGM_READ,
+                    ctypes.byref(opt_buf),
+                    ctypes.byref(stream_ptr),
+                )
+                if hr < 0 or not stream_ptr.value:
+                    msg = f"Failed to open MTP stream for {object_id} (hr=0x{hr & 0xFFFFFFFF:08X})"
+                    if _is_disconnect_hresult(hr):
+                        raise MtpDisconnectedError(msg)
+                    raise OSError(msg)
 
-        if expected_size > 0 and total_written != expected_size:
-            raise OSError(f"Byte size mismatch transferring {dest_path.name}: got {total_written}, expected {expected_size}")
-        return total_written
+                try:
+                    read_fn = _vcall(
+                        stream_ptr,
+                        3,
+                        ctypes.c_long,
+                        ctypes.c_void_p,
+                        wintypes.ULONG,
+                        ctypes.POINTER(wintypes.ULONG),
+                    )
+                    chunk_size = max(opt_buf.value, 262144)  # 256 KB
+                    buf = ctypes.create_string_buffer(chunk_size)
+                    read_len = wintypes.ULONG(0)
+                    with open(tmp_path, "wb") as f:
+                        while True:
+                            read_len.value = 0
+                            hr = read_fn(stream_ptr, buf, chunk_size, ctypes.byref(read_len))
+                            if hr < 0:
+                                msg = f"Error reading MTP stream (hr=0x{hr & 0xFFFFFFFF:08X})"
+                                if _is_disconnect_hresult(hr):
+                                    raise MtpDisconnectedError(msg)
+                                raise OSError(msg)
+                            if read_len.value == 0:
+                                break
+                            f.write(buf.raw[: read_len.value])
+                            total_written += read_len.value
+                            if hr != 0:
+                                break
+                finally:
+                    _release(stream_ptr)
+                    stream_ptr = ctypes.c_void_p()
+
+                if expected_size > 0 and total_written != expected_size:
+                    raise OSError(
+                        f"Byte size mismatch transferring {dest_path.name}: "
+                        f"got {total_written}, expected {expected_size}"
+                    )
+
+                os.replace(tmp_path, dest_path)
+                if capture_dt is not None:
+                    try:
+                        ts = float(capture_dt.timestamp())
+                        os.utime(dest_path, (ts, ts))
+                    except OSError:
+                        pass
+                return total_written
+            except MtpDisconnectedError:
+                try:
+                    if tmp_path.exists():
+                        tmp_path.unlink()
+                except OSError:
+                    pass
+                raise
+            except Exception as exc:
+                last_exc = exc
+                try:
+                    if tmp_path.exists():
+                        tmp_path.unlink()
+                except OSError:
+                    pass
+                if attempt + 1 < max_attempts:
+                    time.sleep(0.35)
+                else:
+                    raise
+
+        if last_exc is not None:
+            raise last_exc
+        return 0
 
     def delete_object(self, object_id: str) -> bool:
         if not self._content:
@@ -666,6 +824,8 @@ class MtpDeviceSession:
         video_exts: set[str],
         progress_cb: Callable[[int], None] | None = None,
         cancel_check: Callable[[], bool] | None = None,
+        *,
+        fetch_thumbnails: bool = True,
     ) -> list[MtpMediaObject]:
         if not self._content or not self._properties:
             return []
@@ -715,7 +875,10 @@ class MtpDeviceSession:
                             if low_folder in _SKIP_FOLDER_NAMES or low_folder.startswith("."):
                                 continue
                             next_rel = f"{rel_dir}/{folder_label}".strip("/") if rel_dir else folder_label
-                            queue.append((child_id, next_rel))
+                            if low_folder == "dcim":
+                                queue.insert(0, (child_id, next_rel))
+                            else:
+                                queue.append((child_id, next_rel))
                             continue
 
                         if not filename:
@@ -742,8 +905,8 @@ class MtpDeviceSession:
 
                         is_vid = ext in video_exts
                         thumb_bytes: bytes | None = None
-                        if not is_vid:
-                            thumb_bytes = self.read_resource_bytes(child_id, WPD_RESOURCE_THUMBNAIL, max_bytes=128 * 1024)
+                        if fetch_thumbnails and not is_vid:
+                            thumb_bytes = self.fetch_thumbnail(child_id, max_bytes=512 * 1024)
 
                         results.append(
                             MtpMediaObject(

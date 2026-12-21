@@ -825,9 +825,12 @@ class MediaCardDelegate(QStyledItemDelegate):
         flag: int,
         is_hovered: bool,
         index: QModelIndex,
+        *,
+        suppress_rating_num: bool = False,
+        full_img_box: QRect | None = None,
     ) -> None:
         if flag == -1:
-            painter.fillRect(img_box, QColor(15, 23, 42, 115))
+            painter.fillRect(full_img_box if full_img_box is not None else img_box, QColor(15, 23, 42, 115))
 
         # Top-Right WLPG Flag (Pick = 1 shaded red pennant + silver pole / Reject = -1 hollow with strike / Unreviewed = 0 on hover)
         is_mosaic_layout = getattr(self, "_layout_mode", "wlpg_grid") in ("tiles", "mosaic", "masonry")
@@ -890,7 +893,7 @@ class MediaCardDelegate(QStyledItemDelegate):
         # - In Standard Grid mode: Centered heart squircle (solid rose when fav, outline on hover)
         fav_enabled = bool(getattr(self, "show_favourite_badges", True))
         is_fav = bool(getattr(rec_meta, "is_favourite", 0)) if fav_enabled else False
-        rating_val = int(getattr(rec_meta, "rating", 0) or 0)
+        rating_val = 0 if suppress_rating_num else int(getattr(rec_meta, "rating", 0) or 0)
         is_mosaic = (getattr(self, "_layout_mode", "wlpg_grid") in ("tiles", "mosaic", "masonry"))
         bottom_right_pill_rect: QRect | None = None
 
@@ -1271,36 +1274,46 @@ class MediaCardDelegate(QStyledItemDelegate):
         rating: int,
         is_hovered: bool,
         is_selected: bool,
+        *,
+        override_rect: QRect | None = None,
+        scrim_mode: bool = False,
     ) -> None:
-        stars_rect = self.stars_bar_rect(card_rect)
+        stars_rect = override_rect if override_rect is not None else self.stars_bar_rect(card_rect)
         star_slot_w = stars_rect.width() / 5.0
         cy = stars_rect.center().y()
         hovered_star_num = self._hover_star if (self._hover_row == row) else 0
-        if self.dark_mode:
-            muted_outline = QColor("#94A3B8") if (is_hovered or is_selected or rating > 0) else QColor("#475569")
+        if scrim_mode:
+            muted_outline = QColor(255, 255, 255, 165)
+            gold_fill = QColor("#FBBF24")
+            gold_edge = QColor("#D97706")
         else:
-            muted_outline = QColor("#B09B6B") if (is_hovered or is_selected or rating > 0) else QColor("#D5C9A8")
+            gold_fill = QColor("#F5B800")
+            gold_edge = QColor("#C68B00")
+            if self.dark_mode:
+                muted_outline = QColor("#94A3B8") if (is_hovered or is_selected or rating > 0) else QColor("#475569")
+            else:
+                muted_outline = QColor("#B09B6B") if (is_hovered or is_selected or rating > 0) else QColor("#D5C9A8")
 
         for s_idx in range(1, 6):
             cx = stars_rect.left() + (s_idx - 0.5) * star_slot_w
             poly = _UNIT_STAR_POLY.translated(cx, cy)
             if hovered_star_num > 0:
                 if s_idx <= hovered_star_num and s_idx <= rating:
-                    painter.setBrush(QColor("#F5B800"))
-                    painter.setPen(QPen(QColor("#C68B00"), 0.8))
+                    painter.setBrush(gold_fill)
+                    painter.setPen(QPen(gold_edge, 0.8))
                 elif hovered_star_num < s_idx <= rating:
                     painter.setBrush(QColor(245, 184, 0, 70))
                     painter.setPen(QPen(QColor(198, 139, 0, 90), 0.8))
                 elif rating < s_idx <= hovered_star_num:
                     painter.setBrush(Qt.NoBrush)
-                    painter.setPen(QPen(QColor("#4A90E2"), 1.2))
+                    painter.setPen(QPen(QColor("#60A5FA" if scrim_mode else "#4A90E2"), 1.2))
                 else:
                     painter.setBrush(Qt.NoBrush)
                     painter.setPen(QPen(muted_outline, 0.8))
             else:
                 if s_idx <= rating:
-                    painter.setBrush(QColor("#F5B800"))
-                    painter.setPen(QPen(QColor("#C68B00"), 0.8))
+                    painter.setBrush(gold_fill)
+                    painter.setPen(QPen(gold_edge, 0.8))
                 else:
                     painter.setBrush(Qt.NoBrush)
                     painter.setPen(QPen(muted_outline, 0.8))
@@ -1571,8 +1584,8 @@ class MediaCardDelegate(QStyledItemDelegate):
 
         bottom_reserve += len(extra_lines) * 14
         if is_mosaic:
-            b_pad = 1 if bottom_reserve <= 6 else bottom_reserve
-            img_box = card_rect.adjusted(1, 1, -1, -b_pad)
+            # Photo layouts stay full-bleed; active details render as a bottom gradient scrim overlay.
+            img_box = card_rect.adjusted(1, 1, -1, -1)
         else:
             img_box = card_rect.adjusted(10, 10, -10, -bottom_reserve)
 
@@ -1789,44 +1802,89 @@ class MediaCardDelegate(QStyledItemDelegate):
             painter.setBrush(QColor("#38BDF8" if self.dark_mode else "#0284C7"))
             painter.drawRect(QRect(card_rect.left() + 1, card_rect.top(), max(4, card_rect.width() - 2), 3))
             painter.restore()
-        self._paint_cull_and_status_badges(painter, card_rect, img_box, flag, is_hovered, index)
+        # 5b. Bottom gradient scrim overlay in Tiles/Mosaic/Masonry when any detail is active
+        scrim = None
+        if is_mosaic and self._visible_details:
+            from src.ui.grid_scrim_overlay import compute_scrim_layout, paint_bottom_scrim_overlay
 
-        # 6. Extra detail lines (Filename, Size, Date, etc.)
-        y_text = img_box.bottom() + 2
-        if extra_lines:
-            painter.setFont(self._font_detail)
-            painter.setPen(QColor("#D1D5DB") if self.dark_mode else QColor("#333333"))
-            fm = painter.fontMetrics()
-            for line in extra_lines:
-                elided = fm.elidedText(line, Qt.ElideMiddle, card_rect.width() - 12)
-                painter.drawText(
-                    QRect(card_rect.left() + 6, y_text, card_rect.width() - 12, 14),
-                    Qt.AlignHCenter | Qt.AlignVCenter,
-                    elided,
+            scrim = compute_scrim_layout(
+                img_box,
+                self._visible_details,
+                index,
+                self.STAR_BAR_WIDTH,
+                self.STAR_BAR_HEIGHT,
+                is_hovered,
+            )
+            if scrim is not None:
+                paint_bottom_scrim_overlay(
+                    painter,
+                    img_box,
+                    scrim,
+                    is_tiles=is_tiles,
+                    rating=rating,
+                    row=index.row(),
+                    delegate=self,
+                    is_hovered=is_hovered,
+                    is_selected=is_selected,
                 )
-                y_text += 14
 
-        # 6b. Caption (Shown if 'caption' in visible details)
-        if has_caption:
-            cap_rect = self.caption_rect(card_rect, has_stars=has_stars)
-            cap_text = str(index.data(CatalogRoles.CaptionRole) or "").strip()
-            painter.save()
-            is_cap_hovered = (self._hover_row == index.row() and getattr(self, "_hover_caption", False))
-            if cap_text:
-                painter.setFont(self._font_header_sub)
-                painter.setPen(QColor("#60A5FA" if self.dark_mode else "#2B74B9") if is_cap_hovered else (QColor("#E2E8F0") if self.dark_mode else QColor("#333333")))
+        if scrim is not None:
+            badge_box = QRect(
+                img_box.left(),
+                img_box.top(),
+                img_box.width(),
+                max(32, scrim.badge_bottom_y - img_box.top() + 1),
+            )
+            self._paint_cull_and_status_badges(
+                painter,
+                card_rect,
+                badge_box,
+                flag,
+                is_hovered,
+                index,
+                suppress_rating_num=scrim.has_stars,
+                full_img_box=img_box,
+            )
+        else:
+            self._paint_cull_and_status_badges(painter, card_rect, img_box, flag, is_hovered, index)
+
+        if not is_mosaic:
+            # 6. Extra detail lines (Filename, Size, Date, etc.)
+            y_text = img_box.bottom() + 2
+            if extra_lines:
+                painter.setFont(self._font_detail)
+                painter.setPen(QColor("#D1D5DB") if self.dark_mode else QColor("#333333"))
                 fm = painter.fontMetrics()
-                elided = fm.elidedText(cap_text, Qt.ElideMiddle, cap_rect.width())
-                painter.drawText(cap_rect, Qt.AlignCenter, elided)
-            else:
-                painter.setFont(self._font_caption_italic)
-                painter.setPen(QColor("#60A5FA" if self.dark_mode else "#2B74B9") if is_cap_hovered else (QColor("#6B7280") if self.dark_mode else QColor("#888888")))
-                painter.drawText(cap_rect, Qt.AlignCenter, "Add caption")
-            painter.restore()
+                for line in extra_lines:
+                    elided = fm.elidedText(line, Qt.ElideMiddle, card_rect.width() - 12)
+                    painter.drawText(
+                        QRect(card_rect.left() + 6, y_text, card_rect.width() - 12, 14),
+                        Qt.AlignHCenter | Qt.AlignVCenter,
+                        elided,
+                    )
+                    y_text += 14
 
-        # 7. Interactive 5-Star Rating Bar at Bottom of Card
-        if has_stars:
-            self._paint_star_bar(painter, card_rect, index.row(), rating, is_hovered, is_selected)
+            # 6b. Caption (Shown if 'caption' in visible details)
+            if has_caption:
+                cap_rect = self.caption_rect(card_rect, has_stars=has_stars)
+                cap_text = str(index.data(CatalogRoles.CaptionRole) or "").strip()
+                painter.save()
+                is_cap_hovered = (self._hover_row == index.row() and getattr(self, "_hover_caption", False))
+                if cap_text:
+                    painter.setFont(self._font_header_sub)
+                    painter.setPen(QColor("#60A5FA" if self.dark_mode else "#2B74B9") if is_cap_hovered else (QColor("#E2E8F0") if self.dark_mode else QColor("#333333")))
+                    fm = painter.fontMetrics()
+                    elided = fm.elidedText(cap_text, Qt.ElideMiddle, cap_rect.width())
+                    painter.drawText(cap_rect, Qt.AlignCenter, elided)
+                else:
+                    painter.setFont(self._font_caption_italic)
+                    painter.setPen(QColor("#60A5FA" if self.dark_mode else "#2B74B9") if is_cap_hovered else (QColor("#6B7280") if self.dark_mode else QColor("#888888")))
+                    painter.drawText(cap_rect, Qt.AlignCenter, "Add caption")
+                painter.restore()
+
+            # 7. Interactive 5-Star Rating Bar at Bottom of Card
+            if has_stars:
+                self._paint_star_bar(painter, card_rect, index.row(), rating, is_hovered, is_selected)
 
         painter.restore()
 
@@ -1859,6 +1917,27 @@ class MediaCardDelegate(QStyledItemDelegate):
 
                 is_mosaic = (self._layout_mode in ("tiles", "mosaic", "masonry"))
                 card_rect = option.rect if is_mosaic else option.rect.adjusted(2, 2, -2, -2)
+                scrim_obj = None
+                badge_box = None
+                if is_mosaic and self._visible_details:
+                    from src.ui.grid_scrim_overlay import compute_scrim_layout
+
+                    img_box_hit = card_rect.adjusted(1, 1, -1, -1)
+                    scrim_obj = compute_scrim_layout(
+                        img_box_hit,
+                        self._visible_details,
+                        index,
+                        self.STAR_BAR_WIDTH,
+                        self.STAR_BAR_HEIGHT,
+                        bool(option.state & QStyle.State_MouseOver),
+                    )
+                    if scrim_obj is not None:
+                        badge_box = QRect(
+                            img_box_hit.left(),
+                            img_box_hit.top(),
+                            img_box_hit.width(),
+                            max(32, scrim_obj.badge_bottom_y - img_box_hit.top() + 1),
+                        )
 
                 # 1. Check top-left checkbox hit
                 if self.checkbox_rect(card_rect).contains(pos):
@@ -1867,14 +1946,14 @@ class MediaCardDelegate(QStyledItemDelegate):
                     return True
 
                 # 1b. Check bottom-right photo-corner heart (favourite) pill hit
-                if self.heart_rect(card_rect).contains(pos):
+                if self.heart_rect(card_rect, badge_box).contains(pos):
                     rec_fav = index.data(CatalogRoles.RecordRole)
                     cur_fav = bool(getattr(rec_fav, "is_favourite", 0)) if rec_fav is not None else False
                     self.favourite_toggled.emit(int(media_id), not cur_fav)
                     return True
 
                 # 2. Check top-right flag pin hit (cycles: Unreviewed 0 -> Pick 1 -> Reject -1 -> Unreviewed 0)
-                if getattr(self, "show_flag_badges", True) and self.flag_rect(card_rect).contains(pos):
+                if getattr(self, "show_flag_badges", True) and self.flag_rect(card_rect, badge_box).contains(pos):
                     curr_flag = int(index.data(CatalogRoles.FlagRole) or 0)
                     new_flag = 1 if curr_flag == 0 else (-1 if curr_flag == 1 else 0)
                     self.flag_toggled.emit(int(media_id), new_flag)
@@ -1893,14 +1972,18 @@ class MediaCardDelegate(QStyledItemDelegate):
                         or st_pos > 0
                         or int(getattr(rec_meta, "stack_count", 1) or 1) >= 10
                     )
-                    if self.stack_badge_rect(card_rect, wide=is_wide).contains(pos):
+                    if self.stack_badge_rect(card_rect, badge_box, wide=is_wide).contains(pos):
                         self.stack_badge_clicked.emit(int(media_id))
                         return True
 
-                # 3. Check bottom 5-star rating bar hit
-                if (not is_mosaic) and ("rating" in self._visible_details or "all" in self._visible_details):
-                    stars_rect = self.stars_bar_rect(card_rect)
-                    star_hit = self.star_index_at(stars_rect, pos)
+                # 3. Check 5-star rating bar hit (Grid below-photo bar OR photo-layout bottom scrim bar)
+                if "rating" in self._visible_details or "all" in self._visible_details:
+                    stars_rect = (
+                        scrim_obj.star_rect
+                        if (is_mosaic and scrim_obj is not None and scrim_obj.has_stars)
+                        else (None if is_mosaic else self.stars_bar_rect(card_rect))
+                    )
+                    star_hit = self.star_index_at(stars_rect, pos) if stars_rect is not None else None
                     if star_hit is not None:
                         curr_rating = int(index.data(CatalogRoles.RatingRole) or 0)
                         new_rating = 0 if curr_rating == star_hit else star_hit
@@ -1961,6 +2044,7 @@ class EmptyStateWidget(QWidget):
 
         self.lbl_message = QLabel("No items match your current search.", self)
         self.lbl_message.setAlignment(Qt.AlignCenter)
+        self.lbl_message.setWordWrap(True)
         self.lbl_message.setStyleSheet(
             "color: #555555; font-family: 'Segoe UI', sans-serif; font-size: 9.5pt; border: none; background: transparent;"
         )
@@ -2516,8 +2600,9 @@ class ThumbnailGridView(QListView):
             self._update_top_bars_geometry()
             return
         sb = self.verticalScrollBar()
-        sb_w = (sb.sizeHint().width() or sb.width() or 12) if (sb and sb.isVisible()) else 0
         max_scroll = max(0, sb.maximum() - sb.minimum()) if sb is not None else 0
+        sb_needed = bool(sb is not None and (sb.isVisible() or max_scroll > 0))
+        sb_w = (sb.sizeHint().width() or sb.width() or 14) if sb_needed else 0
         top_y = self.viewportMargins().top()
         avail_h = max(0, self.height() - top_y)
         rail.setGeometry(max(0, self.width() - sb_w - RAIL_WIDTH), top_y, RAIL_WIDTH, avail_h)
@@ -2669,14 +2754,8 @@ class ThumbnailGridView(QListView):
         anchor_mid, anchor_rel_y = self._capture_viewport_anchor()
 
         if mode in ("tiles", "mosaic", "masonry"):
-            if not hasattr(self, "_stashed_visible_details"):
-                self._stashed_visible_details = set(self.card_delegate._visible_details)
-            self.card_delegate.set_visible_details(set())
             self._grid_spacing = 2 if mode == "mosaic" else 4
         else:
-            if hasattr(self, "_stashed_visible_details"):
-                self.card_delegate.set_visible_details(self._stashed_visible_details)
-                delattr(self, "_stashed_visible_details")
             self._grid_spacing = 8
         self.card_delegate._scaled_pixmap_cache.clear()
         self.card_delegate.set_layout_mode(mode)
@@ -2723,11 +2802,14 @@ class ThumbnailGridView(QListView):
     def _reposition_empty_state(self, *, force: bool = False) -> None:
         if hasattr(self, "empty_state_overlay") and (force or self.empty_state_overlay.isVisible()):
             vp = self.viewport()
-            ow = max(360, self.empty_state_overlay.sizeHint().width())
-            oh = max(70, self.empty_state_overlay.sizeHint().height())
-            x = (vp.width() - ow) // 2
+            vw = max(1, vp.width())
+            vh = max(1, vp.height())
             sb_h = self.scope_bar.height() if (self.scope_bar and self.scope_bar.isVisible()) else 0
-            y = sb_h + max(40, (vp.height() - sb_h - oh) // 2)
+            max_w = max(1, vw - 16) if vw > 32 else vw
+            ow = min(max(360, self.empty_state_overlay.sizeHint().width()), max_w)
+            oh = min(max(70, self.empty_state_overlay.sizeHint().height()), max(1, vh - sb_h))
+            x = max(0, (vw - ow) // 2)
+            y = sb_h + max(0, (vh - sb_h - oh) // 2)
             self.empty_state_overlay.setGeometry(x, y, ow, oh)
 
     def set_empty_state(
@@ -3107,11 +3189,24 @@ class ThumbnailGridView(QListView):
             vrect = self.visualRect(idx)
             is_mosaic = (self.card_delegate._layout_mode in ("tiles", "mosaic", "masonry"))
             card_rect = vrect if is_mosaic else vrect.adjusted(2, 2, -2, -2)
-            has_stars = (not is_mosaic) and ("rating" in self.card_delegate._visible_details or "all" in self.card_delegate._visible_details)
+            has_stars = "rating" in self.card_delegate._visible_details or "all" in self.card_delegate._visible_details
             has_caption = (not is_mosaic) and ("caption" in self.card_delegate._visible_details or "all" in self.card_delegate._visible_details)
             if has_stars:
-                stars_rect = self.card_delegate.stars_bar_rect(card_rect)
-                if stars_rect.contains(pos):
+                if is_mosaic:
+                    from src.ui.grid_scrim_overlay import compute_scrim_layout
+
+                    scrim_h = compute_scrim_layout(
+                        card_rect.adjusted(1, 1, -1, -1),
+                        self.card_delegate._visible_details,
+                        idx,
+                        self.card_delegate.STAR_BAR_WIDTH,
+                        self.card_delegate.STAR_BAR_HEIGHT,
+                        True,
+                    )
+                    stars_rect = scrim_h.star_rect if (scrim_h is not None and scrim_h.has_stars) else None
+                else:
+                    stars_rect = self.card_delegate.stars_bar_rect(card_rect)
+                if stars_rect is not None and stars_rect.contains(pos):
                     star_hover = self.card_delegate.star_index_at(stars_rect, pos) or 0
             if has_caption:
                 cap_rect = self.card_delegate.caption_rect(card_rect, has_stars=has_stars)

@@ -1,0 +1,1342 @@
+"""
+Main full-window Import Workspace coordinator (`src/ui/import_workspace/import_view.py`).
+
+3-pane `QSplitter`:
+  ImportSourcesPanel | Center Review Area (filter strip + banners + ImportGridView / empty state) | ImportDestinationPanel
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from collections import defaultdict
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMenu,
+    QPushButton,
+    QSplitter,
+    QStackedWidget,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.core.import_engine import (
+    ImportCandidate,
+    ImportPlanEntry,
+    ImportSourceInfo,
+    ImportTransferSummary,
+    SUPPORTED_PHOTO_EXTS,
+    SUPPORTED_VIDEO_EXTS,
+    classify_duplicate_status,
+    discover_import_sources,
+    execute_import_plan,
+    pair_raw_jpeg_candidates,
+    plan_import_destinations,
+    scan_folder_candidates,
+    suggest_group_location_name,
+)
+from src.ui.app_state_helper import get_app_settings
+from src.ui.import_workspace.import_grid import (
+    DEFAULT_CARD_SIZE,
+    MAX_CARD_SIZE,
+    MIN_CARD_SIZE,
+    ImportGridView,
+    ImportGroupData,
+)
+from src.ui.import_workspace.import_panels import (
+    ImportDestinationPanel,
+    ImportSourcesPanel,
+)
+from src.ui.theme_tokens import ThemeTokens, button_qss, get_theme_tokens, menu_stylesheet
+from src.utils.wpd_mtp import MtpDeviceSession
+
+logger = logging.getLogger(__name__)
+
+
+class _DiscoverySignals(QObject):
+    finished = Signal(int, object, bool)  # (gen, list[ImportSourceInfo], auto_select_new)
+
+
+class _SourceDiscoveryWorker(QRunnable):
+    def __init__(
+        self,
+        gen: int,
+        recent_folders: list[str],
+        pinned_folders: list[str],
+        hidden_source_ids: list[str],
+        auto_select_new: bool,
+        signals: _DiscoverySignals,
+    ) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self._gen = gen
+        self._recent = recent_folders
+        self._pinned = pinned_folders
+        self._hidden = hidden_source_ids
+        self._auto_select_new = auto_select_new
+        self._signals = signals
+
+    def run(self) -> None:
+        try:
+            sources = discover_import_sources(
+                recent_folders=self._recent,
+                pinned_folders=self._pinned,
+                hidden_source_ids=self._hidden,
+                include_hidden=True,
+            )
+        except Exception as exc:
+            logger.debug("Background import source discovery failed: %s", exc)
+            sources = []
+        try:
+            self._signals.finished.emit(self._gen, sources, self._auto_select_new)
+        except RuntimeError:
+            pass
+
+
+class _ScanSignals(QObject):
+    progress = Signal(int, int)  # (gen, count)
+    finished = Signal(int, object, object, str)  # (gen, list[ImportCandidate], dict[str, str], error_msg)
+
+
+class _ImportScanWorker(QRunnable):
+    def __init__(
+        self,
+        gen: int,
+        source: ImportSourceInfo,
+        catalog_repo: Any,
+        cancel_ev: threading.Event,
+        signals: _ScanSignals,
+    ) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self._gen = gen
+        self._source = source
+        self._repo = catalog_repo
+        self._cancel = cancel_ev
+        self._signals = signals
+
+    def run(self) -> None:
+        err_msg = ""
+        candidates: list[ImportCandidate] = []
+        group_locations: dict[str, str] = {}
+        engine = getattr(self._repo, "engine", None)
+        try:
+            dedup = self._repo.load_import_dedup_index() if self._repo is not None else {}
+            if self._source.kind == "mtp" and self._source.mtp_device_id:
+                dev_id = self._source.mtp_device_id
+                source_key = self._source.source_id
+                all_exts = set(SUPPORTED_PHOTO_EXTS | SUPPORTED_VIDEO_EXTS)
+                vid_exts = set(SUPPORTED_VIDEO_EXTS)
+                with MtpDeviceSession(dev_id) as sess:
+                    objs = sess.scan_media(
+                        all_exts,
+                        vid_exts,
+                        progress_cb=lambda n: self._safe_emit_progress(n),
+                        cancel_check=self._cancel.is_set,
+                        fetch_thumbnails=False,
+                    )
+                for obj in objs:
+                    if self._cancel.is_set():
+                        break
+                    ext = Path(obj.filename).suffix.lower()
+                    dup_status = classify_duplicate_status(obj.filename, obj.file_size, obj.date_taken, dedup)
+                    candidates.append(
+                        ImportCandidate(
+                            item_id=f"{source_key}|{obj.object_id}",
+                            source_key=source_key,
+                            source_path=Path(obj.relative_folder or "") / obj.filename,
+                            filename=obj.filename,
+                            stem=Path(obj.filename).stem,
+                            ext=ext,
+                            file_size=int(obj.file_size),
+                            date_taken=obj.date_taken,
+                            is_video=bool(obj.is_video),
+                            is_raw=ext in SUPPORTED_PHOTO_EXTS and ext not in {".jpg", ".jpeg", ".jfif", ".png", ".webp", ".heic", ".heif", ".avif", ".tif", ".tiff", ".bmp", ".gif", ".jxl", ".jxr", ".wdp", ".hdp", ".ico"},
+                            is_cloud_only=False,
+                            dup_status=dup_status,
+                            selected=(dup_status == "new"),
+                            mtp_device_id=dev_id,
+                            mtp_object_id=obj.object_id,
+                            thumbnail_bytes=obj.thumbnail_bytes,
+                        )
+                    )
+            elif self._source.path is not None:
+                candidates = scan_folder_candidates(
+                    self._source.path,
+                    dedup,
+                    source_key=self._source.source_id,
+                    cancel_check=self._cancel.is_set,
+                    progress_cb=lambda n: self._safe_emit_progress(n),
+                )
+            if not self._cancel.is_set():
+                candidates = pair_raw_jpeg_candidates(candidates)
+                by_day: dict[str, list[ImportCandidate]] = defaultdict(list)
+                for c in candidates:
+                    by_day[c.date_taken.strftime("%Y-%m-%d")].append(c)
+                for day_key, items in by_day.items():
+                    if self._cancel.is_set():
+                        break
+                    loc = suggest_group_location_name(items)
+                    if loc:
+                        group_locations[day_key] = loc
+        except Exception as exc:
+            err_msg = str(exc)
+            logger.warning("Import scan failed for %s: %s", self._source.label, exc)
+        finally:
+            if engine is not None and hasattr(engine, "close_thread_connections"):
+                try:
+                    engine.close_thread_connections()
+                except Exception:
+                    pass
+        try:
+            self._signals.finished.emit(self._gen, candidates, group_locations, err_msg)
+        except RuntimeError:
+            pass
+
+    def _safe_emit_progress(self, count: int) -> None:
+        try:
+            self._signals.progress.emit(self._gen, int(count))
+        except RuntimeError:
+            pass
+
+
+class _TransferSignals(QObject):
+    progress = Signal(int, int, str)  # (done, total, filename)
+    finished = Signal(object, object, object)  # (ImportTransferSummary, list[int] media_ids, int|None album_id)
+
+
+class _ImportTransferWorker(QRunnable):
+    def __init__(
+        self,
+        entries: list[ImportPlanEntry],
+        catalog_repo: Any,
+        transfer_mode: str,
+        delete_source: bool,
+        backup_root: Path | None,
+        dest_root: Path,
+        apply_options: dict[str, Any],
+        cancel_ev: threading.Event,
+        signals: _TransferSignals,
+    ) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self._entries = entries
+        self._repo = catalog_repo
+        self._transfer_mode = transfer_mode
+        self._delete_source = delete_source
+        self._backup_root = backup_root
+        self._dest_root = dest_root
+        self._apply_options = apply_options
+        self._cancel = cancel_ev
+        self._signals = signals
+
+    def run(self) -> None:
+        from src.ui.import_workspace.import_ingest import ingest_imported_entries
+
+        engine = getattr(self._repo, "engine", None)
+        summary = ImportTransferSummary()
+        ingested_ids: list[int] = []
+        resolved_album_id: int | None = None
+        try:
+            summary = execute_import_plan(
+                self._entries,
+                catalog_repo=self._repo,
+                transfer_mode="move" if self._transfer_mode == "move" else "copy",
+                delete_source=self._delete_source,
+                backup_root=self._backup_root,
+                dest_root=self._dest_root,
+                cancel_check=self._cancel.is_set,
+                progress_cb=self._safe_emit_progress,
+            )
+            if summary.imported_entries and self._repo is not None:
+                ingested_ids, resolved_album_id = ingest_imported_entries(
+                    self._repo,
+                    summary.imported_entries,
+                    self._apply_options,
+                )
+        except Exception as exc:
+            summary.errors.append(str(exc))
+            summary.failed += 1
+        finally:
+            if engine is not None and hasattr(engine, "close_thread_connections"):
+                try:
+                    engine.close_thread_connections()
+                except Exception:
+                    pass
+        try:
+            self._signals.finished.emit(summary, ingested_ids, resolved_album_id)
+        except RuntimeError:
+            pass
+
+    def _safe_emit_progress(self, done: int, total: int, filename: str) -> None:
+        try:
+            self._signals.progress.emit(done, total, filename)
+        except RuntimeError:
+            pass
+
+
+class ImportWorkspaceView(QWidget):
+    """Full-window virtualized Import Workspace."""
+
+    MIN_CARD_SIZE = MIN_CARD_SIZE
+    MAX_CARD_SIZE = MAX_CARD_SIZE
+    DEFAULT_CARD_SIZE = DEFAULT_CARD_SIZE
+
+    import_completed = Signal(object, object)  # (list[Path] created_folders, list[Path] imported_paths)
+    view_imported_requested = Signal(object, object)  # (Path|None first_folder, int|None album_id)
+    summary_state_changed = Signal(str)
+    card_size_changed = Signal(int)
+    close_requested = Signal()
+
+    def __init__(self, catalog_repo: Any, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.catalog_repo = catalog_repo
+        self._tokens: ThemeTokens = get_theme_tokens("wlpg_aero")
+        self._applied_theme_name: str | None = None
+        self._sources: list[ImportSourceInfo] = []
+        self._hidden_sources: list[ImportSourceInfo] = []
+        self._active_source: ImportSourceInfo | None = None
+        self._all_candidates: list[ImportCandidate] = []
+        self._groups: list[ImportGroupData] = []
+        self._group_events: dict[str, str] = {}
+        self._group_locations: dict[str, str] = {}
+        self._filter_mode: str = "all"  # "all" | "photos" | "raw" | "videos"
+        self._date_filter: str = "all"  # "all" | "today" | "7d" | "30d" | "this_month" | "this_year"
+        self._group_by: str = self._load_group_by()  # "date" | "month" | "folder" | "none"
+        self._sort_newest_first: bool = self._load_sort_newest_first()
+        self._hide_imported: bool = True
+        self._raw_jpeg_mode: str = "both"  # "both" | "raw_only" | "jpg_only"
+        self._scan_gen: int = 0
+        self._discovery_gen: int = 0
+        self._scanning: bool = False
+        self._transferring: bool = False
+        self._scan_cancel = threading.Event()
+        self._transfer_cancel = threading.Event()
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(2)
+        self._active_workers: list[QRunnable] = []
+        self._discovery_signals = _DiscoverySignals(self)
+        self._discovery_signals.finished.connect(self._on_discovery_finished, Qt.ConnectionType.QueuedConnection)
+        self._scan_signals = _ScanSignals(self)
+        self._scan_signals.progress.connect(self._on_scan_progress, Qt.ConnectionType.QueuedConnection)
+        self._scan_signals.finished.connect(self._on_scan_finished, Qt.ConnectionType.QueuedConnection)
+        self._transfer_signals = _TransferSignals(self)
+        self._transfer_signals.progress.connect(self._on_transfer_progress, Qt.ConnectionType.QueuedConnection)
+        self._transfer_signals.finished.connect(self._on_transfer_finished, Qt.ConnectionType.QueuedConnection)
+        self._current_plan: list[ImportPlanEntry] = []
+        self._last_imported_folder: Path | None = None
+        self._last_imported_album_id: int | None = None
+
+        self._build_ui()
+        self.dest_panel.refresh_albums_list(self.catalog_repo)
+        self.apply_theme_mode(self._tokens.name)
+        self.refresh_sources()
+
+    def _build_ui(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.sources_panel = ImportSourcesPanel(self.splitter)
+        self.sources_panel.source_selected.connect(self.select_source)
+        self.sources_panel.refresh_requested.connect(self.refresh_sources)
+        self.sources_panel.browse_requested.connect(self.browse_source_folder)
+        self.sources_panel.add_pinned_requested.connect(self.add_pinned_folder)
+        self.sources_panel.browse_cloud_root_requested.connect(self.browse_cloud_root)
+        self.sources_panel.pin_requested.connect(self.pin_source)
+        self.sources_panel.unpin_requested.connect(self.unpin_source)
+        self.sources_panel.hide_requested.connect(self.hide_source)
+        self.sources_panel.unhide_requested.connect(self.unhide_source)
+        self.sources_panel.unhide_all_requested.connect(self.unhide_all_sources)
+        self.sources_panel.remove_recent_requested.connect(self.remove_recent_source)
+        self.sources_panel.clear_recent_requested.connect(self.clear_recent_folders)
+        self.sources_panel.scan_entire_drive_requested.connect(self.scan_entire_drive)
+
+        # Center Review Area
+        center = QWidget(self.splitter)
+        clay = QVBoxLayout(center)
+        clay.setContentsMargins(0, 0, 0, 0)
+        clay.setSpacing(0)
+
+        # Single-line Filter & Status Strip
+        self.filter_strip = QFrame(center)
+        flay = QHBoxLayout(self.filter_strip)
+        flay.setContentsMargins(10, 6, 10, 6)
+        flay.setSpacing(6)
+
+        self._filter_buttons: dict[str, QPushButton] = {}
+        for mode_key, label in (("all", "All (0)"), ("photos", "Photos (0)"), ("raw", "RAW (0)"), ("videos", "Videos (0)")):
+            btn = QPushButton(label, self.filter_strip)
+            btn.setCheckable(True)
+            btn.setChecked(mode_key == "all")
+            btn.clicked.connect(lambda _c=False, mk=mode_key: self.set_filter_mode(mk))
+            self._filter_buttons[mode_key] = btn
+            flay.addWidget(btn)
+
+        self.btn_date_filter = QToolButton(self.filter_strip)
+        self.btn_date_filter.setText("All dates ▾")
+        self.btn_date_filter.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self._date_filter_menu = QMenu(self.btn_date_filter)
+        self._date_filter_labels: dict[str, str] = {
+            "all": "All dates",
+            "today": "Today",
+            "7d": "Last 7 days",
+            "30d": "Last 30 days",
+            "this_month": "This month",
+            "this_year": "This year",
+        }
+        for key, lbl in self._date_filter_labels.items():
+            act = self._date_filter_menu.addAction(lbl)
+            act.triggered.connect(lambda _c=False, dk=key: self.set_date_filter(dk))
+        self.btn_date_filter.setMenu(self._date_filter_menu)
+        flay.addWidget(self.btn_date_filter)
+
+        self.btn_sort_order = QPushButton(
+            "↓ Newest" if self._sort_newest_first else "↑ Oldest", self.filter_strip
+        )
+        self.btn_sort_order.setToolTip("Toggle date sort order (newest first / oldest first)")
+        self.btn_sort_order.clicked.connect(lambda: self.set_sort_newest_first(not self._sort_newest_first))
+        flay.addWidget(self.btn_sort_order)
+
+        self.btn_group_by = QToolButton(self.filter_strip)
+        self.btn_group_by.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_group_by.setToolTip("Choose how items are grouped in the import grid")
+        self._group_by_menu = QMenu(self.btn_group_by)
+        self._group_by_menu_labels: list[tuple[str, str]] = [
+            ("date", "Date (Day)"),
+            ("month", "Month"),
+            ("folder", "Source Folder"),
+            ("none", "None (Flat)"),
+        ]
+        self._group_by_button_labels: dict[str, str] = {
+            "date": "Date",
+            "month": "Month",
+            "folder": "Folder",
+            "none": "None",
+        }
+        for key, lbl in self._group_by_menu_labels:
+            act = self._group_by_menu.addAction(lbl)
+            act.triggered.connect(lambda _c=False, gk=key: self.set_group_by(gk))
+        self.btn_group_by.setMenu(self._group_by_menu)
+        self.btn_group_by.setText(f"Group: {self._group_by_button_labels.get(self._group_by, 'Date')} ▾")
+        flay.addWidget(self.btn_group_by)
+
+        self.chk_hide_imported = QCheckBox("Hide already imported (0)", self.filter_strip)
+        self.chk_hide_imported.setChecked(True)
+        self.chk_hide_imported.toggled.connect(self.set_hide_imported)
+        flay.addWidget(self.chk_hide_imported)
+
+        flay.addStretch(1)
+
+        self.txt_search = QLineEdit(self.filter_strip)
+        self.txt_search.setPlaceholderText("Filter by filename…")
+        self.txt_search.setClearButtonEnabled(True)
+        self.txt_search.setFixedWidth(180)
+        self.txt_search.textChanged.connect(lambda _t: self._rebuild_groups_and_refresh())
+        flay.addWidget(self.txt_search)
+        clay.addWidget(self.filter_strip)
+
+        # Inline completion / disconnect / info banner
+        self._banner_tone: str = "info"
+        self.banner = QFrame(center)
+        self.banner.setVisible(False)
+        blay = QHBoxLayout(self.banner)
+        blay.setContentsMargins(12, 5, 12, 5)
+        blay.setSpacing(8)
+        self.lbl_banner = QLabel("", self.banner)
+        self.lbl_banner.setWordWrap(True)
+        blay.addWidget(self.lbl_banner, 1)
+        self.btn_banner_last_30d = QPushButton("Select Last 30 Days Only", self.banner)
+        self.btn_banner_last_30d.setVisible(False)
+        self.btn_banner_last_30d.clicked.connect(self.select_last_30_days_only)
+        blay.addWidget(self.btn_banner_last_30d)
+        self.btn_banner_view = QPushButton("View Imported Photos", self.banner)
+        self.btn_banner_view.setVisible(False)
+        self.btn_banner_view.clicked.connect(
+            lambda: self.view_imported_requested.emit(self._last_imported_folder, self._last_imported_album_id)
+        )
+        blay.addWidget(self.btn_banner_view)
+        self.btn_banner_resume = QPushButton("Refresh & Resume", self.banner)
+        self.btn_banner_resume.setVisible(False)
+        self.btn_banner_resume.clicked.connect(lambda: (self.banner.setVisible(False), self.refresh_sources()))
+        blay.addWidget(self.btn_banner_resume)
+        self.btn_banner_dismiss = QPushButton("Keep Importing", self.banner)
+        self.btn_banner_dismiss.clicked.connect(lambda: self.banner.setVisible(False))
+        blay.addWidget(self.btn_banner_dismiss)
+        clay.addWidget(self.banner)
+
+        # Center stack: Grid vs Empty/No-Device state
+        self.center_stack = QStackedWidget(center)
+        self.grid_view = ImportGridView(self.center_stack)
+        self.grid_view.selection_changed.connect(self._recompute_plan_and_totals)
+        self.grid_view.group_event_name_changed.connect(self._on_group_event_name_changed)
+        self.grid_view.quick_preview_requested.connect(self.open_quick_preview)
+        self.grid_view.card_size_changed.connect(self.card_size_changed.emit)
+        self.center_stack.addWidget(self.grid_view)
+
+        self.empty_card = QWidget(self.center_stack)
+        elay = QVBoxLayout(self.empty_card)
+        elay.addStretch(1)
+        self.lbl_empty_title = QLabel("Ready to Import Photos & Videos", self.empty_card)
+        self.lbl_empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_empty_title.setStyleSheet("font-size: 13pt; font-weight: 700;")
+        elay.addWidget(self.lbl_empty_title)
+        self.lbl_empty_sub = QLabel(
+            "Connect a camera or smartphone (unlock your phone if prompted), insert an SD card, or pick a folder.",
+            self.empty_card,
+        )
+        self.lbl_empty_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_empty_sub.setWordWrap(True)
+        elay.addWidget(self.lbl_empty_sub)
+        ebtns = QHBoxLayout()
+        ebtns.addStretch(1)
+        self.btn_empty_browse = QPushButton("Browse for Folder…", self.empty_card)
+        self.btn_empty_browse.clicked.connect(self.browse_source_folder)
+        ebtns.addWidget(self.btn_empty_browse)
+        self.btn_empty_refresh = QPushButton("Refresh Devices", self.empty_card)
+        self.btn_empty_refresh.clicked.connect(self.refresh_sources)
+        ebtns.addWidget(self.btn_empty_refresh)
+        ebtns.addStretch(1)
+        elay.addLayout(ebtns)
+        elay.addStretch(1)
+        self.center_stack.addWidget(self.empty_card)
+        clay.addWidget(self.center_stack, 1)
+
+        # Right Destination Inspector
+        self.dest_panel = ImportDestinationPanel(self.splitter)
+        self.dest_panel.options_changed.connect(self._recompute_plan_and_totals)
+        self.dest_panel.import_requested.connect(self.start_import)
+        self.dest_panel.cancel_requested.connect(self.cancel_import)
+        self.dest_panel.preview_folder_clicked.connect(self.scroll_to_destination_folder)
+
+        self.splitter.addWidget(self.sources_panel)
+        self.splitter.addWidget(center)
+        self.splitter.addWidget(self.dest_panel)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setStretchFactor(2, 0)
+        self.splitter.setSizes([224, 660, 328])
+        root.addWidget(self.splitter)
+        self.center_stack.setCurrentWidget(self.empty_card)
+
+    # ------------------------------------------------------------------
+    # Public API & Zoom
+    # ------------------------------------------------------------------
+
+    def card_size(self) -> int:
+        return self.grid_view.card_size()
+
+    def set_card_size(self, px: int) -> None:
+        self.grid_view.set_card_size(px)
+
+    def set_sources_pane_visible(self, visible: bool) -> None:
+        self.sources_panel.setVisible(bool(visible))
+
+    def _load_sort_newest_first(self) -> bool:
+        try:
+            raw = get_app_settings().value("import/sort_newest_first", True)
+            if isinstance(raw, bool):
+                return raw
+            return str(raw).strip().lower() not in ("false", "0", "no")
+        except Exception:
+            return True
+
+    def _load_group_by(self) -> str:
+        try:
+            raw = str(get_app_settings().value("import/group_by", "date") or "date").strip().lower()
+            return raw if raw in ("date", "month", "folder", "none") else "date"
+        except Exception:
+            return "date"
+
+    def set_group_by(self, mode: str) -> None:
+        valid = ("date", "month", "folder", "none")
+        self._group_by = mode if mode in valid else "date"
+        lbl = self._group_by_button_labels.get(self._group_by, "Date")
+        self.btn_group_by.setText(f"Group: {lbl} ▾")
+        try:
+            get_app_settings().setValue("import/group_by", self._group_by)
+        except Exception:
+            pass
+        self._rebuild_groups_and_refresh()
+
+    def scan_entire_drive(self, src: ImportSourceInfo) -> None:
+        root = src.drive_root or src.path
+        if root is None or not root.is_dir():
+            return
+        drive_label = str(root).rstrip("\\/")
+        full_src = ImportSourceInfo(
+            source_id=f"{src.source_id}:full",
+            label=f"Removable Drive ({drive_label})",
+            kind="sd_card",
+            path=root,
+            has_dcim=src.has_dcim,
+            drive_root=None,
+        )
+        self.select_source(full_src)
+
+    def scroll_to_destination_folder(self, rel_path: str) -> None:
+        target_rel = "" if rel_path == "." else rel_path
+        for entry in self._current_plan:
+            entry_rel = entry.rel_folder or ""
+            if entry_rel == target_rel:
+                self.grid_view.scroll_to_item_id(entry.candidate.item_id)
+                return
+
+    def set_date_filter(self, mode: str) -> None:
+        valid = ("all", "today", "7d", "30d", "this_month", "this_year")
+        self._date_filter = mode if mode in valid else "all"
+        lbl = self._date_filter_labels.get(self._date_filter, "All dates")
+        self.btn_date_filter.setText(f"{lbl} ▾")
+        self._rebuild_groups_and_refresh()
+
+    def set_sort_newest_first(self, newest_first: bool) -> None:
+        self._sort_newest_first = bool(newest_first)
+        self.btn_sort_order.setText("↓ Newest" if self._sort_newest_first else "↑ Oldest")
+        try:
+            get_app_settings().setValue("import/sort_newest_first", self._sort_newest_first)
+        except Exception:
+            pass
+        self._rebuild_groups_and_refresh()
+
+    def select_last_30_days_only(self) -> None:
+        cutoff = datetime.now() - timedelta(days=30)
+        for c in self._all_candidates:
+            keep = c.dup_status == "new" and c.date_taken >= cutoff
+            c.selected = keep
+            if c.companion_item is not None:
+                c.companion_item.selected = keep
+        self.set_date_filter("30d")
+        self.banner.setVisible(False)
+
+    def _matches_date_filter(self, dt: datetime, now: datetime | None = None) -> bool:
+        mode = self._date_filter
+        if mode == "all":
+            return True
+        ref = now or datetime.now()
+        if mode == "today":
+            return dt.date() == ref.date()
+        if mode == "7d":
+            return dt >= (ref - timedelta(days=7))
+        if mode == "30d":
+            return dt >= (ref - timedelta(days=30))
+        if mode == "this_month":
+            return dt.year == ref.year and dt.month == ref.month
+        if mode == "this_year":
+            return dt.year == ref.year
+        return True
+
+    def set_filter_mode(self, mode: str) -> None:
+        self._filter_mode = mode if mode in ("all", "photos", "raw", "videos") else "all"
+        for k, b in self._filter_buttons.items():
+            b.setChecked(k == self._filter_mode)
+        self._style_filter_buttons()
+        self._rebuild_groups_and_refresh()
+
+    def set_hide_imported(self, hide: bool) -> None:
+        self._hide_imported = bool(hide)
+        self.chk_hide_imported.blockSignals(True)
+        self.chk_hide_imported.setChecked(self._hide_imported)
+        self.chk_hide_imported.blockSignals(False)
+        self._rebuild_groups_and_refresh()
+
+    def set_raw_jpeg_mode(self, mode: str) -> None:
+        if mode in ("both", "raw_only", "jpg_only"):
+            self._raw_jpeg_mode = mode
+            self._recompute_plan_and_totals()
+
+    def select_all_new(self) -> None:
+        for c in self._all_candidates:
+            val = (c.dup_status == "new")
+            c.selected = val
+            if c.companion_item is not None:
+                c.companion_item.selected = val
+        self.grid_view.viewport().update()
+        self._recompute_plan_and_totals()
+
+    def select_none(self) -> None:
+        for c in self._all_candidates:
+            c.selected = False
+            if c.companion_item is not None:
+                c.companion_item.selected = False
+        self.grid_view.viewport().update()
+        self._recompute_plan_and_totals()
+
+    def _load_str_list_setting(self, key: str, *, limit: int | None = None) -> list[str]:
+        try:
+            raw = get_app_settings().value(key, [])
+            if isinstance(raw, list):
+                items = [str(x).strip() for x in raw if str(x).strip()]
+            elif isinstance(raw, str) and raw.strip():
+                items = [raw.strip()]
+            else:
+                items = []
+            return items[:limit] if limit is not None else items
+        except Exception:
+            return []
+
+    def _save_str_list_setting(self, key: str, items: list[str]) -> None:
+        try:
+            get_app_settings().setValue(key, items)
+        except Exception:
+            pass
+
+    def _load_recent_folders(self) -> list[str]:
+        return self._load_str_list_setting("import/recent_folders", limit=6)
+
+    def _save_recent_folder(self, folder: Path) -> None:
+        norm = str(folder)
+        rec = [r for r in self._load_recent_folders() if os.path.normcase(r) != os.path.normcase(norm)]
+        rec.insert(0, norm)
+        self._save_str_list_setting("import/recent_folders", rec[:6])
+
+    def _load_pinned_folders(self) -> list[str]:
+        return self._load_str_list_setting("import/pinned_folders")
+
+    def _load_hidden_source_ids(self) -> list[str]:
+        return self._load_str_list_setting("import/hidden_sources")
+
+    def _norm_real_key(self, p: Path | str) -> str:
+        try:
+            return os.path.normcase(os.path.realpath(str(p)))
+        except OSError:
+            return os.path.normcase(os.path.normpath(str(p)))
+
+    def add_pinned_folder(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "Choose Folder to Pin to Sources")
+        if not chosen:
+            return
+        p = Path(chosen)
+        norm = self._norm_real_key(p)
+        pinned = self._load_pinned_folders()
+        if not any(self._norm_real_key(x) == norm for x in pinned):
+            pinned.append(str(p))
+            self._save_str_list_setting("import/pinned_folders", pinned)
+        self.refresh_sources()
+
+    def browse_cloud_root(self, cloud_root: Path | str, provider_label: str = "Cloud Drive") -> None:
+        start = str(cloud_root) if cloud_root else ""
+        chosen = QFileDialog.getExistingDirectory(self, f"Browse {provider_label} Folder", start)
+        if not chosen:
+            return
+        self.select_source_path(Path(chosen))
+
+    def pin_source(self, src: ImportSourceInfo) -> None:
+        if src.path is None:
+            return
+        norm = self._norm_real_key(src.path)
+        pinned = self._load_pinned_folders()
+        if not any(self._norm_real_key(x) == norm for x in pinned):
+            pinned.append(str(src.path))
+            self._save_str_list_setting("import/pinned_folders", pinned)
+        # Ensure it's not hidden if explicitly pinned
+        hidden = [sid for sid in self._load_hidden_source_ids() if sid != src.source_id]
+        self._save_str_list_setting("import/hidden_sources", hidden)
+        self.refresh_sources()
+
+    def unpin_source(self, src: ImportSourceInfo) -> None:
+        if src.path is None:
+            return
+        norm = self._norm_real_key(src.path)
+        pinned = [x for x in self._load_pinned_folders() if self._norm_real_key(x) != norm]
+        self._save_str_list_setting("import/pinned_folders", pinned)
+        self.refresh_sources()
+
+    def hide_source(self, src: ImportSourceInfo) -> None:
+        hidden = self._load_hidden_source_ids()
+        if src.source_id not in hidden:
+            hidden.append(src.source_id)
+            self._save_str_list_setting("import/hidden_sources", hidden)
+        self.refresh_sources()
+
+    def unhide_source(self, source_id: str) -> None:
+        hidden = [sid for sid in self._load_hidden_source_ids() if sid != source_id]
+        self._save_str_list_setting("import/hidden_sources", hidden)
+        self.refresh_sources()
+
+    def unhide_all_sources(self) -> None:
+        self._save_str_list_setting("import/hidden_sources", [])
+        self.refresh_sources()
+
+    def remove_recent_source(self, src: ImportSourceInfo) -> None:
+        if src.path is None:
+            return
+        norm = self._norm_real_key(src.path)
+        rec = [r for r in self._load_recent_folders() if self._norm_real_key(r) != norm]
+        self._save_str_list_setting("import/recent_folders", rec)
+        self.refresh_sources()
+
+    def clear_recent_folders(self) -> None:
+        self._save_str_list_setting("import/recent_folders", [])
+        self.refresh_sources()
+
+    def refresh_sources(self) -> None:
+        """Runs import source discovery off-thread so WPD COM enumeration never stalls the UI."""
+        self._start_source_discovery(auto_select_new=False)
+
+    def on_usb_device_change(self) -> None:
+        """Handles debounced USB hot-plug arrival/removal events while Import Workspace is open."""
+        if self._transferring:
+            return
+        self._start_source_discovery(auto_select_new=True)
+
+    def _start_source_discovery(self, *, auto_select_new: bool) -> None:
+        self._discovery_gen += 1
+        worker = _SourceDiscoveryWorker(
+            self._discovery_gen,
+            self._load_recent_folders(),
+            self._load_pinned_folders(),
+            self._load_hidden_source_ids(),
+            auto_select_new,
+            self._discovery_signals,
+        )
+        self._active_workers.append(worker)
+        self._pool.start(worker)
+
+    def _on_discovery_finished(self, gen: int, sources_obj: object, auto_select_new: bool) -> None:
+        if gen != self._discovery_gen:
+            return
+        sources = list(sources_obj) if isinstance(sources_obj, list) else []
+        self._apply_discovered_sources(sources, auto_select_new=auto_select_new)
+
+    def _apply_discovered_sources(
+        self,
+        sources: list[ImportSourceInfo],
+        *,
+        auto_select_new: bool = False,
+    ) -> None:
+        hidden_set = set(self._load_hidden_source_ids())
+        visible_sources = [s for s in sources if s.source_id not in hidden_set]
+        hidden_sources = [s for s in sources if s.source_id in hidden_set]
+
+        prev_ids = {s.source_id for s in self._sources}
+        self._sources = visible_sources
+        self._hidden_sources = hidden_sources
+        new_ids = {s.source_id for s in self._sources}
+
+        active_id = self._active_source.source_id if self._active_source else None
+        if active_id is not None and active_id not in new_ids:
+            active_id = None
+        self.sources_panel.set_sources(
+            self._sources,
+            active_id=active_id,
+            hidden_sources=self._hidden_sources,
+        )
+
+        if auto_select_new and not self._all_candidates and not self._scanning:
+            newly_arrived = [
+                s for s in self._sources
+                if s.source_id not in prev_ids and s.kind in ("mtp", "sd_card")
+            ]
+            if newly_arrived:
+                self.select_source(newly_arrived[0])
+                return
+
+        if not self._sources and not self._all_candidates and not self._scanning:
+            self._show_empty("No devices or folders found", "Connect a camera or SD card, or click Browse for Folder…")
+
+    def browse_source_folder(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "Choose Folder to Import From")
+        if not chosen:
+            return
+        p = Path(chosen)
+        self._save_recent_folder(p)
+        src = ImportSourceInfo(
+            source_id=f"folder:{os.path.normcase(os.path.normpath(str(p)))}",
+            label=f"Folder: {p.name or str(p)}",
+            kind="folder",
+            path=p,
+            has_dcim=(p / "DCIM").is_dir(),
+        )
+        self.refresh_sources()
+        self.sources_panel.set_active_source_id(src.source_id)
+        self.select_source(src)
+
+    def select_source_path(self, source_path: Path | str) -> None:
+        p = Path(source_path)
+        if not p.is_dir():
+            return
+        self._save_recent_folder(p)
+        src = ImportSourceInfo(
+            source_id=f"folder:{os.path.normcase(os.path.normpath(str(p)))}",
+            label=f"Folder: {p.name or str(p)}",
+            kind="folder",
+            path=p,
+            has_dcim=(p / "DCIM").is_dir(),
+        )
+        self.refresh_sources()
+        self.sources_panel.set_active_source_id(src.source_id)
+        self.select_source(src)
+
+    def select_source(self, source: ImportSourceInfo) -> None:
+        self._cancel_scan()
+        self.grid_view.cancel_thumbnails()
+        self.banner.setVisible(False)
+        self._active_source = source
+        self.sources_panel.set_active_source_id(source.source_id)
+        self.dest_panel.set_is_mtp_source(source.kind == "mtp")
+        self._all_candidates = []
+        self._groups = []
+        self.grid_view.set_groups([], clear_cache=True)
+        self._scanning = True
+        self._scan_gen += 1
+        self._scan_cancel = threading.Event()
+        self._show_empty(f"Scanning {source.label}…", "Discovering photos and videos without modifying your device.")
+        self.summary_state_changed.emit(f"Scanning {source.label}…")
+
+        worker = _ImportScanWorker(
+            self._scan_gen, source, self.catalog_repo, self._scan_cancel, self._scan_signals
+        )
+        self._active_workers.append(worker)
+        self._pool.start(worker)
+
+    def _on_scan_progress(self, gen: int, count: int) -> None:
+        if gen != self._scan_gen:
+            return
+        self.lbl_empty_sub.setText(f"Found {count} media file(s)…")
+        self.summary_state_changed.emit(f"Scanning… {count} found")
+
+    def _on_scan_finished(
+        self, gen: int, candidates_obj: object, locations_obj: object, err_msg: str
+    ) -> None:
+        if gen != self._scan_gen:
+            return
+        self._scanning = False
+        if err_msg:
+            self._show_banner(f"Could not read source: {err_msg}", tone="warning")
+            self._show_empty("Unable to read source", "Make sure your device is unlocked and try Refresh Devices.")
+            self.summary_state_changed.emit("Import scan failed")
+            return
+
+        self._all_candidates = list(candidates_obj) if isinstance(candidates_obj, list) else []
+        self._group_locations = dict(locations_obj) if isinstance(locations_obj, dict) else {}
+
+        self._rebuild_groups_and_refresh()
+        self._maybe_show_large_source_banner()
+        self.summary_state_changed.emit(f"Found {len(self._all_candidates)} items")
+
+    def _maybe_show_large_source_banner(self) -> None:
+        new_items = [c for c in self._all_candidates if c.dup_status == "new"]
+        sel_bytes = sum(c.file_size for c in new_items if c.selected)
+        ten_gb = 10 * 1024 * 1024 * 1024
+        if len(new_items) > 500 or sel_bytes > ten_gb:
+            self._show_banner(
+                f"{len(new_items):,} new items found — filter by date or select the days you want to import.",
+                show_last_30d=True,
+            )
+
+    def _filtered_candidates(self) -> list[ImportCandidate]:
+        q = self.txt_search.text().strip().lower()
+        now = datetime.now()
+        out: list[ImportCandidate] = []
+        for c in self._all_candidates:
+            if self._hide_imported and c.dup_status != "new":
+                continue
+            if not self._matches_date_filter(c.date_taken, now):
+                continue
+            if self._filter_mode == "photos" and (c.is_video or c.is_raw):
+                continue
+            if self._filter_mode == "raw" and not (c.is_raw or (c.companion_item is not None and c.companion_item.is_raw)):
+                continue
+            if self._filter_mode == "videos" and not c.is_video:
+                continue
+            if q and q not in c.filename.lower():
+                continue
+            out.append(c)
+        return out
+
+    def _rebuild_groups_and_refresh(self) -> None:
+        total = len(self._all_candidates)
+        photos_cnt = sum(1 for c in self._all_candidates if not c.is_video and not c.is_raw)
+        raw_cnt = sum(1 for c in self._all_candidates if c.is_raw or (c.companion_item is not None and c.companion_item.is_raw))
+        vid_cnt = sum(1 for c in self._all_candidates if c.is_video)
+        dup_cnt = sum(1 for c in self._all_candidates if c.dup_status != "new")
+
+        self._filter_buttons["all"].setText(f"All ({total})")
+        self._filter_buttons["photos"].setText(f"Photos ({photos_cnt})")
+        self._filter_buttons["raw"].setText(f"RAW ({raw_cnt})")
+        self._filter_buttons["videos"].setText(f"Videos ({vid_cnt})")
+        self.chk_hide_imported.setText(f"Hide already imported ({dup_cnt})")
+
+        filtered = self._filtered_candidates()
+        groups: list[ImportGroupData] = []
+        mode = self._group_by
+
+        if mode == "none":
+            if filtered:
+                items = sorted(filtered, key=lambda it: it.date_taken, reverse=self._sort_newest_first)
+                gkey = "all"
+                groups.append(
+                    ImportGroupData(
+                        group_key=gkey,
+                        title="All Items",
+                        items=items,
+                        event_name=self._group_events.get(gkey, ""),
+                    )
+                )
+        elif mode == "month":
+            by_month: dict[str, list[ImportCandidate]] = defaultdict(list)
+            for c in filtered:
+                by_month[c.date_taken.strftime("%Y-%m")].append(c)
+            for month_key in sorted(by_month.keys(), reverse=self._sort_newest_first):
+                items = sorted(by_month[month_key], key=lambda it: it.date_taken, reverse=self._sort_newest_first)
+                try:
+                    title = datetime.strptime(month_key, "%Y-%m").strftime("%B %Y")
+                except ValueError:
+                    title = month_key
+                groups.append(
+                    ImportGroupData(
+                        group_key=month_key,
+                        title=title,
+                        items=items,
+                        event_name=self._group_events.get(month_key, ""),
+                    )
+                )
+        elif mode == "folder":
+            src_root = self._active_source.path if self._active_source is not None else None
+            by_folder: dict[str, tuple[str, list[ImportCandidate]]] = {}
+            for c in filtered:
+                rel_str = ""
+                if src_root is not None:
+                    try:
+                        rel_parent = c.source_path.parent.relative_to(src_root)
+                        rel_str = rel_parent.as_posix()
+                    except ValueError:
+                        rel_str = c.source_path.parent.name
+                else:
+                    rel_str = c.source_path.parent.as_posix()
+                if not rel_str or rel_str == ".":
+                    gkey = "folder:."
+                    title = "Root folder"
+                else:
+                    gkey = f"folder:{rel_str}"
+                    title = rel_str.replace("/", " / ")
+                if gkey not in by_folder:
+                    by_folder[gkey] = (title, [])
+                by_folder[gkey][1].append(c)
+            for gkey in sorted(by_folder.keys(), key=lambda k: by_folder[k][0].lower()):
+                title, raw_items = by_folder[gkey]
+                items = sorted(raw_items, key=lambda it: it.date_taken, reverse=self._sort_newest_first)
+                groups.append(
+                    ImportGroupData(
+                        group_key=gkey,
+                        title=title,
+                        items=items,
+                        event_name=self._group_events.get(gkey, ""),
+                    )
+                )
+        else:
+            by_day: dict[str, list[ImportCandidate]] = defaultdict(list)
+            for c in filtered:
+                by_day[c.date_taken.strftime("%Y-%m-%d")].append(c)
+            for day_key in sorted(by_day.keys(), reverse=self._sort_newest_first):
+                items = sorted(by_day[day_key], key=lambda it: it.date_taken, reverse=self._sort_newest_first)
+                try:
+                    title = datetime.strptime(day_key, "%Y-%m-%d").strftime("%d %b %Y")
+                except ValueError:
+                    title = day_key
+                groups.append(
+                    ImportGroupData(
+                        group_key=day_key,
+                        title=title,
+                        items=items,
+                        event_name=self._group_events.get(day_key, ""),
+                        suggested_location=self._group_locations.get(day_key, ""),
+                    )
+                )
+
+        self._groups = groups
+        self.grid_view.set_groups(groups)
+        if not groups:
+            if self._all_candidates and self._hide_imported and dup_cnt == len(self._all_candidates):
+                self._show_empty("All items are already imported", "Turn off 'Hide already imported' to inspect skipped items.")
+            elif not self._all_candidates:
+                self._show_empty("Ready to Import Photos & Videos", "Select a source on the left or click Browse for Folder…")
+            else:
+                self._show_empty("No matching items", "Try clearing your filename filter or switching filter tabs.")
+        else:
+            self.center_stack.setCurrentWidget(self.grid_view)
+
+        self._recompute_plan_and_totals()
+
+    def _on_group_event_name_changed(self, group_key: str, text: str) -> None:
+        self._group_events[group_key] = text
+        self._recompute_plan_and_totals()
+
+    def status_summary_text(self) -> str:
+        """Returns a concise status-bar summary string for MainWindow._update_status_counts()."""
+        if self._scanning:
+            return "Scanning…"
+        total = len(self._all_candidates)
+        if total == 0:
+            return "No items"
+        sel_entries = self._current_plan
+        sel_count = len(sel_entries)
+        total_bytes = sum(e.candidate.file_size for e in sel_entries)
+        if sel_count <= 0:
+            return f"{total:,} {'item' if total == 1 else 'items'} · 0 selected"
+        if total_bytes >= 1024 * 1024 * 1024:
+            sz_txt = f"{total_bytes / (1024.0 ** 3):.1f} GB"
+        elif total_bytes >= 1024 * 1024:
+            sz_txt = f"{total_bytes / (1024.0 ** 2):.1f} MB"
+        else:
+            sz_txt = f"{max(1, total_bytes // 1024)} KB"
+        return f"{total:,} {'item' if total == 1 else 'items'} · {sel_count:,} selected ({sz_txt})"
+
+    def _recompute_plan_and_totals(self) -> None:
+        effective_events = dict(self._group_events)
+        if self._group_by != "date":
+            for g in self._groups:
+                ev = (g.event_name or "").strip()
+                if not ev:
+                    continue
+                for it in g.items:
+                    effective_events[it.item_id] = ev
+        entries, folder_summary = plan_import_destinations(
+            self._all_candidates,
+            self.dest_panel.dest_root(),
+            folder_template=self.dest_panel.folder_template(),
+            filename_template=self.dest_panel.filename_template(),
+            group_events=effective_events,
+            raw_jpeg_mode=self._raw_jpeg_mode,  # type: ignore[arg-type]
+            backup_root=self.dest_panel.backup_root(),
+        )
+        self._current_plan = entries
+        self.dest_panel.update_folder_preview(folder_summary, newest_first=self._sort_newest_first)
+        total_bytes = sum(e.candidate.file_size for e in entries)
+        self.dest_panel.update_import_button(len(entries), total_bytes)
+        if not self._scanning and not self._transferring:
+            self.summary_state_changed.emit(self.status_summary_text())
+
+    def open_quick_preview(self, item_id: str | None = None) -> None:
+        displayed = self.grid_view._all_displayed_candidates()
+        if not displayed:
+            return
+        target_id = item_id or (self.grid_view.focused_candidate().item_id if self.grid_view.focused_candidate() else None)
+        init_idx = 0
+        if target_id is not None:
+            for i, c in enumerate(displayed):
+                if c.item_id == target_id:
+                    init_idx = i
+                    break
+        from src.ui.import_workspace.import_preview import ImportQuickPreviewDialog
+
+        dlg = ImportQuickPreviewDialog(
+            displayed,
+            initial_index=init_idx,
+            theme_name=self._tokens.name,
+            cached_pixmap_fn=self.grid_view.cached_pixmap,
+            parent=self,
+        )
+        dlg.candidate_updated.connect(lambda _iid: (self.grid_view.viewport().update(), self._recompute_plan_and_totals()))
+        dlg.exec()
+
+    def start_import(self) -> None:
+        if self._transferring or not self._current_plan:
+            return
+        self.grid_view.cancel_thumbnails()
+        self.banner.setVisible(False)
+        self._transferring = True
+        self._transfer_cancel = threading.Event()
+        entries = list(self._current_plan)
+        self.dest_panel.set_transfer_progress(True, 0, len(entries), f"Starting import of {len(entries)} item(s)…")
+        self.summary_state_changed.emit(f"Importing {len(entries)} items…")
+
+        worker = _ImportTransferWorker(
+            entries=entries,
+            catalog_repo=self.catalog_repo,
+            transfer_mode=self.dest_panel.transfer_mode(),
+            delete_source=self.dest_panel.delete_source_after(),
+            backup_root=self.dest_panel.backup_root(),
+            dest_root=self.dest_panel.dest_root(),
+            apply_options=self.dest_panel.apply_on_import_options(),
+            cancel_ev=self._transfer_cancel,
+            signals=self._transfer_signals,
+        )
+        self._active_workers.append(worker)
+        self._pool.start(worker)
+
+    def cancel_import(self) -> None:
+        self._transfer_cancel.set()
+
+    def _on_transfer_progress(self, done: int, total: int, filename: str) -> None:
+        msg = f"Importing {done} of {total}: {filename}"
+        self.dest_panel.set_transfer_progress(True, done, total, msg)
+        self.summary_state_changed.emit(msg)
+
+    def _on_transfer_finished(self, summary_obj: object, _ingested_ids: object = None, album_id: object = None) -> None:
+        self._transferring = False
+        self.dest_panel.set_transfer_progress(False)
+        if not isinstance(summary_obj, ImportTransferSummary):
+            return
+
+        folder_count = len({str(p.parent) for p in summary_obj.imported_media_paths})
+        self._last_imported_folder = summary_obj.imported_media_paths[0].parent if summary_obj.imported_media_paths else None
+        self._last_imported_album_id = int(album_id) if isinstance(album_id, int) else None
+
+        if summary_obj.disconnected:
+            self._show_banner(
+                f"⚠ Device disconnected — {summary_obj.imported} imported safely. "
+                f"Reconnect and click Refresh to resume remaining {summary_obj.remaining}.",
+                tone="warning",
+                show_resume=True,
+            )
+            self.summary_state_changed.emit(
+                f"Disconnected after {summary_obj.imported} imported ({summary_obj.remaining} remaining)"
+            )
+        elif summary_obj.failed > 0:
+            self._show_banner(
+                f"Imported {summary_obj.imported} item(s) with {summary_obj.failed} error(s).",
+                tone="warning",
+                show_view=(summary_obj.imported > 0),
+            )
+            self.summary_state_changed.emit(f"Imported {summary_obj.imported}, {summary_obj.failed} failed")
+        else:
+            self._show_banner(
+                f"✓ Imported {summary_obj.imported} item(s) into {folder_count} folder(s)",
+                tone="success",
+                show_view=(summary_obj.imported > 0),
+            )
+            self.summary_state_changed.emit(f"Imported {summary_obj.imported} item(s)")
+
+        # Mark every successfully imported candidate (and its companion) as imported_before
+        imported_ids_set = {e.candidate.item_id for _dp, e in getattr(summary_obj, "imported_entries", ())}
+        if imported_ids_set:
+            for c in self._all_candidates:
+                comp = c.companion_item
+                if c.item_id in imported_ids_set or (comp is not None and comp.item_id in imported_ids_set):
+                    c.dup_status = "imported_before"
+                    c.selected = False
+                    if comp is not None:
+                        comp.dup_status = "imported_before"
+                        comp.selected = False
+
+        self.dest_panel.refresh_albums_list(self.catalog_repo)
+        self.import_completed.emit(list(summary_obj.created_folders), list(summary_obj.imported_media_paths))
+        self._rebuild_groups_and_refresh()
+
+    def _show_empty(self, title: str, subtitle: str) -> None:
+        self.lbl_empty_title.setText(title)
+        self.lbl_empty_sub.setText(subtitle)
+        self.center_stack.setCurrentWidget(self.empty_card)
+
+    def _style_banner(self) -> None:
+        tok = self._tokens
+        tone = getattr(self, "_banner_tone", "info")
+        if tone == "warning":
+            bg = tok.banner_info_bg or tok.bg_elevated
+            bdr = tok.banner_info_border or tok.warning
+            fg = tok.banner_info_text or tok.warning
+            dismiss_role = "secondary"
+        elif tone == "success":
+            bg = tok.bg_elevated
+            bdr = tok.border_subtle
+            fg = tok.success
+            dismiss_role = "secondary"
+        else:
+            bg = tok.bg_elevated
+            bdr = tok.border_subtle
+            fg = tok.text_secondary
+            dismiss_role = "ghost"
+        self.banner.setStyleSheet(
+            f"QFrame {{ background: {bg}; border-bottom: 1px solid {bdr}; }}"
+            f"QLabel {{ color: {fg}; font-size: 8.5pt; font-weight: {'600' if tone != 'info' else '500'}; background: transparent; }}"
+        )
+        self.btn_banner_last_30d.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))
+        self.btn_banner_view.setStyleSheet(button_qss("primary", theme_name=tok.name, compact=True))
+        self.btn_banner_resume.setStyleSheet(button_qss("primary", theme_name=tok.name, compact=True))
+        self.btn_banner_dismiss.setStyleSheet(button_qss(dismiss_role, theme_name=tok.name, compact=True))
+
+    def _show_banner(
+        self,
+        text: str,
+        *,
+        tone: str = "info",
+        show_view: bool = False,
+        show_resume: bool = False,
+        show_last_30d: bool = False,
+    ) -> None:
+        self._banner_tone = tone
+        self.lbl_banner.setText(text)
+        self.btn_banner_last_30d.setVisible(show_last_30d)
+        self.btn_banner_view.setVisible(show_view)
+        self.btn_banner_resume.setVisible(show_resume)
+        self.btn_banner_dismiss.setText("Keep Importing" if show_view else "Dismiss")
+        self._style_banner()
+        self.banner.setVisible(True)
+
+    def _cancel_scan(self) -> None:
+        self._scan_gen += 1
+        self._scan_cancel.set()
+        self._scanning = False
+
+    def shutdown_workers(self) -> None:
+        self._cancel_scan()
+        self._transfer_cancel.set()
+        self.grid_view.shutdown_workers()
+        self._pool.waitForDone(300)
+
+    def _style_filter_buttons(self) -> None:
+        tok = self._tokens
+        for btn in self._filter_buttons.values():
+            if btn.isChecked():
+                btn.setStyleSheet(
+                    f"QPushButton {{ background: {tok.accent}; color: {tok.text_on_accent}; "
+                    f"border: 1px solid {tok.accent_hover}; border-radius: 12px; padding: 3px 10px; font-size: 8.5pt; font-weight: 600; }}"
+                )
+            else:
+                btn.setStyleSheet(
+                    f"QPushButton {{ background: {tok.bg_input}; color: {tok.text_primary}; "
+                    f"border: 1px solid {tok.border_subtle}; border-radius: 12px; padding: 3px 10px; font-size: 8.5pt; }}"
+                    f"QPushButton:hover {{ background: {tok.bg_hover}; }}"
+                )
+
+    def apply_theme_mode(self, theme_name: str) -> None:
+        tok = get_theme_tokens(theme_name)
+        if self._applied_theme_name == tok.name:
+            return
+        self._applied_theme_name = tok.name
+        self._tokens = tok
+        self.setStyleSheet(f"ImportWorkspaceView {{ background: {tok.bg_surface}; }}")
+        self.filter_strip.setStyleSheet(
+            f"QFrame {{ background: {tok.bg_header or tok.bg_elevated}; border-bottom: 1px solid {tok.border_subtle}; }}"
+            f"QCheckBox {{ color: {tok.text_primary}; font-size: 8.5pt; }}"
+            f"QLineEdit {{ background: {tok.bg_input}; color: {tok.text_primary}; "
+            f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; padding: 3px 6px; font-size: 8.5pt; }}"
+        )
+        self._style_banner()
+        self.btn_date_filter.setStyleSheet(
+            button_qss("secondary", theme_name=tok.name, compact=True)
+            + " QToolButton::menu-indicator { image: none; width: 0px; }"
+        )
+        self._date_filter_menu.setStyleSheet(menu_stylesheet(theme_name=tok.name))
+        self.btn_sort_order.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))
+        self.btn_group_by.setStyleSheet(
+            button_qss("secondary", theme_name=tok.name, compact=True)
+            + " QToolButton::menu-indicator { image: none; width: 0px; }"
+        )
+        self._group_by_menu.setStyleSheet(menu_stylesheet(theme_name=tok.name))
+        self.empty_card.setStyleSheet(
+            f"QWidget {{ background: {tok.bg_surface}; }}"
+            f"QLabel {{ color: {tok.text_primary}; background: transparent; }}"
+        )
+        self.lbl_empty_sub.setStyleSheet(f"color: {tok.text_secondary}; font-size: 9.5pt;")
+        self.btn_empty_browse.setStyleSheet(button_qss("primary", theme_name=tok.name))
+        self.btn_empty_refresh.setStyleSheet(button_qss("secondary", theme_name=tok.name))
+        self._style_filter_buttons()
+        self.sources_panel.apply_theme_mode(tok.name)
+        self.grid_view.apply_theme_mode(tok.name)
+        self.dest_panel.apply_theme_mode(tok.name)

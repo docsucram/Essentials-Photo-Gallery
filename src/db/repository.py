@@ -367,7 +367,7 @@ def _format_month_year_group(epoch: int | None) -> str:
     return dt.strftime("%B %Y")
 
 
-class CatalogRepository:
+class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["ImportHistoryRepoMixin"]).ImportHistoryRepoMixin):
     """High-speed repository for catalog.db operations."""
 
     def __init__(self, engine: DualDatabaseEngine) -> None:
@@ -1446,18 +1446,14 @@ class CatalogRepository:
         if spec.media_ids is not None:
             if not spec.media_ids:
                 where_clauses.append("1 = 0")
-            elif len(spec.media_ids) <= 900:
+            elif len(spec.media_ids) <= 500:
                 placeholders = ",".join("?" for _ in spec.media_ids)
                 where_clauses.append(f"m.id IN ({placeholders})")
                 params.extend(spec.media_ids)
             else:
-                # For very large cluster selections (>900 IDs), chunk into OR clauses to prevent SQLite limit errors
-                id_subclauses = []
-                for chunk in _iter_id_chunks(spec.media_ids, 900):
-                    placeholders = ",".join("?" for _ in chunk)
-                    id_subclauses.append(f"m.id IN ({placeholders})")
-                    params.extend(chunk)
-                where_clauses.append(f"({' OR '.join(id_subclauses)})")
+                # Single bound JSON parameter avoids SQLite's max variable limit at any scale.
+                where_clauses.append("m.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
+                params.append(json.dumps([int(x) for x in spec.media_ids]))
 
         # 6c. Place / Location hierarchy filter (single or multi-selection from Places nav tree)
         eff_locs: list[tuple[str, str, str]] = [
@@ -1579,18 +1575,13 @@ class CatalogRepository:
                     where_clauses.append("1 = 0")
                 else:
                     id_list = sorted(matched_color_ids)
-                    if len(id_list) <= 900:
+                    if len(id_list) <= 500:
                         ph = ",".join("?" for _ in id_list)
                         where_clauses.append(f"m.id IN ({ph})")
                         params.extend(id_list)
                     else:
-                        sub_ors = []
-                        for i in range(0, len(id_list), 900):
-                            chunk = id_list[i : i + 900]
-                            ph = ",".join("?" for _ in chunk)
-                            sub_ors.append(f"m.id IN ({ph})")
-                            params.extend(chunk)
-                        where_clauses.append(f"({' OR '.join(sub_ors)})")
+                        where_clauses.append("m.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
+                        params.append(json.dumps([int(x) for x in id_list]))
 
         # 7. World Map Bounding Box filter (via media_rtree virtual table or media.lat/lon fallback)
         if spec.bbox is not None:

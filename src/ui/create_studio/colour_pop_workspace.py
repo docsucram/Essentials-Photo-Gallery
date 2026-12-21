@@ -6,7 +6,7 @@ from typing import Any
 
 import cv2
 import numpy as np
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QObject, QRectF, QRunnable, QSize, QThreadPool, Qt, Signal
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
@@ -45,6 +45,31 @@ from src.ui.icon_provider import make_wlpg_icon
 from src.ui.theme_tokens import get_theme_tokens
 
 
+class _SubjectMaskSignals(QObject):
+    finished = Signal(int, object, str)  # (gen, mask_or_none, err_msg)
+
+
+class _SubjectMaskWorker(QRunnable):
+    def __init__(self, gen: int, image_bgr: np.ndarray, signals: _SubjectMaskSignals) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self._gen = gen
+        self._image_bgr = image_bgr
+        self._signals = signals
+
+    def run(self) -> None:
+        mask = None
+        err = ""
+        try:
+            mask = estimate_subject_mask(self._image_bgr)
+        except Exception as exc:
+            err = str(exc)
+        try:
+            self._signals.finished.emit(self._gen, mask, err)
+        except RuntimeError:
+            pass
+
+
 class ColourPopWorkspace(CreateWorkspaceBase):
     """Full-window integrated Colour Pop workspace with brush, eyedropper, and Quick Styles tray."""
 
@@ -79,13 +104,17 @@ class ColourPopWorkspace(CreateWorkspaceBase):
             self.proxy_scale = 1.0
             self.proxy_bgr = self.original_bgr.copy()
 
-        full_mask = estimate_subject_mask(self.original_bgr)
-        self.proxy_mask = cv2.resize(
-            full_mask, (self.proxy_bgr.shape[1], self.proxy_bgr.shape[0]), interpolation=cv2.INTER_LINEAR
-        )
+        self.proxy_mask = np.ones((self.proxy_bgr.shape[0], self.proxy_bgr.shape[1]), dtype=np.float32)
 
         self.undo_stack: list[np.ndarray] = [self.proxy_mask.copy()]
         self.redo_stack: list[np.ndarray] = []
+        self._closed = False
+        self._mask_gen = 0
+        self._mask_worker: _SubjectMaskWorker | None = None
+        self._mask_signals = _SubjectMaskSignals(self)
+        self._mask_signals.finished.connect(
+            self._on_subject_mask_ready, Qt.ConnectionType.QueuedConnection
+        )
 
         self.brush_mode = "keep_color"
         self.brush_radius = 28
@@ -111,6 +140,8 @@ class ColourPopWorkspace(CreateWorkspaceBase):
         self._build_inspector_ui()
         self.apply_theme_mode("wlpg_aero")
         self._refresh_canvas()
+        self.lbl_status.setText("Detecting subject…")
+        self._start_subject_mask_worker(reset_undo=True)
 
     # ------------------------------------------------------------------
     # Workspace Contract
@@ -805,14 +836,50 @@ class ColourPopWorkspace(CreateWorkspaceBase):
         self._fast_refresh_proxy()
         self.lbl_status.setText("Inverted mask: subject and B&W background swapped.")
 
+    def cleanup(self) -> None:
+        self._closed = True
+        self._mask_gen += 1
+        self._mask_worker = None
+
+    def _start_subject_mask_worker(self, *, reset_undo: bool = False) -> None:
+        self._mask_gen += 1
+        self._mask_reset_undo = reset_undo
+        worker = _SubjectMaskWorker(self._mask_gen, self.original_bgr.copy(), self._mask_signals)
+        self._mask_worker = worker
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_subject_mask_ready(self, gen: int, full_mask_obj: object, err_msg: str) -> None:
+        if self._closed or gen != self._mask_gen:
+            return
+        self._mask_worker = None
+        try:
+            if err_msg or full_mask_obj is None:
+                self.lbl_status.setText("Ready — use Paint/Erase or Quick Styles.")
+                return
+            full_mask = full_mask_obj  # type: ignore[assignment]
+            if self._mask_reset_undo and (self._dirty or len(self.undo_stack) > 1):
+                # User already started editing before background detection completed.
+                return
+            self.proxy_mask = cv2.resize(
+                full_mask, (self.proxy_bgr.shape[1], self.proxy_bgr.shape[0]), interpolation=cv2.INTER_LINEAR
+            )
+            if self._mask_reset_undo:
+                self.undo_stack = [self.proxy_mask.copy()]
+                self.redo_stack.clear()
+                self._sync_undo_buttons()
+            self._fast_refresh_proxy()
+            self.lbl_status.setText(
+                "Subject detected — refine with brush or pick a Quick Style."
+                if self._mask_reset_undo
+                else "Re-detected subject segmentation."
+            )
+        except RuntimeError:
+            pass
+
     def _auto_detect_mask(self) -> None:
         self._on_stroke_started()
-        full_mask = estimate_subject_mask(self.original_bgr)
-        self.proxy_mask = cv2.resize(
-            full_mask, (self.proxy_bgr.shape[1], self.proxy_bgr.shape[0]), interpolation=cv2.INTER_LINEAR
-        )
-        self._fast_refresh_proxy()
-        self.lbl_status.setText("Re-detected subject segmentation.")
+        self.lbl_status.setText("Detecting subject…")
+        self._start_subject_mask_worker(reset_undo=False)
 
     def _undo_mask(self) -> None:
         if len(self.undo_stack) > 1:

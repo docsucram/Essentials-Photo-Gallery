@@ -7,7 +7,7 @@ from typing import Any
 import cv2
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QSize, QTimer, Qt
+from PySide6.QtCore import QObject, QRunnable, QSize, QThreadPool, QTimer, Qt, Signal
 from PySide6.QtGui import QKeyEvent, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -48,6 +48,31 @@ _MOTION_STYLES = [
     ("3D Orbit", "3d_orbit"),
     ("Cinematic Pan", "cinematic_pan"),
 ]
+
+
+class _ParallaxPrepSignals(QObject):
+    finished = Signal(int, object, str)  # (gen, layers_dict_or_none, err_msg)
+
+
+class _ParallaxPrepWorker(QRunnable):
+    def __init__(self, gen: int, proxy_bgr: np.ndarray, signals: _ParallaxPrepSignals) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self._gen = gen
+        self._proxy_bgr = proxy_bgr
+        self._signals = signals
+
+    def run(self) -> None:
+        layers = None
+        err = ""
+        try:
+            layers = prepare_3d_parallax_layers(self._proxy_bgr)
+        except Exception as exc:
+            err = str(exc)
+        try:
+            self._signals.finished.emit(self._gen, layers, err)
+        except RuntimeError:
+            pass
 
 
 class CinematicWorkspace(CreateWorkspaceBase):
@@ -109,14 +134,22 @@ class CinematicWorkspace(CreateWorkspaceBase):
         h, w = self.original_bgr.shape[:2]
         pw, ph = compute_target_dimensions(w, h, max_long_edge=520)
         self._proxy_bgr = cv2.resize(self.original_bgr, (pw, ph), interpolation=cv2.INTER_AREA)
-        self._proxy_layers = prepare_3d_parallax_layers(self._proxy_bgr)
+        self._proxy_layers: dict[str, Any] | None = None
         self._proxy_size = (pw, ph)
+        self._closed = False
+        self._prep_gen = 0
+        self._prep_worker: _ParallaxPrepWorker | None = None
+        self._prep_signals = _ParallaxPrepSignals(self)
+        self._prep_signals.finished.connect(
+            self._on_parallax_layers_ready, Qt.ConnectionType.QueuedConnection
+        )
 
         self._build_canvas_ui()
         self._build_inspector_ui()
         self._build_bottom_tray_ui()
         self.apply_theme_mode("wlpg_aero")
-        self._build_preview_loop()
+        self._show_base_preview_loading()
+        self._start_parallax_prep()
 
     # ------------------------------------------------------------------
     # Workspace Contract
@@ -184,10 +217,46 @@ class CinematicWorkspace(CreateWorkspaceBase):
         self.lbl_scrub_time.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent;")
 
     def cleanup(self) -> None:
+        self._closed = True
+        self._prep_gen += 1
         self._timer.stop()
         self._intensity_debounce_timer.stop()
         stop_qthread_safely(self._worker, timeout_ms=3000)
         self._worker = None
+
+    def _show_base_preview_loading(self) -> None:
+        base_pm = _cv2_to_qpixmap(self._proxy_bgr)
+        self._preview_frames = [base_pm]
+        self._current_frame_idx = 0
+        self._update_current_pixmap()
+        self.lbl_status.setText("Preparing 3D depth layers…")
+        self.progress_bar.setRange(0, 0)
+        self.progress_bar.setVisible(True)
+
+    def _start_parallax_prep(self) -> None:
+        self._prep_gen += 1
+        worker = _ParallaxPrepWorker(self._prep_gen, self._proxy_bgr.copy(), self._prep_signals)
+        self._prep_worker = worker
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_parallax_layers_ready(self, gen: int, layers: object, err_msg: str) -> None:
+        if self._closed or gen != self._prep_gen:
+            return
+        self._prep_worker = None
+        try:
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(0)
+            self.progress_bar.setVisible(False)
+            if err_msg or layers is None:
+                self.lbl_status.setText(
+                    f"Could not prepare 3D depth layers: {err_msg}" if err_msg else "3D depth layer prep failed."
+                )
+                return
+            self._proxy_layers = layers  # type: ignore[assignment]
+            self.lbl_status.setText("Live 3D Parallax Preview")
+            self._build_preview_loop()
+        except RuntimeError:
+            pass
 
     # ------------------------------------------------------------------
     # UI Construction
@@ -357,7 +426,7 @@ class CinematicWorkspace(CreateWorkspaceBase):
     def _on_intensity_changed(self, val: int) -> None:
         self.lbl_intensity_val.setText(f"{val}%")
         self._dirty = True
-        if self._preview_frames and 0 <= self._current_frame_idx < len(self._preview_frames):
+        if self._proxy_layers is not None and self._preview_frames and 0 <= self._current_frame_idx < len(self._preview_frames):
             num_frames = len(self._preview_frames)
             frame = render_3d_cinematic_motion_frame(
                 foreground_bgr=self._proxy_layers,
@@ -422,6 +491,8 @@ class CinematicWorkspace(CreateWorkspaceBase):
 
     def _build_preview_loop(self) -> None:
         self._timer.stop()
+        if self._proxy_layers is None:
+            return
         style = self._active_style_key()
         intensity = self.sld_intensity.value() / 100.0
         enable_bokeh = self.chk_bokeh.isChecked()

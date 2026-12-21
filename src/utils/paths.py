@@ -4,8 +4,11 @@ Path and resource resolution helpers for development and frozen PyInstaller bund
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
+import shutil
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -52,14 +55,44 @@ def _resolve_app_data_dir(dir_name: str) -> Path:
     return Path.home() / ".local" / "share" / dir_name
 
 
+def _is_empty_or_missing_catalog(db_path: Path) -> bool:
+    """Return True if *db_path* does not exist, is 0 bytes, or is an empty catalog (0 media, 0 folders)."""
+    if not db_path.is_file():
+        return True
+    try:
+        if db_path.stat().st_size == 0:
+            return True
+        with contextlib.closing(sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)) as conn:
+            cur = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('media', 'folders')"
+            )
+            tables = {row[0] for row in cur.fetchall()}
+            if not tables:
+                return True
+            for tbl in ("media", "folders"):
+                if tbl in tables:
+                    count = conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
+                    if int(count) > 0:
+                        return False
+            return True
+    except (OSError, sqlite3.Error):
+        # If we cannot verify the target catalog is empty, never overwrite it.
+        return False
+
+
 def migrate_legacy_appdata_if_needed(
     *,
     legacy_dir: Path | None = None,
     new_dir: Path | None = None,
 ) -> bool:
     """
-    One-time silent migration renaming legacy %LOCALAPPDATA%/PhotoGallery to
-    %LOCALAPPDATA%/EssentialsPhotoGallery when the new directory does not yet exist.
+    One-time silent migration moving legacy %LOCALAPPDATA%/PhotoGallery to
+    %LOCALAPPDATA%/EssentialsPhotoGallery.
+    - If target does not exist: fast os.rename(legacy, target).
+    - If target already exists (e.g., created by early startup logs or a crash before
+      catalog.db was populated) and legacy contains db/catalog.db while target's
+      db/catalog.db is missing or empty (0 media rows, 0 folders): merge legacy contents
+      into target without overwriting any populated catalog.db or existing log files.
     Strictly Qt-free. Returns True if migration succeeded, False otherwise.
     """
     if legacy_dir is None and new_dir is None and "PYTEST_CURRENT_TEST" in os.environ:
@@ -68,17 +101,58 @@ def migrate_legacy_appdata_if_needed(
     legacy = Path(legacy_dir) if legacy_dir is not None else _resolve_app_data_dir(LEGACY_APP_DATA_DIR_NAME)
     target = Path(new_dir) if new_dir is not None else _resolve_app_data_dir(APP_DATA_DIR_NAME)
 
-    if target.exists() or not legacy.exists():
+    if not legacy.exists():
+        return False
+
+    if not target.exists():
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(legacy, target)
+            _log.info("Migrated legacy AppData directory from %s to %s", legacy, target)
+            return True
+        except OSError as exc:
+            _log.warning(
+                "Failed to migrate legacy AppData directory %s -> %s (%s); keeping legacy folder intact.",
+                legacy,
+                target,
+                exc,
+            )
+            return False
+
+    legacy_db = legacy / "db" / "catalog.db"
+    target_db = target / "db" / "catalog.db"
+    if not legacy_db.is_file() or not _is_empty_or_missing_catalog(target_db):
         return False
 
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        os.rename(legacy, target)
-        _log.info("Migrated legacy AppData directory from %s to %s", legacy, target)
-        return True
+        moved_any = False
+        for entry in list(legacy.iterdir()):
+            dest = target / entry.name
+            if entry.name == "db" and entry.is_dir():
+                if dest.exists():
+                    shutil.rmtree(dest)
+                shutil.move(str(entry), str(dest))
+                moved_any = True
+            elif not dest.exists():
+                shutil.move(str(entry), str(dest))
+                moved_any = True
+            elif entry.is_dir() and dest.is_dir():
+                for sub in list(entry.iterdir()):
+                    sub_dest = dest / sub.name
+                    if not sub_dest.exists():
+                        shutil.move(str(sub), str(sub_dest))
+                        moved_any = True
+        if moved_any:
+            _log.info("Merged legacy AppData directory %s into existing %s", legacy, target)
+            try:
+                if not any(legacy.iterdir()):
+                    legacy.rmdir()
+            except OSError:
+                pass
+        return moved_any
     except OSError as exc:
         _log.warning(
-            "Failed to migrate legacy AppData directory %s -> %s (%s); keeping legacy folder intact.",
+            "Failed to merge legacy AppData directory %s -> %s (%s); keeping remaining legacy files intact.",
             legacy,
             target,
             exc,
