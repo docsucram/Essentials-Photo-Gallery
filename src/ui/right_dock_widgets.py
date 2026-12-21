@@ -142,7 +142,7 @@ class _AeroFineTuneSlider(QSlider):
 
 
 class HistogramWidget(QWidget):
-    """Renders the authentic WLPG dark luminance histogram with interactive Black/White point markers."""
+    """Renders the dark luminance histogram with interactive Black/White point markers."""
 
     points_changed = Signal(int, int)  # (black_point, white_point)
     slider_pressed = Signal()
@@ -302,7 +302,7 @@ class HistogramWidget(QWidget):
         p.setBrush(QColor("#000000"))
         p.drawRoundedRect(QRectF(1, 1, w - 2, graph_bottom), 2, 2)
 
-        # Subtle dark grey grid lines (matching WLPG screenshot)
+        # Subtle dark grey grid lines
         p.setPen(QPen(QColor("#2C2C2C"), 1))
         p.drawLine(QPointF(1, graph_bottom / 2.0), QPointF(w - 2, graph_bottom / 2.0))
         p.drawLine(QPointF(w * 0.33, 1), QPointF(w * 0.33, graph_bottom))
@@ -1183,7 +1183,7 @@ class _UnknownFaceCardWidget(QFrame):
 
 class _PersonTagCardWidget(QFrame):
     """
-    WLPG-style person tag split-button card in the right pane (media_1792269887974_67460900.png):
+    Person tag split-button card in the right pane:
     - 30x30 square face avatar thumbnail on the left
     - Person name label in the middle (clicking searches for photos of this person)
     - If unconfirmed suggestion: inline [✓] Confirm and [✗] Reject buttons
@@ -1550,7 +1550,7 @@ class _PersonTagCardWidget(QFrame):
 
 class _DescriptiveTagRowWidget(QFrame):
     """
-    WLPG-style hoverable descriptive tag row:
+    Hoverable descriptive tag row:
     - Default state: clean hyperlink blue text, no border, no cross button.
     - Hover state: subtle light-blue border box and cross (✕) button appears.
     - Hovering specifically over the text underlines it.
@@ -2395,7 +2395,7 @@ class WLPGSplitterHandle(QSplitterHandle):
 
 
 class WLPGSplitter(QSplitter):
-    """Vertical QSplitter using authentic WLPG handle with gradient line and collapse glyph."""
+    """Vertical QSplitter handle with gradient line and collapse glyph."""
 
     def createHandle(self) -> QSplitterHandle:
         handle = WLPGSplitterHandle(self.orientation(), self)

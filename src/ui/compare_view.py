@@ -2245,13 +2245,16 @@ class CompareMediaView(QWidget):
             return
         detail = self._detail_cache.get(mid) or {}
         fpath = self._resolve_file_path(detail)
-        if fpath and os.path.exists(fpath):
-            try:
-                from send2trash import send2trash
+        from src.ui.trash_helpers import show_trash_failures_warning, trash_file_safe
 
-                send2trash(fpath)
-            except Exception as exc:
-                logger.warning("send2trash failed for %s: %s", fpath, exc)
+        if fpath:
+            ok, err = trash_file_safe(fpath)
+            if not ok:
+                show_trash_failures_warning(
+                    self,
+                    [(fpath, err or "Failed to move file to Recycle Bin.")],
+                )
+                return
         if self._repo is not None:
             try:
                 conn = self._repo.engine.catalog_conn()

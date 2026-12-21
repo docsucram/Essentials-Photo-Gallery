@@ -1362,7 +1362,7 @@ def resolve_location_query(
     bias_lon: float | None = None,
 ) -> tuple[float | None, float | None, str]:
     """
-    Main entry point for resolving user geotag queries across PhotoGallery64.
+    Main entry point for resolving user geotag queries across Essentials Photo Gallery.
     Returns (lat, lon, formatted_address).
     """
     clean = query.strip()

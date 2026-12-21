@@ -6,7 +6,7 @@ Provides a two-column Qt.Popup widget with:
   This month, Last month, This year, Last year, On This Day, and Clear date filter).
 - Right panel: 3-mode segmented switch (Days | Months | Years) powered by
   src.db.timeline_queries, with 0..4 log-scaled heatmap shading, Shift+Click custom
-  date ranges, "Any year" month pills, and WLPG-style year-grouped 4x3 month grids.
+  date ranges, "Any year" month pills, and year-grouped 4x3 month grids.
 """
 
 from __future__ import annotations

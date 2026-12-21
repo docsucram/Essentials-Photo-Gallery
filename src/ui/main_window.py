@@ -1,5 +1,5 @@
 """
-PhotoGalleryMainWindow (QMainWindow) — Central Coordinator for PhotoGallery64.
+PhotoGalleryMainWindow (QMainWindow) — Central Coordinator for Essentials Photo Gallery.
 Connects DualDatabaseEngine, CatalogRepository, ThumbnailRepository, FolderSyncWorker,
 ThumbnailDecodeWorker, MetadataSyncDaemon, CatalogListModel, ThumbnailGridView,
 LeftNavigationDock, RibbonToolbar, TagAndCaptionDock, SingleMediaViewer, WorldMapView,
@@ -9,13 +9,17 @@ and the WLPG bottom status bar.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import sys
 import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
+
+logger = logging.getLogger(__name__)
 
 from PySide6.QtCore import (
     Q_ARG,
@@ -32,6 +36,7 @@ from PySide6.QtCore import (
     QSettings,
     QSize,
     Qt,
+    QThread,
     QThreadPool,
     QTimer,
     QUrl,
@@ -120,6 +125,8 @@ if TYPE_CHECKING:
 from src.utils.paths import get_icons_dir, get_themes_dir
 from src.ui.person_header_bar import PersonHeaderBar, wire_person_header_signals
 from src.ui.ribbon_toolbar import RibbonToolbar, make_wlpg_icon
+from src.ui import main_window_map_controller as _mw_map
+from src.ui import main_window_wiring as _mw_wiring
 from src.ui.theme_tokens import is_dark_theme as _is_dark_theme
 from src.ui.right_tag_dock import TagAndCaptionDock
 from src.ui.search_scope_bar import SearchScopeBar
@@ -157,7 +164,7 @@ from src.ui.main_window_commands import (
 
 class PhotoGalleryMainWindow(QMainWindow):
     """
-    Windows Live Photo Gallery 64-Bit Clone Main Window (`docs/reference_ui/main_ui.png`).
+    Main application window for Essentials Photo Gallery.
     Enforces strict thread-pool boundaries: QPixmap is instantiated exclusively on the GUI thread.
     """
 
@@ -433,7 +440,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.ribbon.favourite_filter_selected.connect(self._on_favourite_filter_selected)
         self.grid_view.find_similar_requested.connect(self.open_find_similar_for_media)
 
-        # WLPG-style instant-shell "Loading..." page shown during deferred startup hydration
+        # Instant-shell "Loading..." page shown during deferred startup hydration
         self.startup_loading_page = QWidget(self.central_stack)
         self.startup_loading_page.setObjectName("StartupLoadingPage")
         _load_lay = QVBoxLayout(self.startup_loading_page)
@@ -550,7 +557,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                     self._geometry_state_restored = True
                 except Exception:
                     pass
-            # WLPG-style instant shell: show Ribbon + "Loading..." + Status Bar immediately,
+            # Instant shell: show Ribbon + "Loading..." + Status Bar immediately,
             # then hydrate docks, library trees, and grid right after the first frame paints.
             self.left_nav_dock.hide()
             self.right_tag_dock.hide()
@@ -682,693 +689,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         )
 
     def _build_status_bar(self) -> None:
-        sb = self.statusBar()
-        sb.setFixedHeight(28)
-        sb.setStyleSheet(
-            """
-            QStatusBar {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F0F4FA, stop:1 #D9E4F2);
-                border-top: 1px solid #B8CDE3;
-                color: #1E395B;
-                font-family: 'Segoe UI';
-                font-size: 8.5pt;
-            }
-            QStatusBar QPushButton {
-                border: 1px solid transparent;
-                background: transparent;
-                border-radius: 2px;
-                min-width: 22px;
-                max-width: 26px;
-                height: 20px;
-            }
-            QStatusBar QPushButton:hover {
-                border: 1px solid #7DA2CE;
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #FFFFFF, stop:0.5 #E7F1FB, stop:1 #D0E4F9);
-            }
-            QStatusBar QPushButton:pressed {
-                border: 1px solid #5A85B8;
-                background: #BFDCF7;
-            }
-            QStatusBar QSlider::groove:horizontal {
-                height: 3px;
-                background: #B6C8DA;
-                border-radius: 1px;
-            }
-            QStatusBar QSlider::handle:horizontal {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #F0F6FA, stop:1 #D8E5F0);
-                border: 1px solid #7592B5;
-                width: 6px;
-                height: 12px;
-                margin: -5px 0;
-                border-radius: 2px;
-            }
-            QStatusBar QSlider::handle:horizontal:hover {
-                border: 1px solid #3380CC;
-                background: #E5F1FC;
-            }
-            """
-        )
+        return _mw_wiring.build_status_bar(self)
 
-        self.lbl_status_counts = QLabel("0 items", sb)
-        self.lbl_status_counts.setStyleSheet("padding-left: 6px; font-weight: bold;")
-        sb.addWidget(self.lbl_status_counts)
-
-        # Worker Monitor consolidated widget right next to item count
-        self.worker_monitor_widget = QWidget(sb)
-        mon_hbox = QHBoxLayout(self.worker_monitor_widget)
-        mon_hbox.setContentsMargins(4, 0, 4, 0)
-        mon_hbox.setSpacing(4)
-
-        # Subtle vertical separator between item count and worker status
-        sep_w = QFrame(self.worker_monitor_widget)
-        sep_w.setFrameShape(QFrame.VLine)
-        sep_w.setStyleSheet("color: #AFC3D8; margin: 3px 2px;")
-        mon_hbox.addWidget(sep_w)
-
-        self.btn_pause_workers = QPushButton("⏸", self.worker_monitor_widget)
-        self.btn_pause_workers.setCursor(Qt.PointingHandCursor)
-        self.btn_pause_workers.setToolTip("Pause background indexing, face detection, and file write-back")
-        self.btn_pause_workers.setStyleSheet(
-            """
-            QPushButton {
-                font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif;
-                font-size: 11pt;
-                border: none;
-                background: transparent;
-                color: #1E395B;
-                padding: 0;
-                min-width: 18px;
-                max-width: 20px;
-                height: 18px;
-            }
-            QPushButton:hover {
-                color: #0078D7;
-            }
-            """
-        )
-        self.btn_pause_workers.clicked.connect(self.toggle_pause_all_workers)
-        mon_hbox.addWidget(self.btn_pause_workers)
-
-        self.lbl_worker_monitor = QLabel("Idle", self.worker_monitor_widget)
-        self.lbl_worker_monitor.setCursor(Qt.PointingHandCursor)
-        self.lbl_worker_monitor.setToolTip("Background tasks status\nClick for details")
-        self.lbl_worker_monitor.setStyleSheet(
-            """
-            QLabel {
-                color: #5A738E;
-                font-size: 8.5pt;
-                padding: 1px 4px;
-                border-radius: 3px;
-            }
-            QLabel:hover {
-                color: #0078D7;
-                background: #E5F1FC;
-            }
-            """
-        )
-        self.lbl_worker_monitor.mousePressEvent = lambda e: self._show_worker_details_menu(e)
-        mon_hbox.addWidget(self.lbl_worker_monitor)
-
-        sb.addWidget(self.worker_monitor_widget)
-
-        # Subtle vertical separator before transient status message
-        self.sep_status_msg = QFrame(sb)
-        self.sep_status_msg.setFrameShape(QFrame.VLine)
-        self.sep_status_msg.setStyleSheet("color: #AFC3D8; margin: 3px 6px;")
-        self.sep_status_msg.setVisible(False)
-        sb.addWidget(self.sep_status_msg)
-
-        self.lbl_sync_status = QLabel("", sb)
-        self.lbl_sync_status.setStyleSheet("color: #0066CC; padding-left: 4px;")
-        sb.addWidget(self.lbl_sync_status, 1)
-
-        # Quiet non-modal update pill shown only when a newer GitHub Release is detected
-        self._pending_update_info: dict[str, Any] | None = None
-        self.btn_update_pill = QPushButton("", sb)
-        self.btn_update_pill.setCursor(Qt.PointingHandCursor)
-        self.btn_update_pill.setToolTip("Click to view release notes and install update")
-        self.btn_update_pill.setStyleSheet(
-            "QPushButton { background: #E0F2FE; color: #0369A1; border: 1px solid #7DD3FC; "
-            "border-radius: 9px; padding: 1px 10px; font-size: 8.5pt; font-weight: 600; }"
-            "QPushButton:hover { background: #BAE6FD; border-color: #0284C7; }"
-        )
-        self.btn_update_pill.setVisible(False)
-        self.btn_update_pill.clicked.connect(self._on_update_pill_clicked)
-        sb.addWidget(self.btn_update_pill)
-
-        # Override statusBar().showMessage and clearMessage so temporary notifications
-        # display in lbl_sync_status without ever hiding item counts or worker monitor controls
-        sb.showMessage = self.show_status_message
-        sb.clearMessage = lambda: self.show_status_message("")
-
-        # Right-aligned WLPG Bottom Bar Controls matching media_1792165701201_517fc7f1.png
-        right_ctrl = QWidget(sb)
-        right_ctrl.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
-        r_hbox = QHBoxLayout(right_ctrl)
-        r_hbox.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        r_hbox.setContentsMargins(0, 0, 6, 0)
-        r_hbox.setSpacing(2)
-
-        self.btn_status_prev = QPushButton(right_ctrl)
-        self.btn_status_prev.setIcon(make_wlpg_icon("prev_media", 18))
-        self.btn_status_prev.setIconSize(QSize(18, 18))
-        self.btn_status_prev.setFixedSize(22, 22)
-        self.btn_status_prev.setToolTip("Previous (Left Arrow)")
-        self.btn_status_prev.clicked.connect(lambda: self.navigate_single_viewer(-1))
-        self.btn_status_prev.setVisible(False)
-        r_hbox.addWidget(self.btn_status_prev)
-
-        self.btn_status_next = QPushButton(right_ctrl)
-        self.btn_status_next.setIcon(make_wlpg_icon("next_media", 18))
-        self.btn_status_next.setIconSize(QSize(18, 18))
-        self.btn_status_next.setFixedSize(22, 22)
-        self.btn_status_next.setToolTip("Next (Right Arrow)")
-        self.btn_status_next.clicked.connect(lambda: self.navigate_single_viewer(1))
-        self.btn_status_next.setVisible(False)
-        r_hbox.addWidget(self.btn_status_next)
-
-        self.btn_status_rot_ccw = QPushButton(right_ctrl)
-        self.btn_status_rot_ccw.setIcon(make_wlpg_icon("rotate_ccw", 18))
-        self.btn_status_rot_ccw.setIconSize(QSize(18, 18))
-        self.btn_status_rot_ccw.setFixedSize(22, 22)
-        self.btn_status_rot_ccw.setToolTip("Rotate left (Ctrl+,)")
-        self.btn_status_rot_ccw.clicked.connect(lambda: self.rotate_selection(clockwise=False))
-        r_hbox.addWidget(self.btn_status_rot_ccw)
-
-        self.btn_status_rot_cw = QPushButton(right_ctrl)
-        self.btn_status_rot_cw.setIcon(make_wlpg_icon("rotate_cw", 18))
-        self.btn_status_rot_cw.setIconSize(QSize(18, 18))
-        self.btn_status_rot_cw.setFixedSize(22, 22)
-        self.btn_status_rot_cw.setToolTip("Rotate right (Ctrl+.)")
-        self.btn_status_rot_cw.clicked.connect(lambda: self.rotate_selection(clockwise=True))
-        r_hbox.addWidget(self.btn_status_rot_cw)
-
-        self.btn_status_delete = QPushButton(right_ctrl)
-        self.btn_status_delete.setIcon(make_wlpg_icon("recycle_bin", 16))
-        self.btn_status_delete.setIconSize(QSize(16, 16))
-        self.btn_status_delete.setFixedSize(22, 22)
-        self.btn_status_delete.setToolTip("Delete selected items to Recycle Bin (Del)")
-        self.btn_status_delete.clicked.connect(self.delete_selection_to_recycle_bin)
-        r_hbox.addWidget(self.btn_status_delete)
-
-        self.btn_status_slideshow = QPushButton(right_ctrl)
-        self.btn_status_slideshow.setIcon(make_wlpg_icon("slideshow", 18))
-        self.btn_status_slideshow.setIconSize(QSize(18, 18))
-        self.btn_status_slideshow.setFixedSize(22, 22)
-        self.btn_status_slideshow.setToolTip("Slide show (F12)")
-        self.btn_status_slideshow.clicked.connect(lambda: self.dispatch_ribbon_action("slide_show"))
-        r_hbox.addWidget(self.btn_status_slideshow)
-
-        # Subtle vertical separator
-        sep = QFrame(right_ctrl)
-        sep.setFrameShape(QFrame.VLine)
-        sep.setFixedSize(1, 16)
-        sep.setStyleSheet("color: #AFC3D8; margin: 3px 2px;")
-        r_hbox.addWidget(sep)
-
-        self.btn_status_grid = QPushButton(right_ctrl)
-        self.btn_status_grid.setIcon(make_wlpg_icon("view_details", 18))
-        self.btn_status_grid.setIconSize(QSize(18, 18))
-        self.btn_status_grid.setFixedSize(22, 22)
-        self.btn_status_grid.setToolTip("View Details")
-        self.btn_status_grid.clicked.connect(self._on_status_grid_or_details_clicked)
-        r_hbox.addWidget(self.btn_status_grid)
-
-        self.btn_status_filmstrip = QPushButton(right_ctrl)
-        self.btn_status_filmstrip.setCheckable(True)
-        self.btn_status_filmstrip.setChecked(False)
-        self.btn_status_filmstrip.setIcon(make_wlpg_icon("filmstrip", 18))
-        self.btn_status_filmstrip.setIconSize(QSize(18, 18))
-        self.btn_status_filmstrip.setFixedSize(22, 22)
-        self.btn_status_filmstrip.setToolTip("Show / hide filmstrip (Ctrl+Shift+F)")
-        self.btn_status_filmstrip.clicked.connect(lambda: self.dispatch_ribbon_action("toggle_filmstrip_pane"))
-        self.btn_status_filmstrip.setVisible(False)
-        self.btn_status_filmstrip.hide()
-
-        self.btn_status_fit = QPushButton(right_ctrl)
-        self.btn_status_fit.setIcon(make_wlpg_icon("actual_size", 18))
-        self.btn_status_fit.setIconSize(QSize(18, 18))
-        self.btn_status_fit.setFixedSize(22, 22)
-        self.btn_status_fit.setToolTip("Actual size (Ctrl+1)")
-        self.btn_status_fit.clicked.connect(self._on_status_zoom_toggle_clicked)
-        self.btn_status_fit.setVisible(False)
-        r_hbox.addWidget(self.btn_status_fit)
-
-        # Alias for backward compatibility with existing tests
-        self.btn_status_actual = self.btn_status_fit
-
-        # Legacy alias for test compatibility
-        self.btn_status_viewer = QPushButton(right_ctrl)
-        self.btn_status_viewer.setVisible(False)
-        self.btn_status_viewer.clicked.connect(self._on_status_viewer_clicked)
-
-        self.btn_status_zoom_out = QPushButton(right_ctrl)
-        self.btn_status_zoom_out.setIcon(make_wlpg_icon("zoom_out", 18))
-        self.btn_status_zoom_out.setIconSize(QSize(18, 18))
-        self.btn_status_zoom_out.setFixedSize(22, 22)
-        self.btn_status_zoom_out.setToolTip("Zoom out (-)")
-        self.btn_status_zoom_out.clicked.connect(lambda: self.dispatch_ribbon_action("zoom_out"))
-        r_hbox.addWidget(self.btn_status_zoom_out)
-
-        self.slider_status_zoom = QSlider(Qt.Horizontal, right_ctrl)
-        self.slider_status_zoom.setCursor(Qt.PointingHandCursor)
-        self.slider_status_zoom.setRange(72, 420)
-        self.slider_status_zoom.setValue(150)
-        self.slider_status_zoom.setFixedWidth(95)
-        self.slider_status_zoom.setToolTip("Thumbnail / Viewer zoom")
-        self.slider_status_zoom.valueChanged.connect(self._on_status_zoom_changed)
-        r_hbox.addWidget(self.slider_status_zoom)
-
-        self.btn_status_zoom_in = QPushButton(right_ctrl)
-        self.btn_status_zoom_in.setIcon(make_wlpg_icon("zoom_in", 18))
-        self.btn_status_zoom_in.setIconSize(QSize(18, 18))
-        self.btn_status_zoom_in.setFixedSize(22, 22)
-        self.btn_status_zoom_in.setToolTip("Zoom in (+)")
-        self.btn_status_zoom_in.clicked.connect(lambda: self.dispatch_ribbon_action("zoom_in"))
-        r_hbox.addWidget(self.btn_status_zoom_in)
-
-        for sb_btn in (
-            self.btn_status_prev,
-            self.btn_status_next,
-            self.btn_status_rot_ccw,
-            self.btn_status_rot_cw,
-            self.btn_status_delete,
-            self.btn_status_slideshow,
-            self.btn_status_grid,
-            self.btn_status_filmstrip,
-            self.btn_status_fit,
-            self.btn_status_zoom_out,
-            self.slider_status_zoom,
-            self.btn_status_zoom_in,
-        ):
-            sb_btn.setFocusPolicy(Qt.NoFocus)
-            sb_btn.setCursor(Qt.PointingHandCursor)
-
-        sb.addPermanentWidget(right_ctrl)
 
     def _connect_signals(self) -> None:
-        # Left Navigation Dock
-        self.left_nav_dock.filter_changed.connect(self._on_nav_filter_changed)
-        self.left_nav_dock.favourite_filter_requested.connect(self._on_favourite_filter_selected)
-        self.left_nav_dock.flag_filter_requested.connect(self._on_nav_smart_flag_selected)
-        self.left_nav_dock.builtin_smart_albums_changed.connect(self._save_builtin_smart_albums_prefs)
-        self.left_nav_dock.people_directory_requested.connect(self.open_people_directory_view)
-        self.left_nav_dock.timeline_view_requested.connect(self._on_open_visual_timeline_requested)
-        self.left_nav_dock.albums_section_requested.connect(self.open_albums_view)
-        self.left_nav_dock.dates_section_requested.connect(self._on_dates_section_requested)
-        self.left_nav_dock.section_order_changed.connect(self._on_nav_section_order_changed)
-        self.left_nav_dock.folder_add_requested.connect(self._prompt_and_add_folder)
-        self.left_nav_dock.folder_remove_requested.connect(self._on_remove_folder_from_library)
-        self.left_nav_dock.folder_about_to_rename.connect(self._on_folder_about_to_rename)
-        self.left_nav_dock.folder_renamed.connect(self._on_folder_renamed)
-        self.left_nav_dock.folder_created.connect(self._on_folder_created)
-        self.left_nav_dock.folder_deleted.connect(self._on_folder_deleted)
-        self.left_nav_dock.favourite_path_selected.connect(
-            lambda path: self.scan_folder(path, include_subfolders=True)
-        )
-        self.left_nav_dock.files_dropped_on_folder.connect(self._on_files_dropped_on_folder)
-        self.left_nav_dock.folder_dropped_on_folder.connect(self._on_folder_dropped_on_folder)
-        self.left_nav_dock.folder_paste_requested.connect(self._on_folder_paste_requested)
-        self.left_nav_dock.tag_hierarchy_changed.connect(self.refresh_navigation_and_autocomplete)
-        self.left_nav_dock.manage_tags_requested.connect(self.open_tag_hierarchy_dialog)
-        self.left_nav_dock.place_selected.connect(self._on_place_selected)
-        self.left_nav_dock.subjects_selected.connect(self._on_subjects_selected)
-        self.left_nav_dock.subjects_section_clicked.connect(self._on_subjects_section_clicked)
-        self.left_nav_dock.new_album_requested.connect(self._on_new_album_requested)
-        self.left_nav_dock.rename_album_requested.connect(self._on_rename_album_requested)
-        self.left_nav_dock.delete_album_requested.connect(self._on_delete_album_requested)
-        self.left_nav_dock.delete_albums_requested.connect(self._on_delete_albums_requested)
-        self.left_nav_dock.new_smart_album_requested.connect(self._on_new_smart_album_requested)
-        self.left_nav_dock.edit_smart_album_requested.connect(self._on_edit_smart_album_requested)
-        self.left_nav_dock.rename_smart_album_requested.connect(self._on_rename_smart_album_requested)
-        self.left_nav_dock.delete_smart_album_requested.connect(self._on_delete_smart_album_requested)
-        self.left_nav_dock.delete_smart_albums_requested.connect(self._on_delete_smart_albums_requested)
-        self.left_nav_dock.save_filter_as_smart_album_requested.connect(
-            self._on_save_filter_as_smart_album_requested
-        )
-        self.left_nav_dock.folder_options_requested.connect(self.open_folder_manager)
-        self.left_nav_dock.private_mode_toggled.connect(self.set_show_private_folders)
-        if hasattr(self.grid_view, "add_folder_requested"):
-            self.grid_view.add_folder_requested.connect(self._prompt_and_add_folder)
+        return _mw_wiring.connect_signals(self)
 
-        # Top Ribbon Toolbar
-        self.ribbon.arrange_changed.connect(self.on_arrange_changed)
-        self.ribbon.group_by_selected.connect(self.set_group_by)
-        self.ribbon.sort_by_selected.connect(self.set_sort_by)
-        if hasattr(self.grid_view, "is_group_index_enabled"):
-            self.ribbon.set_show_group_index(self.grid_view.is_group_index_enabled())
-            self.ribbon.group_index_toggled.connect(self.grid_view.set_group_index_enabled)
-            self.grid_view.group_index_toggled.connect(self.ribbon.set_show_group_index)
-        self.ribbon.details_overlay_changed.connect(self._on_details_overlay_changed)
-        self.ribbon.person_quick_find_selected.connect(self.on_quick_find_person)
-        self.ribbon.search_text_changed.connect(self._on_search_text_changed)
-        self.ribbon.search_all_requested.connect(self.left_nav_dock.clear_all_filters)
-        self.ribbon.action_triggered.connect(self.dispatch_ribbon_action)
-        self.ribbon.layout_mode_changed.connect(self._on_layout_mode_changed)
-        self.ribbon.zoom_size_changed.connect(self._on_ribbon_zoom_changed)
-        if hasattr(self.ribbon, "tab_widget"):
-            self.ribbon.tab_widget.currentChanged.connect(self._on_ribbon_tab_changed)
-        self.central_stack.currentChanged.connect(self._on_central_stack_changed)
-        icon_provider.signals.theme_changed.connect(self._on_icon_theme_changed)
-
-        # Authentic WLPG Find & Home Tab Filter Signal Connections
-        self.ribbon.date_filter_selected.connect(self._on_date_filter_selected)
-        self.ribbon.date_preset_selected.connect(self._on_date_preset_selected)
-        self.ribbon.rating_filter_selected.connect(self._on_rating_filter_selected)
-        self.ribbon.tag_filter_selected.connect(self._on_ribbon_tag_filter)
-        self.ribbon.untagged_filter_selected.connect(
-            self.left_nav_dock.set_untagged_only
-        )
-        self.ribbon.flagged_filter_selected.connect(
-            self.left_nav_dock.set_flagged_only
-        )
-        self.ribbon.flag_filter_selected.connect(
-            self.left_nav_dock.set_flag_filter
-        )
-        self.ribbon.edited_filter_selected.connect(
-            self.left_nav_dock.set_edited_only
-        )
-        self.ribbon.edited_filter_mode_selected.connect(
-            self.left_nav_dock.set_edited_filter
-        )
-        self.ribbon.orientation_filter_selected.connect(
-            self.left_nav_dock.set_orientation_filter
-        )
-        self.ribbon.media_type_filter_selected.connect(
-            self._on_ribbon_media_type_selected
-        )
-        self.ribbon.hide_docs_toggled.connect(self._on_hide_docs_toggled)
-        self.ribbon.person_boolean_mode_changed.connect(
-            self.left_nav_dock.set_person_boolean_mode
-        )
-        self.ribbon.people_special_filter_selected.connect(
-            self._on_people_special_filter
-        )
-        self.ribbon.text_search_toggle_requested.connect(lambda: self.toggle_search_scope_bar(force_visible=True))
-        self.ribbon.find_duplicates_requested.connect(self.open_duplicate_finder)
-        self.ribbon.find_subject_selected.connect(self._on_subject_selected)
-        self.ribbon.find_subject_clear_requested.connect(self._on_clear_subject_filter)
-        self.ribbon.customize_subjects_requested.connect(self.open_customize_subjects_dialog)
-        self.ribbon.install_semantic_requested.connect(self._ensure_semantic_addon_with_prompt)
-        self.left_nav_dock.customize_subjects_requested.connect(self.open_customize_subjects_dialog)
-        self.left_nav_dock.hide_subject_requested.connect(lambda _k: self._sync_subjects_menus())
-
-        # Markup, Crop, Fine-Tune & Depth/Light <-> SingleMediaViewer signals connect lazily
-        # inside src/ui/secondary_view_factory.ensure_media_viewer() on first viewer open.
-        self._syncing_markup_ribbon: bool = False
-
-        # Central Search Scope Bar Signals
-        self.scope_bar.search_text_changed.connect(self._on_search_text_changed)
-        self.scope_bar.search_return_pressed.connect(lambda _t: self._hybrid_search.trigger_visual_now())
-        self.scope_bar.search_all_requested.connect(self._on_search_all_requested)
-        self.scope_bar.location_clear_requested.connect(self._on_clear_location_filter)
-        self.scope_bar.subject_clear_requested.connect(self._on_clear_subject_filter)
-        self.scope_bar.similarity_threshold_changed.connect(self._on_similar_threshold_changed)
-        self.scope_bar.similar_scan_stop_requested.connect(self._stop_similar_search)
-        self.scope_bar.pin_toggled.connect(self._on_scope_bar_pin_toggled)
-        self.scope_bar.close_requested.connect(self.hide_search_scope_bar)
-        self.scope_bar.quick_filter_selected.connect(self._on_scope_bar_quick_filter_selected)
-        self.scope_bar.hide_docs_toggled.connect(self._on_hide_docs_toggled)
-        self.scope_bar.quick_subject_selected.connect(self._on_subject_selected)
-        self.scope_bar.customize_subjects_requested.connect(self.open_customize_subjects_dialog)
-        self.scope_bar.quick_sort_selected.connect(self.set_sort_by)
-        self.scope_bar.quick_group_selected.connect(self.set_group_by)
-        self.scope_bar.person_remove_requested.connect(self.left_nav_dock.unselect_person)
-        self.scope_bar.person_boolean_toggled.connect(self.left_nav_dock.set_person_boolean_mode)
-        self.scope_bar.tag_boolean_toggled.connect(self.left_nav_dock.set_tag_boolean_mode)
-        self.scope_bar.special_people_clear_requested.connect(self._on_clear_special_people_filter)
-        self.scope_bar.tag_remove_requested.connect(
-            lambda tid: self.left_nav_dock.set_tag_filter_state(tid, "neutral")
-        )
-        self.scope_bar.rating_clear_requested.connect(self.left_nav_dock.clear_rating_filters)
-        self.scope_bar.flagged_clear_requested.connect(
-            lambda: (self.left_nav_dock.set_flag_filter(None), self.left_nav_dock.set_flagged_only(False))
-        )
-        self.scope_bar.favourites_clear_requested.connect(
-            lambda: self._on_favourite_filter_selected(False)
-        )
-        self.scope_bar.stacks_clear_requested.connect(
-            lambda: self.set_stacks_only_filter(False)
-        )
-        self.scope_bar.date_clear_requested.connect(self._clear_date_filter)
-        self.scope_bar.media_type_clear_requested.connect(
-            lambda: self.left_nav_dock.set_media_type(None)
-        )
-        self.scope_bar.orientation_clear_requested.connect(
-            lambda: self.left_nav_dock.set_orientation_filter("all")
-        )
-        self.scope_bar.edited_clear_requested.connect(
-            lambda: self.left_nav_dock.set_edited_filter(None)
-        )
-        self.scope_bar.untagged_clear_requested.connect(
-            lambda: self.left_nav_dock.set_untagged_only(False)
-        )
-        self.scope_bar.exclude_tag_remove_requested.connect(
-            lambda tid: self.left_nav_dock.set_tag_filter_state(tid, "neutral")
-        )
-        from src.ui.exiftool_enrichment_helper import wire_exif_scope_and_pivot_signals
-
-        wire_exif_scope_and_pivot_signals(self)
-        if hasattr(self.ribbon, "find_exif_filter_changed"):
-            self.ribbon.find_exif_filter_changed.connect(self._on_find_exif_filter_changed)
-        if hasattr(self.ribbon, "find_color_filter_toggled"):
-            self.ribbon.find_color_filter_toggled.connect(self._on_find_color_filter_toggled)
-        if hasattr(self.ribbon, "find_favourites_toggled"):
-            self.ribbon.find_favourites_toggled.connect(self._on_find_favourites_toggled)
-        self.left_nav_dock.filter_changed.connect(self._sync_ribbon_exif_color_state)
-
-        # Quick Access Toolbar & Navigation History Signals
-        self.ribbon.back_requested.connect(self.navigate_history_back)
-        self.ribbon.forward_requested.connect(self.navigate_history_forward)
-        self.ribbon.undo_requested.connect(self._on_undo)
-        self.ribbon.redo_requested.connect(self._on_redo)
-        self.ribbon.qat_thumbnails_clicked.connect(self.trigger_thumbnail_view)
-        self.ribbon.qat_map_clicked.connect(self.show_map_view)
-        self.ribbon.qat_albums_clicked.connect(self.open_albums_view)
-        self.ribbon.qat_people_clicked.connect(self.open_people_directory_view)
-        if hasattr(self.ribbon, "map_location_chosen"):
-            self.ribbon.map_location_chosen.connect(self._on_ribbon_map_location_chosen)
-        if hasattr(self.ribbon, "map_location_search_requested"):
-            self.ribbon.map_location_search_requested.connect(self._on_ribbon_map_location_search)
-        if hasattr(self.ribbon, "map_scope_changed"):
-            self.ribbon.map_scope_changed.connect(self._on_ribbon_map_scope_changed)
-        if hasattr(self.ribbon, "map_filters_changed"):
-            self.ribbon.map_filters_changed.connect(self._on_ribbon_map_filters_changed)
-        self.ribbon.filter_month_selected.connect(
-            lambda m: self._on_date_filter_selected(None, m if m > 0 else None, None)
-        )
-
-        # Unified Undo / Redo stack listeners (viewer undo signals connect in ensure_media_viewer)
-        self.undo_stack.canUndoChanged.connect(lambda _: self._update_undo_redo_enabled())
-        self.undo_stack.canRedoChanged.connect(lambda _: self._update_undo_redo_enabled())
-
-        # ThumbnailGridView & MediaCardDelegate
-        self.card_delegate.rating_clicked.connect(self.on_inline_rating_changed)
-        self.card_delegate.flag_toggled.connect(self.on_inline_flag_changed)
-        self.card_delegate.caption_changed.connect(self.on_inline_caption_changed)
-        self.grid_view.viewport_range_changed.connect(self.enqueue_visible_thumbnails)
-        self.grid_view.selection_ids_changed.connect(self.on_grid_selection_changed)
-        self.grid_view.media_activated.connect(self.open_single_viewer)
-        self.grid_view.thumbnail_size_changed.connect(self._on_grid_thumbnail_size_changed)
-
-        # Right Tag & Caption / Fine-Tune Dock
-        self.right_tag_dock.rating_edited.connect(self.apply_rating_to_selection)
-        self.right_tag_dock.flag_edited.connect(self.apply_flag_to_selection)
-        self.right_tag_dock.favourite_edited.connect(self.apply_favourite_to_selection)
-        self.right_tag_dock.caption_committed.connect(self.apply_caption_to_selection)
-        self.right_tag_dock.geotag_edited.connect(self.apply_geotag_to_selection)
-        self.right_tag_dock.custom_geotag_selected.connect(self.apply_custom_geotag_label)
-        self.right_tag_dock.adjust_geotag_requested.connect(self.open_adjust_location_dialog)
-        self.right_tag_dock.adjust_geotag_with_query_requested.connect(
-            lambda q: self.open_adjust_location_dialog(initial_search=q)
-        )
-        self.right_tag_dock.tag_added.connect(self.on_selection_tag_added)
-        self.right_tag_dock.tag_removed.connect(self.on_selection_tag_removed)
-        self.right_tag_dock.tag_assign_to_all_requested.connect(self.on_selection_tag_assign_to_all)
-        self.right_tag_dock.tag_filter_requested.connect(self._on_right_dock_tag_filter_requested)
-        self.right_tag_dock.manage_tags_requested.connect(self.open_tag_hierarchy_dialog)
-        self.right_tag_dock.person_added.connect(self.on_selection_person_added)
-        self.right_tag_dock.person_removed.connect(self.on_selection_person_removed)
-        self.right_tag_dock.person_hovered.connect(self._on_dock_person_hovered)
-        self.right_tag_dock.person_search_requested.connect(self._on_dock_person_search_requested)
-        self.right_tag_dock.person_view_suggestions_requested.connect(self._on_dock_person_view_suggestions_requested)
-        self.right_tag_dock.person_tag_as_other_requested.connect(self._on_dock_person_tag_as_other_requested)
-        self.right_tag_dock.person_set_display_pic_requested.connect(self._on_dock_person_set_display_pic_requested)
-        self.right_tag_dock.person_merge_requested.connect(self._on_dock_person_merge_requested)
-        self.right_tag_dock.person_rename_requested.connect(self._on_dock_person_rename_requested)
-        self.right_tag_dock.ocr_text_edited.connect(self._on_ocr_text_edited)
-        self.right_tag_dock.ocr_rescan_requested.connect(self._on_ocr_rescan_requested)
-        self.right_tag_dock.person_confirm_requested.connect(self._on_dock_person_confirm_requested)
-        self.right_tag_dock.person_reject_suggestion_requested.connect(self._on_dock_person_reject_suggestion_requested)
-        self.right_tag_dock.person_tag_mode_requested.connect(self._on_dock_person_tag_mode_requested)
-        self.right_tag_dock.face_region_hovered.connect(self._on_dock_face_region_hovered)
-        self.right_tag_dock.assign_face_requested.connect(self._on_assign_face_requested)
-        self.right_tag_dock.dismiss_face_requested.connect(self._on_dismiss_face_requested)
-        self.right_tag_dock.remove_face_requested.connect(self._on_remove_face_requested)
-        self.right_tag_dock.person_locate_face_requested.connect(self.on_locate_person_face_requested)
-        self.right_tag_dock.person_link_face_requested.connect(self.on_link_person_face_requested)
-        self.right_tag_dock.change_time_requested.connect(self.open_change_time_taken_dialog)
-        self.right_tag_dock.filename_committed.connect(self.on_selection_filename_committed)
-        self.right_tag_dock.folder_open_requested.connect(self.open_folder_in_explorer)
-        self.right_tag_dock.folder_gallery_requested.connect(self._on_right_dock_folder_gallery_requested)
-        self.right_tag_dock.date_taken_edited.connect(self.on_selection_date_taken_edited)
-        self.right_tag_dock.author_committed.connect(self.on_selection_author_committed)
-        self.left_nav_dock.visibilityChanged.connect(
-            lambda vis: self._sync_nav_pane_buttons(vis)
-        )
-        self.right_tag_dock.visibilityChanged.connect(
-            lambda vis: self._sync_tag_pane_buttons(vis)
-        )
-
-        # Dock signals that apply directly to MainWindow (Fine-Tune / Depth signals -> viewer
-        # are wired lazily inside secondary_view_factory.ensure_media_viewer())
-        self.right_tag_dock.pane_interacted.connect(self._on_right_pane_interacted)
-        self.right_tag_dock.region_scope_changed.connect(
-            self._update_region_histogram_mask
-        )
-        self.right_tag_dock.analyze_noise_requested.connect(
-            self._on_analyze_noise_requested
-        )
-        self.bottom_dock.media_selected.connect(self._on_filmstrip_media_selected)
-        self.bottom_dock.close_requested.connect(self._on_bottom_dock_close_requested)
-
-        # Keyboard shortcuts: Ctrl+I, Ctrl+F, Ctrl+N, Ctrl+T, Undo/Redo, Navigation, Select All, Cut/Copy/Paste
-        self.sc_info = QShortcut(QKeySequence("Ctrl+I"), self)
-        self.sc_info.activated.connect(lambda: self.toggle_right_pane("info"))
-
-        self.sc_nav_pane = QShortcut(QKeySequence("Ctrl+N"), self)
-        self.sc_nav_pane.activated.connect(self.toggle_navigation_pane)
-
-        self.sc_add_tag = QShortcut(QKeySequence("Ctrl+T"), self)
-        self.sc_add_tag.activated.connect(self.focus_descriptive_tag_box)
-
-        self.sc_fine_tune = QShortcut(QKeySequence("Ctrl+F"), self)
-        self.sc_fine_tune.activated.connect(self._on_ctrl_f)
-
-        self.sc_undo = QShortcut(QKeySequence("Ctrl+Z"), self)
-        self.sc_undo.activated.connect(self._on_undo)
-
-        self.sc_redo = QShortcut(QKeySequence("Ctrl+Y"), self)
-        self.sc_redo.activated.connect(self._on_redo)
-
-        self.sc_back = QShortcut(QKeySequence("Alt+Left"), self)
-        self.sc_back.activated.connect(self.navigate_history_back)
-
-        self.sc_forward = QShortcut(QKeySequence("Alt+Right"), self)
-        self.sc_forward.activated.connect(self.navigate_history_forward)
-
-        self.sc_browser_back = QShortcut(QKeySequence(QKeySequence.StandardKey.Back), self)
-        self.sc_browser_back.activated.connect(self.navigate_history_back)
-
-        self.sc_browser_forward = QShortcut(QKeySequence(QKeySequence.StandardKey.Forward), self)
-        self.sc_browser_forward.activated.connect(self.navigate_history_forward)
-
-        self.sc_select_all = QShortcut(QKeySequence("Ctrl+A"), self)
-        self.sc_select_all.activated.connect(self.select_all_items)
-
-        self.sc_cut = QShortcut(QKeySequence("Ctrl+X"), self)
-        self.sc_cut.activated.connect(self.cut_selection_to_clipboard)
-
-        self.sc_copy = QShortcut(QKeySequence("Ctrl+C"), self)
-        self.sc_copy.activated.connect(self.copy_selection_to_clipboard)
-
-        self.sc_paste = QShortcut(QKeySequence("Ctrl+V"), self)
-        self.sc_paste.activated.connect(self.paste_from_clipboard)
-
-        self.sc_copy_edits = QShortcut(QKeySequence("Ctrl+Shift+C"), self)
-        self.sc_copy_edits.activated.connect(self.copy_edit_adjustments)
-
-        self.sc_paste_edits = QShortcut(QKeySequence("Ctrl+Shift+V"), self)
-        self.sc_paste_edits.activated.connect(lambda: self.paste_edit_adjustments(interactive=False))
-
-        self.sc_rot_left = QShortcut(QKeySequence("Ctrl+,"), self)
-        self.sc_rot_left.activated.connect(lambda: self.rotate_selection(clockwise=False))
-
-        self.sc_rot_right = QShortcut(QKeySequence("Ctrl+."), self)
-        self.sc_rot_right.activated.connect(lambda: self.rotate_selection(clockwise=True))
-
-        self.sc_slideshow = QShortcut(QKeySequence(Qt.Key_F12), self)
-        self.sc_slideshow.activated.connect(lambda: self.dispatch_ribbon_action("slide_show"))
-
-        self.sc_thumbnail_view = QShortcut(QKeySequence("Ctrl+0"), self)
-        self.sc_thumbnail_view.activated.connect(self.trigger_thumbnail_view)
-
-        self.sc_actual_size = QShortcut(QKeySequence("Ctrl+1"), self)
-        self.sc_actual_size.activated.connect(self._on_actual_size_shortcut)
-
-        # F4: Immersive Viewer Mode (hides side panes, status bar, QAT, and collapses ribbon)
-        self.sc_immersive = QShortcut(QKeySequence("F4"), self)
-        self.sc_immersive.setContext(Qt.ApplicationShortcut)
-        self.sc_immersive.activated.connect(self.toggle_immersive_viewer_mode)
-
-        # Star rating shortcuts (0 through 5)
-        self._rating_shortcuts = []
-        for r in range(6):
-            sc = QShortcut(QKeySequence(str(r)), self)
-            sc.activated.connect(lambda val=r: self._on_rating_shortcut(val))
-            self._rating_shortcuts.append(sc)
-
-        # Zoom in / out shortcuts (+, =, -, _) and Print shortcut (Ctrl+P)
-        self._zoom_shortcuts = []
-        for seq in ("+", "="):
-            sc = QShortcut(QKeySequence(seq), self)
-            sc.activated.connect(self._on_zoom_in_shortcut)
-            self._zoom_shortcuts.append(sc)
-        for seq in ("-", "_"):
-            sc = QShortcut(QKeySequence(seq), self)
-            sc.activated.connect(self._on_zoom_out_shortcut)
-            self._zoom_shortcuts.append(sc)
-
-        sc_print = QShortcut(QKeySequence("Ctrl+P"), self)
-        sc_print.activated.connect(self.open_print_dialog)
-        self._zoom_shortcuts.append(sc_print)
-
-        self.sc_save = QShortcut(QKeySequence("Ctrl+S"), self)
-        self.sc_save.activated.connect(lambda: self.dispatch_ribbon_action("save_photo"))
-
-        self.sc_save_copy = QShortcut(QKeySequence("Ctrl+Shift+S"), self)
-        self.sc_save_copy.activated.connect(lambda: self.dispatch_ribbon_action("save_as_copy"))
-
-        self.sc_filmstrip = QShortcut(QKeySequence("Ctrl+Shift+F"), self)
-        self.sc_filmstrip.activated.connect(
-            lambda: self.dispatch_ribbon_action("toggle_filmstrip_pane")
-            if self._is_active_lazy_view("_media_viewer")
-            and getattr(self, "_active_create_workspace", None) is None
-            else None
-        )
-
-        self.sc_properties_ret = QShortcut(QKeySequence("Alt+Return"), self)
-        self.sc_properties_ret.activated.connect(self.open_file_properties)
-        self.sc_properties_enter = QShortcut(QKeySequence("Alt+Enter"), self)
-        self.sc_properties_enter.activated.connect(self.open_file_properties)
-
-        # F1: Keyboard Shortcuts Cheat-Sheet & Quick-Tag Hotkeys (Alt+1..Alt+9)
-        self.sc_shortcuts = QShortcut(QKeySequence(Qt.Key_F1), self)
-        self.sc_shortcuts.activated.connect(lambda: self.open_keyboard_shortcuts_dialog(0))
-        self._quick_tag_shortcuts: list[QShortcut] = []
-        for slot in range(1, 10):
-            sc_qt = QShortcut(QKeySequence(f"Alt+{slot}"), self)
-            sc_qt.activated.connect(lambda s=slot: self._on_quick_tag_hotkey(s))
-            self._quick_tag_shortcuts.append(sc_qt)
-
-        # Ribbon Exposure & Color popup real-time preview connections
-        self.ribbon.exposure_preview_requested.connect(self._on_exposure_preview)
-        self.ribbon.auto_exposure_preview_requested.connect(self._on_auto_exposure_preview)
-        self.ribbon.exposure_preview_cancelled.connect(self._on_preview_cancelled)
-        self.ribbon.exposure_adjustment_selected.connect(self._on_exposure_selected)
-        self.ribbon.auto_exposure_selected.connect(self._on_auto_exposure_selected)
-        self.ribbon.exposure_menu_about_to_show.connect(self._on_exposure_menu_about_to_show)
-
-        self.ribbon.color_preview_requested.connect(self._on_color_preview)
-        self.ribbon.auto_color_preview_requested.connect(self._on_auto_color_preview)
-        self.ribbon.color_preview_cancelled.connect(self._on_preview_cancelled)
-        self.ribbon.color_adjustment_selected.connect(self._on_color_selected)
-        self.ribbon.auto_color_selected.connect(self._on_auto_color_selected)
-        self.ribbon.color_menu_about_to_show.connect(self._on_color_menu_about_to_show)
-
-        # Ribbon Effects gallery hover real-time preview connections
-        self.ribbon.effect_preview_requested.connect(self._on_effect_hovered)
-        self.ribbon.effect_preview_cancelled.connect(self._on_preview_cancelled)
 
         # WorldMapView signals connected lazily when view is created in show_map_view()
 
@@ -1554,6 +880,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             include_subfolders=include_subfolders,
             cancel_flag=self._scanner_cancel,
         )
+        self._last_sync_worker = worker
         worker.signals.progress.connect(self.on_sync_progress)
         worker.signals.stage1_completed.connect(self._on_sync_stage1_completed)
         worker.signals.finished.connect(self.on_sync_finished)
@@ -2206,8 +1533,12 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.folder_watcher.update_watched_paths()
         if was_completed and getattr(self, "_last_scanned_root", None) is not None:
             _rp = self._last_scanned_root
+            _lw = getattr(self, "_last_sync_worker", None)
+            _dirs = list(_lw.discovered_picasa_dirs) if _lw is not None else []
             self._last_scanned_root = None
-            QTimer.singleShot(250, lambda p=_rp: self._maybe_prompt_picasa_import(p))
+            self._last_sync_worker = None
+            if _dirs:
+                QTimer.singleShot(250, lambda p=_rp, d=_dirs: self._maybe_prompt_picasa_import(p, discovered_dirs=d))
         if (
             was_completed
             and upserted_count > 0
@@ -4535,12 +3866,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             headers_enabled = False
         if getattr(self, "_stacks_only", False):
             records = [r for r in records if int(getattr(r, "stack_count", 1) or 1) > 1]
-        want_top = bool(getattr(self, "_scroll_to_top_pending", False))
-        prev_scroll_val = (
-            int(self.grid_view.verticalScrollBar().value())
-            if (not want_top and hasattr(self, "grid_view") and self.grid_view is not None)
-            else 0
-        )
+        from src.ui.view_scroll_memory import get_view_scroll_memory
+        _vsm = get_view_scroll_memory(self)
+        _vsm_ctx = _vsm.before_set_records(self, spec, want_top=bool(getattr(self, "_scroll_to_top_pending", False)), is_ranked=bool(sim_order or subj_order or visual_ranked))
         self.catalog_model.set_records(records, group_headers_enabled=headers_enabled)
         if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
             if self.bottom_dock.isVisible():
@@ -4624,16 +3952,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             if has_welcome and not is_library_empty and self.central_stack.currentWidget() == self.welcome_overlay:
                 self.central_stack.setCurrentWidget(self.grid_view)
 
-        if preserve_selection and prev_ids:
-            self.grid_view.set_selected_media_ids(prev_ids)
-        else:
-            self._update_status_counts()
-        if want_top:
-            self._scroll_to_top_pending = False
-            self.grid_view.scrollToTop()
-        elif prev_scroll_val > 0:
-            sb = self.grid_view.verticalScrollBar()
-            sb.setValue(min(prev_scroll_val, sb.maximum()))
+        _vsm.after_set_records(self, _vsm_ctx, preserve_selection=preserve_selection, prev_ids=prev_ids)
         self.enqueue_visible_thumbnails(self.grid_view.visible_media_ids(buffer_rows=2))
         return records
 
@@ -5343,7 +4662,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.grid_view.set_selected_media_ids(rejected)
         return self.delete_selection_to_recycle_bin()
 
-    def _maybe_prompt_picasa_import(self, root_path: str | Path) -> None:
+    def _maybe_prompt_picasa_import(
+        self, root_path: str | Path, *, discovered_dirs: list[Path] | None = None
+    ) -> None:
         """Auto-detect .picasa.ini files in newly scanned/added folders and offer 1-click import."""
         if "PYTEST_CURRENT_TEST" in os.environ or getattr(self, "_is_shutting_down", False):
             return
@@ -5353,7 +4674,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
             ctrl = PicasaAutoPromptController(self)
             self._picasa_auto_prompt_ctrl = ctrl
-        ctrl.maybe_prompt(root_path)
+        ctrl.maybe_prompt(root_path, discovered_dirs=discovered_dirs)
 
     def open_picasa_import_dialog(self, initial_dir: str = "") -> None:
         from src.ui.picasa_import_dialog import PicasaImportDialog
@@ -7748,27 +7069,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             mv.set_zoom_mode("100")
 
     def _ensure_map_view(self) -> WorldMapView:
-        if self._map_view is None:
-            from src.ui.map_view import WorldMapView
+        return _mw_map._ensure_map_view(self)
 
-            self._map_view = WorldMapView(self.central_stack)
-            self._map_view.bind_repository(self.catalog_repo, self.thumb_repo)
-            self._map_view.bind_thumbnail_pool(
-                self.thumbnail_pool,
-                is_paused_fn=lambda: bool(getattr(self, "_workers_paused", False)),
-            )
-            self._map_view.close_requested.connect(self.show_grid_view)
-            self._map_view.filter_to_bbox_requested.connect(self.on_map_bbox_filter_requested)
-            self._map_view.cluster_selected.connect(self._on_map_cluster_selected)
-            self._map_view.cluster_open_requested.connect(self._on_map_cluster_clicked_data)
-            self._map_view.map_background_clicked.connect(self._on_map_bg_clicked)
-            self._map_view.bbox_changed.connect(self._on_map_bbox_changed)
-            self._map_view.map_stats_Changed.connect(self._on_map_stats_changed)
-            self._map_view.open_media_requested.connect(self.open_single_viewer)
-            self.right_tag_dock.map_location_selected.connect(self._on_dock_map_location_selected)
-            self._map_view.apply_theme_mode(getattr(self, "current_theme", "wlpg_aero"))
-            self.central_stack.addWidget(self._map_view)
-        return self._map_view
 
     def _sync_nav_pane_buttons(self, visible: bool) -> None:
         if hasattr(self.ribbon, "btn_toggle_nav_pane"):
@@ -7782,40 +7084,25 @@ class PhotoGalleryMainWindow(QMainWindow):
         if hasattr(self.ribbon, "btn_map_tag_pane"):
             self.ribbon.btn_map_tag_pane.setChecked(bool(visible))
 
-    def _on_map_stats_changed(
-        self, geotagged_count: int, cluster_count: int, _total_items: int
-    ) -> None:
-        if (
-            self._map_view is not None
-            and self.central_stack.currentWidget() == self._map_view
-            and hasattr(self, "lbl_status_counts")
-        ):
-            suffix = " (filtered)" if self._map_view.has_active_map_filters() else ""
-            self.lbl_status_counts.setText(
-                f"{geotagged_count:,} geotagged items in {cluster_count:,} clusters{suffix}"
-            )
+    def _on_map_stats_changed(self, geotagged_count: int, cluster_count: int, _total_items: int) -> None:
+        return _mw_map._on_map_stats_changed(self, geotagged_count, cluster_count, _total_items)
 
-    def _on_ribbon_map_filters_changed(
-        self, year: int | None, person_id: int | None, min_rating: int | None
-    ) -> None:
-        mv = self._ensure_map_view()
-        mv.set_map_filters(year=year, person_id=person_id, min_rating=min_rating, fit=False)
-        total = sum(c.get("count", 0) for c in mv.current_clusters)
-        self._on_map_stats_changed(total, len(mv.current_clusters), total)
-        self.right_tag_dock.set_total_view_count(total)
-        self.right_tag_dock.set_map_clusters(mv.current_clusters)
+
+    def _on_ribbon_map_filters_changed(self, year: int | None, person_id: int | None, min_rating: int | None) -> None:
+        return _mw_map._on_ribbon_map_filters_changed(self, year, person_id, min_rating)
+
 
     def _on_ribbon_map_location_chosen(self, lat: float, lon: float, _label: str) -> None:
-        mv = self._ensure_map_view()
-        mv.fly_to(lat, lon, zoom=13)
+        return _mw_map._on_ribbon_map_location_chosen(self, lat, lon, _label)
+
 
     def _on_ribbon_map_location_search(self, query: str) -> None:
-        mv = self._ensure_map_view()
-        mv.fly_to_place(query, zoom=13)
+        return _mw_map._on_ribbon_map_location_search(self, query)
+
 
     def _prewarm_map_view_idle(self) -> None:
-        """No-op: WorldMapView initializes on demand when World Map is clicked (avoids 3s post-launch main-thread QWebEngine freeze)."""
-        return
+        return _mw_map._prewarm_map_view_idle(self)
+
 
     def _has_active_grid_scope_filter(self) -> bool:
         """Returns True if the current Grid view is narrowed by a Folder, Album, Tag, Place, Date, Person, Rating, or Search."""
@@ -7877,77 +7164,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         return [int(r.id) for r in getattr(self.catalog_model, "_records", [])]
 
     def _on_ribbon_map_scope_changed(self, use_current_view: bool) -> None:
-        self._map_scope_override = bool(use_current_view)
-        mv = self._ensure_map_view()
-        if use_current_view:
-            ids = self._get_current_view_scope_ids()
-            if hasattr(self.ribbon, "set_map_scope_ui"):
-                self.ribbon.set_map_scope_ui(True, len(ids))
-            mv.set_scope_media_ids(ids, fit=True)
-        else:
-            if hasattr(self.ribbon, "set_map_scope_ui"):
-                self.ribbon.set_map_scope_ui(False, 0)
-            mv.set_scope_media_ids(None, fit=True)
+        return _mw_map._on_ribbon_map_scope_changed(self, use_current_view)
+
 
     def show_map_view(self) -> None:
-        mv = self._ensure_map_view()
-        self.central_stack.setCurrentWidget(mv)
-        self.ribbon.set_active_mode("map")
-        self.left_nav_dock.hide()
-        self.right_tag_dock.hide()
-        if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
-            self.bottom_dock.hide()
-        if hasattr(self.ribbon, "sync_map_pane_buttons"):
-            self.ribbon.sync_map_pane_buttons(
-                self.left_nav_dock.isVisible(), self.right_tag_dock.isVisible()
-            )
-        if hasattr(self.ribbon, "sync_map_style_button"):
-            self.ribbon.sync_map_style_button(mv.map_style)
-        if hasattr(self.ribbon, "populate_map_filters") and hasattr(self, "catalog_repo"):
-            if mv.is_data_dirty() or not getattr(self, "_map_filters_populated", False):
-                try:
-                    years = mv.get_cached_geotagged_years() if hasattr(mv, "get_cached_geotagged_years") else self.catalog_repo.get_geotagged_years()
-                except Exception:
-                    years = []
-                try:
-                    people = self.catalog_repo.get_people_list()
-                except Exception:
-                    people = []
-                self.ribbon.populate_map_filters(years, people)
-                self._map_filters_populated = True
-        if hasattr(self.ribbon, "set_map_filter_ui"):
-            self.ribbon.set_map_filter_ui(*mv.active_map_filters)
+        return _mw_map.show_map_view(self)
 
-        # Scope World Map automatically to active Folder / Album / Smart Album / Search when filtered,
-        # unless user explicitly toggled Entire Library via the Map Scope button.
-        override = getattr(self, "_map_scope_override", None)
-        use_current_view = self._has_active_grid_scope_filter() if override is None else bool(override)
-        scope_ids = self._get_current_view_scope_ids() if use_current_view else None
-        if hasattr(self.ribbon, "set_map_scope_ui"):
-            self.ribbon.set_map_scope_ui(use_current_view, len(scope_ids or []))
-        if scope_ids is not None or mv._scope_media_ids is not None:
-            mv.set_scope_media_ids(scope_ids, fit=True)
-
-        if not getattr(self, "_map_view_initialized", False):
-            self._map_view_initialized = True
-            if scope_ids is None:
-                if getattr(mv, "web_view", None) is not None and hasattr(mv, "refresh_overview_async"):
-                    mv.refresh_overview_async(fit=True)
-                else:
-                    mv.fit_to_photos()
-        elif mv.is_data_dirty() and scope_ids is None:
-            if getattr(mv, "web_view", None) is not None and hasattr(mv, "refresh_overview_async"):
-                mv.refresh_overview_async(fit=False)
-            else:
-                mv.refresh_current_viewport()
-        if getattr(mv, "_web_loaded", False) and getattr(mv, "web_view", None) is not None:
-            QTimer.singleShot(60, mv.safe_invalidate_map_size)
-        total = sum(c.get("count", 0) for c in mv.current_clusters)
-        self._on_map_stats_changed(total, len(mv.current_clusters), total)
-        self.right_tag_dock.set_total_view_count(total)
-        self.right_tag_dock.set_map_clusters(mv.current_clusters)
-        if not self._is_navigating_history:
-            self._push_nav_state({"view": "map"})
 
     def open_batch_people_view(self, person_id: int | None = None) -> None:
         """Toggles between standard grid view and BatchPeopleView."""
@@ -8119,125 +7341,36 @@ class PhotoGalleryMainWindow(QMainWindow):
         return navigate_single_viewer_fast(self, delta, is_repeat=is_repeat)
 
     def _apply_active_map_filters_to_grid(self) -> bool:
-        """Carry active Map Ribbon filters (year, person, rating) into Grid and SearchScopeBar."""
-        mv = self._map_view
-        if mv is None or not mv.has_active_map_filters():
-            return False
-        year, person_id, min_rating = mv.active_map_filters
-        ratings: tuple[int, ...] = ()
-        if min_rating == 0:
-            ratings = (0,)
-        elif min_rating is not None:
-            ratings = tuple(range(min_rating, 6))
-        if hasattr(self, "left_nav_dock") and self.left_nav_dock is not None:
-            self.left_nav_dock.restore_filter_state(
-                {
-                    "date_year": year,
-                    "person_ids": (person_id,) if person_id is not None else (),
-                    "ratings": ratings,
-                }
-            )
-        if hasattr(self, "grid_view") and self.grid_view is not None:
-            self.grid_view.set_person_header(person_id)
-        if person_id is None and hasattr(self, "card_delegate") and self.card_delegate is not None:
-            self.card_delegate.set_face_crop_person_id(None)
-        return True
+        return _mw_map._apply_active_map_filters_to_grid(self)
 
-    def on_map_bbox_filter_requested(
-        self, min_lat: float, max_lat: float, min_lon: float, max_lon: float
-    ) -> None:
-        self._active_bbox = (min_lat, max_lat, min_lon, max_lon)
-        self._active_map_media_ids = None
-        self._active_map_location_label = f"Map Area ({min_lat:.1f}°, {min_lon:.1f}° to {max_lat:.1f}°, {max_lon:.1f}°)"
-        self.ribbon.set_scope_label(
-            f"Map Area ({min_lat:.1f}°..{max_lat:.1f}°, {min_lon:.1f}°..{max_lon:.1f}°)"
-        )
-        has_map_filters = self._apply_active_map_filters_to_grid()
-        self.show_grid_view()
-        if has_map_filters:
-            self._update_scope_bar_visibility()
-        self.rebuild_and_run_query()
-        if not self._is_navigating_history:
-            self._push_nav_state({
-                "view": "grid_map_bbox",
-                "bbox": self._active_bbox,
-                "location_label": self._active_map_location_label,
-                "filter": self.left_nav_dock.current_filter_state(),
-            })
 
-    def _on_map_cluster_selected(self, media_ids: list[int], label: str = "") -> None:
-        if not media_ids:
-            return
-        # If huge cluster selection, avoid heavy synchronous full tag dock extraction on UI thread
-        if len(media_ids) > 1000:
-            self._selected_ids = [int(x) for x in media_ids[:1000]]
-            self._lead_selected_id = self._selected_ids[0]
-            lead_detail = self.catalog_repo.get_media_detail(self._lead_selected_id)
-            summary = {
-                "count": len(media_ids),
-                "lead": lead_detail,
-                "total_size": 0,
-                "common_rating": None,
-                "common_flag": None,
-                "tags": [],
-                "people": [],
-            }
-            self.right_tag_dock.bind_selection(self._selected_ids, summary)
-        else:
-            from src.ui.async_ui_workers import bind_selection_summary_async
+    def on_map_bbox_filter_requested(self, min_lat: float, max_lat: float, min_lon: float, max_lon: float) -> None:
+        return _mw_map.on_map_bbox_filter_requested(self, min_lat, max_lat, min_lon, max_lon)
 
-            self._selected_ids = [int(x) for x in media_ids]
-            self._lead_selected_id = self._selected_ids[0]
-            bind_selection_summary_async(self, self._selected_ids)
-        from src.ui.exiftool_enrichment_helper import (
-            cancel_exiftool_enrichment,
-            schedule_exiftool_enrichment,
-        )
-        if len(self._selected_ids) == 1:
-            schedule_exiftool_enrichment(self, self._selected_ids[0])
-        else:
-            cancel_exiftool_enrichment(self)
+
+    def _on_map_cluster_selected(self, media_ids: list[int], label: str='') -> None:
+        return _mw_map._on_map_cluster_selected(self, media_ids, label)
+
 
     def _on_map_bg_clicked(self) -> None:
-        self._selected_ids = []
-        self._lead_selected_id = None
-        self.right_tag_dock.bind_selection([], {"count": 0})
-        if self._map_view is not None:
-            total = sum(c.get("count", 0) for c in self._map_view.current_clusters)
-            self.right_tag_dock.set_total_view_count(total)
+        return _mw_map._on_map_bg_clicked(self)
 
-    def _on_map_bbox_changed(
-        self, min_lat: float, max_lat: float, min_lon: float, max_lon: float
-    ) -> None:
-        if self._map_view is not None:
-            clusters = self._map_view.current_clusters
-            total = sum(c.get("count", 0) for c in clusters)
-            self.right_tag_dock.set_total_view_count(total)
-            self.right_tag_dock.set_map_clusters(clusters)
 
-    def _on_dock_map_location_selected(
-        self, media_ids: list[int], label: str, lat: float, lon: float
-    ) -> None:
-        self._on_map_cluster_selected(media_ids, label)
-        if self._map_view is not None:
-            self._map_view.fly_to(lat, lon, zoom=13)
+    def _on_map_bbox_changed(self, min_lat: float, max_lat: float, min_lon: float, max_lon: float) -> None:
+        return _mw_map._on_map_bbox_changed(self, min_lat, max_lat, min_lon, max_lon)
+
+
+    def _on_dock_map_location_selected(self, media_ids: list[int], label: str, lat: float, lon: float) -> None:
+        return _mw_map._on_dock_map_location_selected(self, media_ids, label, lat, lon)
+
 
     def _on_map_cluster_clicked(self, media_ids: list[int]) -> None:
-        if not media_ids:
-            return
-        if len(media_ids) == 1:
-            self.open_single_viewer(int(media_ids[0]))
-        else:
-            self.filter_gallery_to_map_selection(media_ids)
+        return _mw_map._on_map_cluster_clicked(self, media_ids)
 
-    def _on_map_cluster_clicked_data(self, media_ids: list[int], label: str = "") -> None:
-        if not media_ids:
-            return
-        if len(media_ids) == 1:
-            self.open_single_viewer(int(media_ids[0]))
-        else:
-            loc_label = label or f"{len(media_ids)} items"
-            self.filter_gallery_to_map_selection(media_ids, loc_label)
+
+    def _on_map_cluster_clicked_data(self, media_ids: list[int], label: str='') -> None:
+        return _mw_map._on_map_cluster_clicked_data(self, media_ids, label)
+
 
     def _on_place_selected(self, country: str, state: str, city: str) -> None:
         """Flies to place on map or filters gallery to location."""
@@ -8271,46 +7404,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                 return
             self.left_nav_dock.select_place(country, state, city, clear_scope=True)
 
-    def filter_gallery_to_map_selection(
-        self, media_ids: list[int], location_label: str = ""
-    ) -> None:
-        if hasattr(self, "left_nav_dock") and self.left_nav_dock is not None:
-            self.left_nav_dock.clear_all_filters(emit_signal=False)
-        self._search_text = ""
-        if hasattr(self, "scope_bar"):
-            self.scope_bar.clear_search_input()
-        if hasattr(self, "_hybrid_search"):
-            self._hybrid_search.reset()
-        if hasattr(self, "ribbon") and hasattr(self.ribbon, "search_input") and self.ribbon.search_input is not None:
-            self.ribbon.search_input.clear()
-        self._active_tag_ids = []
-        self._active_person_ids = []
-        self._active_date_filter = None
-        self._active_rating_filter = 0
-        self._active_flag_filter = False
-        has_map_filters = self._apply_active_map_filters_to_grid()
+    def filter_gallery_to_map_selection(self, media_ids: list[int], location_label: str='') -> None:
+        return _mw_map.filter_gallery_to_map_selection(self, media_ids, location_label)
 
-        self._active_map_media_ids = list(media_ids)
-        self._active_bbox = None
-        count = len(media_ids)
-        display_label = (
-            f"📍 {location_label} ({count} items)"
-            if location_label and f"{count}" not in location_label
-            else f"📍 {location_label or f'{count} items'}"
-        )
-        self._active_map_location_label = display_label
-        self.ribbon.set_scope_label(display_label)
-        self.show_grid_view()
-        if has_map_filters:
-            self._update_scope_bar_visibility()
-        self.rebuild_and_run_query()
-        if not self._is_navigating_history:
-            self._push_nav_state({
-                "view": "grid_map_selection",
-                "media_ids": list(media_ids),
-                "location_label": display_label,
-                "filter": self.left_nav_dock.current_filter_state(),
-            })
 
     def _on_analyze_noise_requested(self) -> None:
         """Runs the MAD noise profile analysis on the active photo and updates the denoise slider."""
@@ -8794,51 +7890,47 @@ class PhotoGalleryMainWindow(QMainWindow):
             target_ids = expanded
             if not target_ids:
                 return 0
-        try:
-            from send2trash import send2trash
-        except ImportError:
-            send2trash = None
+        from src.ui.trash_helpers import (
+            load_send2trash,
+            show_trash_failures_warning,
+            trash_file_safe,
+            trash_sidecars_and_backup,
+        )
 
+        send2trash = load_send2trash()
         deleted_count = 0
         last_deleted_name = ""
         deleted_ids: list[int] = []
+        trash_failures: list[tuple[Path, str]] = []
         stack_ids_to_reconcile: list[int] = []
         release_window_media_handles_for_ids(self, target_ids, include_viewer=in_viewer)
         conn = self.engine.catalog_conn()
+        db_dir = resolve_db_dir_from_repo(self.catalog_repo)
         for mid in list(target_ids):
             try:
                 detail = self.catalog_repo.get_media_detail(mid)
                 fpath = Path(detail["folder_path"]) / str(detail["filename"])
-                # 1. Delete original file
-                if fpath.exists():
-                    safe_filesystem_op_with_retry(
-                        lambda p=fpath: send2trash(str(p)) if send2trash is not None else p.unlink()
-                    )
-
-                delete_original_backup(
-                    detail.get("original_backup_path"),
-                    media_path=str(fpath),
-                    db_dir=resolve_db_dir_from_repo(self.catalog_repo),
-                    use_trash=True,
+                ok, err = trash_file_safe(
+                    fpath,
+                    send2trash_fn=send2trash,
+                    retry_fn=safe_filesystem_op_with_retry,
                 )
-
-                # 3. Delete .xmp sidecar if present
-                for xmp_cand in (fpath.with_name(fpath.name + ".xmp"), fpath.with_suffix(".xmp")):
-                    if xmp_cand.exists() and xmp_cand != fpath:
-                        try:
-                            if send2trash is not None:
-                                send2trash(str(xmp_cand))
-                            else:
-                                xmp_cand.unlink()
-                        except OSError:
-                            pass
+                if not ok:
+                    trash_failures.append((fpath, err or "Failed to move file to Recycle Bin."))
+                    continue
+                trash_sidecars_and_backup(
+                    fpath,
+                    original_backup_path=detail.get("original_backup_path"),
+                    db_dir=db_dir,
+                    send2trash_fn=send2trash,
+                )
                 deleted_ids.append(int(mid))
                 if detail.get("stack_parent_id") is not None:
                     stack_ids_to_reconcile.append(int(mid))
                 deleted_count += 1
                 last_deleted_name = str(detail["filename"])
-            except Exception:
-                pass
+            except Exception as exc:
+                trash_failures.append((Path(str(mid)), str(exc) or type(exc).__name__))
 
         if deleted_ids:
             placeholders = ",".join("?" for _ in deleted_ids)
@@ -8852,11 +7944,13 @@ class PhotoGalleryMainWindow(QMainWindow):
                     self.semantic_repo.delete_vectors(deleted_ids)
                 except Exception:
                     pass
-
-        self.thumb_repo.invalidate(target_ids)
-        self._selected_ids = [m for m in self._selected_ids if m not in target_ids]
-        if self._lead_selected_id in target_ids:
-            self._lead_selected_id = self._selected_ids[0] if self._selected_ids else None
+            self.thumb_repo.invalidate(deleted_ids)
+            del_set = set(deleted_ids)
+            self._selected_ids = [m for m in self._selected_ids if m not in del_set]
+            if self._lead_selected_id in del_set:
+                self._lead_selected_id = self._selected_ids[0] if self._selected_ids else None
+        if trash_failures:
+            show_trash_failures_warning(self, trash_failures)
         if in_viewer:
             self._deferred_nav_refresh_pending = True
         elif "PYTEST_CURRENT_TEST" not in os.environ:
@@ -9191,7 +8285,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.show_status_message(f"✓ Renamed {renamed} file(s)", 4000)
 
     def open_resize_dialog(self) -> ResizePhotoDialog | None:
-        """Opens authentic WLPG Resize dialog for selected image photos."""
+        """Opens the Resize dialog for selected image photos."""
         target_ids = self.grid_view.selected_media_ids() or list(self._selected_ids)
         if not target_ids:
             return None
@@ -9218,7 +8312,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         return dlg
 
     def make_copy_of_selection(self, prompt_dialog: bool = True) -> list[Path]:
-        """Creates a duplicate copy of selected media (or current image in viewer) matching WLPG 'Make a copy'."""
+        """Creates a duplicate copy of selected media (or current image in viewer)."""
         target_ids = (
             [self.media_viewer.current_media_id]
             if self._is_active_lazy_view("_media_viewer")
@@ -9240,7 +8334,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             stem = src_file.stem
             ext = src_file.suffix.lower()
 
-            # Generate default candidate: e.g. "DSC06914 (2).jpg" matching WLPG
+            # Generate default candidate: e.g. "DSC06914 (2).jpg"
             import re
             m = re.match(r"^(.*?)\s*\((\d+)\)$", stem)
             if m:
@@ -9259,7 +8353,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
             default_save_path = folder_p / candidate_name
 
-            # Construct filter string matching WLPG and Windows Photo Gallery
+            # Construct file dialog filter string
             if ext in (".jpg", ".jpeg", ".jpe", ".jfif"):
                 filter_str = (
                     "JPG (*.jpg;*.jpe;*.exif;*.jfif;*.jpeg);;"
@@ -9870,7 +8964,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 import cv2
                 bgr = cv2.cvtColor(self.media_viewer.master_np_rgb, cv2.COLOR_RGB2BGR)
             elif getattr(self.media_viewer, "current_pil_image", None) is not None:
-                import cv2
+                import cv2, numpy as np
                 rgb = np.array(self.media_viewer.current_pil_image.convert("RGB"))
                 bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
             elif p and p.is_file():
@@ -10953,7 +10047,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.media_viewer.remove_background_cutout()
 
     def open_tag_hierarchy_dialog(self) -> None:
-        """Opens the 'All of your tags' dialog matching WLPG with drag-and-drop hierarchy organization."""
+        """Opens the 'All of your tags' dialog with drag-and-drop hierarchy organization."""
         from src.ui.tag_hierarchy_dialog import TagHierarchyDialog
         dlg = TagHierarchyDialog(self, repo=self.catalog_repo)
         tags = self.catalog_repo.get_tag_tree()
@@ -10964,7 +10058,7 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def _on_right_pane_interacted(self) -> None:
         """Closes any open face-tag popup/box on the viewer when the user clicks in the right pane."""
-        mv = getattr(self, "media_viewer", None)
+        mv = getattr(self, "_media_viewer", None)
         if mv is None:
             return
         if getattr(mv, "is_face_tag_mode", False) or (
@@ -11195,12 +10289,13 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.bottom_dock.hide()
 
         # Switch view immediately so the user always sees the Duplicate Finder
-        if hasattr(self, "duplicate_finder_view"):
-            self.duplicate_finder_view.set_use_ribbon_mode(True)
-            self.central_stack.setCurrentWidget(self.duplicate_finder_view)
+        dup_view = self.duplicate_finder_view
+        if dup_view is not None:
+            dup_view.set_use_ribbon_mode(True)
+            self.central_stack.setCurrentWidget(dup_view)
             self.ribbon.set_active_mode("duplicates")
             if hasattr(self.ribbon, "set_duplicates_view_mode"):
-                self.ribbon.set_duplicates_view_mode(getattr(self.duplicate_finder_view, "_view_mode", "focus"))
+                self.ribbon.set_duplicates_view_mode(getattr(dup_view, "_view_mode", "focus"))
             if hasattr(self.ribbon, "btn_dup_tag_pane"):
                 self.ribbon.btn_dup_tag_pane.blockSignals(True)
                 self.ribbon.btn_dup_tag_pane.setChecked(self.right_tag_dock.isVisible())
@@ -11226,15 +10321,15 @@ class PhotoGalleryMainWindow(QMainWindow):
             except Exception as e:
                 logger.debug(f"Could not resolve active folder path for duplicate finder: {e}")
 
-        if hasattr(self, "duplicate_finder_view"):
+        if getattr(self, "_duplicate_finder_view", None) is not None:
             try:
-                self.duplicate_finder_view.set_media_records(
+                dup_view.set_media_records(
                     records=records,
                     selected_records=sel_records,
                     current_folder=active_folder_path,
                 )
-                self.duplicate_finder_view.apply_theme_mode(getattr(self, "current_theme", "wlpg_aero"))
-                self.duplicate_finder_view.ensure_workspace_visible()
+                dup_view.apply_theme_mode(getattr(self, "current_theme", "wlpg_aero"))
+                dup_view.ensure_workspace_visible()
                 from src.ui.batch_people_zoom_helpers import enter_duplicates_zoom; enter_duplicates_zoom(self)
                 self._update_status_counts()
             except Exception as e:
@@ -13105,11 +12200,14 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self._semantic_cancel.set()
             except Exception:
                 pass
+        # Shared monotonic shutdown deadline so exit never chains sequential multi-second stalls
+        import time
+        _deadline = time.monotonic() + 1.8
+        _rem_ms = lambda: max(0, int((_deadline - time.monotonic()) * 1000))
         dl_thread = getattr(self, "_semantic_dl_thread", None)
         if dl_thread is not None and dl_thread.isRunning():
             try:
                 dl_thread.cancel()
-                dl_thread.wait(2000)
             except Exception:
                 pass
         if getattr(self, "_sig_backfill_cancel", None) is not None:
@@ -13126,6 +12224,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.xmp_daemon._timer.stop()
         from src.ui.exiftool_enrichment_helper import cancel_exiftool_enrichment
         cancel_exiftool_enrichment(self)
+        mv_v = getattr(self, "_media_viewer", None)
+        if mv_v is not None:
+            mv_v._is_shutting_down = True
 
         # 2. Drop any queued (not-yet-started) runnables from all pools
         self.scanner_pool.clear()
@@ -13136,21 +12237,26 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.priority_face_pool.clear()
         QThreadPool.globalInstance().clear()
 
-        # 3. Wait briefly for active tasks to unwind and flush buffered WebP writes
-        self.scanner_pool.waitForDone(800)
+        # 3. Wait for active tasks against the single shared deadline and flush buffered WebP writes
+        if dl_thread is not None and dl_thread.isRunning():
+            try:
+                dl_thread.wait(_rem_ms())
+            except Exception:
+                pass
+        self.scanner_pool.waitForDone(_rem_ms())
         if hasattr(self, "thumb_cache_pool"):
-            self.thumb_cache_pool.waitForDone(500)
-        self.thumbnail_pool.waitForDone(800)
+            self.thumb_cache_pool.waitForDone(_rem_ms())
+        self.thumbnail_pool.waitForDone(_rem_ms())
         if hasattr(self, "thumb_write_coalescer"):
             try:
                 self.thumb_write_coalescer.flush()
             except Exception:
                 pass
-        self.face_pool.waitForDone(1000)
-        self.priority_face_pool.waitForDone(500)
+        self.face_pool.waitForDone(_rem_ms())
+        self.priority_face_pool.waitForDone(_rem_ms())
         if hasattr(self, "xmp_daemon"):
-            self.xmp_daemon.stop()
-        QThreadPool.globalInstance().waitForDone(1000)
+            self.xmp_daemon.stop(_rem_ms())
+        QThreadPool.globalInstance().waitForDone(_rem_ms())
         from src.ui.exiftool_enrichment_helper import shutdown_exiftool_enrichment
         shutdown_exiftool_enrichment(self)
         if hasattr(self, "_inflight_workers"):
@@ -13169,12 +12275,10 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         # Tear down QMediaPlayer, LaMa warmup thread, and QWebEngineView/Page so no QtWebEngineProcess or DLL locks linger
         try:
-            mv_v = getattr(self, "_media_viewer", None)
             if mv_v is not None:
-                mv_v._is_shutting_down = True
                 wt = getattr(mv_v, "_lama_warmup_thread", None)
                 if wt is not None and wt.is_alive():
-                    wt.join(timeout=3.0)
+                    wt.join(timeout=max(0.0, _deadline - time.monotonic()))
                 if getattr(mv_v, "media_player", None) is not None:
                     mv_v.media_player.stop()
                     mv_v.media_player.setSource(QUrl())

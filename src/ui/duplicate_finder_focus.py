@@ -102,7 +102,7 @@ def _format_bytes(num_bytes: int) -> str:
 def _match_label(group: DuplicateGroup) -> str:
     mt = group.match_type
     if mt == "exact":
-        return "Exact"
+        return "Exact (meta diff)" if getattr(group, "metadata_ignored", False) else "Exact"
     if mt == "burst":
         return f"Burst {group.time_span_sec}s"
     if mt == "similar":

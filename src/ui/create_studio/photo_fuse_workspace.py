@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -52,7 +53,7 @@ from src.ui.theme_tokens import get_theme_tokens
 
 
 class _FaceCandidatePopover(QFrame):
-    """WLPG-style floating on-canvas 'Which do you like best?' candidate picker."""
+    """Floating on-canvas 'Which do you like best?' candidate picker."""
 
     shot_chosen = Signal(int)
     closed = Signal()
@@ -187,7 +188,7 @@ class _FaceCandidatePopover(QFrame):
 
 
 class PhotoFuseWorkspace(CreateWorkspaceBase):
-    """Integrated WLPG-style Photo Fuse Best-Face Group Shot Combiner workspace."""
+    """Integrated Photo Fuse Best-Face Group Shot Combiner workspace."""
 
     workspace_id = "photo_fuse"
     display_title = "Photo Fuse"
@@ -402,7 +403,7 @@ class PhotoFuseWorkspace(CreateWorkspaceBase):
         self.view.viewport().installEventFilter(self)
         lay.addWidget(self.view, 1)
 
-        # Floating WLPG-style 'Which do you like best?' popover anchored inside viewport
+        # Floating 'Which do you like best?' popover anchored inside viewport
         self.candidate_popover = _FaceCandidatePopover(self.view.viewport())
         self.candidate_popover.shot_chosen.connect(self._apply_face_fuse)
 

@@ -1,16 +1,11 @@
 """
-Batch People Tag Virtualized Confirmation View for PhotoGallery64.
-Modeled on Windows Live Photo Gallery ('SPEC.md' Section 5).
-
-Provides Picasa/WLPG-grade instant face confirmation:
+Virtualized Batch People Tag confirmation view for Essentials Photo Gallery.
 - Grouped sections by suggested person with collapsible headers and '[Confirm All]' button
 - Top horizontal People Avatar Picker Strip for 1-click filtering
-- 96x96 WebP avatar tiles with hover '[✓]' (Confirm) and '[✗]' (Reject) buttons
-- Dismissible guidance banner
-- Full-photo context preview popover ('Space' key) centered on face bounding box
-- Rapid keyboard shortcuts: Enter (Confirm), Delete/Backspace (Not this person),
+- Resizable 88–220 px face tiles with Outliers, Missing Boxes, and hover Confirm/Reject actions
+- Dismissible guidance banner and full-photo context preview popover ('Space' key)
+- Keyboard shortcuts: Enter (Confirm), Delete/Backspace (Not this person),
   I (Don't show again), Space (Quick preview), Esc (Back to gallery), Ctrl+A (Select all)
-- Incremental centroid updating and <10ms database commits
 """
 
 from __future__ import annotations
@@ -536,7 +531,7 @@ class _FaceCardDelegate(QStyledItemDelegate):
 class _FaceQuickPreviewDialog(QDialog):
     """
     Instant non-modal full-photo quick-preview popover centered on the face box
-    ('SPEC.md' Section 5.4, Space key trigger).
+    (Space key trigger).
     """
 
     def __init__(
@@ -1552,7 +1547,7 @@ class _PersonGroupSectionWidget(QWidget):
 class _PeopleAvatarPickerStrip(QWidget):
     """
     Horizontal top strip displaying circular avatars of people with suggestions.
-    Allows 1-click filtering of the suggestion grid ('SPEC.md' Section 5.1).
+    Allows 1-click filtering of the suggestion grid.
     Scrollable with smooth mouse-wheel navigation and overflow chevrons so
     names never overlap, crowd, or get crushed even with dozens of people.
     """
@@ -1942,7 +1937,7 @@ class _SuggestionsFetchWorker(QRunnable):
 
 class BatchPeopleView(QWidget):
     """
-    Virtualised 'Batch people tag' Confirmation View ('SPEC.md' Section 5).
+    Virtualised 'Batch people tag' Confirmation View.
     Provides instant multi-selection face confirmation, rejection, naming,
     quick context preview, and background centroid updating.
     """
@@ -2129,7 +2124,7 @@ class BatchPeopleView(QWidget):
         main_layout.addWidget(self.action_bar)
 
         # ---------------------------------------------------------------------
-        # 2. Dismissible Information Banner ('SPEC.md' Section 5.2)
+        # 2. Dismissible Information Banner
         # ---------------------------------------------------------------------
         self.banner = QFrame(self)
         self.banner.setStyleSheet(
@@ -2216,7 +2211,7 @@ class BatchPeopleView(QWidget):
         main_layout.addWidget(self.outlier_filter_bar)
 
         # ---------------------------------------------------------------------
-        # 3. People Avatar Picker Strip ('SPEC.md' Section 5.1)
+        # 3. People Avatar Picker Strip
         # ---------------------------------------------------------------------
         self.avatar_strip = _PeopleAvatarPickerStrip(self)
         self.avatar_strip.person_selected.connect(self._on_avatar_strip_filtered)
@@ -4180,7 +4175,7 @@ class BatchPeopleView(QWidget):
         dlg.exec()
 
     # -------------------------------------------------------------------------
-    # Keyboard Navigation & Shortcuts ('SPEC.md' Section 5.4)
+    # Keyboard Navigation & Shortcuts
     # -------------------------------------------------------------------------
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()

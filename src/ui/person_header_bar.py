@@ -1,5 +1,5 @@
 """
-Person Header Bar & Inline Suggestions Banner for PhotoGallery64.
+Person Header Bar & Inline Suggestions Banner for Essentials Photo Gallery.
 Provides a modern Google Photos / Immich-style header bar displayed at the top of the photo grid
 when viewing a specific person:
 - Circular face avatar, editable Name, photo count, and [Full Photos | Face Crops] view toggle.
@@ -289,7 +289,7 @@ class _AutoPopupLineEdit(QLineEdit):
 
 class _QuickFaceSuggestionCard(QFrame):
     """
-    Square 66x66 face thumbnail card matching authentic WLPG.
+    Square 66x66 face thumbnail card.
     Displays a clear 60x60 square face crop with explicit [✓] confirm and [✕] reject actions.
     Clicking the face image itself opens the photo for inspection without silently confirming.
     """
@@ -545,7 +545,7 @@ class PersonHeaderBar(QFrame):
         main_layout.addLayout(h_row)
 
         # ---------------------------------------------------------------------
-        # 2. WLPG-Style Unconfirmed Suggestions Banner & Horizontal Strip
+        # 2. Unconfirmed Suggestions Banner & Horizontal Strip
         # ---------------------------------------------------------------------
         self.banner_frame = QFrame(self)
         self.banner_frame.setObjectName("SuggestionBanner")

@@ -970,7 +970,7 @@ class _LeftNavTree(QTreeWidget):
 
 class LeftNavigationDock(QDockWidget):
     """
-    Unified collapsible Left Navigation Pane matching WLPG's main_ui.png and find_ui.png.
+    Unified collapsible Left Navigation Pane.
     Produces an immutable FilterQuerySpec in <1ms whenever any filter node is clicked or toggled.
     """
 
@@ -1189,7 +1189,7 @@ class LeftNavigationDock(QDockWidget):
         self.tree.setStyle(self._tree_proxy_style)
         layout.addWidget(self.tree, 1)
 
-        # Clean bottom footer with only the Subfolders toggle (matching WLPG style)
+        # Clean bottom footer with only the Subfolders toggle
         footer = QFrame(container)
         footer.setObjectName("LeftNavFooter")
         footer_layout = QHBoxLayout(footer)

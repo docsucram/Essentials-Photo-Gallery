@@ -1,8 +1,8 @@
 """
-High-Speed Two-Stage Folder Scanner & C++ QImageReader WebP Thumbnail Worker.
-- Stage 1 (Fast Pass): os.scandir directory walk + mtime diffing (~50k files/sec).
+Two-stage folder scanner and QImageReader WebP thumbnail worker.
+- Stage 1 (Fast Pass): os.scandir directory walk + mtime diffing.
 - Stage 2 (Enrichment Pass): Batched EXIF/XMP metadata, hierarchical tag, and static-image face extraction.
-- ThumbnailDecodeWorker: QImageReader(setAutoTransform=True, setScaledSize=256x256) + OpenCV smart video frame filmstrip -> WebP BLOB in thumbnails.db.
+- ThumbnailDecodeWorker: HiDPI 384px WebP thumbnails (up to 2048px wide for panoramas) + OpenCV video frame filmstrips -> thumbnails.db.
 """
 
 from __future__ import annotations
@@ -100,6 +100,8 @@ IGNORED_DIR_NAMES = {
     "originalfiles",
     ".original_files",
     "original_files",
+    ".picasaoriginals",
+    "picasaoriginals",
     ".git",
     "__pycache__",
     "$recycle.bin",
@@ -370,6 +372,7 @@ class FolderSyncWorker(QRunnable):
         self.include_subfolders = include_subfolders
         self.cancel_flag = cancel_flag or CancellationFlag()
         self.signals = FolderSyncWorkerSignals()
+        self.discovered_picasa_dirs: list[Path] = []
 
     @Slot()
     def run(self) -> None:
@@ -435,6 +438,7 @@ class FolderSyncWorker(QRunnable):
 
                 fast_batch: list[dict[str, Any]] = []
                 subdirs: list[tuple[Path, int | None]] = []
+                _dir_has_picasa = False
 
                 try:
                     with os.scandir(curr_dir) as it:
@@ -448,6 +452,9 @@ class FolderSyncWorker(QRunnable):
                                 ):
                                     subdirs.append((Path(entry.path), folder_id))
                             elif entry.is_file(follow_symlinks=False):
+                                if not _dir_has_picasa and entry.name.lower() in (".picasa.ini", "picasa.ini"):
+                                    _dir_has_picasa = True
+                                    self.discovered_picasa_dirs.append(curr_dir)
                                 ext = Path(entry.name).suffix.lower().lstrip(".")
                                 if ext not in ALL_MEDIA_EXT_SET:
                                     continue
@@ -703,7 +710,7 @@ class FolderSyncWorker(QRunnable):
 class ThumbnailDecodeWorkerSignals(QObject):
     """Qt Signals emitted by ThumbnailDecodeWorker."""
 
-    thumbnail_ready = Signal(int, QImage)   # media_id, 256x256 QImage
+    thumbnail_ready = Signal(int, QImage)   # media_id, decoded QImage
     error = Signal(int, str)                # media_id, error_message
     file_missing = Signal(int, str)         # media_id, parent_folder_path
     finished = Signal(int)                  # media_id (always emitted on run exit)
@@ -711,7 +718,7 @@ class ThumbnailDecodeWorkerSignals(QObject):
 
 class ThumbnailDecodeWorker(QRunnable):
     """
-    Background worker that loads or generates a 256x256 WebP thumbnail in thumbnails.db.
+    Background worker that loads or generates a WebP thumbnail (384px max, up to 2048px for panoramas) in thumbnails.db.
     Strictly uses QImage (never QPixmap) on worker threads.
     """
 
@@ -867,6 +874,8 @@ class ThumbnailDecodeWorker(QRunnable):
                             qw, qh, qbpl = rgb_q.width(), rgb_q.height(), rgb_q.bytesPerLine()
                             raw_q = bytes(rgb_q.constBits())
                             if len(raw_q) >= qh * qbpl and qw >= 16 and qh >= 16:
+                                import numpy as np
+
                                 arr_rgb = np.frombuffer(raw_q, dtype=np.uint8)[: qh * qbpl].reshape((qh, qbpl))[:, : qw * 3].reshape((qh, qw, 3))
                                 doc_score = compute_doc_screen_score(arr_rgb)
                         except Exception:
@@ -904,6 +913,11 @@ class ThumbnailDecodeWorker(QRunnable):
         finally:
             if decoded_from_disk:
                 clear_active_decode()
+            if threading.current_thread() is not threading.main_thread():
+                try:
+                    self.engine.close_thread_connections()
+                except Exception:
+                    pass
             try:
                 self.signals.finished.emit(self.media_id)
             except RuntimeError:

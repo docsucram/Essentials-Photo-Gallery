@@ -16,9 +16,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtGui import QActionGroup
 from PySide6.QtWidgets import (
-    QCheckBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QToolButton,
@@ -49,6 +50,7 @@ from src.core.import_engine import (
     suggest_group_location_name,
 )
 from src.ui.app_state_helper import get_app_settings
+from src.ui.icon_provider import make_wlpg_icon
 from src.ui.import_workspace.import_grid import (
     DEFAULT_CARD_SIZE,
     MAX_CARD_SIZE,
@@ -59,6 +61,12 @@ from src.ui.import_workspace.import_grid import (
 from src.ui.import_workspace.import_panels import (
     ImportDestinationPanel,
     ImportSourcesPanel,
+)
+from src.ui.search_scope_bar import (
+    make_scope_pill_icon,
+    scope_bar_container_qss,
+    scope_pill_qss,
+    scope_search_input_qss,
 )
 from src.ui.theme_tokens import ThemeTokens, button_qss, get_theme_tokens, menu_stylesheet
 from src.utils.wpd_mtp import MtpDeviceSession
@@ -298,6 +306,7 @@ class ImportWorkspaceView(QWidget):
     import_completed = Signal(object, object)  # (list[Path] created_folders, list[Path] imported_paths)
     view_imported_requested = Signal(object, object)  # (Path|None first_folder, int|None album_id)
     summary_state_changed = Signal(str)
+    hide_imported_changed = Signal(bool)
     card_size_changed = Signal(int)
     close_requested = Signal()
 
@@ -314,10 +323,11 @@ class ImportWorkspaceView(QWidget):
         self._group_events: dict[str, str] = {}
         self._group_locations: dict[str, str] = {}
         self._filter_mode: str = "all"  # "all" | "photos" | "raw" | "videos"
-        self._date_filter: str = "all"  # "all" | "today" | "7d" | "30d" | "this_month" | "this_year"
+        self._date_filter: str = "all"  # "all" | "today" | "7d" | "30d" | "90d" | "this_month" | "this_year"
         self._group_by: str = self._load_group_by()  # "date" | "month" | "folder" | "none"
+        self._sort_by: str = self._load_sort_by()  # "date" | "name" | "size"
         self._sort_newest_first: bool = self._load_sort_newest_first()
-        self._hide_imported: bool = True
+        self._hide_imported: bool = self._load_hide_imported()
         self._raw_jpeg_mode: str = "both"  # "both" | "raw_only" | "jpg_only"
         self._scan_gen: int = 0
         self._discovery_gen: int = 0
@@ -372,50 +382,56 @@ class ImportWorkspaceView(QWidget):
         clay.setContentsMargins(0, 0, 0, 0)
         clay.setSpacing(0)
 
-        # Single-line Filter & Status Strip
+        # Single-line Filter & Scope Bar (aligned visually with SearchScopeBar Row 1)
         self.filter_strip = QFrame(center)
+        self.filter_strip.setObjectName("ImportFilterBar")
+        self.filter_strip.setFixedHeight(38)
         flay = QHBoxLayout(self.filter_strip)
-        flay.setContentsMargins(10, 6, 10, 6)
+        flay.setContentsMargins(10, 4, 10, 4)
         flay.setSpacing(6)
+
+        self.txt_filename_filter = QLineEdit(self.filter_strip)
+        self.txt_filename_filter.setObjectName("ImportFilenameFilter")
+        self.txt_filename_filter.addAction(
+            make_wlpg_icon("text_search", 14), QLineEdit.ActionPosition.LeadingPosition
+        )
+        self.txt_filename_filter.setPlaceholderText("Filter by filename…")
+        self.txt_filename_filter.setClearButtonEnabled(True)
+        self.txt_filename_filter.setMinimumWidth(150)
+        self.txt_filename_filter.setMaximumWidth(280)
+        self.txt_filename_filter.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.txt_filename_filter.setFixedHeight(26)
+        self.txt_filename_filter.textChanged.connect(lambda _t: self._rebuild_groups_and_refresh())
+        self.txt_search = self.txt_filename_filter
+        flay.addWidget(self.txt_filename_filter, 1)
 
         self._filter_buttons: dict[str, QPushButton] = {}
         for mode_key, label in (("all", "All (0)"), ("photos", "Photos (0)"), ("raw", "RAW (0)"), ("videos", "Videos (0)")):
             btn = QPushButton(label, self.filter_strip)
             btn.setCheckable(True)
             btn.setChecked(mode_key == "all")
+            btn.setFixedHeight(24)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _c=False, mk=mode_key: self.set_filter_mode(mk))
             self._filter_buttons[mode_key] = btn
             flay.addWidget(btn)
 
-        self.btn_date_filter = QToolButton(self.filter_strip)
-        self.btn_date_filter.setText("All dates ▾")
-        self.btn_date_filter.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self._date_filter_menu = QMenu(self.btn_date_filter)
+        flay.addStretch(1)
+
         self._date_filter_labels: dict[str, str] = {
             "all": "All dates",
-            "today": "Today",
             "7d": "Last 7 days",
             "30d": "Last 30 days",
+            "90d": "Last 90 days",
+            "today": "Today",
             "this_month": "This month",
             "this_year": "This year",
         }
-        for key, lbl in self._date_filter_labels.items():
-            act = self._date_filter_menu.addAction(lbl)
-            act.triggered.connect(lambda _c=False, dk=key: self.set_date_filter(dk))
-        self.btn_date_filter.setMenu(self._date_filter_menu)
-        flay.addWidget(self.btn_date_filter)
-
-        self.btn_sort_order = QPushButton(
-            "↓ Newest" if self._sort_newest_first else "↑ Oldest", self.filter_strip
-        )
-        self.btn_sort_order.setToolTip("Toggle date sort order (newest first / oldest first)")
-        self.btn_sort_order.clicked.connect(lambda: self.set_sort_newest_first(not self._sort_newest_first))
-        flay.addWidget(self.btn_sort_order)
-
-        self.btn_group_by = QToolButton(self.filter_strip)
-        self.btn_group_by.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.btn_group_by.setToolTip("Choose how items are grouped in the import grid")
-        self._group_by_menu = QMenu(self.btn_group_by)
+        self._sort_by_labels: dict[str, str] = {
+            "date": "Date taken",
+            "name": "Filename",
+            "size": "File size",
+        }
         self._group_by_menu_labels: list[tuple[str, str]] = [
             ("date", "Date (Day)"),
             ("month", "Month"),
@@ -423,31 +439,64 @@ class ImportWorkspaceView(QWidget):
             ("none", "None (Flat)"),
         ]
         self._group_by_button_labels: dict[str, str] = {
-            "date": "Date",
+            "date": "Date (Day)",
             "month": "Month",
-            "folder": "Folder",
+            "folder": "Source Folder",
             "none": "None",
         }
+
+        self.btn_date_filter = self._make_scope_pill("All dates", "date", "Filter items by date taken")
+        self._date_filter_menu = QMenu(self.btn_date_filter)
+        self._date_filter_actions: dict[str, Any] = {}
+        date_grp = QActionGroup(self._date_filter_menu)
+        date_grp.setExclusive(True)
+        for key in ("all", "7d", "30d", "90d"):
+            act = self._date_filter_menu.addAction(self._date_filter_labels[key])
+            act.setCheckable(True)
+            act.setChecked(self._date_filter == key)
+            date_grp.addAction(act)
+            act.triggered.connect(lambda _c=False, dk=key: self.set_date_filter(dk))
+            self._date_filter_actions[key] = act
+        self.btn_date_filter.setMenu(self._date_filter_menu)
+        flay.addWidget(self.btn_date_filter)
+
+        self.btn_sort_order = self._make_scope_pill(
+            self._sort_by_labels.get(self._sort_by, "Date taken"),
+            "sort",
+            "Sort items within groups",
+        )
+        self._sort_menu = QMenu(self.btn_sort_order)
+        self._rebuild_sort_menu()
+        self.btn_sort_order.setMenu(self._sort_menu)
+        flay.addWidget(self.btn_sort_order)
+
+        self.btn_group_by = self._make_scope_pill(
+            self._group_by_button_labels.get(self._group_by, "Date (Day)"),
+            "group",
+            "Choose how items are grouped in the import grid",
+        )
+        self._group_by_menu = QMenu(self.btn_group_by)
+        self._group_by_actions: dict[str, Any] = {}
+        grp_group = QActionGroup(self._group_by_menu)
+        grp_group.setExclusive(True)
         for key, lbl in self._group_by_menu_labels:
             act = self._group_by_menu.addAction(lbl)
+            act.setCheckable(True)
+            act.setChecked(self._group_by == key)
+            grp_group.addAction(act)
             act.triggered.connect(lambda _c=False, gk=key: self.set_group_by(gk))
+            self._group_by_actions[key] = act
         self.btn_group_by.setMenu(self._group_by_menu)
-        self.btn_group_by.setText(f"Group: {self._group_by_button_labels.get(self._group_by, 'Date')} ▾")
         flay.addWidget(self.btn_group_by)
 
-        self.chk_hide_imported = QCheckBox("Hide already imported (0)", self.filter_strip)
-        self.chk_hide_imported.setChecked(True)
-        self.chk_hide_imported.toggled.connect(self.set_hide_imported)
-        flay.addWidget(self.chk_hide_imported)
-
-        flay.addStretch(1)
-
-        self.txt_search = QLineEdit(self.filter_strip)
-        self.txt_search.setPlaceholderText("Filter by filename…")
-        self.txt_search.setClearButtonEnabled(True)
-        self.txt_search.setFixedWidth(180)
-        self.txt_search.textChanged.connect(lambda _t: self._rebuild_groups_and_refresh())
-        flay.addWidget(self.txt_search)
+        self.btn_import_filter = self._make_scope_pill("Filter", "filter", "Import filter options")
+        self._import_filter_menu = QMenu(self.btn_import_filter)
+        self._act_hide_imported = self._import_filter_menu.addAction("Hide already imported (0)")
+        self._act_hide_imported.setCheckable(True)
+        self._act_hide_imported.setChecked(self._hide_imported)
+        self._act_hide_imported.toggled.connect(self.set_hide_imported)
+        self.btn_import_filter.setMenu(self._import_filter_menu)
+        flay.addWidget(self.btn_import_filter)
         clay.addWidget(self.filter_strip)
 
         # Inline completion / disconnect / info banner
@@ -546,9 +595,60 @@ class ImportWorkspaceView(QWidget):
     def set_sources_pane_visible(self, visible: bool) -> None:
         self.sources_panel.setVisible(bool(visible))
 
+    def _make_scope_pill(self, label: str, icon_kind: str, tooltip: str) -> QToolButton:
+        btn = QToolButton(self.filter_strip)
+        btn.setProperty("_pill_icon_kind", icon_kind)
+        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        btn.setText(label)
+        btn.setIcon(make_scope_pill_icon(icon_kind, self._tokens.is_dark, 14))
+        btn.setIconSize(QSize(14, 14))
+        btn.setFixedHeight(24)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setToolTip(tooltip)
+        return btn
+
+    def _rebuild_sort_menu(self) -> None:
+        self._sort_menu.clear()
+        hdr = self._sort_menu.addAction("Sort by")
+        hdr.setEnabled(False)
+        sort_grp = QActionGroup(self._sort_menu)
+        sort_grp.setExclusive(True)
+        for key in ("date", "name", "size"):
+            act = self._sort_menu.addAction(self._sort_by_labels[key])
+            act.setCheckable(True)
+            act.setChecked(self._sort_by == key)
+            sort_grp.addAction(act)
+            act.triggered.connect(lambda _c=False, sk=key: self.set_sort_by(sk))
+        self._sort_menu.addSeparator()
+        dir_grp = QActionGroup(self._sort_menu)
+        dir_grp.setExclusive(True)
+        for lbl, newest in (("Newest / Descending", True), ("Oldest / Ascending", False)):
+            act = self._sort_menu.addAction(lbl)
+            act.setCheckable(True)
+            act.setChecked(self._sort_newest_first is newest)
+            dir_grp.addAction(act)
+            act.triggered.connect(lambda _c=False, nf=newest: self.set_sort_newest_first(nf))
+
+    def _load_sort_by(self) -> str:
+        try:
+            raw = str(get_app_settings().value("import/sort_by", "date") or "date").strip().lower()
+            return raw if raw in ("date", "name", "size") else "date"
+        except Exception:
+            return "date"
+
     def _load_sort_newest_first(self) -> bool:
         try:
             raw = get_app_settings().value("import/sort_newest_first", True)
+            if isinstance(raw, bool):
+                return raw
+            return str(raw).strip().lower() not in ("false", "0", "no")
+        except Exception:
+            return True
+
+    def _load_hide_imported(self) -> bool:
+        try:
+            raw = get_app_settings().value("import/hide_imported", True)
             if isinstance(raw, bool):
                 return raw
             return str(raw).strip().lower() not in ("false", "0", "no")
@@ -562,11 +662,33 @@ class ImportWorkspaceView(QWidget):
         except Exception:
             return "date"
 
+    def reload_settings(self) -> None:
+        """Reload Import Workspace defaults from app settings (called on Options OK/Apply)."""
+        self._group_by = self._load_group_by()
+        if hasattr(self, "btn_group_by"):
+            self.btn_group_by.setText(self._group_by_button_labels.get(self._group_by, "Date (Day)"))
+            for key, act in getattr(self, "_group_by_actions", {}).items():
+                act.setChecked(key == self._group_by)
+        self._sort_by = self._load_sort_by()
+        self._sort_newest_first = self._load_sort_newest_first()
+        if hasattr(self, "btn_sort_order"):
+            self.btn_sort_order.setText(self._sort_by_labels.get(self._sort_by, "Date taken"))
+            self._rebuild_sort_menu()
+        self._hide_imported = self._load_hide_imported()
+        if hasattr(self, "_act_hide_imported"):
+            self._act_hide_imported.blockSignals(True)
+            self._act_hide_imported.setChecked(self._hide_imported)
+            self._act_hide_imported.blockSignals(False)
+        if hasattr(self, "dest_panel") and hasattr(self.dest_panel, "reload_settings"):
+            self.dest_panel.reload_settings()
+        self._rebuild_groups_and_refresh()
+
     def set_group_by(self, mode: str) -> None:
         valid = ("date", "month", "folder", "none")
         self._group_by = mode if mode in valid else "date"
-        lbl = self._group_by_button_labels.get(self._group_by, "Date")
-        self.btn_group_by.setText(f"Group: {lbl} ▾")
+        self.btn_group_by.setText(self._group_by_button_labels.get(self._group_by, "Date (Day)"))
+        for key, act in getattr(self, "_group_by_actions", {}).items():
+            act.setChecked(key == self._group_by)
         try:
             get_app_settings().setValue("import/group_by", self._group_by)
         except Exception:
@@ -597,20 +719,38 @@ class ImportWorkspaceView(QWidget):
                 return
 
     def set_date_filter(self, mode: str) -> None:
-        valid = ("all", "today", "7d", "30d", "this_month", "this_year")
+        valid = ("all", "today", "7d", "30d", "90d", "this_month", "this_year")
         self._date_filter = mode if mode in valid else "all"
-        lbl = self._date_filter_labels.get(self._date_filter, "All dates")
-        self.btn_date_filter.setText(f"{lbl} ▾")
+        self.btn_date_filter.setText(self._date_filter_labels.get(self._date_filter, "All dates"))
+        for key, act in getattr(self, "_date_filter_actions", {}).items():
+            act.setChecked(key == self._date_filter)
         self._rebuild_groups_and_refresh()
 
-    def set_sort_newest_first(self, newest_first: bool) -> None:
+    def set_sort_by(self, sort_by: str) -> None:
+        self.set_sort_order(sort_by, self._sort_newest_first)
+
+    def set_sort_order(self, sort_by: str, newest_first: bool) -> None:
+        self._sort_by = sort_by if sort_by in ("date", "name", "size") else "date"
         self._sort_newest_first = bool(newest_first)
-        self.btn_sort_order.setText("↓ Newest" if self._sort_newest_first else "↑ Oldest")
+        self.btn_sort_order.setText(self._sort_by_labels.get(self._sort_by, "Date taken"))
+        self._rebuild_sort_menu()
         try:
-            get_app_settings().setValue("import/sort_newest_first", self._sort_newest_first)
+            settings = get_app_settings()
+            settings.setValue("import/sort_by", self._sort_by)
+            settings.setValue("import/sort_newest_first", self._sort_newest_first)
         except Exception:
             pass
         self._rebuild_groups_and_refresh()
+
+    def set_sort_newest_first(self, newest_first: bool) -> None:
+        self.set_sort_order(self._sort_by, newest_first)
+
+    def _sort_candidates(self, items: list[ImportCandidate]) -> list[ImportCandidate]:
+        if self._sort_by == "name":
+            return sorted(items, key=lambda it: it.filename.lower(), reverse=self._sort_newest_first)
+        if self._sort_by == "size":
+            return sorted(items, key=lambda it: (it.file_size, it.filename.lower()), reverse=self._sort_newest_first)
+        return sorted(items, key=lambda it: it.date_taken, reverse=self._sort_newest_first)
 
     def select_last_30_days_only(self) -> None:
         cutoff = datetime.now() - timedelta(days=30)
@@ -633,6 +773,8 @@ class ImportWorkspaceView(QWidget):
             return dt >= (ref - timedelta(days=7))
         if mode == "30d":
             return dt >= (ref - timedelta(days=30))
+        if mode == "90d":
+            return dt >= (ref - timedelta(days=90))
         if mode == "this_month":
             return dt.year == ref.year and dt.month == ref.month
         if mode == "this_year":
@@ -647,10 +789,15 @@ class ImportWorkspaceView(QWidget):
         self._rebuild_groups_and_refresh()
 
     def set_hide_imported(self, hide: bool) -> None:
-        self._hide_imported = bool(hide)
-        self.chk_hide_imported.blockSignals(True)
-        self.chk_hide_imported.setChecked(self._hide_imported)
-        self.chk_hide_imported.blockSignals(False)
+        new_val = bool(hide)
+        changed = new_val != self._hide_imported
+        self._hide_imported = new_val
+        if hasattr(self, "_act_hide_imported"):
+            self._act_hide_imported.blockSignals(True)
+            self._act_hide_imported.setChecked(self._hide_imported)
+            self._act_hide_imported.blockSignals(False)
+        if changed:
+            self.hide_imported_changed.emit(self._hide_imported)
         self._rebuild_groups_and_refresh()
 
     def set_raw_jpeg_mode(self, mode: str) -> None:
@@ -969,7 +1116,12 @@ class ImportWorkspaceView(QWidget):
         self._filter_buttons["photos"].setText(f"Photos ({photos_cnt})")
         self._filter_buttons["raw"].setText(f"RAW ({raw_cnt})")
         self._filter_buttons["videos"].setText(f"Videos ({vid_cnt})")
-        self.chk_hide_imported.setText(f"Hide already imported ({dup_cnt})")
+        if hasattr(self, "_act_hide_imported"):
+            self._act_hide_imported.setText(f"Hide already imported ({dup_cnt})")
+        if hasattr(self, "btn_import_filter"):
+            self.btn_import_filter.setText(
+                f"Hiding {dup_cnt} imported" if (self._hide_imported and dup_cnt > 0) else "Filter"
+            )
 
         filtered = self._filtered_candidates()
         groups: list[ImportGroupData] = []
@@ -977,7 +1129,7 @@ class ImportWorkspaceView(QWidget):
 
         if mode == "none":
             if filtered:
-                items = sorted(filtered, key=lambda it: it.date_taken, reverse=self._sort_newest_first)
+                items = self._sort_candidates(filtered)
                 gkey = "all"
                 groups.append(
                     ImportGroupData(
@@ -992,7 +1144,7 @@ class ImportWorkspaceView(QWidget):
             for c in filtered:
                 by_month[c.date_taken.strftime("%Y-%m")].append(c)
             for month_key in sorted(by_month.keys(), reverse=self._sort_newest_first):
-                items = sorted(by_month[month_key], key=lambda it: it.date_taken, reverse=self._sort_newest_first)
+                items = self._sort_candidates(by_month[month_key])
                 try:
                     title = datetime.strptime(month_key, "%Y-%m").strftime("%B %Y")
                 except ValueError:
@@ -1029,7 +1181,7 @@ class ImportWorkspaceView(QWidget):
                 by_folder[gkey][1].append(c)
             for gkey in sorted(by_folder.keys(), key=lambda k: by_folder[k][0].lower()):
                 title, raw_items = by_folder[gkey]
-                items = sorted(raw_items, key=lambda it: it.date_taken, reverse=self._sort_newest_first)
+                items = self._sort_candidates(raw_items)
                 groups.append(
                     ImportGroupData(
                         group_key=gkey,
@@ -1043,7 +1195,7 @@ class ImportWorkspaceView(QWidget):
             for c in filtered:
                 by_day[c.date_taken.strftime("%Y-%m-%d")].append(c)
             for day_key in sorted(by_day.keys(), reverse=self._sort_newest_first):
-                items = sorted(by_day[day_key], key=lambda it: it.date_taken, reverse=self._sort_newest_first)
+                items = self._sort_candidates(by_day[day_key])
                 try:
                     title = datetime.strptime(day_key, "%Y-%m-%d").strftime("%d %b %Y")
                 except ValueError:
@@ -1294,14 +1446,17 @@ class ImportWorkspaceView(QWidget):
         for btn in self._filter_buttons.values():
             if btn.isChecked():
                 btn.setStyleSheet(
-                    f"QPushButton {{ background: {tok.accent}; color: {tok.text_on_accent}; "
-                    f"border: 1px solid {tok.accent_hover}; border-radius: 12px; padding: 3px 10px; font-size: 8.5pt; font-weight: 600; }}"
+                    f"QPushButton {{ background: {tok.selection_bg}; color: {tok.text_primary}; "
+                    f"border: 1px solid {tok.accent}; border-radius: 6px; padding: 1px 8px; "
+                    f"font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: 600; }}"
                 )
             else:
                 btn.setStyleSheet(
-                    f"QPushButton {{ background: {tok.bg_input}; color: {tok.text_primary}; "
-                    f"border: 1px solid {tok.border_subtle}; border-radius: 12px; padding: 3px 10px; font-size: 8.5pt; }}"
-                    f"QPushButton:hover {{ background: {tok.bg_hover}; }}"
+                    f"QPushButton {{ background: transparent; color: {tok.text_secondary}; "
+                    f"border: 1px solid transparent; border-radius: 6px; padding: 1px 8px; "
+                    f"font-family: 'Segoe UI'; font-size: 8.5pt; }}"
+                    f"QPushButton:hover {{ background: {tok.bg_hover}; color: {tok.text_primary}; "
+                    f"border-color: {tok.border_subtle}; }}"
                 )
 
     def apply_theme_mode(self, theme_name: str) -> None:
@@ -1311,24 +1466,22 @@ class ImportWorkspaceView(QWidget):
         self._applied_theme_name = tok.name
         self._tokens = tok
         self.setStyleSheet(f"ImportWorkspaceView {{ background: {tok.bg_surface}; }}")
-        self.filter_strip.setStyleSheet(
-            f"QFrame {{ background: {tok.bg_header or tok.bg_elevated}; border-bottom: 1px solid {tok.border_subtle}; }}"
-            f"QCheckBox {{ color: {tok.text_primary}; font-size: 8.5pt; }}"
-            f"QLineEdit {{ background: {tok.bg_input}; color: {tok.text_primary}; "
-            f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; padding: 3px 6px; font-size: 8.5pt; }}"
-        )
+        self.filter_strip.setStyleSheet(scope_bar_container_qss(tok.name, object_name="ImportFilterBar"))
+        self.txt_filename_filter.setStyleSheet(scope_search_input_qss(tok.name))
+        pill_qss = scope_pill_qss(tok.name)
+        m_qss = menu_stylesheet(theme_name=tok.name)
+        for btn, menu in (
+            (self.btn_date_filter, self._date_filter_menu),
+            (self.btn_sort_order, self._sort_menu),
+            (self.btn_group_by, self._group_by_menu),
+            (self.btn_import_filter, self._import_filter_menu),
+        ):
+            kind = str(btn.property("_pill_icon_kind") or "")
+            if kind:
+                btn.setIcon(make_scope_pill_icon(kind, tok.is_dark, 14))
+            btn.setStyleSheet(pill_qss)
+            menu.setStyleSheet(m_qss)
         self._style_banner()
-        self.btn_date_filter.setStyleSheet(
-            button_qss("secondary", theme_name=tok.name, compact=True)
-            + " QToolButton::menu-indicator { image: none; width: 0px; }"
-        )
-        self._date_filter_menu.setStyleSheet(menu_stylesheet(theme_name=tok.name))
-        self.btn_sort_order.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))
-        self.btn_group_by.setStyleSheet(
-            button_qss("secondary", theme_name=tok.name, compact=True)
-            + " QToolButton::menu-indicator { image: none; width: 0px; }"
-        )
-        self._group_by_menu.setStyleSheet(menu_stylesheet(theme_name=tok.name))
         self.empty_card.setStyleSheet(
             f"QWidget {{ background: {tok.bg_surface}; }}"
             f"QLabel {{ color: {tok.text_primary}; background: transparent; }}"

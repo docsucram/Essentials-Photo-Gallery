@@ -762,14 +762,21 @@ class ExifToolService:
         if preserve_mtime:
             args.append("-P")
 
-        # Ratings (explicitly clear when rating == 0 so cleared stars do not resurrect)
-        rating = max(0, min(5, int(metadata.get("rating") or 0)))
+        # Ratings (write -1 for Rejected when unrated, clear when un-rejected and rating == 0)
+        raw_rating = int(metadata.get("rating") or 0)
+        is_rejected = bool(metadata.get("is_rejected")) or raw_rating == -1
+        rating = max(0, min(5, raw_rating)) if raw_rating > 0 else 0
         if rating > 0:
             pct = {1: 1, 2: 25, 3: 50, 4: 75, 5: 99}.get(rating, 0)
             args.append(f"-XMP-xmp:Rating={rating}")
             args.append(f"-XMP-microsoft:RatingPercent={pct}")
             if video_flag:
                 args.append(f"-QuickTime:Rating={rating}")
+        elif is_rejected:
+            args.append("-XMP-xmp:Rating=-1")
+            args.append("-XMP-microsoft:RatingPercent=")
+            if video_flag:
+                args.append("-QuickTime:Rating=")
         else:
             args.append("-XMP-xmp:Rating=")
             args.append("-XMP-microsoft:RatingPercent=")

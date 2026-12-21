@@ -206,6 +206,10 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         dfv = getattr(mw, "_duplicate_finder_view", None)
         if dfv is not None:
             dfv.chk_exact.setChecked(action_id.endswith(":1"))
+    elif action_id.startswith("dup_toggle_ignore_jpeg_meta:"):
+        dfv = getattr(mw, "_duplicate_finder_view", None)
+        if dfv is not None and hasattr(dfv, "chk_ignore_jpeg_meta"):
+            dfv.chk_ignore_jpeg_meta.setChecked(action_id.endswith(":1"))
     elif action_id.startswith("dup_toggle_visual:"):
         dfv = getattr(mw, "_duplicate_finder_view", None)
         if dfv is not None:

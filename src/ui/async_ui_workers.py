@@ -51,33 +51,6 @@ class SmartAlbumCountsWorker(QRunnable):
                 pass
 
 
-def bind_selection_summary_async(mw: Any, media_ids: list[int]) -> None:
-    """
-    Bind selection summary onto `mw.right_tag_dock`. Uses synchronous summary for
-    <= 200 items (or tests) and non-blocking worker dispatch above 200 items.
-    """
-    gen = getattr(mw, "_sel_summary_gen", 0) + 1
-    mw._sel_summary_gen = gen
-    if len(media_ids) <= 200 or "PYTEST_CURRENT_TEST" in os.environ:
-        summary = mw.catalog_repo.get_selection_summary(media_ids)
-        mw.right_tag_dock.bind_selection(media_ids, summary)
-        return
-
-    mw.right_tag_dock.bind_selection(
-        media_ids,
-        {"count": len(media_ids), "tags": [], "people": [], "multiple_folders": True},
-    )
-    w = SelectionSummaryWorker(mw.engine, media_ids, gen)
-    mw._retain_pool_worker(w)
-    w.signals.ready.connect(
-        lambda g, ids, s: mw.right_tag_dock.bind_selection(ids, s)
-        if g == getattr(mw, "_sel_summary_gen", 0)
-        else None
-    )
-    w.signals.finished.connect(lambda wk=w: mw._release_pool_worker(wk))
-    QThreadPool.globalInstance().start(w)
-
-
 class SelectionSummarySignals(QObject):
     """Signals emitted by SelectionSummaryWorker."""
 

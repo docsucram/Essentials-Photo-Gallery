@@ -1,5 +1,5 @@
 """
-OpenCV & NumPy high-fidelity imaging pipeline for PhotoGallery64.
+OpenCV & NumPy imaging pipeline for Essentials Photo Gallery.
 Uses lazy attribute forwarding so importing codecs/metadata/raw fast-paths
 never drags `opencv_engine.py` into cold startup.
 """

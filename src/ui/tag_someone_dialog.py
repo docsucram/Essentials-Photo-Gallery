@@ -1,8 +1,7 @@
 """
-Tag Someone Dialog for PhotoGallery64.
-Modeled on Windows Live Photo Gallery ('SPEC.md' Section 5, media_1792308377814_eb3d7e6d.png).
+Tag Someone dialog for Essentials Photo Gallery.
 
-Provides an authentic WLPG popup dialog when tagging faces:
+Provides a popup dialog when tagging faces:
 - Search box with 'Type a Name' placeholder and live filtering
 - Scrollable list of existing people with 28x28 avatars
 - Instant click or Enter selection
@@ -39,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 class TagSomeoneDialog(QDialog):
     """
-    Authentic WLPG 'Tag someone' floating popup dialog.
+    'Tag someone' floating popup dialog.
     """
 
     person_selected = Signal(str, int)  # (person_name, person_id)

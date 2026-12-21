@@ -1,5 +1,5 @@
 """
-High-Performance In-Memory Vector Face Matcher for PhotoGallery64.
+In-Memory Vector Face Matcher for Essentials Photo Gallery.
 Provides zero-latency face similarity search, centroid tracking, and rejection filtering:
 - Vectorized NumPy matrix multiplication S = U @ C.T for high-throughput batch matching
 - Fast rejection masking using face_rejected_suggestions pairs

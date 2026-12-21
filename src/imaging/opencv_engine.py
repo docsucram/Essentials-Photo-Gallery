@@ -1,5 +1,5 @@
 """
-High-Fidelity OpenCV & NumPy Photo Adjustment Engine for PhotoGallery64.
+OpenCV & NumPy Photo Adjustment Engine for Essentials Photo Gallery.
 Provides professional, non-destructive, floating-point image processing:
 - Linear exposure & filmic soft-knee shoulder roll-off
 - Edge-aware highlight & shadow recovery via CIE LAB decomposition (Snapseed Ambience)

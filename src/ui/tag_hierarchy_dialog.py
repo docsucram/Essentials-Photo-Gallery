@@ -1,7 +1,7 @@
 """
 Tag Hierarchy Dialog
 ====================
-WLPG-authentic 'All of your tags' dialog matching media_1792290433097_6cb8c319.png.
+'All of your tags' hierarchy dialog.
 Displays:
 - Title bar: 'Photo Gallery'
 - Header: 'All of your tags' (11pt Segoe UI blue)

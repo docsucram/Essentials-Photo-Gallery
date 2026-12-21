@@ -1,5 +1,5 @@
 """
-SingleMediaViewer (QWidget) for PhotoGallery64.
+SingleMediaViewer (QWidget) for Essentials Photo Gallery.
 Reuses ImageGraphicsView, CropScene, EditCommand (QUndoCommand), ClickableVideoWidget,
 and MouseOverlay from legacy_reference/imgBrowserv13.py.
 Implements WLPG's Full-Size Viewer & 'Fix / Fine-Tune' Adjustments Drawer:
@@ -13,10 +13,14 @@ Implements WLPG's Full-Size Viewer & 'Fix / Fine-Tune' Adjustments Drawer:
 
 from __future__ import annotations
 
+import logging
 import math
+import os
 import shutil
 from pathlib import Path
 from typing import Literal
+
+logger = logging.getLogger(__name__)
 
 import cv2
 import numpy as np
@@ -499,7 +503,7 @@ class _InlineFaceNamePopup(QFrame):
 class _FaceNameBadgeItem(QGraphicsItem):
     """
     Zoom-independent WLPG face name pill rendered directly below the bottom center
-    of a face rectangle (matches media_1792269887974_67460900.png).
+    of a face rectangle.
     Uses ItemIgnoresTransformations so the text is always a crisp 9.5pt Segoe UI pill
     regardless of photo resolution or zoom level.
     Supports confirmed faces, unconfirmed suggestions, and detected unknown faces.
@@ -825,7 +829,7 @@ class _FaceAdjustToolbar(QFrame):
 class _FaceTagTargetBoxItem(QGraphicsItem):
     """
     Interactive WLPG manual face tagging box with thick white corner brackets
-    (matches media_1792269928233_4b31b221.png).
+    for face region tagging.
     Can be dragged by its interior or resized by its corners/edges.
     """
 
@@ -981,7 +985,7 @@ class _FaceTagTargetBoxItem(QGraphicsItem):
         painter.setPen(thin_white)
         painter.drawRect(r)
 
-        # 2. Thick white L-shaped corner brackets matching WLPG screenshot (media_1792269928233_4b31b221.png)
+        # 2. Thick white L-shaped corner brackets
         arm = max(6.0, min(r.width(), r.height()) * 0.22)
         path = QPainterPath()
         # Top-Left
@@ -1268,7 +1272,7 @@ class _PersonPopupRowButton(QPushButton):
 class _TagSomeonePopup(QFrame):
     """
     Floating WLPG 'Tag someone' card anchored beside the active face target box
-    (matches media_1792269928233_4b31b221.png).
+    for face region tagging.
     Displays:
     - 'Tag someone' blue title + '✕' close button
     - Search QLineEdit with magnifying glass icon
@@ -1562,7 +1566,7 @@ class _DraggableFloatingToolbar(QFrame):
 
 class SingleMediaViewer(QWidget):
     """
-    Single-Image / Video Viewer and WLPG 'Fix' Adjustments Editor (`docs/reference_ui/fullsize and edit_ui.png`).
+    Single-Image / Video Viewer and 'Fix' Adjustments Editor.
     """
 
     closed = Signal()
@@ -1798,7 +1802,7 @@ class SingleMediaViewer(QWidget):
 
         self.media_stack.addWidget(self.graphics_view)
 
-        # Page 1: Video Player (Authentic WLPG White Background & Transport Bar)
+        # Page 1: Video Player (Transport Bar & Surface)
         self.video_container = QWidget(self)
         self.video_container.setStyleSheet("background-color: #FFFFFF; border: none;")
         vid_vbox = QVBoxLayout(self.video_container)

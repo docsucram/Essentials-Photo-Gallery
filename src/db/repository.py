@@ -10,6 +10,7 @@ import calendar
 import datetime
 import io
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -18,6 +19,8 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
+
+logger = logging.getLogger(__name__)
 
 from PIL import Image, ImageOps
 
@@ -32,10 +35,21 @@ from src.utils.media_metadata import format_camera_display_name
 from src.utils.paths import is_cloud_only_file
 from src.core.date_repair import apply_date_audit_filter_sql, exec_set_date_taken_batch
 
-def _iter_id_chunks(media_ids: Sequence[int], chunk_size: int = 900) -> Iterator[Sequence[int]]:
-    """Yields consecutive slices of media_ids to avoid SQLite parameter limit (32,766)."""
-    for i in range(0, len(media_ids), chunk_size):
-        yield media_ids[i : i + chunk_size]
+from src.db.thumbnail_repository import ThumbnailRepository, _iter_id_chunks
+from src.db.smart_album_compiler import (
+    RAW_EXTENSIONS,
+    _EPOCH_UTC,
+    _compile_numeric_expr_rule,
+    _compile_single_smart_rule,
+    _compute_date_bounds_utc,
+    _epoch_to_datetime_utc,
+    _escape_like_term,
+    _parse_month_number,
+    _parse_numeric_pair,
+    _resolve_smart_album_semantic_ids,
+    compile_smart_album_where,
+    set_smart_album_semantic_provider,
+)
 
 ArrangeMode = Literal[
     "auto",
@@ -233,11 +247,6 @@ def _build_boolean_search_sql(search_text: str, use_ocr_fts: bool = False) -> tu
     return final_sql, params
 
 
-RAW_EXTENSIONS: tuple[str, ...] = (
-    "raf", "cr2", "cr3", "crw", "nef", "nrw", "arw", "dng", "orf", "ori", "rw2", "rwl", "raw",
-    "pef", "srw", "3fr", "mrw", "sr2", "srf", "x3f", "erf", "kdc", "dcr", "mos", "mef", "iiq", "gpr"
-)
-
 
 from src.db.hybrid_sql_filters import HybridFilterSpecMixin, append_hybrid_sql_filters
 
@@ -335,30 +344,6 @@ class MediaItemRecord:
     has_people_tags: int = 0
 
 
-_EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
-
-
-def _epoch_to_datetime_utc(epoch: int) -> datetime.datetime:
-    """Converts Unix epoch seconds (including negative pre-1970 timestamps on Windows) to UTC datetime."""
-    return _EPOCH_UTC + datetime.timedelta(seconds=int(epoch))
-
-
-def _compute_date_bounds_utc(
-    year: int, month: int | None = None, day: int | None = None
-) -> tuple[int, int]:
-    """Computes inclusive [start_epoch, end_epoch] UTC bounds for indexed date_taken filtering."""
-    if month is None:
-        start_dt = datetime.datetime(year, 1, 1, 0, 0, 0, tzinfo=datetime.timezone.utc)
-        end_dt = datetime.datetime(year, 12, 31, 23, 59, 59, tzinfo=datetime.timezone.utc)
-    elif day is None:
-        last_day = calendar.monthrange(year, month)[1]
-        start_dt = datetime.datetime(year, month, 1, 0, 0, 0, tzinfo=datetime.timezone.utc)
-        end_dt = datetime.datetime(year, month, last_day, 23, 59, 59, tzinfo=datetime.timezone.utc)
-    else:
-        start_dt = datetime.datetime(year, month, day, 0, 0, 0, tzinfo=datetime.timezone.utc)
-        end_dt = datetime.datetime(year, month, day, 23, 59, 59, tzinfo=datetime.timezone.utc)
-    return int((start_dt - _EPOCH_UTC).total_seconds()), int((end_dt - _EPOCH_UTC).total_seconds())
-
 
 def _format_month_year_group(epoch: int | None) -> str:
     if epoch is None:
@@ -450,17 +435,36 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                     )
                     conn.commit()
                     return fid
+            from src.db.folder_tree_ops import lookup_inherited_folder_policy
+
+            inh_mode, inh_faces, inh_ocr, inh_sem, inh_priv = lookup_inherited_folder_policy(
+                conn, norm_path, parent_id
+            )
             cur = conn.execute(
                 """
-                INSERT INTO folders (path, name, parent_id, mtime, is_favourite)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO folders (
+                    path, name, parent_id, mtime, is_favourite,
+                    monitor_mode, scan_faces, scan_ocr, scan_semantic, is_private
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(path) DO UPDATE SET
                     name = excluded.name,
                     parent_id = COALESCE(excluded.parent_id, folders.parent_id),
                     mtime = excluded.mtime
                 RETURNING id;
                 """,
-                (norm_path, name, parent_id, mtime, is_favourite),
+                (
+                    norm_path,
+                    name,
+                    parent_id,
+                    mtime,
+                    is_favourite,
+                    inh_mode,
+                    inh_faces,
+                    inh_ocr,
+                    inh_sem,
+                    inh_priv,
+                ),
             )
             folder_id = int(cur.fetchone()[0])
             conn.commit()
@@ -604,6 +608,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         scan_ocr: bool | None = None,
         scan_semantic: bool | None = None,
         is_private: bool | None = None,
+        cascade_subfolders: bool = False,
     ) -> None:
         """Persist Folder Manager policy flags for one or more folders in a single transaction."""
         fids = [int(fid) for fid in folder_ids]
@@ -633,6 +638,13 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             return
         with self.engine.write_lock:
             conn = self.engine.catalog_conn()
+            if cascade_subfolders:
+                from src.db.folder_tree_ops import collect_descendant_folder_ids
+
+                all_rows = conn.execute("SELECT id, path, parent_id FROM folders;").fetchall()
+                fids = collect_descendant_folder_ids(
+                    [dict(r) for r in all_rows], fids, include_base=True
+                )
             set_clause = ", ".join(updates)
             for chunk in _iter_id_chunks(fids, 900):
                 ph = ",".join("?" for _ in chunk)
@@ -645,6 +657,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
 
     def apply_folder_policy_to_subfolders(self, folder_id: int) -> int:
         """Cascade monitor_mode, scan_faces, scan_ocr, scan_semantic, and is_private to all descendant folders."""
+        from src.db.folder_tree_ops import collect_descendant_folder_ids
+
         with self.engine.write_lock:
             conn = self.engine.catalog_conn()
             row = conn.execute(
@@ -660,26 +674,20 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             ).fetchone()
             if not row:
                 return 0
-            desc_rows = conn.execute(
-                """
-                WITH RECURSIVE descendants(id) AS (
-                    SELECT id FROM folders WHERE parent_id = ?
-                    UNION ALL
-                    SELECT f.id FROM folders f
-                    JOIN descendants d ON f.parent_id = d.id
-                )
-                SELECT id FROM descendants;
-                """,
-                (int(folder_id),),
-            ).fetchall()
-            desc_ids = [int(r[0]) for r in desc_rows]
+            all_rows = conn.execute("SELECT id, path, parent_id FROM folders;").fetchall()
+            desc_ids = collect_descendant_folder_ids(
+                [dict(r) for r in all_rows],
+                [int(folder_id)],
+                include_base=False,
+            )
             if not desc_ids:
                 return 0
-            placeholders = ",".join("?" for _ in desc_ids)
-            conn.execute(
-                f"UPDATE folders SET monitor_mode = ?, scan_faces = ?, scan_ocr = ?, scan_semantic = ?, is_private = ? WHERE id IN ({placeholders});",
-                [row["monitor_mode"], int(row["scan_faces"]), int(row["scan_ocr"]), int(row["scan_semantic"]), int(row["is_private"]), *desc_ids],
-            )
+            for chunk in _iter_id_chunks(desc_ids, 900):
+                placeholders = ",".join("?" for _ in chunk)
+                conn.execute(
+                    f"UPDATE folders SET monitor_mode = ?, scan_faces = ?, scan_ocr = ?, scan_semantic = ?, is_private = ? WHERE id IN ({placeholders});",
+                    [row["monitor_mode"], int(row["scan_faces"]), int(row["scan_ocr"]), int(row["scan_semantic"]), int(row["is_private"]), *chunk],
+                )
             conn.commit()
             self._restricted_pids_cache = None
             return len(desc_ids)
@@ -7840,982 +7848,3 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         ).fetchall()
         return [str(r[0]) for r in rows if r[0]]
 
-
-class ThumbnailRepository:
-    """High-speed BLOB repository for thumbnails.db (256x256 WebP blobs)."""
-
-    def __init__(self, engine: DualDatabaseEngine) -> None:
-        self.engine = engine
-
-    @property
-    def _write_lock(self) -> Any:
-        return getattr(self.engine, "thumb_write_lock", self.engine.write_lock)
-
-    def get_webp_blob(
-        self, media_id: int, expected_mtime: int | None = None
-    ) -> bytes | None:
-        conn = self.engine.thumbnails_conn()
-        cur = conn.cursor()
-        cur.row_factory = None
-        row = cur.execute(
-            "SELECT webp_blob, mtime FROM thumbnails WHERE media_id = ?;", (media_id,)
-        ).fetchone()
-        if row is None:
-            return None
-        if expected_mtime is not None and int(row[1]) < int(expected_mtime):
-            return None
-        return bytes(row[0])
-
-    def get_webp_blobs_batch(
-        self,
-        media_ids: Sequence[int],
-        expected_mtimes: dict[int, int] | None = None,
-    ) -> dict[int, bytes]:
-        if not media_ids:
-            return {}
-        conn = self.engine.thumbnails_conn()
-        cur = conn.cursor()
-        cur.row_factory = None
-        result: dict[int, bytes] = {}
-        for chunk in _iter_id_chunks(media_ids, 900):
-            placeholders = ",".join("?" for _ in chunk)
-            rows = cur.execute(
-                f"SELECT media_id, webp_blob, mtime FROM thumbnails WHERE media_id IN ({placeholders});",
-                list(chunk),
-            ).fetchall()
-            if expected_mtimes is not None:
-                for mid_val, blob_val, mtime_val in rows:
-                    mid_i = int(mid_val)
-                    exp = expected_mtimes.get(mid_i)
-                    if exp is None or int(mtime_val) >= int(exp):
-                        result[mid_i] = bytes(blob_val)
-            else:
-                for mid_val, blob_val, _ in rows:
-                    result[int(mid_val)] = bytes(blob_val)
-        return result
-
-    def get_signatures_batch(
-        self,
-        media_ids: Sequence[int],
-    ) -> dict[int, tuple[int, int, int, float, bytes]]:
-        """
-        Returns cached perceptual signatures {media_id: (mtime, phash64_u64, dhash64_u64, sharpness, lab_haar)}
-        from thumbnails.db.
-        """
-        if not media_ids:
-            return {}
-        conn = self.engine.thumbnails_conn()
-        cur = conn.cursor()
-        cur.row_factory = None
-        result: dict[int, tuple[int, int, int, float, bytes]] = {}
-        try:
-            for chunk in _iter_id_chunks(media_ids, 900):
-                ph = ",".join("?" for _ in chunk)
-                rows = cur.execute(
-                    f"SELECT media_id, mtime, phash64, dhash64, sharpness, lab_haar "
-                    f"FROM media_signatures WHERE media_id IN ({ph});",
-                    list(chunk),
-                ).fetchall()
-                for mid_v, mt_v, ph_v, dh_v, sh_v, lh_v in rows:
-                    result[int(mid_v)] = (
-                        int(mt_v),
-                        int(ph_v) & 0xFFFFFFFFFFFFFFFF,
-                        int(dh_v) & 0xFFFFFFFFFFFFFFFF,
-                        float(sh_v or 0.0),
-                        bytes(lh_v) if lh_v is not None else b"",
-                    )
-        except Exception:
-            pass
-        return result
-
-    def upsert_signatures_batch(
-        self,
-        rows: Sequence[tuple[Any, ...]],
-    ) -> None:
-        """
-        Persists perceptual signatures [(media_id, mtime, phash64_u64, dhash64_u64, sharpness, lab_haar[, color_mask[, doc_screen_score]])]
-        into thumbnails.db.
-        """
-        if not rows:
-            return
-        converted = []
-        for row in rows:
-            mid, mt, ph, dh, sh, lh = row[:6]
-            cmask = int(row[6]) if len(row) > 6 and row[6] is not None else 0
-            dscore = float(row[7]) if len(row) > 7 and row[7] is not None else -1.0
-            converted.append(
-                (
-                    int(mid),
-                    int(mt),
-                    int.from_bytes((int(ph) & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big"), "big", signed=True),
-                    int.from_bytes((int(dh) & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "big"), "big", signed=True),
-                    float(sh),
-                    bytes(lh) if lh else b"",
-                    cmask,
-                    dscore,
-                )
-            )
-        try:
-            with self._write_lock:
-                conn = self.engine.thumbnails_conn()
-                conn.executemany(
-                    """
-                    INSERT INTO media_signatures(media_id, mtime, phash64, dhash64, sharpness, lab_haar, color_mask, doc_screen_score)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(media_id) DO UPDATE SET
-                        mtime = excluded.mtime,
-                        phash64 = excluded.phash64,
-                        dhash64 = excluded.dhash64,
-                        sharpness = excluded.sharpness,
-                        lab_haar = excluded.lab_haar,
-                        color_mask = CASE WHEN excluded.color_mask != 0 THEN excluded.color_mask ELSE media_signatures.color_mask END,
-                        doc_screen_score = CASE WHEN excluded.doc_screen_score >= 0.0 THEN excluded.doc_screen_score ELSE media_signatures.doc_screen_score END;
-                    """,
-                    converted,
-                )
-                conn.commit()
-        except Exception:
-            pass
-
-    def get_media_ids_by_color_mask(self, bitmask: int) -> set[int]:
-        """Returns media_ids whose cached dominant color_mask matches any bit in bitmask."""
-        mask_int = int(bitmask or 0)
-        if mask_int <= 0:
-            return set()
-        try:
-            conn = self.engine.thumbnails_conn()
-            cur = conn.cursor()
-            cur.row_factory = None
-            rows = cur.execute(
-                "SELECT media_id FROM media_signatures WHERE (COALESCE(color_mask, 0) & ?) != 0;",
-                (mask_int,),
-            ).fetchall()
-            return {int(r[0]) for r in rows}
-        except Exception:
-            return set()
-
-    def get_first_cached_media_id(self, media_ids: Sequence[int]) -> int | None:
-        """Returns the first media_id from media_ids that already has a cached thumbnail."""
-        if not media_ids:
-            return None
-        conn = self.engine.thumbnails_conn()
-        cur = conn.cursor()
-        cur.row_factory = None
-        for chunk in _iter_id_chunks(media_ids, 900):
-            placeholders = ",".join("?" for _ in chunk)
-            row = cur.execute(
-                f"SELECT media_id FROM thumbnails WHERE media_id IN ({placeholders}) LIMIT 1;",
-                list(chunk),
-            ).fetchone()
-            if row is not None:
-                return int(row[0])
-        return None
-
-    def put_webp_blob(
-        self,
-        media_id: int,
-        webp_blob: bytes,
-        mtime: int,
-        width: int = 256,
-        height: int = 256,
-    ) -> None:
-        with self._write_lock:
-            conn = self.engine.thumbnails_conn()
-            conn.execute(
-                """
-                INSERT INTO thumbnails (media_id, webp_blob, mtime, width, height)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(media_id) DO UPDATE SET
-                    webp_blob = excluded.webp_blob,
-                    mtime = excluded.mtime,
-                    width = excluded.width,
-                    height = excluded.height;
-                """,
-                (media_id, webp_blob, mtime, width, height),
-            )
-            conn.commit()
-
-    def put_webp_blobs_batch(
-        self,
-        entries: Sequence[tuple[int, bytes, int, int, int]],
-    ) -> None:
-        if not entries:
-            return
-        with self._write_lock:
-            conn = self.engine.thumbnails_conn()
-            conn.executemany(
-                """
-                INSERT INTO thumbnails (media_id, webp_blob, mtime, width, height)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(media_id) DO UPDATE SET
-                    webp_blob = excluded.webp_blob,
-                    mtime = excluded.mtime,
-                    width = excluded.width,
-                    height = excluded.height;
-                """,
-                entries,
-            )
-            conn.commit()
-
-    def invalidate(self, media_ids: Sequence[int]) -> None:
-        if not media_ids:
-            return
-        with self._write_lock:
-            conn = self.engine.thumbnails_conn()
-            for chunk in _iter_id_chunks(media_ids, 900):
-                placeholders = ",".join("?" for _ in chunk)
-                conn.execute(
-                    f"DELETE FROM thumbnails WHERE media_id IN ({placeholders});",
-                    list(chunk),
-                )
-            conn.commit()
-
-    def get_face_thumbnail(self, media_people_id: int) -> bytes | None:
-        conn = self.engine.thumbnails_conn()
-        row = conn.execute(
-            "SELECT crop_webp FROM face_thumbnails WHERE face_id = ?;",
-            (int(media_people_id),),
-        ).fetchone()
-        return bytes(row["crop_webp"]) if row and row["crop_webp"] else None
-
-    def get_face_thumbnails_batch(
-        self, media_people_ids: Sequence[int]
-    ) -> dict[int, bytes]:
-        if not media_people_ids:
-            return {}
-        result: dict[int, bytes] = {}
-        conn = self.engine.thumbnails_conn()
-        for chunk in _iter_id_chunks(media_people_ids, 900):
-            placeholders = ",".join("?" for _ in chunk)
-            rows = conn.execute(
-                f"SELECT face_id, crop_webp FROM face_thumbnails WHERE face_id IN ({placeholders});",
-                list(chunk),
-            ).fetchall()
-            for r in rows:
-                if r["crop_webp"]:
-                    result[int(r["face_id"])] = bytes(r["crop_webp"])
-        return result
-
-    def put_face_thumbnail(self, media_people_id: int, webp_blob: bytes) -> None:
-        with self._write_lock:
-            conn = self.engine.thumbnails_conn()
-            conn.execute(
-                """
-                INSERT INTO face_thumbnails (face_id, crop_webp)
-                VALUES (?, ?)
-                ON CONFLICT(face_id) DO UPDATE SET crop_webp = excluded.crop_webp;
-                """,
-                (int(media_people_id), webp_blob),
-            )
-            conn.commit()
-
-    def put_face_thumbnails_batch(
-        self, entries: Sequence[tuple[int, bytes]]
-    ) -> None:
-        if not entries:
-            return
-        with self._write_lock:
-            conn = self.engine.thumbnails_conn()
-            conn.executemany(
-                """
-                INSERT INTO face_thumbnails (face_id, crop_webp)
-                VALUES (?, ?)
-                ON CONFLICT(face_id) DO UPDATE SET crop_webp = excluded.crop_webp;
-                """,
-                [(int(fid), blob) for fid, blob in entries],
-            )
-            conn.commit()
-
-    def invalidate_face_thumbnails(self, media_people_ids: Sequence[int]) -> None:
-        if not media_people_ids:
-            return
-        with self._write_lock:
-            conn = self.engine.thumbnails_conn()
-            for chunk in _iter_id_chunks(media_people_ids, 900):
-                placeholders = ",".join("?" for _ in chunk)
-                conn.execute(
-                    f"DELETE FROM face_thumbnails WHERE face_id IN ({placeholders});",
-                    list(chunk),
-                )
-            conn.commit()
-
-    def get_face_thumbnail_for_media_person(self, media_id: int, person_id: int) -> bytes | None:
-        """Returns the WebP face thumbnail bytes for person_id on media_id."""
-        cat_conn = self.engine.catalog_conn()
-        row = cat_conn.execute(
-            """
-            SELECT id, rect_w, rect_h
-            FROM media_people
-            WHERE media_id = ? AND person_id = ? AND state = 1
-              AND rect_w > 0.005 AND rect_h > 0.005
-            ORDER BY is_manual DESC, id DESC
-            LIMIT 1;
-            """,
-            (int(media_id), int(person_id)),
-        ).fetchone()
-        if not row:
-            return None
-        return self.get_face_thumbnail(int(row["id"]))
-
-    def get_face_thumbnails_for_media_person_batch(
-        self, media_ids: Sequence[int], person_id: int
-    ) -> dict[int, bytes]:
-        """Batched lookup returning {media_id: webp_bytes} for person_id's confirmed face crops."""
-        if not media_ids:
-            return {}
-        cat_conn = self.engine.catalog_conn()
-        media_to_face_id: dict[int, int] = {}
-        pid = int(person_id)
-        for chunk in _iter_id_chunks(media_ids, 900):
-            placeholders = ",".join("?" for _ in chunk)
-            rows = cat_conn.execute(
-                f"""
-                SELECT id, media_id
-                FROM media_people
-                WHERE media_id IN ({placeholders})
-                  AND person_id = ? AND state = 1
-                  AND rect_w > 0.005 AND rect_h > 0.005
-                ORDER BY is_manual DESC, id DESC;
-                """,
-                list(chunk) + [pid],
-            ).fetchall()
-            for r in rows:
-                mid = int(r["media_id"])
-                if mid not in media_to_face_id:
-                    media_to_face_id[mid] = int(r["id"])
-
-        if not media_to_face_id:
-            return {}
-
-        face_blobs = self.get_face_thumbnails_batch(list(media_to_face_id.values()))
-        return {
-            mid: face_blobs[fid]
-            for mid, fid in media_to_face_id.items()
-            if fid in face_blobs
-        }
-
-    def purge_mismatched_orientation_thumbnails(self) -> int:
-        """Purges any cached thumbnails whose aspect ratio conflicts with catalog orientation."""
-        try:
-            with self._write_lock:
-                tconn = self.engine.thumbnails_conn()
-                cat_path = getattr(self.engine, "catalog_path", None)
-                if cat_path and Path(cat_path).exists():
-                    attached = False
-                    try:
-                        try:
-                            tconn.rollback()
-                        except Exception:
-                            pass
-                        try:
-                            tconn.execute("DETACH DATABASE cat_db;")
-                        except Exception:
-                            pass
-                        tconn.execute("ATTACH DATABASE ? AS cat_db;", (str(cat_path),))
-                        attached = True
-                        cur = tconn.cursor()
-                        cur.execute(
-                            """
-                            DELETE FROM thumbnails
-                            WHERE media_id IN (
-                                SELECT t.media_id
-                                FROM thumbnails t
-                                JOIN cat_db.media m ON t.media_id = m.id
-                                WHERE (m.orientation IN (6, 8) AND t.width > t.height)
-                                   OR (m.orientation IN (1, 3) AND m.width > m.height AND t.height > t.width)
-                            );
-                            """
-                        )
-                        count = cur.rowcount
-                        tconn.commit()
-                        return max(0, count)
-                    finally:
-                        if attached:
-                            try:
-                                tconn.rollback()
-                            except Exception:
-                                pass
-                            try:
-                                tconn.execute("DETACH DATABASE cat_db;")
-                            except Exception:
-                                pass
-        except Exception:
-            pass
-        return 0
-
-
-def _escape_like_term(val: str) -> str:
-    """Escape SQL LIKE wildcards using backslash as escape character."""
-    return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _parse_numeric_pair(val: Any) -> tuple[float, float] | None:
-    """Parse a two-value range from list/tuple, dict, or comma/dash/range string."""
-    if isinstance(val, (list, tuple)) and len(val) >= 2:
-        try:
-            a, b = float(val[0]), float(val[1])
-            return (min(a, b), max(a, b))
-        except (TypeError, ValueError):
-            return None
-    if isinstance(val, dict):
-        s_v = val.get("start", val.get("min"))
-        e_v = val.get("end", val.get("max"))
-        if s_v is not None and e_v is not None:
-            try:
-                a, b = float(s_v), float(e_v)
-                return (min(a, b), max(a, b))
-            except (TypeError, ValueError):
-                return None
-    txt = str(val or "").strip()
-    m = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*(?:-|to|\.\.|,)\s*(-?\d+(?:\.\d+)?)\s*$", txt, re.I)
-    if m:
-        a, b = float(m.group(1)), float(m.group(2))
-        return (min(a, b), max(a, b))
-    return None
-
-
-def _parse_month_number(val: Any) -> int | None:
-    if val is None:
-        return None
-    if isinstance(val, int) or str(val).strip().isdigit():
-        num = int(str(val).strip())
-        return num if 1 <= num <= 12 else None
-    s = str(val).strip().lower()
-    for m_idx in range(1, 13):
-        if calendar.month_name[m_idx].lower() == s or calendar.month_abbr[m_idx].lower() == s:
-            return m_idx
-    return None
-
-
-def _compile_numeric_expr_rule(
-    expr: str, op: str, val: Any, scale: float = 1.0
-) -> tuple[str, list[Any]] | None:
-    """Shared compiler for numeric range dimensions (file_size_mb, megapixels)."""
-    if op == "between":
-        s_val = str(val or "").strip()
-        o_lo, o_hi = s_val.startswith("<="), s_val.endswith("+")
-        pair = _parse_numeric_pair(s_val.removeprefix("<=").rstrip("+") if (o_lo or o_hi) else val)
-        if not pair:
-            return None
-        if o_lo or o_hi:
-            return ("(1=1)", []) if (o_lo and o_hi) else ((f"({expr} <= ?)", [pair[1] * scale]) if o_lo else (f"({expr} >= ?)", [pair[0] * scale]))
-        return f"({expr} BETWEEN ? AND ?)", [pair[0] * scale, pair[1] * scale]
-    try:
-        num = float(val) * scale
-    except (TypeError, ValueError):
-        return None
-    if op in ("gte", ">="):
-        return f"({expr} >= ?)", [num]
-    if op in ("lte", "<="):
-        return f"({expr} <= ?)", [num]
-    if op in ("eq", "="):
-        return f"({expr} = ?)", [num]
-    return None
-
-
-def _compile_single_smart_rule(
-    rule: dict[str, Any], alias: str = "m"
-) -> tuple[str, list[Any]] | None:
-    """Compile a single {field, op, value} Smart Album rule row into parameterized SQL."""
-    raw_field = str(rule.get("field") or "").strip().lower()
-    op = str(rule.get("op") or "").strip().lower()
-    val = rule.get("value")
-    val_str = "" if val is None else str(val).strip()
-
-    # 1. People (confirmed faces state = 1)
-    if raw_field in ("people", "person"):
-        if op == "is_empty":
-            return f"NOT EXISTS (SELECT 1 FROM media_people mp WHERE mp.media_id = {alias}.id AND mp.state = 1)", []
-        if op == "is_not_empty":
-            return f"EXISTS (SELECT 1 FROM media_people mp WHERE mp.media_id = {alias}.id AND mp.state = 1)", []
-        if not val_str:
-            return None
-        if isinstance(val, int) and not isinstance(val, bool):
-            pred = "mp.person_id = ?"
-            param: Any = int(val)
-        else:
-            pred = "LOWER(p.name) = LOWER(?)"
-            param = val_str
-        sub = (
-            f"SELECT 1 FROM media_people mp JOIN people p ON p.id = mp.person_id "
-            f"WHERE mp.media_id = {alias}.id AND mp.state = 1 AND {pred}"
-        )
-        if op in ("excludes", "not_includes", "does_not_include"):
-            return f"NOT EXISTS ({sub})", [param]
-        return f"EXISTS ({sub})", [param]
-
-    # 2. Descriptive Tags (with tag_closure hierarchy)
-    if raw_field in ("tag", "tags", "descriptive_tag"):
-        if op == "is_empty":
-            return f"NOT EXISTS (SELECT 1 FROM media_tags mt WHERE mt.media_id = {alias}.id)", []
-        if op == "is_not_empty":
-            return f"EXISTS (SELECT 1 FROM media_tags mt WHERE mt.media_id = {alias}.id)", []
-        if not val_str:
-            return None
-        sub = (
-            f"SELECT 1 FROM media_tags mt "
-            f"JOIN tag_closure tc ON tc.descendant_id = mt.tag_id "
-            f"JOIN tags t ON t.id = tc.ancestor_id "
-            f"WHERE mt.media_id = {alias}.id "
-            f"AND (LOWER(t.name) = LOWER(?) OR LOWER(t.full_path) = LOWER(?))"
-        )
-        if op in ("excludes", "not_includes", "does_not_include"):
-            return f"NOT EXISTS ({sub})", [val_str, val_str]
-        return f"EXISTS ({sub})", [val_str, val_str]
-
-    # 3. Geotag / Place
-    if raw_field in ("place", "geotag", "location"):
-        if op == "has_gps":
-            return f"({alias}.lat IS NOT NULL AND {alias}.lon IS NOT NULL)", []
-        if op == "no_gps":
-            return f"({alias}.lat IS NULL OR {alias}.lon IS NULL)", []
-        if not val_str:
-            return None
-        pat = f"%{_escape_like_term(val_str.lower())}%"
-        loc_sql = (
-            f"(LOWER(COALESCE({alias}.location_name, '')) LIKE ? ESCAPE '\\' "
-            f"OR LOWER(COALESCE({alias}.location_country, '')) LIKE ? ESCAPE '\\' "
-            f"OR LOWER(COALESCE({alias}.location_state, '')) LIKE ? ESCAPE '\\' "
-            f"OR LOWER(COALESCE({alias}.location_city, '')) LIKE ? ESCAPE '\\')"
-        )
-        if op in ("not_contains", "excludes"):
-            return f"NOT {loc_sql}", [pat, pat, pat, pat]
-        return loc_sql, [pat, pat, pat, pat]
-
-    # 4. Time of Day
-    if raw_field in ("time_of_day", "time_taken"):
-        has_dt = f"({alias}.date_taken IS NOT NULL AND {alias}.date_taken != 0)"
-        hr_expr = f"CAST(strftime('%H', {alias}.date_taken, 'unixepoch', 'localtime') AS INTEGER)"
-        if op == "between_hours":
-            hours_txt = val_str
-            m_hm = re.match(r"^\s*(\d{1,2})(?::\d{2})?\s*-\s*(\d{1,2})(?::\d{2})?\s*$", hours_txt)
-            if m_hm:
-                h1, h2 = int(m_hm.group(1)), int(m_hm.group(2))
-            else:
-                pair = _parse_numeric_pair(val)
-                if not pair:
-                    return None
-                h1, h2 = int(pair[0]), int(pair[1])
-            h1 = max(0, min(23, h1))
-            h2 = max(0, min(23, h2))
-            if h1 <= h2:
-                return f"({has_dt} AND {hr_expr} BETWEEN ? AND ?)", [h1, h2]
-            return f"({has_dt} AND ({hr_expr} >= ? OR {hr_expr} <= ?))", [h1, h2]
-        preset = val_str.lower()
-        if "morning" in preset:
-            return f"({has_dt} AND {hr_expr} BETWEEN 5 AND 11)", []
-        if "afternoon" in preset:
-            return f"({has_dt} AND {hr_expr} BETWEEN 12 AND 16)", []
-        if "evening" in preset:
-            return f"({has_dt} AND {hr_expr} BETWEEN 17 AND 20)", []
-        if "night" in preset:
-            return f"({has_dt} AND ({hr_expr} >= 21 OR {hr_expr} <= 4))", []
-        return None
-
-    eff_dt = f"COALESCE({alias}.date_taken, {alias}.mtime, 0)"
-    # 5. On This Day
-    if raw_field == "on_this_day":
-        sql = f"({eff_dt} != 0 AND strftime('%m-%d', {eff_dt}, 'unixepoch', 'localtime') = strftime('%m-%d', 'now', 'localtime'))"
-        return ("NOT " + sql if op in ("is_not", "neq") else sql), []
-
-    # 6. Year
-    if raw_field == "year":
-        if op == "between":
-            pair = _parse_numeric_pair(val)
-            if not pair:
-                return None
-            y1, y2 = int(pair[0]), int(pair[1])
-            s_ts, _ = _compute_date_bounds_utc(y1)
-            _, e_ts = _compute_date_bounds_utc(y2)
-            return f"({eff_dt} BETWEEN ? AND ?)", [s_ts, e_ts]
-        try:
-            yr = int(val_str)
-        except ValueError:
-            return None
-        s_ts, e_ts = _compute_date_bounds_utc(yr)
-        if op in ("neq", "!=", "is_not"):
-            return f"({eff_dt} = 0 OR {eff_dt} NOT BETWEEN ? AND ?)", [s_ts, e_ts]
-        if op in ("gte", ">="):
-            return f"({eff_dt} >= ?)", [s_ts]
-        if op in ("lte", "<="):
-            return f"({eff_dt} != 0 AND {eff_dt} <= ?)", [e_ts]
-        return f"({eff_dt} BETWEEN ? AND ?)", [s_ts, e_ts]
-
-    # 7. Month
-    if raw_field == "month":
-        m_num = _parse_month_number(val)
-        if m_num is None:
-            return None
-        has_dt = f"({eff_dt} != 0)"
-        m_expr = f"CAST(strftime('%m', {eff_dt}, 'unixepoch', 'localtime') AS INTEGER)"
-        if op in ("neq", "!=", "is_not"):
-            return f"({has_dt} AND {m_expr} != ?)", [m_num]
-        return f"({has_dt} AND {m_expr} = ?)", [m_num]
-
-    # 8. Date Taken & Date Modified (relative presets + YYYY-MM-DD exact/range)
-    if raw_field in ("date_taken", "date", "date_modified", "mtime"):
-        from src.db.hybrid_sql_filters import compile_smart_date_rule
-        return compile_smart_date_rule(raw_field, op, val, val_str, alias=alias, year_compiler=_compile_single_smart_rule)
-
-    # 8b. Static Album membership
-    if raw_field in ("album", "albums"):
-        from src.db.hybrid_sql_filters import compile_smart_album_rule
-        return compile_smart_album_rule(op, val, val_str, alias=alias)
-
-    # 9. Camera (Make / Model)
-    if raw_field == "camera":
-        if op == "is_empty":
-            return f"(COALESCE(TRIM({alias}.camera_make), '') = '' AND COALESCE(TRIM({alias}.camera_model), '') = '')", []
-        if op == "is_not_empty":
-            return f"(COALESCE(TRIM({alias}.camera_make), '') != '' OR COALESCE(TRIM({alias}.camera_model), '') != '')", []
-        if not val_str:
-            return None
-        cam_expr = f"LOWER(TRIM(COALESCE({alias}.camera_make, '') || ' ' || COALESCE({alias}.camera_model, '')))"
-        if op in ("equals", "eq", "is"):
-            return f"(LOWER(COALESCE({alias}.camera_model, '')) = LOWER(?) OR {cam_expr} = LOWER(?))", [val_str, val_str]
-        pat = f"%{_escape_like_term(val_str.lower())}%"
-        if op in ("not_contains", "excludes"):
-            return f"({cam_expr} NOT LIKE ? ESCAPE '\\')", [pat]
-        return f"({cam_expr} LIKE ? ESCAPE '\\')", [pat]
-
-    # 10. Rating (0 = Unrated, 1..5 = Stars)
-    if raw_field == "rating":
-        if val_str.lower() == "unrated":
-            r_num = 0
-        else:
-            m_r = re.search(r"-?\d+", val_str)
-            if not m_r:
-                return None
-            r_num = int(m_r.group(0))
-        r_expr = f"COALESCE({alias}.rating, 0)"
-        if op in ("gte", ">="):
-            return f"({r_expr} >= ?)", [r_num]
-        if op in ("lte", "<="):
-            return f"({r_expr} <= ?)", [r_num]
-        if op in ("neq", "!=", "is_not"):
-            return f"({r_expr} != ?)", [r_num]
-        return f"({r_expr} = ?)", [r_num]
-
-    # 11. Flag
-    if raw_field in ("flag", "flagged"):
-        if op == "is_rejected" or (op in ("eq", "is") and val_str.lower() in ("-1", "rejected")):
-            return f"COALESCE({alias}.is_rejected, 0) = 1", []
-        if op == "is_unflagged" or (op in ("eq", "is") and val_str.lower() in ("0", "false", "unflagged", "no")):
-            return f"(COALESCE({alias}.flag, 0) = 0 AND COALESCE({alias}.is_rejected, 0) = 0)", []
-        return f"COALESCE({alias}.flag, 0) = 1", []
-
-    # 12. Media Type / Screenshots & Docs
-    if raw_field in ("screenshot_doc", "screenshots", "is_screenshot") or (
-        raw_field == "media_type"
-        and val_str.lower() in ("screenshots", "screenshot", "documents", "document", "docs_screenshots", "screenshot_doc", "hide_screenshots")
-    ):
-        from src.core.screenshot_detector import compile_screenshot_doc_rule_sql
-        return compile_screenshot_doc_rule_sql(alias, op, val_str)
-    if raw_field == "media_type":
-        mt = val_str.lower()
-        neg = op in ("is_not", "neq", "!=")
-        if mt in ("video", "videos"):
-            return (f"{alias}.is_video = 0" if neg else f"{alias}.is_video = 1"), []
-        if mt == "raw":
-            raw_set = ",".join(f"'{e}'" for e in RAW_EXTENSIONS)
-            sql = f"({alias}.is_video = 0 AND LOWER(LTRIM(COALESCE({alias}.ext, ''), '.')) IN ({raw_set}))"
-            return (f"NOT {sql}" if neg else sql), []
-        raw_set = ",".join(f"'{e}'" for e in RAW_EXTENSIONS)
-        photo_sql = f"({alias}.is_video = 0 AND LOWER(LTRIM(COALESCE({alias}.ext, ''), '.')) NOT IN ({raw_set}))"
-        return (f"NOT {photo_sql}" if neg else photo_sql), []
-
-    # 13. File Extension
-    if raw_field in ("file_ext", "ext", "file_type"):
-        ext_norm = val_str.lower().lstrip(".")
-        if not ext_norm:
-            return None
-        if ext_norm == "raw":
-            raw_set = ",".join(f"'{e}'" for e in RAW_EXTENSIONS)
-            sql = f"LOWER(LTRIM(COALESCE({alias}.ext, ''), '.')) IN ({raw_set})"
-            return (f"NOT ({sql})" if op in ("is_not", "neq", "!=") else sql), []
-        if op in ("is_not", "neq", "!="):
-            return f"LOWER(LTRIM(COALESCE({alias}.ext, ''), '.')) != ?", [ext_norm]
-        return f"LOWER(LTRIM(COALESCE({alias}.ext, ''), '.')) = ?", [ext_norm]
-
-    # 14. Orientation
-    if raw_field == "orientation":
-        ori = val_str.lower()
-        dims_ok = f"(COALESCE({alias}.width, 0) > 0 AND COALESCE({alias}.height, 0) > 0)"
-        neg = op in ("is_not", "neq", "!=")
-        if "portrait" in ori:
-            sql = f"({dims_ok} AND {alias}.height > {alias}.width)"
-        elif "square" in ori:
-            sql = f"({dims_ok} AND {alias}.width = {alias}.height)"
-        else:
-            sql = f"({dims_ok} AND {alias}.width > {alias}.height)"
-        return (f"NOT {sql}" if neg else sql), []
-
-    # 15. File Size (MB)
-    if raw_field in ("file_size_mb", "file_size", "size_mb"):
-        return _compile_numeric_expr_rule(f"COALESCE({alias}.size, 0)", op, val, scale=1024.0 * 1024.0)
-
-    # 16. Megapixels
-    if raw_field == "megapixels":
-        mp_expr = f"((CAST(COALESCE({alias}.width, 0) AS REAL) * CAST(COALESCE({alias}.height, 0) AS REAL)) / 1000000.0)"
-        return _compile_numeric_expr_rule(mp_expr, op, val, scale=1.0)
-
-    # 16b. EXIF ISO / Focal Length / Aperture / Lens
-    if raw_field == "iso":
-        res = _compile_numeric_expr_rule(f"CAST({alias}.iso AS REAL)", op, val, scale=1.0)
-        return (f"({alias}.iso IS NOT NULL AND {alias}.iso > 0 AND {res[0]})", res[1]) if res else None
-    if raw_field == "focal_length":
-        fl_sa = f"COALESCE({alias}.focal_length_35mm, {alias}.focal_length)"
-        res = _compile_numeric_expr_rule(f"CAST({fl_sa} AS REAL)", op, val, scale=1.0)
-        return (f"({fl_sa} IS NOT NULL AND {fl_sa} > 0 AND {res[0]})", res[1]) if res else None
-    if raw_field in ("aperture", "f_number"):
-        res = _compile_numeric_expr_rule(f"CAST({alias}.f_number AS REAL)", op, val, scale=1.0)
-        return (f"({alias}.f_number IS NOT NULL AND {alias}.f_number > 0 AND {res[0]})", res[1]) if res else None
-    if raw_field in ("lens", "lens_model", "film_mode", "film_sim", "film_profile"):
-        from src.db.hybrid_sql_filters import compile_smart_text_column_rule
-        col = "lens_model" if raw_field in ("lens", "lens_model") else "film_mode"
-        return compile_smart_text_column_rule(alias, col, op, val_str)
-
-    # 17. Folder (recursive subtree by ID, or folder name/path match)
-    if raw_field == "folder":
-        if not val_str:
-            return None
-        neg = op in ("not_in_folder", "excludes", "is_not")
-        if isinstance(val, int) or val_str.isdigit():
-            fid = int(val_str)
-            sub = (
-                f"{alias}.folder_id IN ("
-                "WITH RECURSIVE subfolder_tree(id) AS ("
-                "SELECT ? UNION ALL "
-                "SELECT f.id FROM folders f JOIN subfolder_tree st ON f.parent_id = st.id"
-                ") SELECT id FROM subfolder_tree)"
-            )
-            return (f"NOT ({sub})" if neg else sub), [fid]
-        pat = f"%{_escape_like_term(val_str.lower())}%"
-        sub = (
-            f"{alias}.folder_id IN ("
-            "WITH RECURSIVE subfolder_tree(id) AS ("
-            "SELECT id FROM folders WHERE LOWER(name) LIKE ? ESCAPE '\\' OR LOWER(path) LIKE ? ESCAPE '\\' "
-            "UNION ALL "
-            "SELECT f.id FROM folders f JOIN subfolder_tree st ON f.parent_id = st.id"
-            ") SELECT id FROM subfolder_tree)"
-        )
-        return (f"NOT ({sub})" if neg else sub), [pat, pat]
-
-    # 18. Caption / Filename
-    if raw_field in ("caption", "filename", "caption_filename"):
-        if raw_field == "caption":
-            cols = [f"COALESCE({alias}.caption, '')"]
-        elif raw_field == "filename":
-            cols = [f"COALESCE({alias}.filename, '')"]
-        else:
-            cols = [f"COALESCE({alias}.caption, '')", f"COALESCE({alias}.filename, '')"]
-
-        if op == "is_empty":
-            return "(" + " AND ".join(f"TRIM({c}) = ''" for c in cols) + ")", []
-        if op == "is_not_empty":
-            return "(" + " OR ".join(f"TRIM({c}) != ''" for c in cols) + ")", []
-        if not val_str:
-            return None
-        pat = f"%{_escape_like_term(val_str.lower())}%"
-        likes = [f"LOWER({c}) LIKE ? ESCAPE '\\'" for c in cols]
-        joined = "(" + " OR ".join(likes) + ")"
-        params = [pat] * len(cols)
-        if op in ("not_contains", "excludes"):
-            return f"NOT {joined}", params
-        return joined, params
-
-    # 19. Camera Manufacturer (camera_make)
-    if raw_field in ("camera_make", "camera_manufacturer", "make"):
-        if op == "is_empty":
-            return f"COALESCE(TRIM({alias}.camera_make), '') = ''", []
-        if op == "is_not_empty":
-            return f"COALESCE(TRIM({alias}.camera_make), '') != ''", []
-        if not val_str:
-            return None
-        make_expr = f"LOWER(TRIM(COALESCE({alias}.camera_make, '')))"
-        if op in ("equals", "eq", "is"):
-            return f"{make_expr} = LOWER(?)", [val_str]
-        pat = f"%{_escape_like_term(val_str.lower())}%"
-        if op in ("not_contains", "excludes"):
-            return f"({make_expr} NOT LIKE ? ESCAPE '\\')", [pat]
-        return f"({make_expr} LIKE ? ESCAPE '\\')", [pat]
-
-    # 19b. OCR Text (Text in Photo)
-    if raw_field in ("ocr_text", "ocr", "text_in_photo"):
-        if op == "is_empty":
-            return f"TRIM(COALESCE({alias}.ocr_text, '')) = ''", []
-        if op == "is_not_empty":
-            return f"TRIM(COALESCE({alias}.ocr_text, '')) != ''", []
-        if not val_str:
-            return None
-        pat = f"%{_escape_like_term(val_str.lower())}%"
-        sql = f"LOWER(COALESCE({alias}.ocr_text, '')) LIKE ? ESCAPE '\\'"
-        if op in ("not_contains", "excludes"):
-            return f"NOT ({sql})", [pat]
-        return sql, [pat]
-
-    # 20. Number of Detected Faces (confirmed state=1 or unconfirmed suggestion state=0, excluding rejected state=2)
-    if raw_field in ("face_count", "detected_faces"):
-        face_cnt_expr = (
-            f"(SELECT COUNT(*) FROM media_people mp "
-            f"WHERE mp.media_id = {alias}.id AND COALESCE(mp.state, 0) IN (0, 1))"
-        )
-        if op == "between":
-            pair = _parse_numeric_pair(val)
-            if not pair:
-                return None
-            lo_f, hi_f = int(min(pair[0], pair[1])), int(max(pair[0], pair[1]))
-            return f"({face_cnt_expr} BETWEEN ? AND ?)", [max(0, lo_f), max(0, hi_f)]
-        m_fc = re.search(r"-?\d+", val_str)
-        if not m_fc:
-            return None
-        fc_num = max(0, int(m_fc.group(0)))
-        if op in ("gte", ">=", "at_least"):
-            return f"({face_cnt_expr} >= ?)", [fc_num]
-        if op in ("lte", "<=", "at_most"):
-            return f"({face_cnt_expr} <= ?)", [fc_num]
-        if op in ("neq", "!=", "is_not"):
-            return f"({face_cnt_expr} != ?)", [fc_num]
-        return f"({face_cnt_expr} = ?)", [fc_num]
-
-    # 21. Favourite (♥)
-    if raw_field in ("favourite", "favorite", "is_favourite", "is_favorite"):
-        if op in ("is_not_favourite", "is_not_favorite", "is_not", "neq", "!=", "false", "no"):
-            want_fav = False
-        elif op in ("is_favourite", "is_favorite", "is", "eq", "=", "true", "yes", ""):
-            want_fav = True
-        else:
-            want_fav = val_str.lower() in ("1", "true", "yes", "favourite", "favorite", "")
-        if val_str.lower() in ("0", "false", "no"):
-            want_fav = not want_fav
-        return f"COALESCE({alias}.is_favourite, 0) = ?", [1 if want_fav else 0]
-
-    # 22. Rejected Culling Flag
-    if raw_field in ("rejected", "is_rejected"):
-        if op in ("is_not_rejected", "is_not", "neq", "!=", "false", "no"):
-            want_rej = False
-        elif op in ("is_rejected", "is", "eq", "=", "true", "yes", ""):
-            want_rej = True
-        else:
-            want_rej = val_str.lower() in ("1", "true", "yes", "rejected", "")
-        if val_str.lower() in ("0", "false", "no"):
-            want_rej = not want_rej
-        return f"COALESCE({alias}.is_rejected, 0) = ?", [1 if want_rej else 0]
-
-    # 23. Semantic Subject / AI Natural-Language Search (MobileCLIP-S1)
-    if raw_field in ("semantic_subject", "subject", "semantic", "ai_subject"):
-        q = val_str.strip()
-        if not q:
-            return None
-        negate = op in ("not_matches", "is_not", "not_contains", "neq", "!=")
-        matched_ids = _resolve_smart_album_semantic_ids(q)
-        if not matched_ids:
-            return ("1 = 1", []) if negate else ("1 = 0", [])
-        id_csv = ",".join(str(int(mid)) for mid in matched_ids)
-        if negate:
-            return f"{alias}.id NOT IN ({id_csv})", []
-        return f"{alias}.id IN ({id_csv})", []
-
-    return None
-
-
-_SMART_ALBUM_SEMANTIC_PROVIDER: tuple[Any, Any] = (None, None)
-_SMART_ALBUM_TEXT_VEC_CACHE: dict[str, Any] = {}
-
-
-def set_smart_album_semantic_provider(semantic_repo: Any, semantic_engine: Any) -> None:
-    """Register the active (SemanticVectorRepository, SemanticEngine) for Smart Album rules."""
-    global _SMART_ALBUM_SEMANTIC_PROVIDER
-    _SMART_ALBUM_SEMANTIC_PROVIDER = (semantic_repo, semantic_engine)
-    _SMART_ALBUM_TEXT_VEC_CACHE.clear()
-
-
-def _resolve_smart_album_semantic_ids(query_text: str, limit: int = 5000) -> list[int]:
-    """
-    Resolve a Smart Album `semantic_subject` query (either one of the 12 built-in
-    Subject presets or any natural-language phrase) into matching `media_id`s.
-    """
-    sem_repo, sem_engine = _SMART_ALBUM_SEMANTIC_PROVIDER
-    q = str(query_text or "").strip()
-    if not q or sem_repo is None or sem_engine is None:
-        return []
-    try:
-        from src.core.semantic_engine import SUBJECT_PRESETS
-
-        q_low = q.lower()
-        preset_key: str | None = None
-        preset_thr: float = 0.145
-        for key, label, _prompts, thr in SUBJECT_PRESETS:
-            if q_low == key.lower() or q_low == label.lower():
-                preset_key = key
-                preset_thr = float(thr)
-                break
-
-        q_vec = None
-        if preset_key is not None:
-            subj_vecs = sem_repo.get_subject_vectors() or {}
-            q_vec = subj_vecs.get(preset_key)
-            if q_vec is None and hasattr(sem_engine, "is_available") and sem_engine.is_available():
-                subj_vecs = sem_engine.ensure_subject_vectors(sem_repo) or {}
-                q_vec = subj_vecs.get(preset_key)
-        else:
-            q_vec = _SMART_ALBUM_TEXT_VEC_CACHE.get(q_low)
-            if q_vec is None and hasattr(sem_engine, "is_available") and sem_engine.is_available():
-                q_vec = sem_engine.encode_text(q)
-                if q_vec is not None:
-                    if len(_SMART_ALBUM_TEXT_VEC_CACHE) >= 64:
-                        _SMART_ALBUM_TEXT_VEC_CACHE.clear()
-                    _SMART_ALBUM_TEXT_VEC_CACHE[q_low] = q_vec
-
-        if q_vec is None:
-            return []
-
-        hits = sem_engine.query_by_vector(
-            sem_repo,
-            q_vec,
-            threshold=preset_thr,
-            limit=int(limit),
-        )
-        return [int(mid) for mid, _score in hits]
-    except Exception:
-        return []
-
-
-def compile_smart_album_where(
-    rules_dict: dict[str, Any] | str, alias: str = "m"
-) -> tuple[str, list[Any]]:
-    """
-    Compile a Boolean Smart Album rule tree into parameterized SQL WHERE SQL.
-
-    Supports ``match_mode`` ("all" | "any") over ``rules`` rows across all 17+
-    grouping dimensions (people, tag, place, time_of_day, date_taken, year, month,
-    on_this_day, camera, rating, flag, media_type, file_ext, orientation,
-    file_size_mb, megapixels, folder, caption/filename).
-    """
-    if isinstance(rules_dict, str):
-        try:
-            parsed = json.loads(rules_dict)
-        except Exception:
-            return "1 = 1", []
-    else:
-        parsed = rules_dict or {}
-
-    match_mode = str(parsed.get("match_mode") or "all").strip().lower()
-    raw_rules = parsed.get("rules") or []
-
-    compiled_sql: list[str] = []
-    params: list[Any] = []
-    for r in raw_rules:
-        if not isinstance(r, dict):
-            continue
-        res = _compile_single_smart_rule(r, alias=alias)
-        if res is not None:
-            sql_part, p_part = res
-            compiled_sql.append(f"({sql_part})")
-            params.extend(p_part)
-
-    if not compiled_sql:
-        return ("1 = 0" if raw_rules else "1 = 1"), []
-
-    combiner = " OR " if match_mode == "any" else " AND "
-    return combiner.join(compiled_sql), params

@@ -1,9 +1,8 @@
 """
-Real-Time Continuous Directory Watcher & Background Delta Synchronizer for PhotoGallery64.
-Uses QFileSystemWatcher (wrapping Win32 ReadDirectoryChangesW) for zero-CPU kernel change detection.
-Debounces file system notifications to avoid thrashing during multi-file Explorer operations,
-and executes lightweight delta scans on changed folders to reflect additions, modifications,
-and deletions instantly in catalog.db and thumbnails.db.
+Continuous directory watcher and background delta synchronizer for Essentials Photo Gallery.
+Uses Win32 subtree watching / QFileSystemWatcher for low-overhead change detection,
+debounces bursts during multi-file operations, and runs delta scans on changed folders
+to reflect additions, modifications, and deletions in catalog.db and thumbnails.db.
 """
 
 from __future__ import annotations
@@ -107,6 +106,7 @@ def _enrich_and_upsert_media(
                     "caption": meta.get("caption") or "",
                     "camera_make": meta.get("camera_make") or "",
                     "camera_model": meta.get("camera_model") or "",
+                    "lens_model": meta.get("lens_model"),
                     "author": meta.get("author") or "",
                     "exposure_time": meta.get("exposure_time") or "",
                     "f_number": meta.get("f_number"),
@@ -492,6 +492,8 @@ class DeltaSyncWorker(QRunnable):
                     mid, prev_mtime, prev_size, prev_width = existing_map[fname_l]
                     mtime_changed = abs(mtime_int - prev_mtime) > 2
                     if mtime_changed or prev_size != size_int or prev_width is None:
+                        if prev_width is None and not mtime_changed and prev_size == size_int and is_cloud_only_stat(st):
+                            continue
                         # Prevent self-triggered watcher loop
                         if prev_width is not None and is_recently_written(entry.path, size=size_int, mtime=mtime_int, window_secs=20.0):
                             continue

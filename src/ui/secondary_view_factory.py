@@ -555,6 +555,11 @@ def ensure_import_workspace(mw: Any) -> Any:
     iw.import_completed.connect(lambda _folders, _paths: (mw.refresh_navigation_and_autocomplete(), mw.rebuild_and_run_query()))
     iw.view_imported_requested.connect(lambda folder, album_id: _jump_to_imported_photos(mw, folder, album_id))
     iw.summary_state_changed.connect(lambda _msg: mw._update_status_counts())
+    iw.hide_imported_changed.connect(
+        lambda hide: mw.ribbon.update_import_state(hide_imported=bool(hide))
+        if hasattr(mw.ribbon, "update_import_state")
+        else None
+    )
     iw.close_requested.connect(lambda: close_import_workspace(mw))
     QShortcut(QKeySequence(Qt.Key.Key_Escape), iw, activated=lambda: close_import_workspace(mw)).setContext(
         Qt.ShortcutContext.WidgetWithChildrenShortcut

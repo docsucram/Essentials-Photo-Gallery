@@ -31,6 +31,7 @@ from src.ui.create_studio.shared_widgets import (
     StudioCardGroup,
     ZoomablePreviewCanvas,
     _HorizontalWheelScrollArea,
+    _cv2_to_qpixmap,
     build_studio_panel_qss,
     configure_studio_combobox,
     prompt_save_new_file,

@@ -205,11 +205,14 @@ def delete_original_backup(
         try:
             if trash_fn is not None:
                 trash_fn(str(cand))
+            elif use_trash:
+                # Never fall back to permanent unlink() when caller requested Recycle Bin.
+                continue
             else:
                 cand.unlink()
             deleted = True
             _cleanup_empty_backup_parent(cand.parent, vault_dir=vault_dir)
-        except OSError:
+        except Exception:
             pass
     return deleted
 

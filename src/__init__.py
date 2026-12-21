@@ -1,1 +1,1 @@
-"""PhotoGallery64 package root."""
+"""Essentials Photo Gallery package root."""

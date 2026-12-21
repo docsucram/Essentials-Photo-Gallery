@@ -1,1 +1,1 @@
-"""UI components for PhotoGallery64."""
+"""UI components for Essentials Photo Gallery."""

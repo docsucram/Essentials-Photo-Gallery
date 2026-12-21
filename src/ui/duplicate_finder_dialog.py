@@ -30,7 +30,7 @@ from PySide6.QtCore import (
     Slot,
 )
 from src.ui.duplicate_finder_focus import DuplicateFocusStage
-from src.ui.duplicate_finder_grid import DuplicateGridView
+from src.ui.duplicate_finder_grid import DuplicateGridView, _GridThumbDecodeWorker
 from src.ui.duplicate_finder_widgets import (
     DupGroupCluster,
     _FlowLayout,
@@ -104,6 +104,7 @@ class _DuplicateScanWorker(QThread):
         find_visual: bool = True,
         find_bursts: bool = True,
         similarity_threshold: float = 0.92,
+        ignore_jpeg_metadata: bool = False,
         seed_media_id: int | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -114,6 +115,7 @@ class _DuplicateScanWorker(QThread):
         self.find_visual = find_visual
         self.find_bursts = find_bursts
         self.similarity_threshold = similarity_threshold
+        self.ignore_jpeg_metadata = bool(ignore_jpeg_metadata)
         self.seed_media_id = seed_media_id
 
     def cancel(self) -> None:
@@ -145,6 +147,7 @@ class _DuplicateScanWorker(QThread):
                     find_visual=self.find_visual,
                     find_bursts=self.find_bursts,
                     similarity_threshold=self.similarity_threshold,
+                    ignore_jpeg_metadata=self.ignore_jpeg_metadata,
                     progress_cb=on_progress,
                     group_found_cb=on_group_found,
                 )
@@ -538,11 +541,24 @@ class DuplicateFinderView(QWidget):
 
         self.chk_exact = QCheckBox("Exact byte copies (100%)", top_bar)
         self.chk_exact.setChecked(True)
+        self.chk_ignore_jpeg_meta = QCheckBox("Ignore JPEG metadata", top_bar)
+        self.chk_ignore_jpeg_meta.setToolTip(
+            "Match JPEGs whose image data is identical even when EXIF, XMP, IPTC, or comments differ.\n"
+            "Motion Photo and Ultra HDR trailers are still distinguished."
+        )
+        from src.ui.app_state_helper import get_app_settings as _get_app_settings
+        _ignore_meta = bool(_get_app_settings().value("ui/dup_ignore_jpeg_metadata", False, type=bool))
+        self.chk_ignore_jpeg_meta.setChecked(_ignore_meta)
+        self.chk_ignore_jpeg_meta.toggled.connect(
+            lambda c: _get_app_settings().setValue("ui/dup_ignore_jpeg_metadata", bool(c))
+        )
+        self.chk_exact.toggled.connect(self.chk_ignore_jpeg_meta.setEnabled)
         self.chk_bursts = QCheckBox("Burst sequences (≤3s)", top_bar)
         self.chk_bursts.setChecked(False)
         self.chk_visual = QCheckBox("Visual matches (re-saved / resized)", top_bar)
         self.chk_visual.setChecked(True)
         row2.addWidget(self.chk_exact)
+        row2.addWidget(self.chk_ignore_jpeg_meta)
         row2.addWidget(self.chk_bursts)
         row2.addWidget(self.chk_visual)
         row2.addStretch(1)
@@ -1323,6 +1339,7 @@ class DuplicateFinderView(QWidget):
             find_visual=self.chk_visual.isChecked(),
             find_bursts=self.chk_bursts.isChecked(),
             similarity_threshold=self._similarity_threshold,
+            ignore_jpeg_metadata=self.chk_ignore_jpeg_meta.isChecked(),
             seed_media_id=seed_media_id,
             parent=self,
         )
@@ -2363,30 +2380,47 @@ class DuplicateFinderView(QWidget):
         """Move specified items in a group to Recycle Bin, merge metadata, and remove from catalog."""
         if not items_to_remove:
             return []
-        try:
-            from send2trash import send2trash
-        except ImportError:
-            send2trash = None
+        from src.core.originals_vault import resolve_db_dir_from_repo
+        from src.ui.trash_helpers import (
+            load_send2trash,
+            show_trash_failures_warning,
+            trash_file_safe,
+            trash_sidecars_and_backup,
+        )
 
+        send2trash = load_send2trash()
+        db_dir = resolve_db_dir_from_repo(self.catalog_repo) if self.catalog_repo else None
         rem_set = {it.media_id for it in items_to_remove}
         keep_item = next((it for it in group.items if it.media_id not in rem_set and not it.is_selected_for_removal), None)
         if keep_item is None:
             keep_item = next((it for it in group.items if it.media_id not in rem_set), None)
 
         deleted_mids: list[int] = []
+        trash_failures: list[tuple[Path, str]] = []
         freed = 0
         for it in items_to_remove:
             p = it.full_path
-            try:
-                if p.exists():
-                    if send2trash:
-                        send2trash(str(p))
-                    else:
-                        p.unlink()
-                deleted_mids.append(it.media_id)
-                freed += int(it.file_size)
-            except Exception:
-                pass
+            ok, err = trash_file_safe(p, send2trash_fn=send2trash)
+            if not ok:
+                trash_failures.append((p, err or "Failed to move file to Recycle Bin."))
+                continue
+            backup_path = getattr(it, "original_backup_path", None)
+            if backup_path is None and self.catalog_repo:
+                try:
+                    backup_path = self.catalog_repo.get_media_detail(it.media_id).get("original_backup_path")
+                except Exception:
+                    backup_path = None
+            trash_sidecars_and_backup(
+                p,
+                original_backup_path=backup_path,
+                db_dir=db_dir,
+                send2trash_fn=send2trash,
+            )
+            deleted_mids.append(it.media_id)
+            freed += int(it.file_size)
+
+        if trash_failures:
+            show_trash_failures_warning(self, trash_failures)
 
         if deleted_mids and self.catalog_repo:
             if self._merge_metadata_on_clean and keep_item is not None:
@@ -2592,12 +2626,18 @@ class DuplicateFinderView(QWidget):
         if confirm and not self._confirm_cleanup_dialog(tot_count, sz_str, title="Recycle Section Duplicates"):
             return []
 
-        try:
-            from send2trash import send2trash
-        except ImportError:
-            send2trash = None
+        from src.core.originals_vault import resolve_db_dir_from_repo
+        from src.ui.trash_helpers import (
+            load_send2trash,
+            show_trash_failures_warning,
+            trash_file_safe,
+            trash_sidecars_and_backup,
+        )
 
+        send2trash = load_send2trash()
+        db_dir = resolve_db_dir_from_repo(self.catalog_repo) if self.catalog_repo else None
         all_deleted: list[int] = []
+        trash_failures: list[tuple[Path, str]] = []
         freed_bytes = 0
         for g, marked in pairs:
             rem_set = {it.media_id for it in marked}
@@ -2607,16 +2647,24 @@ class DuplicateFinderView(QWidget):
             grp_deleted: list[int] = []
             for it in marked:
                 p = it.full_path
-                try:
-                    if p.exists():
-                        if send2trash:
-                            send2trash(str(p))
-                        else:
-                            p.unlink()
-                    grp_deleted.append(it.media_id)
-                    freed_bytes += int(it.file_size)
-                except Exception:
-                    pass
+                ok, err = trash_file_safe(p, send2trash_fn=send2trash)
+                if not ok:
+                    trash_failures.append((p, err or "Failed to move file to Recycle Bin."))
+                    continue
+                backup_path = getattr(it, "original_backup_path", None)
+                if backup_path is None and self.catalog_repo:
+                    try:
+                        backup_path = self.catalog_repo.get_media_detail(it.media_id).get("original_backup_path")
+                    except Exception:
+                        backup_path = None
+                trash_sidecars_and_backup(
+                    p,
+                    original_backup_path=backup_path,
+                    db_dir=db_dir,
+                    send2trash_fn=send2trash,
+                )
+                grp_deleted.append(it.media_id)
+                freed_bytes += int(it.file_size)
             if grp_deleted and self.catalog_repo:
                 if self._merge_metadata_on_clean and keep_item is not None:
                     try:
@@ -2638,6 +2686,8 @@ class DuplicateFinderView(QWidget):
             self._populate_groups_list()
             self._update_summary_counts()
             self.duplicates_cleaned.emit(len(all_deleted), freed_bytes)
+        if trash_failures:
+            show_trash_failures_warning(self, trash_failures)
         return all_deleted
 
     def _move_marked_to_recycle_bin(self, *, visible_only: bool = False) -> None:
@@ -2655,23 +2705,40 @@ class DuplicateFinderView(QWidget):
         if not self._confirm_cleanup_dialog(len(items_to_remove), sz_str, is_backup=False, breakdown=breakdown):
             return
 
-        try:
-            from send2trash import send2trash
-        except ImportError:
-            send2trash = None
+        from src.core.originals_vault import resolve_db_dir_from_repo
+        from src.ui.trash_helpers import (
+            load_send2trash,
+            show_trash_failures_warning,
+            trash_file_safe,
+            trash_sidecars_and_backup,
+        )
 
+        send2trash = load_send2trash()
+        db_dir = resolve_db_dir_from_repo(self.catalog_repo) if self.catalog_repo else None
         deleted_mids: list[int] = []
+        trash_failures: list[tuple[Path, str]] = []
         for it in items_to_remove:
             p = it.full_path
-            try:
-                if p.exists():
-                    if send2trash:
-                        send2trash(str(p))
-                    else:
-                        p.unlink()
-                deleted_mids.append(it.media_id)
-            except Exception:
-                pass
+            ok, err = trash_file_safe(p, send2trash_fn=send2trash)
+            if not ok:
+                trash_failures.append((p, err or "Failed to move file to Recycle Bin."))
+                continue
+            backup_path = getattr(it, "original_backup_path", None)
+            if backup_path is None and self.catalog_repo:
+                try:
+                    backup_path = self.catalog_repo.get_media_detail(it.media_id).get("original_backup_path")
+                except Exception:
+                    backup_path = None
+            trash_sidecars_and_backup(
+                p,
+                original_backup_path=backup_path,
+                db_dir=db_dir,
+                send2trash_fn=send2trash,
+            )
+            deleted_mids.append(it.media_id)
+
+        if trash_failures:
+            show_trash_failures_warning(self, trash_failures)
 
         if deleted_mids and self.catalog_repo:
             self._merge_group_metadata_before_delete(set(deleted_mids))

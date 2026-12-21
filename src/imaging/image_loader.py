@@ -687,6 +687,8 @@ def build_save_pil_image(
         return Image.fromarray(rgb, mode="RGB")
 
     if alpha.shape[:2] != rgb.shape[:2]:
+        import cv2
+
         alpha = cv2.resize(alpha, (rgb.shape[1], rgb.shape[0]), interpolation=cv2.INTER_LINEAR)
 
     if sfx in ALPHA_SAVE_DOT_EXT_SET:

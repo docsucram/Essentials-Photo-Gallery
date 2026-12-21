@@ -1,5 +1,5 @@
 """
-Background Face Detection & Recognition Worker for PhotoGallery64.
+Background Face Detection & Recognition Worker for Essentials Photo Gallery.
 Executes prioritized backfill of existing MP:RegionInfo face tags (Stage 1),
 background face detection on untagged photos in low-priority thread pool (Stage 2),
 and vectorized cosine-similarity clustering/matching against known person centroids (Stage 3).

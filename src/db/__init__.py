@@ -1,4 +1,4 @@
-"""Database engine and repository layer for PhotoGallery64."""
+"""Database engine and repository layer for Essentials Photo Gallery."""
 
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import (

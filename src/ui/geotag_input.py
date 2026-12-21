@@ -1,5 +1,5 @@
 """
-Extracted WLPG-style Geotag Input widget with instant library/offline suggestions,
+Extracted Geotag Input widget with instant library/offline suggestions,
 debounced Komoot Photon + Nominatim hybrid search with proximity bias, guaranteed
 terminal status resolution, and fallback Map-Pick / Custom-Label actions (v0.27.0).
 """
@@ -69,7 +69,7 @@ def _make_pin_icon(size: int = 16, color: str = "#0066CC") -> QIcon:
 
 class _GeotagInput(QLineEdit):
     """
-    WLPG-style Geotag input field featuring:
+    Geotag input field featuring:
     - < 5 ms library place suggestions + offline two-tier gazetteer autocomplete
     - 450 ms debounced Komoot Photon + Nominatim search with photo/home proximity bias
     - Guaranteed terminal status states ('No matches found', 'Offline - cities only', 'Lookup failed')

@@ -8,6 +8,7 @@ Resumes cleanly across restarts and exits permanently once caught up.
 """
 from __future__ import annotations
 
+import threading
 import time
 from typing import Any, Callable
 
@@ -138,3 +139,9 @@ class SignatureBackfillWorker(QRunnable):
             self.signals.finished_stats.emit(processed)
         except Exception as exc:
             self.signals.error.emit(str(exc))
+        finally:
+            if threading.current_thread() is not threading.main_thread():
+                try:
+                    self.engine.close_thread_connections()
+                except Exception:
+                    pass

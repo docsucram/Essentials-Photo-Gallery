@@ -204,6 +204,11 @@ class _FilmstripThumbWorker(QRunnable):
         except Exception:
             pass
         finally:
+            if threading.current_thread() is not threading.main_thread():
+                try:
+                    self.engine.close_thread_connections()
+                except Exception:
+                    pass
             try:
                 self.signals.finished.emit(self.generation)
             except RuntimeError:

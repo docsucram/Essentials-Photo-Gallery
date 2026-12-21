@@ -1,4 +1,4 @@
-"""Background workers, caches, and XMP synchronization daemon for PhotoGallery64."""
+"""Background workers, caches, and XMP synchronization daemon for Essentials Photo Gallery."""
 
 from src.workers.scanner_thumb_worker import (
     CancellationFlag,

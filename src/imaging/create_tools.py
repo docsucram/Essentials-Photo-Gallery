@@ -842,7 +842,7 @@ def create_grid_collage(
 def _get_seamless_slots(n: int, is_portrait: bool) -> list[tuple[float, float, float, float]]:
     """
     Computes overlapping focal slot geometries (cx, cy, sw, sh) that guarantee 100% canvas coverage
-    with dedicated hero focal placements matching authentic Windows Live Photo Gallery Auto-Collage.
+    with dedicated hero focal placements for Auto-Collage layouts.
     """
     if n <= 1:
         return [(0.5, 0.5, 1.0, 1.0)]
@@ -939,7 +939,7 @@ def create_blended_seamless_collage(
     zooms: list[float] | None = None,
 ) -> np.ndarray:
     """
-    Renders an authentic Windows Live Photo Gallery seamless merged collage:
+    Renders a merged multi-photo Auto-Collage:
     - Overlapping photos with soft-feathered edge transitions.
     - Organic spatial distribution across the canvas with hero focal center.
     - Face detection & prominence analysis: places images with large/main faces in hero slots.

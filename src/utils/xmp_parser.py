@@ -147,7 +147,8 @@ def parse_xmp_packet_bytes(
             rating_attr = desc.attrib.get(f"{{{_XMP_NS['xmp']}}}Rating")
             if rating_attr is not None:
                 try:
-                    result["rating"] = max(0, min(5, int(rating_attr)))
+                    rv = int(rating_attr)
+                    result["rating"] = -1 if rv < 0 else max(0, min(5, rv))
                 except ValueError:
                     pass
 
@@ -171,7 +172,8 @@ def parse_xmp_packet_bytes(
             r_el = root.find(".//xmp:Rating", _XMP_NS)
             if r_el is not None and r_el.text:
                 try:
-                    result["rating"] = max(0, min(5, int(r_el.text.strip())))
+                    rv = int(r_el.text.strip())
+                    result["rating"] = -1 if rv < 0 else max(0, min(5, rv))
                 except ValueError:
                     pass
 
@@ -268,6 +270,14 @@ def parse_xmp_packet_bytes(
                 result["lon"] = float(lon_el.text.strip())
             except ValueError:
                 pass
+        if (
+            result["lat"] is not None
+            and result["lon"] is not None
+            and abs(result["lat"]) < 1e-5
+            and abs(result["lon"]) < 1e-5
+        ):
+            result["lat"] = None
+            result["lon"] = None
 
         # Hierarchical and descriptive tags
         hier_tags: list[str] = []

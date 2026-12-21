@@ -88,7 +88,7 @@ def _elide_folder_label(path: Path, max_chars: int = 58) -> str:
 class _FnRunnable(QRunnable):
     def __init__(self, fn: Any, done_sig: Any) -> None:
         super().__init__()
-        self.setAutoDelete(True)
+        self.setAutoDelete(False)
         self._fn = fn
         self._done_sig = done_sig
 
@@ -124,17 +124,19 @@ class PicasaAutoPromptDialog(QDialog):
         self.choice: str = "dismiss"
         self._batches = list(batches)
 
-        from src.ui.theme_tokens import button_qss, get_theme_tokens
+        from src.ui.theme_tokens import button_qss, dialog_base_qss, get_theme_tokens
 
         tok = get_theme_tokens(theme_name)
         self._is_dark = bool(tok.is_dark)
 
-        total_folders = len(self._batches)
+        total_folders = sum(max(1, int(getattr(p, "ini_files", 1) or 1)) for _, _, p in self._batches)
         total_photos = sum(len(getattr(p, "entries", []) or []) for _, _, p in self._batches)
         stars = sum(int(getattr(p, "stars_count", 0) or 0) for _, _, p in self._batches)
         captions = sum(int(getattr(p, "captions_count", 0) or 0) for _, _, p in self._batches)
         tags = sum(int(getattr(p, "tags_count", 0) or 0) for _, _, p in self._batches)
         faces = sum(int(getattr(p, "faces_count", 0) or 0) for _, _, p in self._batches)
+        unresolved_faces = sum(int(getattr(p, "unresolved_faces_count", 0) or 0) for _, _, p in self._batches)
+        missing_xml = any(getattr(p, "contacts_xml_path", None) is None for _, _, p in self._batches)
         albums = sum(len(getattr(p, "albums", []) or []) for _, _, p in self._batches)
 
         vbox = QVBoxLayout(self)
@@ -191,6 +193,25 @@ class PicasaAutoPromptDialog(QDialog):
             f"font-family: 'Segoe UI', sans-serif; font-size: 9pt; color: {tok.text_primary}; background: transparent;"
         )
         card_lay.addWidget(self.lbl_details)
+
+        self.lbl_unresolved_note: QLabel | None = None
+        if unresolved_faces > 0:
+            xml_reason = (
+                "because contacts.xml was not found "
+                if missing_xml
+                else "from contacts.xml "
+            )
+            self.lbl_unresolved_note = QLabel(
+                f"Note: {unresolved_faces} face box(es) could not be matched to names {xml_reason}"
+                "— use Review Folders… or Import Picasa Metadata… to locate it.",
+                summary_card,
+            )
+            self.lbl_unresolved_note.setWordWrap(True)
+            self.lbl_unresolved_note.setStyleSheet(
+                f"font-family: 'Segoe UI', sans-serif; font-size: 8.2pt; color: {tok.text_secondary}; background: transparent;"
+            )
+            card_lay.addWidget(self.lbl_unresolved_note)
+
         vbox.addWidget(summary_card)
 
         self.chk_remember = QCheckBox("Remember this choice", self)
@@ -224,9 +245,10 @@ class PicasaAutoPromptDialog(QDialog):
         vbox.addLayout(btn_row)
 
         self.setStyleSheet(
-            f"QDialog#PicasaAutoPromptDialog {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }}"
-            f"QFrame#PicasaSummaryCard {{ background-color: {tok.bg_card}; border: 1px solid {tok.border_subtle}; border-radius: 6px; }}"
-            f"QDialog#PicasaAutoPromptDialog QCheckBox {{ color: {tok.text_primary}; background: transparent; font-family: 'Segoe UI', sans-serif; font-size: 9pt; }}"
+            dialog_base_qss(theme_name=tok.name)
+            + f"QDialog#PicasaAutoPromptDialog {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }}"
+            + f"QFrame#PicasaSummaryCard {{ background-color: {tok.bg_card}; border: 1px solid {tok.border_subtle}; border-radius: 6px; }}"
+            + f"QDialog#PicasaAutoPromptDialog QCheckBox {{ color: {tok.text_primary}; background: transparent; font-family: 'Segoe UI', sans-serif; font-size: 9pt; }}"
         )
 
     def _finish(self, choice: str) -> None:
@@ -261,7 +283,9 @@ class PicasaAutoPromptController(QObject):
         super().__init__(win if isinstance(win, QObject) else None)
         self._win = win
         self._inflight_roots: set[str] = set()
+        self._active_workers: set[QRunnable] = set()
         self._pending_discoveries: dict[str, tuple[Path, str, Any]] = {}
+        self._deferred_discoveries: dict[str, tuple[Path, list[Path] | None]] = {}
         self._prompt_open: bool = False
         self._debounce_ms: int = 1200
 
@@ -269,13 +293,35 @@ class PicasaAutoPromptController(QObject):
         self._coalesce_timer.setSingleShot(True)
         self._coalesce_timer.timeout.connect(self._flush_pending_discoveries)
 
-        self._scan_done.connect(self._on_scan_done)
-        self._import_done.connect(self._on_import_done)
+        self._scan_done.connect(self._on_scan_done, Qt.ConnectionType.QueuedConnection)
+        self._import_done.connect(self._on_import_done, Qt.ConnectionType.QueuedConnection)
 
-    def maybe_prompt(self, root_path: str | Path) -> None:
-        if getattr(self._win, "_is_shutting_down", False) or self._prompt_open:
+    def _start_worker(self, fn: Any, done_sig: Any) -> None:
+        w = _FnRunnable(fn, lambda res, err, ref=None: None)
+        def _wrapped(res: Any, err: Any) -> None:
+            self._active_workers.discard(w)
+            done_sig(res, err)
+        w._done_sig = _wrapped
+        self._active_workers.add(w)
+        QThreadPool.globalInstance().start(w)
+
+    def maybe_prompt(
+        self,
+        root_path: str | Path,
+        *,
+        discovered_dirs: list[Path] | None = None,
+    ) -> None:
+        if getattr(self._win, "_is_shutting_down", False):
             return
         if get_picasa_auto_import_policy() == PICASA_POLICY_NEVER:
+            return
+        if self._prompt_open:
+            try:
+                rp = Path(root_path)
+                norm = os.path.normcase(os.path.normpath(str(rp)))
+                self._deferred_discoveries[norm] = (rp, list(discovered_dirs) if discovered_dirs else None)
+            except Exception:
+                pass
             return
         try:
             rp = Path(root_path)
@@ -295,17 +341,34 @@ class PicasaAutoPromptController(QObject):
             logger.debug("Picasa auto-detect precheck failed for %s", root_path, exc_info=True)
             return
 
-        def _scan() -> Any:
-            from src.core.picasa_importer import scan_picasa_tree
+        dirs_snapshot = list(discovered_dirs) if discovered_dirs else None
 
-            return scan_picasa_tree(rp)
+        def _scan() -> Any:
+            from src.core.picasa_importer import (
+                PicasaImportPlan,
+                find_picasa_contacts_xml,
+                parse_picasa_contacts_xml,
+                scan_picasa_tree,
+            )
+
+            if dirs_snapshot is None:
+                return scan_picasa_tree(rp)
+            xml_path = find_picasa_contacts_xml(root_dir=rp)
+            contacts = parse_picasa_contacts_xml(xml_path) if xml_path is not None else {}
+            merged = PicasaImportPlan(root_dir=rp, contacts_xml_path=xml_path)
+            for d in dirs_snapshot:
+                sub = scan_picasa_tree(d, include_subfolders=False, preloaded_contacts=contacts)
+                merged.ini_files += sub.ini_files
+                merged.entries.extend(sub.entries)
+                merged.albums.update(sub.albums)
+                merged.unresolved_faces_count += sub.unresolved_faces_count
+                merged.folder_ini_mtimes.update(sub.folder_ini_mtimes)
+            return merged
 
         rp_str = str(rp)
-        QThreadPool.globalInstance().start(
-            _FnRunnable(
-                _scan,
-                lambda plan, err, s=rp_str, n=norm: self._scan_done.emit(s, n, plan, err),
-            )
+        self._start_worker(
+            _scan,
+            lambda plan, err, s=rp_str, n=norm: self._scan_done.emit(s, n, plan, err),
         )
 
     @Slot(str, str, object, object)
@@ -378,6 +441,11 @@ class PicasaAutoPromptController(QObject):
             logger.debug("Picasa coalesced prompt failed", exc_info=True)
         finally:
             self._prompt_open = False
+            if self._deferred_discoveries and not getattr(self._win, "_is_shutting_down", False):
+                deferred = list(self._deferred_discoveries.values())
+                self._deferred_discoveries.clear()
+                for d_rp, d_dirs in deferred:
+                    self.maybe_prompt(d_rp, discovered_dirs=d_dirs)
 
     def _start_async_batch_import(
         self,
@@ -434,7 +502,7 @@ class PicasaAutoPromptController(QObject):
             totals["auto_mode"] = 1 if auto_mode else 0
             self._import_done.emit(folder_count, dirs, totals, None)
 
-        QThreadPool.globalInstance().start(_FnRunnable(_apply, _emit_res))
+        self._start_worker(_apply, _emit_res)
 
     @Slot(int, object, object, object)
     def _on_import_done(
@@ -450,6 +518,8 @@ class PicasaAutoPromptController(QObject):
 
         if imported_dirs:
             mark_picasa_folders_imported(imported_dirs)
+        if int(stats.get("faces", 0) or 0) > 0 and hasattr(self._win, "_start_async_avatar_backfill"):
+            self._win._start_async_avatar_backfill()
         if hasattr(self._win, "refresh_navigation_and_autocomplete"):
             self._win.refresh_navigation_and_autocomplete()
         if hasattr(self._win, "rebuild_and_run_query"):

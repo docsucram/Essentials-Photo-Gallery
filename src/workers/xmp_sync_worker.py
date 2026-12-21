@@ -145,6 +145,8 @@ def has_writable_user_metadata(media_detail: dict[str, Any]) -> bool:
     """
     if int(media_detail.get("rating") or 0) > 0:
         return True
+    if bool(media_detail.get("is_rejected")) or int(media_detail.get("rating") or 0) == -1:
+        return True
     if str(media_detail.get("caption") or "").strip():
         return True
     if str(media_detail.get("author") or "").strip():
@@ -173,6 +175,21 @@ def _rating_to_microsoft_percent(rating: int) -> int:
 
 _RECENTLY_WRITTEN: dict[str, tuple[int, int, float]] = {}  # normpath -> (size, mtime, write_timestamp)
 _RECENTLY_WRITTEN_LOCK = threading.Lock()
+_CONFLICT_SKIPPED: dict[int, tuple[int, int]] = {}  # media_id -> (disk_mtime_int, disk_size)
+_CONFLICT_SKIPPED_LOCK = threading.Lock()
+_EXTERNAL_MTIME_TOLERANCE_SECS = 2.0
+
+
+def get_conflict_skipped_entries() -> dict[int, tuple[int, int]]:
+    """Returns a snapshot of media IDs skipped this session due to external file modification."""
+    with _CONFLICT_SKIPPED_LOCK:
+        return dict(_CONFLICT_SKIPPED)
+
+
+def clear_conflict_skipped_entries() -> None:
+    """Clears the in-session external-modification conflict cache."""
+    with _CONFLICT_SKIPPED_LOCK:
+        _CONFLICT_SKIPPED.clear()
 
 
 def record_recently_written(file_path: Path | str, size: int, mtime: int) -> None:
@@ -218,7 +235,9 @@ def build_wlpg_xmp_packet(media_detail: dict[str, Any]) -> bytes:
     - dc:subject (leaf names), lr:hierarchicalSubject (|), MicrosoftPhoto:LastKeywordXMP (/), digiKam:TagsList (/)
     - MP:RegionInfo (top-left) & mwg-rs:Regions (center-point) strictly for is_video == 0
     """
-    rating = int(media_detail.get("rating") or 0)
+    raw_rating = int(media_detail.get("rating") or 0)
+    is_rejected = bool(media_detail.get("is_rejected")) or raw_rating == -1
+    rating = max(0, min(5, raw_rating)) if raw_rating > 0 else 0
     ms_rating = _rating_to_microsoft_percent(rating)
     orientation = int(media_detail.get("orientation") or 1)
     caption = str(media_detail.get("caption") or "")
@@ -377,12 +396,15 @@ def build_wlpg_xmp_packet(media_detail: dict[str, Any]) -> bytes:
         </mwg-rs:RegionList>
       </mwg-rs:Regions>"""
 
-    rating_attrs = (
-        f'\n        xmp:Rating="{rating}"'
-        f'\n        MicrosoftPhoto:Rating="{ms_rating}"'
-        if rating > 0
-        else ""
-    )
+    if rating > 0:
+        rating_attrs = (
+            f'\n        xmp:Rating="{rating}"'
+            f'\n        MicrosoftPhoto:Rating="{ms_rating}"'
+        )
+    elif is_rejected:
+        rating_attrs = '\n        xmp:Rating="-1"'
+    else:
+        rating_attrs = ""
     date_attr = f'\n        exif:DateTimeOriginal="{iso_dt}"' if iso_dt else ""
     caption_clean = caption.strip()
     description_xml = (
@@ -714,12 +736,92 @@ def _patch_exif_orientation_in_tiff_header(
     return exif_payload
 
 
+MPF_HEADER = b"MPF\x00"
+
+
+def _patch_mpf_app2_payload(
+    mpf_payload: bytes,
+    *,
+    primary_size_delta: int,
+    secondary_offset_delta: int,
+) -> bytes | None:
+    """
+    Patches CIPA DC-007 Multi-Picture Format (APP2 `MPF\\x00`) offsets used by
+    Ultra HDR gain-map JPEGs.
+
+    - Entry 0 (`Individual Image Size` at +4) is adjusted by `primary_size_delta`.
+    - Entries 1..N (non-zero `Individual Image Data Offset` at +8) are adjusted by
+      `secondary_offset_delta` (exact delta from MPF TIFF header to secondary image).
+
+    Returns patched payload bytes, or `None` if the MPF segment is malformed or an
+    updated size/offset would overflow/underflow uint32.
+    """
+    if not mpf_payload.startswith(MPF_HEADER) or len(mpf_payload) < 14:
+        return None
+    tiff_start = 4
+    endian_marker = mpf_payload[tiff_start : tiff_start + 4]
+    if endian_marker == b"II\x2a\x00":
+        endian = "<"
+    elif endian_marker == b"MM\x00\x2a":
+        endian = ">"
+    else:
+        return None
+
+    ifd_rel = struct.unpack(f"{endian}I", mpf_payload[tiff_start + 4 : tiff_start + 8])[0]
+    ifd_pos = tiff_start + ifd_rel
+    if ifd_pos + 2 > len(mpf_payload):
+        return None
+    num_ifd = struct.unpack(f"{endian}H", mpf_payload[ifd_pos : ifd_pos + 2])[0]
+    entries_pos = None
+    entry_count_bytes = 0
+    for i in range(num_ifd):
+        ep = ifd_pos + 2 + i * 12
+        if ep + 12 > len(mpf_payload):
+            return None
+        tag, _ftype, cnt = struct.unpack(f"{endian}HHI", mpf_payload[ep : ep + 8])
+        if tag == 0xB002:
+            val_off = struct.unpack(f"{endian}I", mpf_payload[ep + 8 : ep + 12])[0]
+            cand_pos = tiff_start + val_off
+            if cnt < 16 or (cnt % 16) != 0 or cand_pos + cnt > len(mpf_payload):
+                return None
+            entries_pos = cand_pos
+            entry_count_bytes = cnt
+            break
+    if entries_pos is None:
+        return None
+
+    num_mp = entry_count_bytes // 16
+    buf = bytearray(mpf_payload)
+
+    # Entry 0: Individual Image Size (uint32 at +4)
+    old_p_size = struct.unpack(f"{endian}I", buf[entries_pos + 4 : entries_pos + 8])[0]
+    new_p_size = old_p_size + primary_size_delta
+    if new_p_size <= 0 or new_p_size > 0xFFFFFFFF:
+        return None
+    buf[entries_pos + 4 : entries_pos + 8] = struct.pack(f"{endian}I", new_p_size)
+
+    # Entries 1..N: Individual Image Data Offset (uint32 at +8)
+    if secondary_offset_delta != 0:
+        for idx in range(1, num_mp):
+            mp_pos = entries_pos + idx * 16
+            old_off = struct.unpack(f"{endian}I", buf[mp_pos + 8 : mp_pos + 12])[0]
+            if old_off == 0:
+                continue
+            new_off = old_off + secondary_offset_delta
+            if new_off <= 0 or new_off > 0xFFFFFFFF:
+                return None
+            buf[mp_pos + 8 : mp_pos + 12] = struct.pack(f"{endian}I", new_off)
+
+    return bytes(buf)
+
+
 def _inject_xmp_and_exif_into_jpeg_lossless(
     file_path: Path, xmp_packet: bytes, orientation: int
 ) -> bool:
     """
     Losslessly injects/replaces the XMP APP1 segment (FF E1) and patches EXIF Orientation
     in a JPEG file while keeping the compressed image scan (FF DA .. FF D9) 100% byte-identical.
+    Preserves CIPA DC-007 APP2 `MPF\\x00` Ultra HDR gain-map offsets when present.
     """
     raw = file_path.read_bytes()
     if len(raw) < 4 or raw[:2] != b"\xff\xd8":
@@ -736,60 +838,103 @@ def _inject_xmp_and_exif_into_jpeg_lossless(
 
     out_chunks: list[bytes] = [b"\xff\xd8"]
     pos = 2
+    out_len = 2
     xmp_inserted = False
+    mpf_chunk_idx: int | None = None
+    old_mpf_pos: int | None = None
+    new_mpf_pos: int | None = None
+    mpf_payload: bytes | None = None
+    old_tail_start: int | None = None
     n = len(raw)
 
     while pos + 1 < n:
         if raw[pos] != 0xFF:
-            # Reached scan data unexpectedly
+            old_tail_start = pos
             out_chunks.append(raw[pos:])
             break
 
         marker = raw[pos + 1]
-        # Standalone markers without length
         if marker in (0xD8, 0x01) or (0xD0 <= marker <= 0xD7):
-            out_chunks.append(raw[pos : pos + 2])
+            seg = raw[pos : pos + 2]
+            out_chunks.append(seg)
+            out_len += len(seg)
             pos += 2
             continue
 
-        # SOS (Start of Scan) or EOI: everything from here to EOF is lossless compressed image data
         if marker in (0xDA, 0xD9):
             if not xmp_inserted:
                 out_chunks.append(xmp_segment)
+                out_len += len(xmp_segment)
                 xmp_inserted = True
+            old_tail_start = pos
             out_chunks.append(raw[pos:])
             break
 
         if pos + 4 > n:
+            old_tail_start = pos
             out_chunks.append(raw[pos:])
             break
 
         seg_len = struct.unpack(">H", raw[pos + 2 : pos + 4])[0]
         seg_end = pos + 2 + seg_len
         if seg_end > n:
+            old_tail_start = pos
             out_chunks.append(raw[pos:])
             break
 
         payload = raw[pos + 4 : seg_end]
 
         if marker == 0xE1 and payload.startswith(XMP_HEADER):
-            # Replace existing XMP APP1 segment
             if not xmp_inserted:
                 out_chunks.append(xmp_segment)
+                out_len += len(xmp_segment)
                 xmp_inserted = True
         elif marker == 0xE1 and payload.startswith(EXIF_HEADER):
-            # Patch EXIF orientation in-place if present
             patched_payload = _patch_exif_orientation_in_tiff_header(payload, orientation)
-            out_chunks.append(
-                b"\xff\xe1" + struct.pack(">H", len(patched_payload) + 2) + patched_payload
-            )
+            seg = b"\xff\xe1" + struct.pack(">H", len(patched_payload) + 2) + patched_payload
+            out_chunks.append(seg)
+            out_len += len(seg)
+        elif marker == 0xE2 and payload.startswith(MPF_HEADER):
+            if mpf_chunk_idx is None:
+                mpf_chunk_idx = len(out_chunks)
+                old_mpf_pos = pos
+                new_mpf_pos = out_len
+                mpf_payload = payload
+            seg = raw[pos:seg_end]
+            out_chunks.append(seg)
+            out_len += len(seg)
         else:
-            out_chunks.append(raw[pos:seg_end])
+            seg = raw[pos:seg_end]
+            out_chunks.append(seg)
+            out_len += len(seg)
 
         pos = seg_end
 
     if not xmp_inserted:
         out_chunks.insert(1, xmp_segment)
+        out_len += len(xmp_segment)
+        if mpf_chunk_idx is not None and new_mpf_pos is not None:
+            mpf_chunk_idx += 1
+            new_mpf_pos += len(xmp_segment)
+
+    if mpf_chunk_idx is not None and mpf_payload is not None and old_mpf_pos is not None and new_mpf_pos is not None:
+        primary_size_delta = out_len - (old_tail_start if old_tail_start is not None else n)
+        mpf_pos_delta = new_mpf_pos - old_mpf_pos
+        secondary_offset_delta = primary_size_delta - mpf_pos_delta
+        patched_mpf = _patch_mpf_app2_payload(
+            mpf_payload,
+            primary_size_delta=primary_size_delta,
+            secondary_offset_delta=secondary_offset_delta,
+        )
+        if patched_mpf is None:
+            logger.warning(
+                "Skipping JPEG XMP write-back (malformed or unparseable APP2 MPF segment): %s",
+                file_path,
+            )
+            return False
+        out_chunks[mpf_chunk_idx] = (
+            b"\xff\xe2" + struct.pack(">H", len(patched_mpf) + 2) + patched_mpf
+        )
 
     tmp_path = file_path.with_suffix(file_path.suffix + ".tmp_xmp")
     tmp_path.write_bytes(b"".join(out_chunks))
@@ -948,8 +1093,8 @@ def _inject_xmp_into_webp_lossless(filepath: Path | str, xmp_packet_bytes: bytes
 
 def _safe_atomic_replace(tmp_path: Path, target_path: Path, max_retries: int = 5) -> bool:
     """
-    Safely replaces target_path with tmp_path on Windows without failing due to
-    antivirus/indexer file locks (WinError 5 Access is denied) or Read-Only attributes.
+    Atomically replaces target_path with tmp_path on Windows, retrying briefly on
+    transient antivirus/indexer locks. Never falls back to non-atomic `write_bytes()`.
     """
     if target_path.exists():
         try:
@@ -963,20 +1108,17 @@ def _safe_atomic_replace(tmp_path: Path, target_path: Path, max_retries: int = 5
             return True
         except (PermissionError, OSError) as exc:
             if attempt == max_retries - 1:
-                # Fallback: copy bytes directly into target_path if atomic rename is blocked
                 try:
-                    target_path.write_bytes(tmp_path.read_bytes())
-                    try:
-                        tmp_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                    return True
-                except Exception:
-                    try:
-                        tmp_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                    raise exc
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                logger.warning(
+                    "Atomic replace failed for %s after %d attempts (%s); leaving file untouched.",
+                    target_path,
+                    max_retries,
+                    exc,
+                )
+                return False
             time.sleep(0.04 * (2 ** attempt))
     return False
 
@@ -1034,8 +1176,33 @@ def _sync_single_media_item(
             return None
         orig_atime = stat_res.st_atime
         orig_mtime = stat_res.st_mtime
+        cur_size = int(stat_res.st_size)
     except OSError:
         return None
+
+    # External-modification conflict detection: do not overwrite files edited outside EPG
+    cat_mtime = float(media_detail.get("mtime") or 0)
+    cat_size = int(media_detail.get("size") or 0)
+    if cat_mtime > 0 and cat_size > 0:
+        size_changed = cur_size != cat_size
+        mtime_changed = abs(orig_mtime - cat_mtime) > _EXTERNAL_MTIME_TOLERANCE_SECS
+        if size_changed or mtime_changed:
+            mid_val = int(media_detail.get("id") or 0)
+            sig = (int(orig_mtime), cur_size)
+            with _CONFLICT_SKIPPED_LOCK:
+                already_logged = mid_val > 0 and _CONFLICT_SKIPPED.get(mid_val) == sig
+                if mid_val > 0:
+                    _CONFLICT_SKIPPED[mid_val] = sig
+            if not already_logged:
+                logger.warning(
+                    "Skipping metadata write-back for %s (modified externally: disk mtime=%d/size=%d vs catalog mtime=%d/size=%d)",
+                    file_path,
+                    int(orig_mtime),
+                    cur_size,
+                    int(cat_mtime),
+                    cat_size,
+                )
+            return None
 
     orientation = int(media_detail.get("orientation") or 1)
     if media_detail.get("width") is None and orientation == 1 and suffix in JPEG_EXT_SET:
@@ -1259,6 +1426,7 @@ class _AsyncFlushWorker(QRunnable):
         self.signals = signals
         self.stop_requested = stop_requested
         self.write_raw_sidecars = bool(write_raw_sidecars)
+        self.skipped_conflicts: int = 0
 
     def run(self) -> None:
         has_more = False
@@ -1287,6 +1455,16 @@ class _AsyncFlushWorker(QRunnable):
                 fp = item.get("folder_path")
                 fn = item.get("filename")
                 fpath = (Path(fp) / fn) if (fp and fn) else None
+                if fpath is not None:
+                    try:
+                        _st = fpath.stat(follow_symlinks=False)
+                        _sig = (int(_st.st_mtime), int(_st.st_size))
+                        with _CONFLICT_SKIPPED_LOCK:
+                            if _CONFLICT_SKIPPED.get(mid) == _sig:
+                                self.skipped_conflicts += 1
+                                continue
+                    except OSError:
+                        pass
                 pre_recipe: str | None = None
                 pre_sig_matched = False
                 if fpath is not None:
@@ -1300,8 +1478,8 @@ class _AsyncFlushWorker(QRunnable):
                     new_mtime = write_metadata_lossless(
                         item, write_raw_sidecars=self.write_raw_sidecars
                     )
-                    synced_ids.append(mid)
                     if new_mtime is not None:
+                        synced_ids.append(mid)
                         updated_mtimes[mid] = new_mtime
                         if fpath is not None:
                             try:
@@ -1321,6 +1499,8 @@ class _AsyncFlushWorker(QRunnable):
             if synced_ids:
                 repo.mark_media_clean(synced_ids, updated_mtimes, updated_sizes)
                 self.signals.batch_synced.emit(synced_ids)
+            elif dirty_items:
+                has_more = False
         except Exception as exc:
             has_more = False
             self.signals.sync_error.emit(0, str(exc))
@@ -1390,13 +1570,13 @@ class MetadataSyncDaemon(QObject):
             self._timer.timeout.connect(self._on_timer_tick)
         self._timer.start()
 
-    def stop(self) -> None:
+    def stop(self, timeout_ms: int = 800) -> None:
         self._running = False
         self.stop_requested.set()
         if self._timer is not None and self._timer.isActive():
             self._timer.stop()
         self._thread_pool.clear()
-        self._thread_pool.waitForDone(800)
+        self._thread_pool.waitForDone(max(0, int(timeout_ms)))
 
     def _on_timer_tick(self) -> None:
         if not self._running or self._is_flushing or self._paused or self.stop_requested.is_set():
@@ -1455,8 +1635,8 @@ class MetadataSyncDaemon(QObject):
                         new_mtime = write_metadata_lossless(
                             item, write_raw_sidecars=self._write_raw_sidecars
                         )
-                        synced_ids.append(mid)
                         if new_mtime is not None:
+                            synced_ids.append(mid)
                             updated_mtimes[mid] = new_mtime
                     except Exception as exc:
                         self.sync_error.emit(mid, str(exc))

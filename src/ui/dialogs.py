@@ -1,9 +1,9 @@
 """
-Modal Dialogs for PhotoGallery64:
-1. ChangeTimeTakenDialog — Exact visual and mathematical clone of WLPG's 'Change Time Taken'
-   dialog (docs/reference_ui/adjust_time.png) calculating relative Δt = T_lead_new - T_lead_original.
-2. AppSettingsDialog — WLPG Options & Database Maintenance dialog (docs/reference_ui/database.png)
-   with 30-day '.OriginalFiles' backup retention policy, theme selector, and SQLite compaction.
+Modal dialogs for Essentials Photo Gallery:
+- TagMergeConfirmDialog: confirmation dialog when moving a tag creates a name collision
+- AppSettingsDialog: Options dialog (General, Face Recognition, Import, Save & Originals, Add-ons, Database)
+- ResizePhotoDialog, UpdateAvailableDialog, UnsavedChangesDialog,
+  FirstRunSetupWizard, PasteAdjustmentsDialog, AboutDialog
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from PIL import Image, ImageOps
-from PySide6.QtCore import QDate, QObject, QRect, QSettings, QSize, QThread, QTime, QTimer, Qt, QUrl, Signal, qVersion
+from PySide6.QtCore import QDate, QObject, QRect, QSettings, QSize, QThread, QTime, QTimer, Qt, QUrl, Signal, Slot, qVersion
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -28,6 +28,7 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -160,8 +161,8 @@ from src.ui.change_time_dialog import ChangeTimeTakenDialog  # noqa: F401
 
 class TagMergeConfirmDialog(QDialog):
     """
-    WLPG-style confirmation dialog when moving a tag into a parent where a tag
-    with the same name already exists (media_1793525510394_ecf2beb5.png).
+    Confirmation dialog when moving a tag into a parent where a tag
+    with the same name already exists.
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -664,9 +665,14 @@ class AppSettingsDialog(QDialog):
         v_imp.setContentsMargins(14, 14, 14, 14)
         v_imp.setSpacing(10)
 
-        imp_settings = QSettings("EssentialsPhotoGallery", "ImportWizard")
+        from src.ui.app_state_helper import get_app_settings
+        from src.ui.options_dialog import ElidedPathField
+        from src.utils.paths import get_user_pictures_dir
 
-        imp_group = QGroupBox("Cameras, Phones, SD Cards && USB Drives", tab_import)
+        app_settings = get_app_settings()
+        pics_dir = str(get_user_pictures_dir())
+
+        imp_group = QGroupBox("Import Workspace Defaults", tab_import)
         self.imp_frame = imp_group
         imp_frame_layout = QVBoxLayout(imp_group)
         imp_frame_layout.setContentsMargins(12, 10, 12, 10)
@@ -675,66 +681,73 @@ class AppSettingsDialog(QDialog):
         # Import to row
         h_to = QHBoxLayout()
         lbl_to = QLabel("Import to:", imp_group)
-        lbl_to.setFixedWidth(105)
-        self.cmb_import_dest = QComboBox(imp_group)
-        from src.utils.paths import get_user_pictures_dir
-        pics_dir = str(get_user_pictures_dir())
-        docs_dir = str(Path.home() / "Documents")
-        self.cmb_import_dest.addItem("Pictures", pics_dir)
-        self.cmb_import_dest.addItem("Documents", docs_dir)
-        saved_dest = str(imp_settings.value("dest_root", pics_dir) or pics_dir)
-        dest_idx = self.cmb_import_dest.findData(saved_dest)
-        if dest_idx < 0 and saved_dest:
-            self.cmb_import_dest.addItem(Path(saved_dest).name or saved_dest, saved_dest)
-            dest_idx = self.cmb_import_dest.count() - 1
-        if dest_idx >= 0:
-            self.cmb_import_dest.setCurrentIndex(dest_idx)
-        self.cmb_import_dest.setToolTip(
-            "Default base folder where photos and videos imported from cameras, phones, SD cards, or USB drives are saved."
+        lbl_to.setFixedWidth(120)
+        self.txt_import_dest = ElidedPathField(imp_group)
+        saved_dest = str(app_settings.value("import/dest_root", pics_dir) or pics_dir).strip() or pics_dir
+        self.txt_import_dest.setText(saved_dest)
+        self.txt_import_dest.setToolTip(
+            f"{saved_dest}\n\nDefault base folder where photos and videos imported in the Import Workspace are saved."
         )
         self.btn_browse_dest = QPushButton("Browse...", imp_group)
         self.btn_browse_dest.setFixedWidth(80)
         self.btn_browse_dest.setToolTip("Browse for a custom destination folder for imported media.")
         self.btn_browse_dest.clicked.connect(self._on_browse_import_dest)
         h_to.addWidget(lbl_to)
-        h_to.addWidget(self.cmb_import_dest, 1)
+        h_to.addWidget(self.txt_import_dest, 1)
         h_to.addWidget(self.btn_browse_dest)
         imp_frame_layout.addLayout(h_to)
 
-        # Folder structure row (matches ImportFromDeviceDialog.SUBFOLDER_TEMPLATES)
+        # Folder organisation row (matches ImportDestinationPanel preset keys)
         h_fn = QHBoxLayout()
-        lbl_fn = QLabel("Folder structure:", imp_group)
-        lbl_fn.setFixedWidth(105)
+        lbl_fn = QLabel("Folder organisation:", imp_group)
+        lbl_fn.setFixedWidth(120)
         self.cmb_folder_naming = QComboBox(imp_group)
-        self.cmb_folder_naming.addItems([
-            "YYYY \\ YYYY-MM-DD [Event Name]",
-            "YYYY \\ YYYY_MM [Event Name]",
-            "YYYY-MM-DD [Event Name]",
-            "Single Folder (No date subfolders)",
-        ])
-        saved_sub = int(imp_settings.value("subfolder_template", 0) or 0)
-        self.cmb_folder_naming.setCurrentIndex(max(0, min(saved_sub, self.cmb_folder_naming.count() - 1)))
+        for key, label in (
+            ("ym", "YYYY_MM"),
+            ("ym_event", "YYYY_MM [Event]"),
+            ("ymd_event", "YYYY-MM-DD [Event]"),
+            ("single", "Single Folder (No subfolders)"),
+            ("year_ymd_event", "YYYY / YYYY-MM-DD [Event]"),
+            ("year_ym", "YYYY / YYYY_MM"),
+            ("year_md_event", "YYYY / MM_DD [Event]"),
+            ("year_event_or_loc", "YYYY / Location or Event"),
+        ):
+            self.cmb_folder_naming.addItem(label, key)
+        saved_folder_tpl = str(app_settings.value("import/folder_template", "ym") or "ym").strip() or "ym"
+        f_idx = self.cmb_folder_naming.findData(saved_folder_tpl)
+        if f_idx < 0 and saved_folder_tpl.startswith("saved_custom:"):
+            raw_tpl = saved_folder_tpl[len("saved_custom:"):]
+            self.cmb_folder_naming.addItem(f"Custom: {raw_tpl}", saved_folder_tpl)
+            f_idx = self.cmb_folder_naming.count() - 1
+        self.cmb_folder_naming.setCurrentIndex(f_idx if f_idx >= 0 else 0)
         self.cmb_folder_naming.setToolTip(
-            "Default subfolder structure used by the Import Wizard when organizing new imports."
+            "Default subfolder structure used by the Import Workspace when organizing new imports."
         )
         self.cmb_folder_naming.currentIndexChanged.connect(self._update_import_example)
         h_fn.addWidget(lbl_fn)
         h_fn.addWidget(self.cmb_folder_naming, 1)
         imp_frame_layout.addLayout(h_fn)
 
-        # File naming row (matches ImportFromDeviceDialog.RENAMING_TEMPLATES)
+        # File naming row (matches ImportDestinationPanel preset keys)
         h_fin = QHBoxLayout()
         lbl_fin = QLabel("File naming:", imp_group)
-        lbl_fin.setFixedWidth(105)
+        lbl_fin.setFixedWidth(120)
         self.cmb_file_naming = QComboBox(imp_group)
-        self.cmb_file_naming.addItems([
-            "Keep original filename (IMG_1234.jpg)",
-            "Date & Time taken (YYYY-MM-DD HH.MM.SS.jpg)",
-        ])
-        saved_ren = int(imp_settings.value("renaming_template", 0) or 0)
-        self.cmb_file_naming.setCurrentIndex(max(0, min(saved_ren, self.cmb_file_naming.count() - 1)))
+        for key, label in (
+            ("original", "Keep original filename (IMG_1234.jpg)"),
+            ("datetime", "Date & Time taken (YYYY-MM-DD HH.MM.SS.jpg)"),
+            ("event_seq", "Event_001 (Himalayas_001.jpg)"),
+        ):
+            self.cmb_file_naming.addItem(label, key)
+        saved_file_tpl = str(app_settings.value("import/filename_template", "original") or "original").strip() or "original"
+        r_idx = self.cmb_file_naming.findData(saved_file_tpl)
+        if r_idx < 0 and saved_file_tpl.startswith("saved_custom:"):
+            raw_tpl = saved_file_tpl[len("saved_custom:"):]
+            self.cmb_file_naming.addItem(f"Custom: {raw_tpl}", saved_file_tpl)
+            r_idx = self.cmb_file_naming.count() - 1
+        self.cmb_file_naming.setCurrentIndex(r_idx if r_idx >= 0 else 0)
         self.cmb_file_naming.setToolTip(
-            "Keep the original camera/phone filename or rename files by date and time taken."
+            "Keep the original camera/phone filename or rename files by date and time taken or event sequence."
         )
         self.cmb_file_naming.currentIndexChanged.connect(self._update_import_example)
         h_fin.addWidget(lbl_fin)
@@ -744,39 +757,56 @@ class AppSettingsDialog(QDialog):
         # Live Example label
         h_ex = QHBoxLayout()
         lbl_ex_title = QLabel("Example:", imp_group)
-        lbl_ex_title.setFixedWidth(105)
+        lbl_ex_title.setFixedWidth(120)
         self.lbl_import_example = QLabel("", imp_group)
         h_ex.addWidget(lbl_ex_title)
         h_ex.addWidget(self.lbl_import_example, 1)
         imp_frame_layout.addLayout(h_ex)
 
-        # Import behaviour checkboxes
-        self.chk_skip_duplicates = QCheckBox(
-            "Automatically skip duplicates already in library", imp_group
+        # Default grouping row (wired to import/group_by)
+        h_grp = QHBoxLayout()
+        lbl_grp = QLabel("Default grouping:", imp_group)
+        lbl_grp.setFixedWidth(120)
+        self.cmb_import_group_by = QComboBox(imp_group)
+        for g_key, g_label in (
+            ("date", "Date (Day)"),
+            ("month", "Month"),
+            ("folder", "Source Folder"),
+            ("none", "None"),
+        ):
+            self.cmb_import_group_by.addItem(g_label, g_key)
+        saved_grp = str(app_settings.value("import/group_by", "date") or "date").strip().lower()
+        g_idx = self.cmb_import_group_by.findData(saved_grp)
+        self.cmb_import_group_by.setCurrentIndex(g_idx if g_idx >= 0 else 0)
+        self.cmb_import_group_by.setToolTip(
+            "Default grouping used for items inside the Import Workspace grid."
         )
-        self.chk_skip_duplicates.setChecked(imp_settings.value("skip_duplicates", True, type=bool))
-        self.chk_skip_duplicates.setToolTip(
-            "Pre-unchecks files on your device that already match an existing photo or video in your catalog."
-        )
+        h_grp.addWidget(lbl_grp)
+        h_grp.addWidget(self.cmb_import_group_by, 1)
+        imp_frame_layout.addLayout(h_grp)
 
-        self.chk_open_after_import = QCheckBox(
-            "Open imported folder after import finishes", imp_group
+        # Import behaviour checkboxes (wired directly to live Import Workspace settings)
+        self.chk_hide_imported = QCheckBox(
+            "Hide already imported files by default", imp_group
         )
-        self.chk_open_after_import.setChecked(imp_settings.value("open_after_import", True, type=bool))
-        self.chk_open_after_import.setToolTip(
-            "Automatically navigates to the newly imported folder once copying finishes."
+        raw_hide = app_settings.value("import/hide_imported", True)
+        hide_default = raw_hide if isinstance(raw_hide, bool) else str(raw_hide).strip().lower() not in ("false", "0", "no")
+        self.chk_hide_imported.setChecked(hide_default)
+        self.chk_hide_imported.setToolTip(
+            "Hides files on your source device or folder that are already in your catalog or import history."
         )
 
         self.chk_delete_after_import = QCheckBox(
-            "Delete original files from device after verifying import", imp_group
+            "Delete original files from source after verified import", imp_group
         )
-        self.chk_delete_after_import.setChecked(imp_settings.value("delete_source", False, type=bool))
+        raw_del = app_settings.value("import/delete_after_import", False)
+        del_default = raw_del if isinstance(raw_del, bool) else str(raw_del).strip().lower() in ("true", "1", "yes")
+        self.chk_delete_after_import.setChecked(del_default)
         self.chk_delete_after_import.setToolTip(
-            "Removes files from the camera, SD card, or USB drive only after each copy is verified on disk."
+            "Pre-checks 'Delete from device after verified import' in the Import Workspace transfer options."
         )
 
-        imp_frame_layout.addWidget(self.chk_skip_duplicates)
-        imp_frame_layout.addWidget(self.chk_open_after_import)
+        imp_frame_layout.addWidget(self.chk_hide_imported)
         imp_frame_layout.addWidget(self.chk_delete_after_import)
 
         h_imp_footer = QHBoxLayout()
@@ -848,7 +878,7 @@ class AppSettingsDialog(QDialog):
         self.import_tab = tab_import
 
         # -------------------------------------------------------------
-        # Tab 3: Originals (docs: screenshot 4)
+        # Tab 4: Save & Originals
         # -------------------------------------------------------------
         # Tab 4: Save & Originals (merged from Originals + Save)
         # -------------------------------------------------------------
@@ -1298,12 +1328,10 @@ class AppSettingsDialog(QDialog):
                 self._start_ai_downloads_probe_async()
         if hasattr(self, "face_tab") and hasattr(self.face_tab, "apply_theme"):
             self.face_tab.apply_theme(self._is_dark)
-        if hasattr(self, "cmb_picasa_policy"):
-            from src.ui.picasa_auto_prompt import set_picasa_auto_import_policy
-
-            set_picasa_auto_import_policy(str(self.cmb_picasa_policy.currentData() or "ask"))
         if hasattr(self, "scheduled_backup_group"):
             self.scheduled_backup_group.apply_theme(self._is_dark)
+        if hasattr(self, "txt_import_dest"):
+            self.txt_import_dest.apply_theme(tok)
 
     def closeEvent(self, event: Any) -> None:
         self._stop_background_probes()
@@ -1664,7 +1692,7 @@ class AppSettingsDialog(QDialog):
 
     def _on_opt_rapid_download(self) -> None:
         self._start_or_cancel_opt_addon(
-            "rapidocr", self.btn_opt_rapid_download, self.btn_opt_rapid_uninstall, self.lbl_opt_rapid_status
+            "rapidocr", self.btn_opt_rapid_download, self.btn_opt_rapid_uninstall, self.lbl_opt_ocr_status
         )
 
     def _on_opt_rapid_uninstall(self) -> None:
@@ -1847,20 +1875,32 @@ class AppSettingsDialog(QDialog):
             set_picasa_auto_import_policy(str(self.cmb_picasa_policy.currentData() or "ask"))
         if hasattr(self, "scheduled_backup_group"):
             self.scheduled_backup_group.save_settings()
-        # Persist Import Wizard defaults so Options -> Import directly drives ImportFromDeviceDialog
-        if hasattr(self, "cmb_import_dest"):
-            imp_settings = QSettings("EssentialsPhotoGallery", "ImportWizard")
-            dest_val = self.cmb_import_dest.currentData() or self.cmb_import_dest.currentText()
+        # Persist live Import Workspace defaults
+        if hasattr(self, "txt_import_dest"):
+            from src.ui.app_state_helper import get_app_settings
+
+            app_settings = get_app_settings()
+            dest_val = self.txt_import_dest.fullPath().strip()
             if dest_val:
-                imp_settings.setValue("dest_root", str(dest_val))
-            imp_settings.setValue("subfolder_template", self.cmb_folder_naming.currentIndex())
-            imp_settings.setValue("renaming_template", self.cmb_file_naming.currentIndex())
-            if hasattr(self, "chk_skip_duplicates"):
-                imp_settings.setValue("skip_duplicates", self.chk_skip_duplicates.isChecked())
-            if hasattr(self, "chk_open_after_import"):
-                imp_settings.setValue("open_after_import", self.chk_open_after_import.isChecked())
+                app_settings.setValue("import/dest_root", dest_val)
+            folder_tpl = str(self.cmb_folder_naming.currentData() or "ym")
+            file_tpl = str(self.cmb_file_naming.currentData() or "original")
+            app_settings.setValue("import/folder_template", folder_tpl)
+            app_settings.setValue("import/filename_template", file_tpl)
+            if hasattr(self, "cmb_import_group_by"):
+                app_settings.setValue("import/group_by", str(self.cmb_import_group_by.currentData() or "date"))
+            if hasattr(self, "chk_hide_imported"):
+                app_settings.setValue("import/hide_imported", bool(self.chk_hide_imported.isChecked()))
             if hasattr(self, "chk_delete_after_import"):
-                imp_settings.setValue("delete_source", self.chk_delete_after_import.isChecked())
+                app_settings.setValue("import/delete_after_import", bool(self.chk_delete_after_import.isChecked()))
+            parent = self.parent()
+            iw = getattr(parent, "_import_workspace", None) if parent is not None else None
+            if iw is not None and hasattr(iw, "reload_settings"):
+                iw.reload_settings()
+            else:
+                dp = getattr(iw, "dest_panel", None) if iw is not None else None
+                if dp is not None and hasattr(dp, "reload_settings"):
+                    dp.reload_settings()
 
     def _on_browse_save_copy_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select Save as Copy Destination Folder")
@@ -1868,35 +1908,66 @@ class AppSettingsDialog(QDialog):
             self.txt_save_custom_folder.setText(folder)
 
     def _on_browse_import_dest(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Select Import Folder")
+        start = self.txt_import_dest.fullPath().strip() if hasattr(self, "txt_import_dest") else ""
+        folder = QFileDialog.getExistingDirectory(self, "Select Import Folder", start)
         if folder:
-            idx = self.cmb_import_dest.findData(folder)
-            if idx < 0:
-                self.cmb_import_dest.addItem(Path(folder).name, folder)
-                idx = self.cmb_import_dest.count() - 1
-            self.cmb_import_dest.setCurrentIndex(idx)
+            self.txt_import_dest.setText(folder)
+            self.txt_import_dest.setToolTip(
+                f"{folder}\n\nDefault base folder where photos and videos imported in the Import Workspace are saved."
+            )
 
     def _update_import_example(self) -> None:
-        sub_idx = self.cmb_folder_naming.currentIndex()
-        ren_idx = self.cmb_file_naming.currentIndex()
-        folder_examples = [
-            "2026\\2026-06-14 Himalayas",
-            "2026\\2026_06 Himalayas",
-            "2026-06-14 Himalayas",
-            "Himalayas",
-        ]
-        folder_ex = folder_examples[sub_idx] if 0 <= sub_idx < len(folder_examples) else "2026\\2026-06-14 Himalayas"
-        file_ex = "2026-06-14 14.32.08.jpg" if ren_idx == 1 else "IMG_1234.jpg"
+        folder_key = str(self.cmb_folder_naming.currentData() or "ym")
+        file_key = str(self.cmb_file_naming.currentData() or "original")
+        folder_examples = {
+            "ym": "2026_06",
+            "ym_event": "2026_06 Himalayas",
+            "ymd_event": "2026-06-14 Himalayas",
+            "single": "Himalayas",
+            "year_ymd_event": "2026\\2026-06-14 Himalayas",
+            "year_ym": "2026\\2026_06",
+            "year_md_event": "2026\\06_14 Himalayas",
+            "year_event_or_loc": "2026\\Himalayas",
+        }
+        if folder_key in folder_examples:
+            folder_ex = folder_examples[folder_key]
+        elif folder_key.startswith("saved_custom:"):
+            folder_ex = folder_key[len("saved_custom:"):]
+        else:
+            folder_ex = "2026_06"
+        file_examples = {
+            "original": "IMG_1234.jpg",
+            "datetime": "2026-06-14 14.32.08.jpg",
+            "event_seq": "Himalayas_001.jpg",
+        }
+        if file_key in file_examples:
+            file_ex = file_examples[file_key]
+        elif file_key.startswith("saved_custom:"):
+            file_ex = f"{file_key[len('saved_custom:'):]}.jpg"
+        else:
+            file_ex = "IMG_1234.jpg"
         self.lbl_import_example.setText(f"{folder_ex}\\{file_ex}")
 
     def _restore_import_defaults(self) -> None:
-        self.cmb_import_dest.setCurrentIndex(0)
-        self.cmb_folder_naming.setCurrentIndex(0)
-        self.cmb_file_naming.setCurrentIndex(0)
-        if hasattr(self, "chk_skip_duplicates"):
-            self.chk_skip_duplicates.setChecked(True)
-        self.chk_open_after_import.setChecked(True)
-        self.chk_delete_after_import.setChecked(False)
+        from src.utils.paths import get_user_pictures_dir
+
+        pics_dir = str(get_user_pictures_dir())
+        if hasattr(self, "txt_import_dest"):
+            self.txt_import_dest.setText(pics_dir)
+            self.txt_import_dest.setToolTip(
+                f"{pics_dir}\n\nDefault base folder where photos and videos imported in the Import Workspace are saved."
+            )
+        f_idx = self.cmb_folder_naming.findData("ym")
+        self.cmb_folder_naming.setCurrentIndex(f_idx if f_idx >= 0 else 0)
+        r_idx = self.cmb_file_naming.findData("original")
+        self.cmb_file_naming.setCurrentIndex(r_idx if r_idx >= 0 else 0)
+        if hasattr(self, "cmb_import_group_by"):
+            g_idx = self.cmb_import_group_by.findData("date")
+            self.cmb_import_group_by.setCurrentIndex(g_idx if g_idx >= 0 else 0)
+        if hasattr(self, "chk_hide_imported"):
+            self.chk_hide_imported.setChecked(True)
+        if hasattr(self, "chk_delete_after_import"):
+            self.chk_delete_after_import.setChecked(False)
         self._update_import_example()
 
     def _on_open_originals_link(self, _link: str) -> None:

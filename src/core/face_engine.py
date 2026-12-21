@@ -1,5 +1,5 @@
 """
-High-Performance Face Detection & ArcFace Feature Extraction Engine for PhotoGallery64.
+Face Detection & ArcFace Feature Extraction Engine for Essentials Photo Gallery.
 Provides zero-configuration, robust face detection and 512-D embedding extraction:
 - Primary backend: InsightFace (buffalo_l: SCRFD-10GF detector + ArcFace 512-D recognizer)
   with DirectML GPU / CPU execution providers.

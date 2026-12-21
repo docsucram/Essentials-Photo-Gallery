@@ -790,7 +790,7 @@ class DupGroupCluster(QFrame):
     def _match_pill_text(self) -> str:
         mt = self.group.match_type
         if mt == "exact":
-            return "● Exact"
+            return "● Exact (meta diff)" if getattr(self.group, "metadata_ignored", False) else "● Exact"
         if mt == "burst":
             return f"● Burst {self.group.time_span_sec}s"
         if mt == "similar":
@@ -891,7 +891,7 @@ class DupGroupCluster(QFrame):
 
 
 class _WLPGSectionHeader(QFrame):
-    """Collapsible WLPG-style section header styled with ThemeTokens."""
+    """Collapsible section header styled with ThemeTokens."""
 
     recycle_section_requested = Signal(object)  # list[DuplicateGroup]
 

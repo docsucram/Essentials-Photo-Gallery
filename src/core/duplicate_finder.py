@@ -79,6 +79,9 @@ class DuplicateMediaItem:
         return score
 
 
+JPEG_EXTENSIONS = frozenset({".jpg", ".jpeg", ".jpe", ".jfif"})
+
+
 @dataclass
 class DuplicateGroup:
     group_id: str
@@ -86,6 +89,7 @@ class DuplicateGroup:
     similarity: float  # 0.0 .. 1.0 (1.0 = 100%)
     items: list[DuplicateMediaItem]
     time_span_sec: float = 0.0
+    metadata_ignored: bool = False
 
     @property
     def reclaimable_bytes(self) -> int:
@@ -327,6 +331,281 @@ def similarity_from_distance(dist: int) -> float:
     return max(0.0, 1.0 - (dist / 64.0))
 
 
+def _read_exact(f: Any, n: int) -> bytes:
+    buf = f.read(n)
+    return buf if len(buf) == n else b""
+
+
+def _read_jpeg_marker(f: Any) -> int | None:
+    """Reads the next JPEG marker byte after 0xFF (skipping fill 0xFF bytes)."""
+    b = f.read(1)
+    if not b:
+        return None
+    if b[0] != 0xFF:
+        return -1
+    while b and b[0] == 0xFF:
+        b = f.read(1)
+    if not b:
+        return None
+    return b[0]
+
+
+def fast_jpeg_image_hash(
+    path: Path | str,
+    scan_sample_bytes: int = 8192,
+    tail_bytes: int = 8192,
+) -> str | None:
+    """Computes a fast partial hash of JPEG image-defining markers + scan head + file tail.
+
+    Skips APP0..APP15 (0xE0..0xEF) and COM (0xFE) metadata segments so two JPEGs
+    with identical encoded image data but different EXIF/XMP/IPTC/comments hash
+    identically. Falls back to ``fast_file_hash`` for non-JPEG or malformed files.
+    """
+    import stat as _stat
+    from src.utils.paths import is_cloud_only_stat
+
+    p = Path(path)
+    try:
+        st = p.stat(follow_symlinks=False)
+    except OSError:
+        return None
+    if is_cloud_only_stat(st) or not _stat.S_ISREG(st.st_mode):
+        return None
+    size = st.st_size
+    if size == 0:
+        return "empty"
+
+    try:
+        with open(p, "rb") as f:
+            magic = _read_exact(f, 2)
+            if magic != b"\xff\xd8":
+                return fast_file_hash(p)
+            h = hashlib.sha256()
+            h.update(b"JFIFIMG-FAST:")
+            saw_sos = False
+            while True:
+                marker = _read_jpeg_marker(f)
+                if marker is None or marker < 0:
+                    return fast_file_hash(p)
+                if marker == 0xD9:  # EOI before SOS -> malformed/empty
+                    if not saw_sos:
+                        return fast_file_hash(p)
+                    break
+                if marker in (0x01, 0xD8) or 0xD0 <= marker <= 0xD7:
+                    h.update(bytes((0xFF, marker)))
+                    continue
+                len_bytes = _read_exact(f, 2)
+                if not len_bytes:
+                    return fast_file_hash(p)
+                seg_len = int.from_bytes(len_bytes, "big")
+                if seg_len < 2:
+                    return fast_file_hash(p)
+                payload_len = seg_len - 2
+                # Skip metadata-only markers: APP0..APP15 (0xE0..0xEF) and COM (0xFE)
+                if (0xE0 <= marker <= 0xEF) or marker == 0xFE:
+                    f.seek(payload_len, 1)
+                    if f.tell() > size:
+                        return fast_file_hash(p)
+                    continue
+                payload = _read_exact(f, payload_len)
+                if payload_len > 0 and not payload:
+                    return fast_file_hash(p)
+                h.update(bytes((0xFF, marker)))
+                h.update(len_bytes)
+                h.update(payload)
+                if marker == 0xDA:  # SOS
+                    saw_sos = True
+                    sos_data_pos = f.tell()
+                    if scan_sample_bytes > 0:
+                        h.update(f.read(scan_sample_bytes))
+                    break
+            if not saw_sos:
+                return fast_file_hash(p)
+            if tail_bytes > 0:
+                tail_start = max(sos_data_pos, size - tail_bytes)
+                f.seek(tail_start, 0)
+                h.update(b"TAIL:")
+                h.update(f.read(tail_bytes))
+            return "jfast:" + h.hexdigest()
+    except Exception:
+        return fast_file_hash(p)
+
+
+def full_jpeg_image_hash(path: Path | str) -> str | None:
+    """Computes a full SHA-256 hash over JPEG image-defining segments, all scan data,
+    and any post-EOI trailer (e.g. Motion Photo MP4 or Ultra HDR gain map).
+
+    Skips APP0..APP15 (0xE0..0xEF) and COM (0xFE) metadata segments. Falls back
+    safely to ``full_file_hash`` for non-JPEG or malformed files.
+    """
+    import stat as _stat
+    from src.utils.paths import is_cloud_only_stat
+
+    p = Path(path)
+    try:
+        st = p.stat(follow_symlinks=False)
+    except OSError:
+        return None
+    if is_cloud_only_stat(st) or not _stat.S_ISREG(st.st_mode):
+        return None
+    size = st.st_size
+    if size == 0:
+        return "empty"
+
+    try:
+        with open(p, "rb") as f:
+            magic = _read_exact(f, 2)
+            if magic != b"\xff\xd8":
+                return full_file_hash(p)
+            h = hashlib.sha256()
+            h.update(b"JFIFIMG-FULL:")
+            saw_eoi = False
+            saw_sos = False
+            while True:
+                marker = _read_jpeg_marker(f)
+                if marker is None or marker < 0:
+                    return full_file_hash(p)
+                if marker == 0xD9:  # Primary EOI
+                    saw_eoi = True
+                    h.update(b"\xff\xd9")
+                    break
+                if marker in (0x01, 0xD8) or 0xD0 <= marker <= 0xD7:
+                    h.update(bytes((0xFF, marker)))
+                    continue
+                len_bytes = _read_exact(f, 2)
+                if not len_bytes:
+                    return full_file_hash(p)
+                seg_len = int.from_bytes(len_bytes, "big")
+                if seg_len < 2:
+                    return full_file_hash(p)
+                payload_len = seg_len - 2
+                if (0xE0 <= marker <= 0xEF) or marker == 0xFE:
+                    f.seek(payload_len, 1)
+                    if f.tell() > size:
+                        return full_file_hash(p)
+                    continue
+                payload = _read_exact(f, payload_len)
+                if payload_len > 0 and not payload:
+                    return full_file_hash(p)
+                h.update(bytes((0xFF, marker)))
+                h.update(len_bytes)
+                h.update(payload)
+                if marker == 0xDA:  # SOS -> stream entropy-coded scan until next real marker
+                    saw_sos = True
+                    next_marker = _hash_jpeg_scan_data(f, h)
+                    if next_marker is None or next_marker < 0:
+                        return full_file_hash(p)
+                    # Process the marker that terminated the scan
+                    while True:
+                        if next_marker == 0xD9:
+                            saw_eoi = True
+                            h.update(b"\xff\xd9")
+                            break
+                        if next_marker in (0x01, 0xD8) or 0xD0 <= next_marker <= 0xD7:
+                            h.update(bytes((0xFF, next_marker)))
+                            next_marker = _read_jpeg_marker(f)
+                            if next_marker is None or next_marker < 0:
+                                return full_file_hash(p)
+                            continue
+                        # Put marker back by handling this segment right here
+                        lb = _read_exact(f, 2)
+                        if not lb:
+                            return full_file_hash(p)
+                        sl = int.from_bytes(lb, "big")
+                        if sl < 2:
+                            return full_file_hash(p)
+                        pl = sl - 2
+                        if (0xE0 <= next_marker <= 0xEF) or next_marker == 0xFE:
+                            f.seek(pl, 1)
+                            if f.tell() > size:
+                                return full_file_hash(p)
+                            break
+                        seg_p = _read_exact(f, pl)
+                        if pl > 0 and not seg_p:
+                            return full_file_hash(p)
+                        h.update(bytes((0xFF, next_marker)))
+                        h.update(lb)
+                        h.update(seg_p)
+                        if next_marker == 0xDA:
+                            next_marker = _hash_jpeg_scan_data(f, h)
+                            if next_marker is None or next_marker < 0:
+                                return full_file_hash(p)
+                            continue
+                        break
+                    if saw_eoi:
+                        break
+            if not saw_eoi or not saw_sos:
+                return full_file_hash(p)
+            trailer_pos = f.tell()
+            trailer_len = max(0, size - trailer_pos)
+            h.update(b"TRAILER:" + str(trailer_len).encode("ascii") + b":")
+            if trailer_len > 0:
+                while chunk := f.read(65536):
+                    h.update(chunk)
+            return "jfull:" + h.hexdigest()
+    except Exception:
+        return full_file_hash(p)
+
+
+def _hash_jpeg_scan_data(f: Any, h: Any) -> int | None:
+    """Streams entropy-coded JPEG scan bytes into ``h`` until the next non-RST, non-stuffed marker.
+
+    Preserves ``0xFF 0x00`` byte stuffing and ``0xFF 0xD0..0xD7`` restart markers in ``h``.
+    Returns the terminating marker byte (0x00..0xFF), or None/-1 on EOF/error.
+    """
+    pending_ff = False
+    while chunk := f.read(65536):
+        n = len(chunk)
+        i = 0
+        out_start = 0
+        if pending_ff:
+            b = chunk[0]
+            if b == 0xFF:
+                # Still in fill FF sequence; emit one FF and keep pending_ff True
+                h.update(b"\xff")
+                i = 1
+                out_start = 1
+            elif b == 0x00:
+                h.update(b"\xff\x00")
+                pending_ff = False
+                i = 1
+                out_start = 1
+            elif 0xD0 <= b <= 0xD7:
+                h.update(bytes((0xFF, b)))
+                pending_ff = False
+                i = 1
+                out_start = 1
+            else:
+                f.seek(-(n - 1), 1)
+                return b
+        while i < n:
+            pos = chunk.find(0xFF, i)
+            if pos == -1:
+                break
+            if pos + 1 >= n:
+                if pos > out_start:
+                    h.update(chunk[out_start:pos])
+                pending_ff = True
+                out_start = n
+                i = n
+                break
+            nxt = chunk[pos + 1]
+            if nxt == 0x00 or 0xD0 <= nxt <= 0xD7:
+                i = pos + 2
+                continue
+            if nxt == 0xFF:
+                i = pos + 1
+                continue
+            if pos > out_start:
+                h.update(chunk[out_start:pos])
+            # Rewind to byte immediately after marker byte
+            f.seek(-(n - (pos + 2)), 1)
+            return nxt
+        if out_start < n:
+            h.update(chunk[out_start:n])
+    return None
+
+
 def fast_file_hash(path: Path | str, chunk_size: int = 8192) -> str | None:
     """Computes a fast partial hash of file header + tail + size for O(1) exact candidate grouping."""
     from src.utils.paths import is_cloud_only_stat
@@ -401,6 +680,7 @@ class DuplicateDetectionEngine:
         find_bursts: bool = True,
         similarity_threshold: float = 0.92,
         burst_time_window_sec: float = 2.5,
+        ignore_jpeg_metadata: bool = False,
         progress_cb: Callable[[int, int, str], None] | None = None,
         group_found_cb: Callable[[DuplicateGroup], None] | None = None,
     ) -> list[DuplicateGroup]:
@@ -430,8 +710,18 @@ class DuplicateDetectionEngine:
         # -----------------------------------------------------------------
         if find_exact and not self._is_cancelled:
             if progress_cb:
-                progress_cb(5, 100, "Scanning for exact byte-for-byte duplicates...")
-            exact_groups = self._find_exact_duplicates(all_items, progress_cb, group_found_cb)
+                msg = (
+                    "Scanning for exact duplicates (ignoring JPEG metadata)..."
+                    if ignore_jpeg_metadata
+                    else "Scanning for exact byte-for-byte duplicates..."
+                )
+                progress_cb(5, 100, msg)
+            exact_groups = self._find_exact_duplicates(
+                all_items,
+                progress_cb,
+                group_found_cb,
+                ignore_jpeg_metadata=ignore_jpeg_metadata,
+            )
             for g in exact_groups:
                 all_groups.append(g)
                 for it in g.items:
@@ -580,62 +870,110 @@ class DuplicateDetectionEngine:
         items: list[DuplicateMediaItem],
         progress_cb: Any = None,
         group_found_cb: Any = None,
+        ignore_jpeg_metadata: bool = False,
     ) -> list[DuplicateGroup]:
-        size_buckets: dict[int, list[DuplicateMediaItem]] = {}
-        for it in items:
-            if self._is_cancelled:
-                return []
-            if it.file_size > 0:
-                size_buckets.setdefault(it.file_size, []).append(it)
-
-        candidate_buckets = [b for b in size_buckets.values() if len(b) > 1]
         groups: list[DuplicateGroup] = []
         group_idx = 1
-        total_buckets = len(candidate_buckets)
 
-        for b_idx, bucket in enumerate(candidate_buckets, start=1):
-            if self._is_cancelled:
-                break
-            if progress_cb:
-                pct = int(5 + (b_idx / max(1, total_buckets)) * 25)
-                progress_cb(pct, 100, f"Phase 1/3: Checking exact byte matches ({b_idx}/{total_buckets} candidate groups)...")
+        if ignore_jpeg_metadata:
+            jpeg_items: list[DuplicateMediaItem] = []
+            other_items: list[DuplicateMediaItem] = []
+            for it in items:
+                if (
+                    not it.is_video
+                    and it.file_size > 0
+                    and it.width > 0
+                    and it.height > 0
+                    and Path(it.filename).suffix.lower() in JPEG_EXTENSIONS
+                ):
+                    jpeg_items.append(it)
+                else:
+                    other_items.append(it)
 
-            # Compute partial fast hash
-            hash_buckets: dict[str, list[DuplicateMediaItem]] = {}
-            for it in bucket:
+            dim_buckets: dict[tuple[int, int], list[DuplicateMediaItem]] = {}
+            for it in jpeg_items:
+                if self._is_cancelled:
+                    return []
+                dim_buckets.setdefault((it.width, it.height), []).append(it)
+            jpeg_candidates = [b for b in dim_buckets.values() if len(b) > 1]
+
+            size_buckets: dict[int, list[DuplicateMediaItem]] = {}
+            for it in other_items:
+                if self._is_cancelled:
+                    return []
+                if it.file_size > 0:
+                    size_buckets.setdefault(it.file_size, []).append(it)
+            other_candidates = [b for b in size_buckets.values() if len(b) > 1]
+            passes = [
+                (jpeg_candidates, fast_jpeg_image_hash, full_jpeg_image_hash, True),
+                (other_candidates, fast_file_hash, full_file_hash, False),
+            ]
+        else:
+            size_buckets = {}
+            for it in items:
+                if self._is_cancelled:
+                    return []
+                if it.file_size > 0:
+                    size_buckets.setdefault(it.file_size, []).append(it)
+            candidate_buckets = [b for b in size_buckets.values() if len(b) > 1]
+            passes = [
+                (candidate_buckets, fast_file_hash, full_file_hash, False),
+            ]
+
+        total_buckets = sum(len(p[0]) for p in passes)
+        done_buckets = 0
+        for bucket_list, fast_fn, full_fn, is_jpeg_meta_pass in passes:
+            for bucket in bucket_list:
+                done_buckets += 1
                 if self._is_cancelled:
                     break
-                ph = fast_file_hash(it.full_path)
-                if ph:
-                    hash_buckets.setdefault(ph, []).append(it)
+                if progress_cb:
+                    pct = int(5 + (done_buckets / max(1, total_buckets)) * 25)
+                    progress_cb(
+                        pct,
+                        100,
+                        f"Phase 1/3: Checking exact matches ({done_buckets}/{total_buckets} candidate groups)...",
+                    )
 
-            for cand_items in hash_buckets.values():
-                if self._is_cancelled:
-                    break
-                if len(cand_items) < 2:
-                    continue
-                # Full hash verification
-                full_buckets: dict[str, list[DuplicateMediaItem]] = {}
-                for it in cand_items:
+                hash_buckets: dict[str, list[DuplicateMediaItem]] = {}
+                for it in bucket:
                     if self._is_cancelled:
                         break
-                    fh = full_file_hash(it.full_path)
-                    if fh:
-                        full_buckets.setdefault(fh, []).append(it)
+                    ph = fast_fn(it.full_path)
+                    if ph:
+                        hash_buckets.setdefault(ph, []).append(it)
 
-                for exact_matches in full_buckets.values():
-                    if len(exact_matches) >= 2:
-                        grp = DuplicateGroup(
-                            group_id=f"exact_{group_idx}",
-                            match_type="exact",
-                            similarity=1.0,
-                            items=list(exact_matches),
-                        )
-                        auto_recommend_rules([grp], rule="highest_resolution")
-                        groups.append(grp)
-                        group_idx += 1
-                        if group_found_cb:
-                            group_found_cb(grp)
+                for cand_items in hash_buckets.values():
+                    if self._is_cancelled:
+                        break
+                    if len(cand_items) < 2:
+                        continue
+                    full_buckets: dict[str, list[DuplicateMediaItem]] = {}
+                    for it in cand_items:
+                        if self._is_cancelled:
+                            break
+                        fh = full_fn(it.full_path)
+                        if fh:
+                            full_buckets.setdefault(fh, []).append(it)
+
+                    for exact_matches in full_buckets.values():
+                        if len(exact_matches) >= 2:
+                            meta_ignored = (
+                                is_jpeg_meta_pass
+                                and len({it.file_size for it in exact_matches}) > 1
+                            )
+                            grp = DuplicateGroup(
+                                group_id=f"exact_{group_idx}",
+                                match_type="exact",
+                                similarity=1.0,
+                                items=list(exact_matches),
+                                metadata_ignored=meta_ignored,
+                            )
+                            auto_recommend_rules([grp], rule="highest_resolution")
+                            groups.append(grp)
+                            group_idx += 1
+                            if group_found_cb:
+                                group_found_cb(grp)
         return groups
 
     def _find_burst_sequences(

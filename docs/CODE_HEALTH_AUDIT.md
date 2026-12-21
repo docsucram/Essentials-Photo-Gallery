@@ -292,3 +292,110 @@ Across `src/`, **271 functions/methods exceed 100 LOC**.
   8. `src/ui/options_dialog.py` (**56**)
   9. `src/ui/ribbon_toolbar.py` (**55**)
   10. `src/ui/person_header_bar.py` (**34**)
+
+---
+
+## 10. `v0.41.0` AST Static Health Audit & Delta vs. `v0.35.0-pre`
+
+Read-only Python AST & static inspection across `src/` and `tests/` (`src/` and `tests/` untouched).
+
+### 10.1 Scale Summary
+
+| Metric | `v0.35.0-pre` Baseline | `v0.41.0` Current | Delta |
+| :--- | ---: | ---: | :--- |
+| **`src/` Python files** | 159 | **187** | **`+28`** modules |
+| **`src/` Total LOC** | 195,534 | **218,165** | **`+22,631`** (`205,317` exec + `12,848` `gazetteer_data.py`) |
+| **`src/` files > 1,500 LOC** | 30 | **34** | `+4` |
+| **`tests/` total `.py` / `test_*.py` suites** | 229 / 223 | **259 / 253** | **`+30`** suites |
+| **`tests/` Total LOC / `test_*` cases** | 68,085 / 1,372 | **77,744 / 1,606** | **`+9,659`** LOC / **`+234`** tests (`35.6%` test-to-source ratio) |
+| **Functions/methods > 100 LOC** | 271 | **300** | `+29` |
+
+### 10.2 Top 15 Largest `.py` Files in `src/` & Boundary Headroom
+
+| Rank | File | `v0.35.0` | Current LOC | Boundary Ceiling | Headroom | Top 3 Longest Functions / Methods (name, LOC) |
+| ---: | :--- | ---: | ---: | ---: | ---: | :--- |
+| 1 | `src/ui/main_window.py` | 13,347 | **13,538** | 13,547 | **`+9` (NEAR)** | `PhotoGalleryMainWindow.__init__` (423); `_connect_signals` (403); `_build_status_bar` (284) |
+| 2 | `src/core/gazetteer_data.py` | 12,848 | **12,848** | — | — | *(static data table)* |
+| 3 | `src/ui/media_viewer.py` | 11,417 | **11,124** | 11,452 | `+328` | `SingleMediaViewer.eventFilter` (863); `__init__` (519); `_init_floating_toolbars` (403) |
+| 4 | `src/ui/ribbon_toolbar.py` | 9,155 | **9,307** | 9,316 | **`+9` (NEAR)** | `RibbonToolbar._build_markup_tab` (975); `__init__` (587); `_build_edit_tab` (320) |
+| 5 | `src/db/repository.py` | 8,830 | **8,844** | 8,830 | **`-14` (OVER)** | `CatalogRepository.query_media_records` (956); `_compile_single_smart_rule` (404); `get_gps_matching_candidates` (182) |
+| 6 | `src/ui/right_tag_dock.py` | 6,395 | **6,543** | 6,595 | **`+52` (NEAR)** | `TagAndCaptionDock._build_fine_tune_page` (869); `_build_info_page` (585); `_apply_stylesheet` (584) |
+| 7 | `src/ui/left_nav_dock.py` | 5,390 | **5,433** | — | — | `LeftNavigationDock.refresh_trees` (450); `_build_context_menu` (308); `_on_tree_selection_changed` (299) |
+| 8 | `src/ui/dialogs.py` | 4,930 | **5,121** | 5,350 | `+229` | `AppSettingsDialog.__init__` (798); `ResizePhotoDialog.__init__` (433); `UnsavedChangesDialog.__init__` (262) |
+| 9 | `src/ui/grid_view.py` | 4,847 | **5,035** | — | — | `MediaCardDelegate._paint_media_card` (390); `ThumbnailGridView._show_card_context_menu` (349); `_show_background_context_menu` (282) |
+| 10 | `src/ui/batch_people_view.py` | 4,040 | **4,220** | — | — | `BatchPeopleView._do_refresh_suggestions` (356); `_build_ui` (254); `_FaceCardDelegate.paint` (215) |
+| 11 | `src/ui/wlpg_icons.py` | 3,460 | **3,585** | — | — | `_render_aero_raw` (3,180); `draw_vector_sticker` (168); `make_person_avatar_pixmap` (58) |
+| 12 | `src/ui/ribbon_widgets.py` | 3,299 | **3,458** | — | — | `_WLPGPeopleDropdownPopup.__init__` (304); `_WLPGPeopleMenuWidget.__init__` (263); `_RibbonSplitToolButton.paintEvent` (201) |
+| 13 | `src/ui/map_view.py` | 2,965 | **3,208** | — | — | `generate_leaflet_html` (657); `AdjustLocationDialog.__init__` (188); `WorldMapView.__init__` (132) |
+| 14 | `src/imaging/creative_effects.py` | 3,183 | **3,183** | — | — | `apply_virtual_3d_relighting` (212); `render_3d_cinematic_motion_frame` (176); `estimate_subject_mask` (174) |
+| 15 | `src/ui/duplicate_finder_dialog.py` | 3,307 | **2,888** | — | — | `DuplicateFinderView._init_ui` (482); `_append_groups_to_feed_inner` (152); `apply_theme_mode` (148) |
+
+### 10.3 `tests/test_architecture_boundaries.py` Status
+
+`python -m pytest tests/test_architecture_boundaries.py --timeout=20 --maxfail=3 --tb=short -q` → **4 passed, 1 failed**:
+- **Layering (`core/`, `db/`, `imaging/`, `utils/` → `src.ui` / `PySide6.QtWidgets`):** **PASS** (0 leaks).
+- **No `src/ui/` → `main_window` imports:** **PASS** (0 leaks).
+- **Circular import ratchet:** **PASS** (`<= 2` lazy cycles; 0 `ribbon_toolbar` or `db <-> workers` cycles).
+- **PyInstaller spec coverage:** **PASS**.
+- **God-file LOC ratchet:** **FAIL** — `src/db/repository.py` is **8,844 LOC** vs. ceiling **8,830 LOC** (`-14` LOC over).
+- **Within 150 LOC of ceiling:** `main_window.py` (`+9`), `ribbon_toolbar.py` (`+9`), `right_tag_dock.py` (`+52`).
+
+### 10.4 Static Bug, Safety & Hygiene Scan (`src/`)
+
+1. **Duplicate definitions (1):**
+   - `src/ui/async_ui_workers.py`: module-level `bind_selection_summary_async` defined twice (lines **54** and **120**; second shadows the first).
+2. **Confirmed undefined names / `NameError` traps (23 hits across 10 files; excluding 5 AST false positives for `@prop.setter` and class-body defaults):**
+   - `src/db/repository.py:4683` (`merge_people`: `logger`)
+   - `src/imaging/image_loader.py:690` (`build_save_pil_image`: `cv2`)
+   - `src/ui/create_studio/panorama_workspace.py:569` (`_cv2_to_qpixmap`)
+   - `src/ui/create_studio/photo_fuse_workspace.py:88` (`QScrollArea`)
+   - `src/ui/dialogs.py:2028` (`_IntegrityCheckRunnable.run`: `@Slot()`)
+   - `src/ui/duplicate_finder_dialog.py:2082` (`_GridThumbDecodeWorker`)
+   - `src/ui/grid_view.py:4026, 4030` (`make_wlpg_icon`)
+   - `src/ui/main_window.py`: `logger` (L8457, L8482, L8985, L11047, L11220, L11234), `time` (L9579, L11416), `np` (L9867), `QThread` (L11403)
+   - `src/ui/media_viewer.py`: `os` (L6585, L7580, L10903), `logger` (L9840)
+3. **Eager lazy-view triggers (`src/ui/main_window.py`):**
+   - `hasattr(self, "duplicate_finder_view")`: **2** occurrences (L11191, L11222).
+   - `getattr(self, "media_viewer", None)`: **1** occurrence (L10960).
+   - Direct conditional `self.<lazy_view>` checks (mostly `self.media_viewer`): **63** occurrences (e.g., L3187, L3202, L3360, L5194, L6531–7290, L7410, L8312, L8507, L8533, L8551; note L8582/L8587 properly guard with `_is_active_lazy_view("_media_viewer")`).
+4. **Worker & threading hazards:**
+   - `QRunnable` using `setAutoDelete(True)`: **3** (`_CompareThumbWorker`, `_SemanticEncodeRunnable`, `_Stage1QueryRunnable`).
+   - `QRunnable` omitting `setAutoDelete(False)`: **23** (incl. `SmartAlbumCountsWorker`, `SelectionSummaryWorker`, `_HousekeepingWorker`, `FaceDetectionWorker`, `DeltaSyncWorker`, `FolderSyncWorker`, `ThumbnailDecodeWorker`, `SemanticIndexWorker`, `SignatureBackfillWorker`, `BatchThumbCacheWorker`, `BatchFaceCropWorker`, `_AsyncFlushWorker`).
+   - `QRunnable.run()` touching `catalog_conn()` / `thumbnails_conn()` without `close_thread_connections()`: **4** (`_FilmstripThumbWorker`, `_DbStatsWorker`, `ThumbnailDecodeWorker`, `SignatureBackfillWorker`). `QThread.run()`: **0** issues.
+   - `.signals.*.connect(...)` missing `QueuedConnection`: **75** occurrences across UI/worker wiring (note: Qt `AutoConnection` queues automatically across threads, so not all are active bugs, though explicit `QueuedConnection` improves safety/clarity).
+5. **Hardcoded light-only QSS / theme leaks (`src/ui/`):**
+   - Total `.setStyleSheet(` calls: **1,197** (`+167` vs. `v0.35.0-pre`'s `1,030`). Top 10: `batch_people_view.py` (89), `ribbon_widgets.py` (84), `dialogs.py` (81), `right_tag_dock.py` (71), `search_scope_bar.py` (60), `options_dialog.py` (56), `media_viewer.py` (55), `ribbon_toolbar.py` (55), `import_workspace/import_panels.py` (41), `import_dialog.py` (36).
+   - Hardcoded `#FFFFFF` / `#1E395B` (excl. `theme_tokens.py`, `ribbon_qss.py`): **481** hits across **44** files; top: `wlpg_icons.py` (92 — vector icons), `right_tag_dock.py` (67), `batch_people_view.py` (42), `dialogs.py` (30), `ribbon_widgets.py` (30), `media_viewer.py` (28), `markup_overlay.py` (23), `map_view.py` (18), `ribbon_toolbar.py` (18), `right_dock_widgets.py` (16).
+6. **Zero-importer modules in `src/` (5):**
+   - `src/ui/import_dialog.py` (**1,359 LOC**) — legacy dialog superseded by `src/ui/import_workspace/` (`test_imports=7`, `text_refs=3`).
+   - `src/utils/geotag_resolver.py` (309 LOC, `test_imports=2`, `text_refs=12` — compat shim/moved to `core`).
+   - `src/utils/freeze_watchdog.py` (211 LOC, `test_imports=2`, `text_refs=0` — standalone diagnostic helper).
+   - `src/db/import_history_ops.py` (124 LOC, `test_imports=0`, `text_refs=1` — lazy/spec-collected helper).
+   - `src/ui/main_window.py` (13,538 LOC — entry point).
+
+### 10.5 Best Extraction Seams (Top 4 Hub Files)
+
+| Hub File | Seam 1 (Range, Methods, ~LOC) | Seam 2 (Range, Methods, ~LOC) |
+| :--- | :--- | :--- |
+| **`src/db/repository.py`** (8,844) | **Smart Album SQL Compiler** → `src/db/smart_album_compiler.py` (`L8270–8844`, 6 pure functions, **~575 LOC**). Zero `self` state; re-export in `repository.py`. Restores ~560 LOC headroom under ratchet. | **`ThumbnailRepository`** → `src/db/thumbnail_repository.py` (`L7867–8267`, 1 class / 19 methods, **~401 LOC**). Uses only `thumbnails_conn()`; zero coupling to `CatalogRepository`. |
+| **`src/ui/main_window.py`** (13,538) | **Signal Wiring & Status Bar** → `src/ui/main_window_wiring.py` (`L684–1371`, 2 methods, **~687 LOC**). Follows existing `main_window_commands.py` pattern taking `mw`. | **Map View Controller** → `src/ui/main_window_map_controller.py` (`L7745–8308`, ~16 methods, **~480 LOC**). Already isolated behind `_map_view` lazy backing attribute. |
+| **`src/ui/media_viewer.py`** (11,124) | **Markup Controller** → `src/ui/viewer_markup_controller.py` (`L5022–7430`, ~35 methods, **~2,408 LOC**). Self-contained overlay/selection/commit/undo state machine. | **Crop & Perspective Controller** → `src/ui/viewer_crop_controller.py` (`L3874–4939`, 29 methods, **~1,066 LOC**). Zero overlap with markup or video playback. |
+| **`src/ui/ribbon_toolbar.py`** (9,307) | **Markup Tab Builder / Theme / Sync** → `src/ui/ribbon_markup_tab.py` (`L6741–8651`, 3 core methods + helpers, **~1,910 LOC**). Takes ribbon host; zero cycles back. | **Contextual Mode Tab Builders** → `src/ui/ribbon_context_tabs.py` (`L4956–6021`, 5 methods, **~1,065 LOC**). Pure QWidget construction for batch people, compare, duplicates, map. |
+
+### 10.6 Pre-Existing Failure Check (`tests/test_v016_favourites_flags_picasa.py`)
+
+- **`test_group_by_favourites_and_permanent_smart_albums` (`heart_rect`):**
+  - Test sets `dlg.favourites_enabled = False` (`tests/test_v016_favourites_flags_picasa.py:256–257`) and expects `dlg.heart_rect(card).isEmpty()`.
+  - `MediaCardDelegate.heart_rect()` (`src/ui/grid_view.py:718–720`) checks `getattr(self, "show_favourite_badges", True)` instead of `self.favourites_enabled` (initialized at `src/ui/grid_view.py:584`).
+- *(Additional failure observed in the same file: `test_picasa_dialog_and_ribbon_signals:135` — `dlg.btn_import.isEnabled()` returned `False` instead of `True`.)*
+
+### 10.7 Post-Refactor Verification Delta (Passes 1–3)
+
+| Hub File | `v0.41.0` Baseline | Post-Pass 3 LOC | Delta | New Ceiling | Headroom |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `src/ui/main_window.py` | 13,538 | **12,640** | **`-898`** | **12,840** | `+200` |
+| `src/ui/ribbon_toolbar.py` | 9,307 | **7,520** | **`-1,787`** | **7,720** | `+200` |
+| `src/db/repository.py` | 8,844 | **7,850** | **`-994`** | **8,050** | `+200` |
+
+- **New extracted modules:** `smart_album_compiler.py` (`619 LOC`), `thumbnail_repository.py` (`421 LOC`), `ribbon_markup_tab.py` (`2,002 LOC`), `main_window_wiring.py` (`714 LOC`), `main_window_map_controller.py` (`320 LOC`).
+- **Static & boundary status:** All 23 confirmed `NameError` traps resolved, shadowed `bind_selection_summary_async` removed, 4 worker DB connection leaks closed, `FolderBreadcrumbWidget` 1 px overflow clamped, `tests/test_architecture_boundaries.py` **5/5 passing** (0 non-UI leaks, 0 `ui -> main_window` imports, `<= 2` lazy cycles).

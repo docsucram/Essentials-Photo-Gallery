@@ -1,8 +1,6 @@
 """
-High-Performance Crop Overlay & Scene for PhotoGallery64.
-Faithfully recreates Windows Live Photo Gallery's Crop Tool (`docs/reference_ui/fullsize and edit_ui.png`,
-`media_1792235796451_8aed8686.jpg`) enhanced with Photoshop-style rotation & resolution badge
-(`media_1792235984024_641c89d3.jpg`):
+Crop overlay and graphics scene for Essentials Photo Gallery.
+Provides an interactive crop rectangle with rotation and live resolution feedback:
 - Rule of Thirds 3x3 compositional grid lines (semi-transparent white).
 - Dimmed / greyed-out outer area covering parts of the image to be cropped out.
 - 8 Symmetrical handles (4 corners + 4 edge midpoints) dynamically scaled to stay easy to grab (~12 screen px).
@@ -616,7 +614,7 @@ class CropOverlayItem(QGraphicsRectItem):
 
 class CropScene(QGraphicsScene):
     """
-    Enhanced QGraphicsScene supporting authentic WLPG crop rectangle manipulation,
+    Enhanced QGraphicsScene supporting crop rectangle manipulation,
     rule of thirds grid, outer greyed-out overlay, 8 handles, and Photoshop-style rotation.
     """
 

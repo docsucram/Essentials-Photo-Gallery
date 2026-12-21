@@ -1,5 +1,5 @@
 """
-Immich / Google Photos-Inspired People Directory View for PhotoGallery64.
+People Directory View for Essentials Photo Gallery.
 Displays a rich, dense visual directory grid of all people in the catalog:
 - Section 1: Named People (circular avatars, photo count, subtle '+N' suggestion badge)
 - Section 2: People to Name with inline clickable 'Add a name' field & autocomplete suggestions

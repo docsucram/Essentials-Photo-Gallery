@@ -6,7 +6,7 @@ TagAndCaptionDock (QDockWidget) implementing Windows Live Photo Gallery's Right 
      - Subtle divider
      - Information: Filename, Date taken, Size, Rating, Flag, Dimensions,
        Published, Camera, Author, Exposure, Aperture, Focal length, ISO, Latitude, Longitude
-  2. Fine-Tune Mode (Ctrl+F, matches docs/reference_ui/fullsize and edit_ui.png & media_1792165772919_087b03d2.png):
+  2. Fine-Tune Mode (Ctrl+F):
      - Adjust exposure: Brightness, Contrast, Shadows, Highlights + Live Luminance Histogram
      - Adjust color: Color temperature, Tint, Saturation
      - Straighten photo: angle slider with zero detent
@@ -133,7 +133,7 @@ from src.ui.right_dock_widgets import (
 
 class TagAndCaptionDock(QDockWidget):
     """
-    Unified Right Sidebar for PhotoGallery64:
+    Unified Right Sidebar for Essentials Photo Gallery:
     - Mode 'info': Tag and Caption / Information (Ctrl+I)
     - Mode 'fine_tune': Fine-Tune & Adjustments with Live Histogram (Ctrl+F)
     """
@@ -747,7 +747,7 @@ class TagAndCaptionDock(QDockWidget):
                 pass
 
     # -------------------------------------------------------------------------
-    # Page 1: Information & Tag Pane (docs/reference_ui/main_ui.png & media_1792165701201_517fc7f1.png)
+    # Page 1: Information & Tag Pane
     # -------------------------------------------------------------------------
     def _build_info_page(self) -> QWidget:
         page_widget = QWidget()
@@ -805,7 +805,7 @@ class TagAndCaptionDock(QDockWidget):
         self.locations_in_view_container.hide()
         top_vbox.addWidget(self.locations_in_view_container)
 
-        # 1. People tags (Add people tags box above the tagged people list, matching media_1792269887974_67460900.png)
+        # 1. People tags (Add people tags box above the tagged people list)
         lbl_people = QLabel("People tags", top_content)
         lbl_people.setObjectName("SectionTitle")
         top_vbox.addWidget(lbl_people)
@@ -916,7 +916,7 @@ class TagAndCaptionDock(QDockWidget):
         lbl_info.setObjectName("SectionTitle")
         bottom_vbox.addWidget(lbl_info)
 
-        # Empty state label: "X items in this view" (media_1792167382404_9d7d42ec.png)
+        # Empty state label: "X items in this view"
         self.lbl_view_items_count = QLabel("0 items in this view", bottom_content)
         self.lbl_view_items_count.setStyleSheet(
             "color: #475569; font-family: 'Segoe UI'; font-size: 9pt; padding-top: 2px;"
@@ -1336,7 +1336,7 @@ class TagAndCaptionDock(QDockWidget):
         return page_widget
 
     # -------------------------------------------------------------------------
-    # Page 2: Fine-Tune Adjustments Pane (media_1792165772919_087b03d2.png)
+    # Page 2: Fine-Tune Adjustments Pane
     # -------------------------------------------------------------------------
     def _build_fine_tune_page(self) -> QWidget:
         page_wrap = QWidget()

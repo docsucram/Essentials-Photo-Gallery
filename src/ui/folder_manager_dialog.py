@@ -900,14 +900,38 @@ class FolderManagerDialog(QDialog):
                 self._apply_folder_to_item(item, f)
                 self._item_map[fid] = item
 
+            from src.db.folder_tree_ops import normalize_folder_path
+
+            path_to_fid: dict[str, int] = {}
+            for f in folders:
+                norm_p = normalize_folder_path(f.get("path"))
+                if norm_p:
+                    path_to_fid[norm_p] = int(f["id"])
+
             for f in folders:
                 fid = int(f["id"])
                 pid = f.get("parent_id")
                 item = self._item_map[fid]
-                if pid is not None and int(pid) in self._item_map:
+                if pid is not None and int(pid) in self._item_map and int(pid) != fid:
                     self._item_map[int(pid)].addChild(item)
                 else:
-                    self.tree_folders.addTopLevelItem(item)
+                    norm_p = normalize_folder_path(f.get("path"))
+                    parent_fid: int | None = None
+                    if norm_p:
+                        cur_p = norm_p
+                        while True:
+                            slash_idx = cur_p.rfind("/")
+                            if slash_idx <= 0:
+                                break
+                            cur_p = cur_p[:slash_idx]
+                            cand = path_to_fid.get(cur_p)
+                            if cand is not None and cand != fid and cand in self._item_map:
+                                parent_fid = cand
+                                break
+                    if parent_fid is not None:
+                        self._item_map[parent_fid].addChild(item)
+                    else:
+                        self.tree_folders.addTopLevelItem(item)
 
             targets: list[int] = []
             if select_folder_ids:
@@ -1058,21 +1082,9 @@ class FolderManagerDialog(QDialog):
         if not (hasattr(self, "chk_auto_cascade") and self.chk_auto_cascade.isChecked()):
             return ordered
 
-        children_by_parent: dict[int, list[int]] = {}
-        for cid, f_row in self._folder_map.items():
-            pid = f_row.get("parent_id")
-            if pid is not None:
-                children_by_parent.setdefault(int(pid), []).append(int(cid))
+        from src.db.folder_tree_ops import collect_descendant_folder_ids
 
-        queue = list(ordered)
-        while queue:
-            cur = queue.pop(0)
-            for child_id in children_by_parent.get(cur, []):
-                if child_id not in seen:
-                    seen.add(child_id)
-                    ordered.append(child_id)
-                    queue.append(child_id)
-        return ordered
+        return collect_descendant_folder_ids(self._folder_map, ordered, include_base=True)
 
     def _purge_semantic_vectors_for_folders(self, folder_ids: list[int]) -> None:
         """Delete persisted semantic embeddings for all media in folder_ids."""
@@ -1124,8 +1136,11 @@ class FolderManagerDialog(QDialog):
         cur_on = int(f0.get(field) if f0.get(field) is not None else default_val) == 1
         new_val = not cur_on
 
+        cascade = bool(hasattr(self, "chk_auto_cascade") and self.chk_auto_cascade.isChecked())
         if hasattr(self.repo, "update_folders_policy_batch"):
-            self.repo.update_folders_policy_batch(target_ids, **{field: new_val})
+            self.repo.update_folders_policy_batch(
+                target_ids, cascade_subfolders=cascade, **{field: new_val}
+            )
         else:
             for tid in target_ids:
                 self.repo.update_folder_policy(tid, **{field: new_val})
@@ -1244,6 +1259,7 @@ class FolderManagerDialog(QDialog):
 
         target_ids = self._collect_target_ids_with_descendants(fids)
 
+        cascade = bool(hasattr(self, "chk_auto_cascade") and self.chk_auto_cascade.isChecked())
         if hasattr(self.repo, "update_folders_policy_batch"):
             self.repo.update_folders_policy_batch(
                 target_ids,
@@ -1252,6 +1268,7 @@ class FolderManagerDialog(QDialog):
                 scan_ocr=ocr_arg,
                 scan_semantic=sem_arg,
                 is_private=priv_arg,
+                cascade_subfolders=cascade,
             )
         else:
             for fid in target_ids:
@@ -1303,24 +1320,19 @@ class FolderManagerDialog(QDialog):
             self.refresh_tree(select_folder_ids=fids)
         else:
             # Update descendant items in place so tree scroll position does not jump
-            children_by_parent: dict[int, list[int]] = {}
-            for cid, f_row in self._folder_map.items():
-                pid = f_row.get("parent_id")
-                if pid is not None:
-                    children_by_parent.setdefault(int(pid), []).append(int(cid))
+            from src.db.folder_tree_ops import collect_descendant_folder_ids
+
             for fid in fids:
                 src = self._folder_map.get(fid)
                 if src is None:
                     continue
-                queue = list(children_by_parent.get(fid, []))
-                while queue:
-                    cid = queue.pop(0)
-                    queue.extend(children_by_parent.get(cid, []))
+                for cid in collect_descendant_folder_ids(self._folder_map, [fid], include_base=False):
                     dst = self._folder_map.get(cid)
                     if dst is not None:
                         dst["monitor_mode"] = src.get("monitor_mode")
                         dst["scan_faces"] = src.get("scan_faces")
                         dst["scan_ocr"] = src.get("scan_ocr")
+                        dst["scan_semantic"] = src.get("scan_semantic")
                         dst["is_private"] = src.get("is_private")
                         item = self._item_map.get(cid)
                         if item is not None:

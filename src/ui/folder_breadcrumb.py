@@ -247,7 +247,7 @@ class FolderBreadcrumbWidget(QWidget):
             btn.clicked.connect(lambda _c=False, p=seg_path: self.folder_gallery_requested.emit(p))
 
             if is_leaf:
-                max_leaf_w = max(48, avail - non_leaf_used - 12)
+                max_leaf_w = max(48, avail - non_leaf_used - 20)
                 btn.setText(fm_bold.elidedText(label, Qt.TextElideMode.ElideMiddle, max_leaf_w))
             else:
                 btn.setText(label)

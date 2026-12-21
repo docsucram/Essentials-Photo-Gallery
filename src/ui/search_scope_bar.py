@@ -1,5 +1,5 @@
 """
-SearchScopeBar (QWidget) — Authentic Windows Live Photo Gallery Search Scope Bar.
+SearchScopeBar (QWidget) — Search Scope Bar for Essentials Photo Gallery.
 Located directly above the ThumbnailGridView in the central area.
 Provides:
 - Header row with 'Search by:' title, Pushpin toggle (keeps bar pinned open), and Close ('✕') button.
@@ -86,8 +86,8 @@ _SORT_ICON_KIND: dict[str, str] = {
 }
 
 
-def _make_scope_pill_icon(kind: str, is_dark: bool, size: int = 14) -> QIcon:
-    """Draws crisp monochrome outline icons (filter funnel, sort arrows, group stack) for scope pills."""
+def make_scope_pill_icon(kind: str, is_dark: bool, size: int = 14) -> QIcon:
+    """Draws crisp monochrome outline icons (filter, date, sort, group) for scope pills."""
     pix = QPixmap(size, size)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
@@ -103,6 +103,11 @@ def _make_scope_pill_icon(kind: str, is_dark: bool, size: int = 14) -> QIcon:
             QPointF(5.8, 12.2), QPointF(5.8, 6.8),
         ])
         p.drawPolygon(poly)
+    elif kind == "date":
+        p.drawRoundedRect(QRectF(2.0, 3.2, 10.0, 8.8), 1.5, 1.5)
+        p.drawLine(QPointF(2.0, 6.0), QPointF(12.0, 6.0))
+        p.drawLine(QPointF(4.6, 1.8), QPointF(4.6, 4.0))
+        p.drawLine(QPointF(9.4, 1.8), QPointF(9.4, 4.0))
     elif kind == "sort":
         p.drawLine(QPointF(2.0, 3.5), QPointF(7.0, 3.5))
         p.drawLine(QPointF(2.0, 7.0), QPointF(6.0, 7.0))
@@ -115,6 +120,119 @@ def _make_scope_pill_icon(kind: str, is_dark: bool, size: int = 14) -> QIcon:
         p.drawRoundedRect(QRectF(5.2, 2.2, 6.8, 6.8), 1.6, 1.6)
     p.end()
     return QIcon(pix)
+
+
+_make_scope_pill_icon = make_scope_pill_icon
+
+
+def scope_bar_container_qss(theme_name: str, object_name: str = "SearchScopeBar") -> str:
+    """Shared subtle top/bottom border and surface gradient QSS across all 4 themes."""
+    from src.ui.theme_tokens import get_theme_tokens
+
+    tok = get_theme_tokens(theme_name)
+    if tok.is_dark:
+        return (
+            f"QFrame#{object_name} {{"
+            " background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #20242B, stop:1 #1A1D23);"
+            " border: 1px solid #2E3440;"
+            " border-radius: 2px;"
+            "}"
+        )
+    return (
+        f"QFrame#{object_name} {{"
+        " background: qlineargradient(x1:0, y1:0, x2:0, y2:1,"
+        " stop:0 #F4F8FD, stop:0.55 #EBF2FA, stop:1 #DDE8F5);"
+        " border: 1px solid #B8CDE3;"
+        " border-radius: 2px;"
+        "}"
+    )
+
+
+def scope_search_input_qss(theme_name: str) -> str:
+    """Shared SearchScopeBar search input QSS (26 px tall, matches all 4 themes)."""
+    from src.ui.theme_tokens import get_theme_tokens
+
+    tok = get_theme_tokens(theme_name)
+    if tok.is_dark:
+        return (
+            "QLineEdit {"
+            " background: #14171B;"
+            " border: 1px solid #3E4756;"
+            " border-radius: 2px;"
+            " padding: 2px 6px;"
+            " font-family: 'Segoe UI';"
+            " font-size: 9pt;"
+            " color: #F1F5F9;"
+            "}"
+            "QLineEdit:focus { border: 1px solid #3B82F6; }"
+        )
+    return (
+        "QLineEdit {"
+        " background: #FFFFFF;"
+        " border: 1px solid #7F9DB9;"
+        " border-radius: 2px;"
+        " padding: 2px 6px;"
+        " font-family: 'Segoe UI';"
+        " font-size: 9pt;"
+        " color: #000000;"
+        "}"
+        "QLineEdit:focus { border: 1px solid #3380CC; }"
+    )
+
+
+def scope_pill_qss(theme_name: str) -> str:
+    """Shared SearchScopeBar dropdown pill QSS (24 px height, 6 px radius, SVG chevron)."""
+    from src.ui.theme_tokens import get_theme_tokens
+
+    tok = get_theme_tokens(theme_name)
+    chev = resolve_chevron_svg_url(tok.is_dark)
+    if tok.is_dark:
+        return f"""
+            QToolButton {{
+                background: #1B2028;
+                color: #E2E8F0;
+                border: 1px solid #3B4252;
+                border-radius: 6px;
+                padding: 1px 19px 1px 7px;
+                font-family: 'Segoe UI';
+                font-size: 8.5pt;
+            }}
+            QToolButton:hover {{
+                background: #252C37;
+                border-color: #60A5FA;
+            }}
+            QToolButton::menu-indicator {{
+                image: url({chev});
+                subcontrol-origin: padding;
+                subcontrol-position: center right;
+                right: 6px;
+                width: 9px;
+                height: 9px;
+            }}
+        """
+    return f"""
+        QToolButton {{
+            background: #FFFFFF;
+            color: #1E395B;
+            border: 1px solid #B8CDE3;
+            border-radius: 6px;
+            padding: 1px 19px 1px 7px;
+            font-family: 'Segoe UI';
+            font-size: 8.5pt;
+        }}
+        QToolButton:hover {{
+            background: #EDF4FC;
+            border-color: #7AAAD4;
+        }}
+        QToolButton::menu-indicator {{
+            image: url({chev});
+            subcontrol-origin: padding;
+            subcontrol-position: center right;
+            right: 6px;
+            width: 9px;
+            height: 9px;
+        }}
+    """
 
 
 def _make_pin_icon(
@@ -162,7 +280,7 @@ _AERO_TOOLTIP_STYLE = ""
 
 class FilterChip(QFrame):
     """
-    Subtle aero chip displaying an active filter facet matching authentic Windows Live Photo Gallery.
+    Chip displaying an active search filter facet.
     - Default unhovered state: clean plain Segoe UI text with no background, border, or visible '✕'.
     - Hovered state: aero outline box and subtle highlight with an interactive '✕' remove button.
     """
@@ -405,22 +523,7 @@ class SearchScopeBar(QFrame):
         self.txt_search.setToolTip(
             "Search by filename, tag, caption, OCR, or natural phrase (e.g. 'John in Dover 5 stars')"
         )
-        self.txt_search.setStyleSheet(
-            """
-            QLineEdit#ScopeBarSearchInput {
-                background: #FFFFFF;
-                border: 1px solid #7F9DB9;
-                border-radius: 3px;
-                padding: 2px 6px;
-                font-family: 'Segoe UI';
-                font-size: 9pt;
-                color: #000000;
-            }
-            QLineEdit#ScopeBarSearchInput:focus {
-                border: 1px solid #3380CC;
-            }
-            """
-        )
+        self.txt_search.setStyleSheet(scope_search_input_qss(self._theme_name))
         self.txt_search.textChanged.connect(self._on_search_text_edited)
         self.txt_search.returnPressed.connect(self._on_search_return_pressed)
         r1_layout.addWidget(self.txt_search, 2)
@@ -690,16 +793,7 @@ class SearchScopeBar(QFrame):
         self._sync_row2_and_height()
 
     def _apply_style(self) -> None:
-        self.setStyleSheet(
-            """
-            QFrame#SearchScopeBar {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #F4F8FD, stop:0.55 #EBF2FA, stop:1 #DDE8F5);
-                border: 1px solid #B8CDE3;
-                border-radius: 2px;
-            }
-            """
-        )
+        self.setStyleSheet(scope_bar_container_qss(self._theme_name, object_name="SearchScopeBar"))
 
     def apply_theme_mode(self, theme_name: str) -> None:
         """Apply any of the 4 ThemeTokens themes ('wlpg_aero', 'modern', 'dark', 'dark_modern')."""
@@ -794,33 +888,9 @@ class SearchScopeBar(QFrame):
                 }
                 """ + _AERO_TOOLTIP_STYLE
             )
-            self.txt_search.setStyleSheet(
-                """
-                QLineEdit#ScopeBarSearchInput {
-                    background: #FFFFFF;
-                    border: 1px solid #7F9DB9;
-                    border-radius: 2px;
-                    padding: 2px 6px;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    color: #000000;
-                }
-                QLineEdit#ScopeBarSearchInput:focus {
-                    border: 1px solid #3380CC;
-                }
-                """
-            )
+            self.txt_search.setStyleSheet(scope_search_input_qss(self._theme_name))
         else:
-            self.setStyleSheet(
-                """
-                QFrame#SearchScopeBar {
-                    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                        stop:0 #20242B, stop:1 #1A1D23);
-                    border: 1px solid #2E3440;
-                    border-radius: 2px;
-                }
-                """
-            )
+            self.setStyleSheet(scope_bar_container_qss(self._theme_name, object_name="SearchScopeBar"))
             self.lbl_title.setStyleSheet(
                 "color: #60A5FA; font-family: 'Segoe UI'; font-size: 9.5pt; font-weight: bold; border: none; background: transparent;"
             )
@@ -865,22 +935,7 @@ class SearchScopeBar(QFrame):
                 }
                 """ + _AERO_TOOLTIP_STYLE
             )
-            self.txt_search.setStyleSheet(
-                """
-                QLineEdit#ScopeBarSearchInput {
-                    background: #14171B;
-                    border: 1px solid #3E4756;
-                    border-radius: 2px;
-                    padding: 2px 6px;
-                    font-family: 'Segoe UI';
-                    font-size: 9pt;
-                    color: #F1F5F9;
-                }
-                QLineEdit#ScopeBarSearchInput:focus {
-                    border: 1px solid #3B82F6;
-                }
-                """
-            )
+            self.txt_search.setStyleSheet(scope_search_input_qss(self._theme_name))
         self._apply_smart_toggle_style(self._dark_mode)
         self._apply_similar_controls_theme(self._dark_mode)
         div_col = "#2E3542" if self._dark_mode else "#C9D8EA"
@@ -1142,7 +1197,7 @@ class SearchScopeBar(QFrame):
         date_label: str | None = None,
         subject_label: str | None = None,
     ) -> None:
-        """Re-renders active People, Tag, Rating, Flag, Date, Location, Media type, and Orientation facet chips matching WLPG."""
+        """Re-renders active People, Tag, Rating, Flag, Date, Location, Media type, and Orientation facet chips."""
         while self.chips_layout.count():
             item = self.chips_layout.takeAt(0)
             if item.widget() is not None:
@@ -1582,56 +1637,10 @@ class SearchScopeBar(QFrame):
         return btn
 
     def _apply_single_pill_style(self, btn: QToolButton, is_dark: bool) -> None:
-        chev = resolve_chevron_svg_url(is_dark)
-        if is_dark:
-            qss = f"""
-                QToolButton#ScopeBarQuickPill {{
-                    background: #1B2028;
-                    color: #E2E8F0;
-                    border: 1px solid #3B4252;
-                    border-radius: 6px;
-                    padding: 1px 19px 1px 7px;
-                    font-family: 'Segoe UI';
-                    font-size: 8.5pt;
-                }}
-                QToolButton#ScopeBarQuickPill:hover {{
-                    background: #252C37;
-                    border-color: #60A5FA;
-                }}
-                QToolButton#ScopeBarQuickPill::menu-indicator {{
-                    image: url({chev});
-                    subcontrol-origin: padding;
-                    subcontrol-position: center right;
-                    right: 6px;
-                    width: 9px;
-                    height: 9px;
-                }}
-            """
-        else:
-            qss = f"""
-                QToolButton#ScopeBarQuickPill {{
-                    background: #FFFFFF;
-                    color: #1E395B;
-                    border: 1px solid #B8CDE3;
-                    border-radius: 6px;
-                    padding: 1px 19px 1px 7px;
-                    font-family: 'Segoe UI';
-                    font-size: 8.5pt;
-                }}
-                QToolButton#ScopeBarQuickPill:hover {{
-                    background: #EDF4FC;
-                    border-color: #7AAAD4;
-                }}
-                QToolButton#ScopeBarQuickPill::menu-indicator {{
-                    image: url({chev});
-                    subcontrol-origin: padding;
-                    subcontrol-position: center right;
-                    right: 6px;
-                    width: 9px;
-                    height: 9px;
-                }}
-            """
-        btn.setStyleSheet(qss + _AERO_TOOLTIP_STYLE)
+        theme = getattr(self, "_theme_name", "dark" if is_dark else "wlpg_aero")
+        if is_dark != (theme in ("dark", "dark_modern")):
+            theme = "dark" if is_dark else "wlpg_aero"
+        btn.setStyleSheet(scope_pill_qss(theme) + _AERO_TOOLTIP_STYLE)
 
     def _apply_quick_pills_theme(self, is_dark: bool) -> None:
         for btn in (

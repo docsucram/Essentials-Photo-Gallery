@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from typing import Any
 
@@ -205,6 +206,12 @@ class _DbStatsWorker(QRunnable):
             )
         except Exception:
             text = "Database statistics ready."
+        finally:
+            if threading.current_thread() is not threading.main_thread():
+                try:
+                    self._engine.close_thread_connections()
+                except Exception:
+                    pass
         try:
             self._sig.ready.emit(self._gen, text)
         except RuntimeError:

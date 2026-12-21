@@ -1,5 +1,5 @@
 """
-WorldMapView (QWidget) for PhotoGallery64.
+WorldMapView (QWidget) for Essentials Photo Gallery.
 Queries SQLite's R*Tree spatial index (`media_rtree`) via `CatalogRepository.query_map_clusters`
 in <5ms as the map bounding box changes, clusters nearby GPS markers, and allows clicking
 any pin/cluster or filtering the main thumbnail grid to the active map bounding box.

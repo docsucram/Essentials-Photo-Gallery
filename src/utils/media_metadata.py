@@ -570,6 +570,9 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
                                     lat_deg = -lat_deg
                                 if str(lon_ref).upper().startswith("W"):
                                     lon_deg = -lon_deg
+                                if abs(lat_deg) < 1e-5 and abs(lon_deg) < 1e-5:
+                                    lat_deg = None
+                                    lon_deg = None
                                 meta["lat"] = lat_deg
                                 meta["lon"] = lon_deg
                     except Exception:
@@ -698,8 +701,13 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
             raw_height=raw_h,
             orientation=meta.get("orientation", 1),
         )
-        if xmp.get("rating") is not None and int(xmp["rating"]) > 0:
-            meta["rating"] = int(xmp["rating"])
+        if xmp.get("rating") is not None:
+            xr = int(xmp["rating"])
+            if xr == -1:
+                meta["rating"] = 0
+                meta["is_rejected"] = 1
+            elif xr > 0:
+                meta["rating"] = xr
         elif exif_rating_val > 0:
             meta["rating"] = exif_rating_val
 
@@ -777,8 +785,13 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
                     if not xmp.get(k) and v not in (None, "", []):
                         xmp[k] = v
 
-        if xmp.get("rating") is not None and int(xmp["rating"]) > 0:
-            meta["rating"] = int(xmp["rating"])
+        if xmp.get("rating") is not None:
+            xr = int(xmp["rating"])
+            if xr == -1:
+                meta["rating"] = 0
+                meta["is_rejected"] = 1
+            elif xr > 0:
+                meta["rating"] = xr
         if xmp.get("caption"):
             meta["caption"] = xmp["caption"]
         if xmp.get("hierarchical_tags"):

@@ -1,6 +1,7 @@
 """
-Options and Settings Dialog for PhotoGallery64.
-Provides configuration tabs for General, Face Recognition, Import, Originals, Edit, and Database.
+Options and Preferences dialog for Essentials Photo Gallery.
+Extends AppSettingsDialog (General, Face Recognition, Import, Save & Originals, Add-ons, Database)
+and provides FaceRecognitionOptionsTab, ElidedPathField, and ScheduledBackupGroupBox.
 """
 
 from __future__ import annotations
@@ -840,7 +841,7 @@ from src.ui.dialogs import AppSettingsDialog
 
 class OptionsDialog(AppSettingsDialog):
     """
-    Main PhotoGallery64 Options / Preferences Dialog.
+    Main Essentials Photo Gallery Options / Preferences Dialog.
     Contains General, Face Recognition, Import, Originals, Edit, and Database tabs.
     """
 

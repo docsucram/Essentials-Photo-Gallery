@@ -1,5 +1,5 @@
 """
-Offline and Online Geotag Coordinate and Location Resolver for PhotoGallery64.
+Offline and Online Geotag Coordinate and Location Resolver for Essentials Photo Gallery.
 Parses latitude/longitude coordinates, matches offline world gazetteer cities,
 and falls back to optional OpenStreetMap Nominatim queries.
 """

@@ -1,6 +1,6 @@
 """
-FullscreenSlideshowDialog (QDialog) & SlideshowView — 60 FPS Authentic Slideshow Engine for PhotoGallery64.
-Matches Windows Live Photo Gallery's Slideshow themes and presentation:
+FullscreenSlideshowDialog (QDialog) & SlideshowView — 60 FPS Slideshow Engine for Essentials Photo Gallery.
+Provides six slideshow themes and presentation controls:
 - 6 Themes:
   1. Pan and Zoom (Face-Aware Ken Burns with smooth pan toward detected face centroids)
   2. Contemporary (Polaroid Table Scatter on dark slate canvas with tilt & date/caption stamps)

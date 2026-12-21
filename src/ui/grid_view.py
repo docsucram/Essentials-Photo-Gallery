@@ -716,7 +716,7 @@ class MediaCardDelegate(QStyledItemDelegate):
         return QRect(card_rect.right() - 28, card_rect.top() + 4, 24, 24)
 
     def heart_rect(self, card_rect: QRect, img_box: QRect | None = None) -> QRect:
-        if not getattr(self, "show_favourite_badges", True):
+        if not getattr(self, "favourites_enabled", True) or not getattr(self, "show_favourite_badges", True):
             return QRect()
         box = img_box if img_box is not None else self._estimate_img_box(card_rect)
         sz = 26
@@ -1183,7 +1183,7 @@ class MediaCardDelegate(QStyledItemDelegate):
 
         row_rect = option.rect
 
-        # Crisp symmetric WLPG-style 90-degree chevron (identical geometry for collapsed/expanded)
+        # Crisp symmetric 90-degree chevron (identical geometry for collapsed/expanded)
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing, True)
         chev_col = QColor("#93C5FD") if self.dark_mode else QColor("#334155")
@@ -1995,7 +1995,7 @@ class MediaCardDelegate(QStyledItemDelegate):
 
 class EmptyStateWidget(QWidget):
     """
-    Authentic Windows Live Photo Gallery empty state overlay:
+    Empty state overlay for the media grid:
     - Displayed centered in the grid viewport when no items match the query.
     - If restricted to a folder or scoped filter, provides a clickable 'Try searching all photos and videos' link.
     """
@@ -2644,7 +2644,23 @@ class ThumbnailGridView(QListView):
         self._scroll_debounce.start()
         self._update_scroll_indicator()
 
+    def set_scroll_y_silent(self, value: int) -> None:
+        """Scrolls vertically without flashing the floating group/item scroll indicator."""
+        sb = self.verticalScrollBar()
+        if sb is None:
+            return
+        old_guard = bool(getattr(self, "_suppress_scroll_indicator", False))
+        self._suppress_scroll_indicator = True
+        try:
+            sb.setValue(max(sb.minimum(), min(sb.maximum(), int(value))))
+        finally:
+            self._suppress_scroll_indicator = old_guard
+
     def _update_scroll_indicator(self) -> None:
+        if getattr(self, "_suppress_scroll_indicator", False):
+            if hasattr(self, "_scroll_indicator") and self._scroll_indicator.isVisible():
+                self._scroll_indicator.hide()
+            return
         if getattr(self, "_scrubber_rail", None) is not None and self._scrubber_rail.is_scrubbing_or_hovering():
             if hasattr(self, "_scroll_indicator") and self._scroll_indicator.isVisible():
                 self._scroll_indicator.hide()
@@ -2689,6 +2705,23 @@ class ThumbnailGridView(QListView):
         self._scroll_indicator.show()
         self._scroll_indicator.raise_()
         self._scroll_indicator_timer.start(1200)
+
+    def capture_top_visible_anchor(self) -> tuple[int | None, int | None]:
+        """Captures the first visible media item and its viewport-relative Y offset."""
+        if self.catalog_model is None:
+            return None, None
+        vis = self.visible_media_ids(buffer_rows=0)
+        if not vis:
+            return None, None
+        sb = self.verticalScrollBar()
+        scroll_y = int(sb.value()) if sb is not None else 0
+        anchor_mid = int(vis[0])
+        idx = self.catalog_model.index_for_media_id(anchor_mid)
+        if idx.isValid():
+            rect = self.catalog_model.item_rect(idx.row())
+            if rect.isValid():
+                return anchor_mid, int(rect.top() - scroll_y)
+        return anchor_mid, None
 
     def _capture_viewport_anchor(self) -> tuple[int | None, int | None]:
         """Captures the currently focused/selected or top-visible media ID and its viewport Y."""
@@ -3341,7 +3374,7 @@ class ThumbnailGridView(QListView):
         drag = QDrag(self)
         drag.setMimeData(mime_data)
 
-        # Build authentic WLPG / Windows Explorer ghost drag card positioned above the cursor
+        # Build ghost drag card positioned above the cursor
         # so the cursor tip and target folder 'Move to ...' badge remain completely unobstructed.
         thumb_scaled = preview_pixmap.scaled(
             68, 68, Qt.KeepAspectRatio, Qt.SmoothTransformation
@@ -3990,6 +4023,7 @@ class ThumbnailGridView(QListView):
             act_view.triggered.connect(lambda: main_win.open_single_viewer(media_id))
 
         # 6. Open file location & Go to Folder in Gallery
+        from src.ui.icon_provider import make_wlpg_icon
         act_loc = menu.addAction(make_wlpg_icon("open_file_location", 16), "Open file location")
         if hasattr(main_win, "open_file_location_for_media"):
             act_loc.triggered.connect(lambda: main_win.open_file_location_for_media(media_id))
@@ -4088,7 +4122,7 @@ class ThumbnailGridView(QListView):
     def _show_card_context_menu(
         self, global_pos: QPoint, media_id: int, is_video: bool = False
     ) -> QMenu:
-        """Authentic WLPG Media Card context menu (Photo vs Video vs Face Crop)."""
+        """Media card context menu (Photo vs Video vs Face Crop)."""
         from src.ui.icon_provider import make_wlpg_icon
 
         if getattr(self.card_delegate, "face_crop_person_id", None) is not None:
@@ -4512,7 +4546,7 @@ class ThumbnailGridView(QListView):
     def _show_background_context_menu(
         self, global_pos: QPoint, group_key: str | None = None
     ) -> QMenu:
-        """Authentic WLPG Grid Background & Group Header context menu (media_1792184659466_75e45dcd.png)."""
+        """Grid background and group header context menu."""
         from src.ui.icon_provider import make_wlpg_icon
 
         menu = QMenu(self)
@@ -4934,7 +4968,12 @@ class ThumbnailGridView(QListView):
                 sb.setValue(max(0, crect.top() - 40))
             self.viewport().update()
 
-    def set_selected_media_ids(self, media_ids: Sequence[int], scroll_lead: bool = False) -> None:
+    def set_selected_media_ids(
+        self,
+        media_ids: Sequence[int],
+        scroll_lead: bool = False,
+        focus_media_id: int | None = None,
+    ) -> None:
         """Restores or sets selection to multiple media_ids using coalesced contiguous ranges."""
         if self.catalog_model is None or self.selectionModel() is None:
             return
@@ -4969,15 +5008,22 @@ class ThumbnailGridView(QListView):
                 self.catalog_model.index(run_prev, 0),
             )
             sel_model.select(sel, sel_model.SelectionFlag.Select)
-        if first_valid is not None and first_valid.isValid():
-            sel_model.setCurrentIndex(first_valid, sel_model.SelectionFlag.NoUpdate)
+        focus_idx: QModelIndex | None = None
+        if focus_media_id is not None:
+            cand_idx = self.catalog_model.index_for_media_id(int(focus_media_id))
+            if cand_idx.isValid():
+                focus_idx = cand_idx
+        target_curr = focus_idx if focus_idx is not None else first_valid
+        if target_curr is not None and target_curr.isValid():
+            sel_model.setCurrentIndex(target_curr, sel_model.SelectionFlag.NoUpdate)
         sel_model.blockSignals(False)
         ids = self.selected_media_ids()
         self.catalog_model.set_selected_media_ids(ids)
         lead_id = self.lead_selected_media_id()
         self.selection_ids_changed.emit(ids, lead_id if lead_id is not None else -1)
-        if scroll_lead and first_valid is not None and first_valid.isValid():
-            crect = self.catalog_model.item_rect(first_valid.row())
+        scroll_target = target_curr if (scroll_lead and target_curr is not None and target_curr.isValid()) else None
+        if scroll_target is not None:
+            crect = self.catalog_model.item_rect(scroll_target.row())
             if crect.isValid():
                 sb = self.verticalScrollBar()
                 sb.setValue(max(0, crect.top() - 40))

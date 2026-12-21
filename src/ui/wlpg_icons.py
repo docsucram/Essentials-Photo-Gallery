@@ -820,7 +820,7 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
             p.drawEllipse(QPointF(s * 0.74, s * 0.68), 1.5, 1.5)
 
     elif kind == "caption":
-        # Landscape photo card with note/callout matching WLPG
+        # Landscape photo card with note/callout
         p.setPen(QPen(QColor("#6A8AA8"), 1.1))
         p.setBrush(QColor("#FFFFFF"))
         p.drawRoundedRect(QRectF(s * 0.10, s * 0.12, s * 0.80, s * 0.68), 2.0, 2.0)
@@ -1286,7 +1286,7 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
             p.drawPolygon(QPolygonF([pts[8], pts[9], QPointF(cx, cy)]))
 
     elif kind == "slideshow":
-        # Projector screen on stand matching WLPG
+        # Projector screen on stand
         p.setPen(QPen(QColor("#455A64"), 1.2))
         p.setBrush(QColor("#FFFFFF"))
         p.drawRoundedRect(QRectF(s * 0.12, s * 0.12, s * 0.76, s * 0.52), 1.5, 1.5)
@@ -1565,7 +1565,7 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawPolygon(tri)
 
     elif kind in ("pane_left", "pane_right", "tag_caption_pane"):
-        # Window frame with blue titlebar and right panel matching WLPG
+        # Window frame with blue titlebar and right panel
         p.setPen(QPen(QColor("#3A6A9C"), 1.1))
         p.setBrush(QColor("#FFFFFF"))
         p.drawRoundedRect(QRectF(s * 0.10, s * 0.14, s * 0.80, s * 0.72), 2.0, 2.0)
@@ -2528,7 +2528,7 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawText(QRectF(0, 0, s, s), Qt.AlignCenter, "?")
 
     elif kind in ("gallery", "wlpg_app", "photo_gallery"):
-        # Authentic Windows Live Photo Gallery overlapping orange & cyan photo cards
+        # Overlapping orange & cyan photo cards
         # Back photo (orange)
         p.setPen(QPen(QColor("#D96B14"), 1.0))
         p.setBrush(QColor("#F58220"))
@@ -3210,7 +3210,7 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawPolygon(mtn)
 
     elif kind == "badges":
-        # Authentic WLPG Classic Aero glossy photo frame with red pennant flag & ruby heart badge
+        # Classic Aero glossy photo frame with red pennant flag & ruby heart badge
         # Outer white photo border + subtle Aero drop shadow
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(0, 0, 0, 34))
@@ -3402,7 +3402,7 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawPolygon(star)
 
     elif kind == "crop_apply":
-        # Clean crisp emerald green tick (no circle) matching WLPG aesthetics
+        # Clean emerald green tick (no circle)
         p.setPen(QPen(QColor("#047857"), max(2.6, s * 0.145), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.setBrush(Qt.NoBrush)
         tick = QPolygonF([

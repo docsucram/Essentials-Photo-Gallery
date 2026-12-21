@@ -153,7 +153,7 @@ def _make_mk_shape_style_icon(style_key: str, is_dark: bool = False) -> QIcon:
 
 @lru_cache(maxsize=8)
 def make_default_variation_base_image(w: int = 54, h: int = 38) -> np.ndarray:
-    """Generates the authentic WLPG poppy/flower reference image for adjustment menus and effect icons."""
+    """Generates the poppy/flower reference image for adjustment menus and effect icons."""
     import numpy as np
     from PIL import Image as _PILImg, ImageDraw as _PILDProp, ImageFilter as _PILFilt
     # Supersample at 4x for smooth anti-aliased photographic rendering
@@ -299,7 +299,7 @@ def make_default_variation_base_image(w: int = 54, h: int = 38) -> np.ndarray:
 
 @lru_cache(maxsize=16)
 def make_effect_preview_icon(effect_name: str) -> QIcon:
-    """Generates an authentic photographic thumbnail preview matching WLPG Effects gallery."""
+    """Generates a photographic thumbnail preview for the Effects gallery."""
     from src.imaging.opencv_engine import PhotoAdjustmentRecipe, render_adjusted_image
 
     img = make_default_variation_base_image(53, 64)
@@ -324,7 +324,7 @@ QMenu::icon {
 
 @lru_cache(maxsize=32)
 def make_rating_stars_icon(rating: int, max_stars: int = 5, item_h: int = 16) -> QIcon:
-    """Generates a crisp horizontal strip of authentic WLPG golden stars for menus."""
+    """Generates a horizontal strip of golden stars for rating menus."""
     slot_w = 17
     total_w = slot_w * max_stars
     pm = QPixmap(total_w, item_h)
@@ -386,7 +386,7 @@ class _HoverableToolButton(QToolButton):
 
 class _RibbonLargeToolButton(QToolButton):
     """
-    Authentic Windows Live Photo Gallery Large Ribbon Tool Button.
+    Large Ribbon Tool Button.
     Paints a 32x32 icon tightly near top (y=4), followed immediately by 1-2 lines
     of text (y=38) with only 2px vertical spacing, avoiding Qt's default excessive gap.
     """
@@ -1058,7 +1058,7 @@ class _ColorMenuWidget(QWidget):
 
 class _RibbonEffectsGallery(QFrame):
     """
-    Authentic WLPG Ribbon Effects Gallery with responsive clipping,
+    Ribbon Effects Gallery with responsive clipping,
     scroll up/down arrows, and a dropdown menu showing a clean vertical list of all effects.
     """
 
@@ -1744,7 +1744,7 @@ class _AdaptiveStackedWidget(QStackedWidget):
 
 
 class _FaceCarouselWidget(QWidget):
-    """Horizontal scrollable strip of face avatar cards matching WLPG Home Quick find."""
+    """Horizontal scrollable strip of face avatar cards for Home Quick find."""
 
     person_clicked = Signal(int)
     boolean_mode_selected = Signal(str)
@@ -1764,7 +1764,7 @@ class _FaceCarouselWidget(QWidget):
         hbox.setContentsMargins(0, 0, 0, 0)
         hbox.setSpacing(1)
 
-        # Bordered container frame matching WLPG (62px tall)
+        # Bordered container frame (62px tall)
         self.container = QFrame(self)
         self.container.setObjectName("FaceCarouselContainer")
         self.container.setFixedHeight(62)
@@ -1791,7 +1791,7 @@ class _FaceCarouselWidget(QWidget):
         self.scroll.setWidget(self.strip)
         c_layout.addWidget(self.scroll)
 
-        # Vertical 3-button stack on the right edge matching WLPG: ▲, ▼, and ▾ (More)
+        # Vertical 3-button stack on the right edge: ▲, ▼, and ▾ (More)
         btn_vbox = QVBoxLayout()
         btn_vbox.setContentsMargins(0, 0, 0, 0)
         btn_vbox.setSpacing(1)
@@ -2139,7 +2139,7 @@ class _CornerResizeGrip(QWidget):
 
 class _WLPGPeopleDropdownPopup(QWidget):
     """
-    Authentic Windows Live Photo Gallery People Quick Find popup matching media_1794133844741_7f43b71b.jpg:
+    People Quick Find popup:
     - Same avatar size (54x54 button with 50x50 avatar) as in-ribbon strip
     - Minimum 10 columns (580px) wide, maintaining full width even when main window shrinks
     - Resizable via bottom-right corner grip, reflowing the grid dynamically
@@ -2511,7 +2511,7 @@ class _WLPGPeopleDropdownPopup(QWidget):
 
 class _WLPGPeopleMenuWidget(QWidget):
     """
-    Authentic Windows Live Photo Gallery People dropdown widget matching media_1792919727459_8c5fe8cf.png:
+    People dropdown widget:
     - Top people (1 row of top 10 people by photo count)
     - Other people A - Z (10-column scrollable grid of all other people sorted alphabetically)
     - Search options: and, or, All tagged or detected, All detected but not tagged, Not tagged or detected
@@ -2800,7 +2800,7 @@ class _WLPGPeopleMenuWidget(QWidget):
 
 class WLPGTagsMenuWidget(QWidget):
     """
-    Authentic Windows Live Photo Gallery Tags dropdown widget matching media_1792184066235_7e468e48.png.
+    Tags dropdown widget.
     Renders inside a QWidgetAction within the Tags QMenu.
     """
 
@@ -3000,7 +3000,7 @@ class WLPGTagsMenuWidget(QWidget):
 
 
 class WLPGTagsMenu(QMenu):
-    """QMenu container hosting the authentic WLPGTagsMenuWidget."""
+    """QMenu container hosting the WLPGTagsMenuWidget."""
 
     def __init__(self, ribbon: Any) -> None:
         super().__init__(ribbon)
@@ -3092,8 +3092,7 @@ class WLPGTagsMenu(QMenu):
 
 class _WLPGStarRowWidget(QWidget):
     """
-    Renders an authentic WLPG golden star strip row inside rating popup menus,
-    matching media_1793727030068_1c9c47dd.png exactly.
+    Renders a golden star strip row inside rating popup menus.
     """
     clicked = Signal(int)
 
@@ -3176,7 +3175,7 @@ class _WLPGStarRowWidget(QWidget):
                 p.setBrush(QColor(255, 255, 255, 130))
                 p.drawPolygon(QPolygonF([pts[0], pts[1], QPointF(cx, cy)]))
             else:
-                # Authentic WLPG hollow silver/blue-grey outline
+                # Hollow silver/blue-grey star outline
                 outline_col = QColor("#64748B") if self.is_dark else QColor("#8DA7C4")
                 p.setPen(QPen(outline_col, 1.2))
                 p.setBrush(QColor(0, 0, 0, 20) if self.is_dark else QColor("#F4F8FB"))
@@ -3190,8 +3189,7 @@ def create_wlpg_rating_menu(
     is_dark: bool = False,
 ) -> QMenu:
     """
-    Creates an authentic WLPG golden star strip rating dropdown menu matching
-    media_1793727030068_1c9c47dd.png.
+    Creates a golden star strip rating dropdown menu.
     """
     menu = QMenu(parent)
     bg = "#1E242C" if is_dark else "#FFFFFF"

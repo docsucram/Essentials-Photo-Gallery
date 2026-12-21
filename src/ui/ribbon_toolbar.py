@@ -88,6 +88,7 @@ from src.utils.paths import get_icons_dir
 
 import src.ui.icon_provider as icon_provider
 
+from src.ui import ribbon_markup_tab as _markup_tab
 from src.ui.icon_provider import (
     ARROW_DROPDOWN_PATH,
     make_person_avatar_pixmap,
@@ -161,7 +162,7 @@ class RibbonToolbar(QWidget):
     layout_mode_changed = Signal(str)               # "wlpg_grid" | "mosaic"
     zoom_size_changed = Signal(int)                 # 72..320 px
 
-    # Authentic WLPG Find Tab Filter Signals
+    # Find Tab Filter Signals
     date_filter_selected = Signal(object, object, object)   # (year, month, day)
     date_preset_selected = Signal(str)                     # preset code e.g. 'today', 'yesterday', 'this_week'
     rating_filter_selected = Signal(object)                 # tuple of ratings
@@ -789,7 +790,7 @@ class RibbonToolbar(QWidget):
         main_vbox.addWidget(self.tab_widget)
         self._flyout = RibbonFlyoutController(self)
 
-        # 1.5. Dedicated Quick Access Toolbar Below Ribbon (Authentic WLPG Option)
+        # 1.5. Dedicated Quick Access Toolbar Below Ribbon
         self.below_ribbon_bar = QWidget(self)
         self.below_ribbon_bar.setObjectName("RibbonBelowQAT")
         self.below_ribbon_bar.setFixedHeight(25)
@@ -1030,7 +1031,7 @@ class RibbonToolbar(QWidget):
 
     def _make_slideshow_split_button(self, parent: QWidget) -> tuple[QWidget, QToolButton]:
         """
-        Creates an authentic WLPG 2-button vertical split slideshow control:
+        Creates a 2-button vertical split slideshow control:
         - Top button: Projector icon only -> clicking immediately plays the default slideshow (F12).
         - Bottom button: 'Slide\\nshow ▾' text with dropdown arrow in text -> clicking immediately opens the theme menu.
         """
@@ -1081,7 +1082,7 @@ class RibbonToolbar(QWidget):
 
     def _make_split_save_copy_button(self, parent: QWidget) -> tuple[QWidget, QToolButton]:
         """
-        Creates an authentic WLPG 2-button vertical split Save As Copy control:
+        Creates a 2-button vertical split Save As Copy control:
         - Top button: 32px make_copy icon -> clicking triggers 'save_as_copy' (default behavior / Ctrl+Shift+S).
         - Bottom button: 'Save as\\ncopy ▾' text -> opens menu:
             - Quick Save in Original Location
@@ -1200,7 +1201,7 @@ class RibbonToolbar(QWidget):
 
     def _make_split_tag_desc_button(self, parent: QWidget) -> tuple[QWidget, QToolButton]:
         """
-        Creates an authentic WLPG 2-button vertical split Descriptive tag control:
+        Creates a 2-button vertical split Descriptive tag control:
         - Top button: Tag icon only -> clicking immediately focuses descriptive tag input (Ctrl+T).
         - Bottom button: 'Descriptive\\ntag ▾' text with dropdown arrow in text -> clicking immediately opens tag menu.
         """
@@ -2028,7 +2029,7 @@ class RibbonToolbar(QWidget):
 
     def _apply_responsive_layout(self, width: int, *, force: bool = False) -> None:
         """
-        Authentic WLPG priority collapse order across all tabs:
+        Priority collapse order across all tabs:
 
         Home Tab:
         - width >= 1220: 5-6 faces in Quick find; all buttons Expanded.
@@ -2056,7 +2057,7 @@ class RibbonToolbar(QWidget):
             return
         self._last_responsive_bucket = bucket
 
-        # --- 1. Large Button Scaling (Always vertical, authentic WLPG style) ---
+        # --- 1. Large Button Scaling (Always vertical) ---
         self._prune_dead_ribbon_buttons()
         for btn in self._responsive_large_buttons:
             if btn.toolButtonStyle() != Qt.ToolButtonTextUnderIcon:
@@ -2951,7 +2952,7 @@ class RibbonToolbar(QWidget):
                 self._apply_slideshow_menu_theme(m, theme_mode)
 
     def _build_slideshow_theme_menu(self) -> QMenu:
-        """Builds the authentic WLPG 'Slide show themes' menu with 48x36 preview icons."""
+        """Builds the 'Slide show themes' menu with 48x36 preview icons."""
         menu = QMenu(self)
         menu.setObjectName("SlideshowThemesMenu")
 
@@ -3679,7 +3680,7 @@ class RibbonToolbar(QWidget):
         self.grp_edit_adjust.content_layout.addLayout(cp_col)
         hbox.addWidget(self.grp_edit_adjust)
 
-        # 6. Effects Group (Thumbnail preview gallery matching WLPG)
+        # 6. Effects Group (Thumbnail preview gallery)
         self.grp_edit_effects = _RibbonGroupBox("Effects", page)
         self.effects_gallery = _RibbonEffectsGallery(self.grp_edit_effects)
         self.effects_gallery.effect_selected.connect(
@@ -4283,7 +4284,7 @@ class RibbonToolbar(QWidget):
             self._build_media_type_menu(self._media_type_btn)
 
     def populate_tags_menu(self, tag_tree: Sequence[dict[str, Any]]) -> None:
-        """Populates the Find tab's authentic WLPG 'Tags' popup menu."""
+        """Populates the Find tab's 'Tags' popup menu."""
         if hasattr(self, "menu_find_tags") and isinstance(self.menu_find_tags, WLPGTagsMenu):
             self.menu_find_tags.populate(tag_tree)
         elif hasattr(self, "menu_find_tags"):
@@ -4337,7 +4338,7 @@ class RibbonToolbar(QWidget):
         return page
 
     def _build_view_tab(self) -> QWidget:
-        """'View' tab matching WLPG reference `docs/reference_ui/view_tab.png` and single image view."""
+        """'View' tab for grid and single image view controls."""
         page = _RibbonPage()
         hbox = QHBoxLayout(page)
         hbox.setContentsMargins(4, 2, 4, 2)
@@ -4469,7 +4470,7 @@ class RibbonToolbar(QWidget):
         hbox.addWidget(grp_details)
 
         # ---------------------------------------------------------------------
-        # Group 3: Zoom Group (two large buttons matching WLPG in Grid, four in Viewer)
+        # Group 3: Zoom Group (two large buttons in Grid, four in Viewer)
         # ---------------------------------------------------------------------
         grp_zoom = _RibbonGroupBox("Zoom", page)
         self.grp_zoom = grp_zoom
@@ -4593,7 +4594,7 @@ class RibbonToolbar(QWidget):
         grp_slideshow.content_layout.addWidget(self._mosaic_split_container)
         hbox.addWidget(grp_slideshow)
 
-        # Group 5: Panes Group (Tag & Caption pane matching WLPG)
+        # Group 5: Panes Group (Tag & Caption pane)
         grp_panes = _RibbonGroupBox("Panes", page)
         self.grp_panes = grp_panes
 
@@ -5453,9 +5454,14 @@ class RibbonToolbar(QWidget):
         self.btn_dup_bursts.setChecked(False)
         self.btn_dup_bursts.setToolTip("Include Burst Sequences in Scan\nGroup rapid-fire burst shots captured within 2–3 seconds.")
         self.btn_dup_bursts.toggled.connect(lambda c: self.action_triggered.emit(f"dup_toggle_bursts:{1 if c else 0}"))
+        self.btn_dup_ignore_meta = QCheckBox("Ignore JPEG meta", checks_col)
+        self.btn_dup_ignore_meta.setToolTip("Ignore JPEG EXIF/XMP/IPTC/comment metadata when matching exact copies.")
+        self.btn_dup_ignore_meta.toggled.connect(lambda c: self.action_triggered.emit(f"dup_toggle_ignore_jpeg_meta:{1 if c else 0}"))
+        self.btn_dup_exact.toggled.connect(self.btn_dup_ignore_meta.setEnabled)
 
         checks_v.addStretch(1)
         checks_v.addWidget(self.btn_dup_exact)
+        checks_v.addWidget(self.btn_dup_ignore_meta)
         checks_v.addWidget(self.btn_dup_visual)
         checks_v.addWidget(self.btn_dup_bursts)
         checks_v.addStretch(1)
@@ -6734,1916 +6740,128 @@ class RibbonToolbar(QWidget):
             self._crop_syncing = False
 
     def _build_markup_tab(self) -> QWidget:
-        """Contextual 'Markup' Ribbon tab with large WLPG tool icons and dynamic per-tool option cards."""
-        from src.ui.markup_overlay import (
-            ALL_LINE_KINDS,
-            ALL_SHAPE_KINDS,
-            _PhotoshopColorPickerWidget,
-            _SwatchButton,
-            get_markup_font_families,
-        )
-
-        page = _RibbonPage()
-        hbox = QHBoxLayout(page)
-        hbox.setContentsMargins(4, 2, 4, 2)
-        hbox.setSpacing(4)
-
-        self._mk_active_tool: str = "pen"
-        self._mk_active_shape: str = "rect"
-        self._mk_active_sticker: str = "smiley"
-        self._mk_active_stamp_kind: str = "watermark"
-        self._mk_line_style: str = "arrow"
-        self._mk_obscure_kind: str = "blur"
-        self._mk_obscure_mode: str = "brush"
-        self._mk_obscure_strength: int = 55
-        self._mk_magnifier_zoom: float = 2.5
-        self._mk_text_align: str = "left"
-        self._mk_opacity: float = 1.0
-        self._mk_bg_opacity: float = 0.85
-        self._mk_stroke_width: int = 16
-        self._mk_shape_filled: bool = False
-        self._mk_rotation_deg: float = 0.0
-        self._mk_primary_color: QColor = QColor(17, 17, 17)
-        self._mk_secondary_color: QColor = QColor(255, 255, 255)
-
-        # Group 1: Tools (Large WLPG buttons + Consistent Split Dropdowns for every tool with variants)
-        self.grp_mk_tools = _RibbonGroupBox("Tools", page)
-        self.mk_tool_group = QButtonGroup(self)
-        self.mk_tool_group.setExclusive(True)
-        self.mk_tool_buttons: dict[str, QToolButton] = {}
-        self.mk_category_buttons: dict[str, QToolButton] = {}
-
-        def _make_large_cat(label: str, icon_kind: str, cat_id: str, tip: str, fix_w: int = 48) -> QToolButton:
-            b = self._make_btn(label, icon_kind, self.grp_mk_tools, large=True, checkable=True)
-            b.setMinimumWidth(fix_w)
-            b.setFixedWidth(fix_w)
-            b._orig_min_w = fix_w
-            b.setToolTip(tip)
-            b.clicked.connect(lambda _chk=False, cid=cat_id: self._on_ribbon_mk_category_clicked(cid))
-            self.mk_tool_group.addButton(b)
-            self.mk_category_buttons[cat_id] = b
-            self.grp_mk_tools.content_layout.addWidget(b)
-            return b
-
-        self.btn_mk_select = _make_large_cat(
-            "Select",
-            "select_cursor",
-            "select",
-            "Select, move, resize, rotate, or double-click items\n• Hold Alt: temporary Select from any tool\n• V: switch to Select tool",
-            40,
-        )
-        self.btn_mk_pen = _make_large_cat("Pen", "pen", "pen", "Freehand pen & semi-transparent highlighter", 38)
-        self.btn_mk_pen.setChecked(True)
-        self.btn_mk_text = _make_large_cat("Text", "text", "text", "Text callouts & social captions", 38)
-
-        # Shapes Split Button (Visual 4x2 MS Paint-style popup gallery + Solid Fill toggle)
-        self._mk_shape_menu = QMenu(self)
-        self._mk_shape_menu_actions: dict[str, QAction] = {}
-        self.mk_shape_group = QButtonGroup(self)
-        self.mk_shape_group.setExclusive(True)
-        self.mk_shape_buttons: dict[str, QToolButton] = {}
-        from src.ui.markup_assets import RIBBON_SHAPE_SPECS, RIBBON_STICKER_SPECS
-
-        shape_specs = RIBBON_SHAPE_SPECS
-        self._mk_shape_icon_map = {sid: sico for sid, sico, _ in shape_specs}
-        shp_popup_w = QWidget(self._mk_shape_menu)
-        shp_popup_grid = QGridLayout(shp_popup_w)
-        shp_popup_grid.setContentsMargins(6, 6, 6, 6)
-        shp_popup_grid.setSpacing(4)
-        for idx, (s_id, s_ico, s_tip) in enumerate(shape_specs):
-            sb = QToolButton(shp_popup_w)
-            sb.setIcon(make_wlpg_icon(s_ico, 20))
-            sb.setIconSize(QSize(20, 20))
-            sb.setFixedSize(32, 30)
-            sb.setCheckable(True)
-            sb.setChecked(s_id == "rect")
-            sb.setCursor(Qt.PointingHandCursor)
-            sb.setToolTip(s_tip)
-            sb.clicked.connect(
-                lambda _c=False, sid=s_id: (self._mk_shape_menu.close(), self._on_ribbon_mk_shape_chosen(sid))
-            )
-            self.mk_shape_group.addButton(sb)
-            self.mk_shape_buttons[s_id] = sb
-            shp_popup_grid.addWidget(sb, idx // 4, idx % 4)
-        shp_wa = QWidgetAction(self._mk_shape_menu)
-        shp_wa.setDefaultWidget(shp_popup_w)
-        self._mk_shape_menu.addAction(shp_wa)
-        split_shp, self.btn_mk_shape, self.btn_mk_shape_drop = self._make_mk_split_tool_button(
-            "Shapes",
-            "rect",
-            "shapes",
-            "Geometric & callout shapes (hold Shift for 1:1 square/circle)",
-            self._mk_shape_menu,
-            fix_w=44,
-        )
-        self.mk_tool_group.addButton(self.btn_mk_shape)
-        self.mk_category_buttons["shapes"] = self.btn_mk_shape
-        self.grp_mk_tools.content_layout.addWidget(split_shp)
-
-        # Line Split Button
-        self._mk_line_menu = QMenu(self)
-        self._mk_line_menu_actions: dict[str, QAction] = {}
-        self.mk_line_buttons: dict[str, Any] = {}
-        line_specs = [
-            ("line", "line_plain", "Straight Line (Shift: 45° snap)"),
-            ("arrow", "arrow", "Directional Arrow"),
-            ("double_arrow", "line_double_arrow", "Double-Ended Arrow"),
-        ]
-        self._mk_line_icon_map = {lid: lico for lid, lico, _ in line_specs}
-        for l_id, l_ico, l_lbl in line_specs:
-            act = self._mk_line_menu.addAction(make_wlpg_icon(l_ico, 16), l_lbl)
-            act.setCheckable(True)
-            act.setChecked(l_id == "arrow")
-            act.triggered.connect(lambda _c=False, lid=l_id: self._on_ribbon_mk_line_chosen(lid))
-            self._mk_line_menu_actions[l_id] = act
-        split_line, self.btn_mk_line, self.btn_mk_line_drop = self._make_mk_split_tool_button(
-            "Line",
-            "arrow",
-            "line",
-            "Straight line, directional arrow, or double-ended arrow",
-            self._mk_line_menu,
-            fix_w=40,
-        )
-        self.mk_tool_group.addButton(self.btn_mk_line)
-        self.mk_category_buttons["line"] = self.btn_mk_line
-        self.grp_mk_tools.content_layout.addWidget(split_line)
-
-        # Obscure Split Button (Blur Brush / Blur Box / Mosaic Brush / Mosaic Box)
-        self._mk_obscure_menu = QMenu(self)
-        self._mk_obscure_menu_actions: dict[tuple[str, str], QAction] = {}
-        for okind, omode, oico, olbl in [
-            ("blur", "brush", "blur", "Blur Brush (Circular)"),
-            ("blur", "box", "rect", "Blur Box (Rectangle)"),
-            ("pixelate", "brush", "pixelate", "Mosaic Brush (Circular)"),
-            ("pixelate", "box", "pixelate", "Mosaic Box (Rectangle)"),
-        ]:
-            act = self._mk_obscure_menu.addAction(make_wlpg_icon(oico, 16), olbl)
-            act.setCheckable(True)
-            act.setChecked(okind == "blur" and omode == "brush")
-            act.triggered.connect(
-                lambda _c=False, k=okind, m=omode: self._on_ribbon_mk_obscure_variant(k, m)
-            )
-            self._mk_obscure_menu_actions[(okind, omode)] = act
-        split_obs, self.btn_mk_obscure, self.btn_mk_obscure_drop = self._make_mk_split_tool_button(
-            "Obscure",
-            "obscure",
-            "obscure",
-            "Privacy Blur & Mosaic (Circular brush or box region)",
-            self._mk_obscure_menu,
-            fix_w=48,
-        )
-        self.mk_tool_group.addButton(self.btn_mk_obscure)
-        self.mk_category_buttons["obscure"] = self.btn_mk_obscure
-        self.grp_mk_tools.content_layout.addWidget(split_obs)
-
-        # Stickers Split Button (Visual 4x4 popup gallery — works like Shapes, drag to draw)
-        self._mk_sticker_menu = QMenu(self)
-        self.mk_sticker_group = QButtonGroup(self)
-        self.mk_sticker_group.setExclusive(True)
-        self.mk_sticker_buttons: dict[str, QToolButton] = {}
-        sticker_specs = RIBBON_STICKER_SPECS
-        self._mk_sticker_icon_map = {sid: sico for sid, _lbl, sico in sticker_specs}
-        stk_popup_w = QWidget(self._mk_sticker_menu)
-        stk_popup_grid = QGridLayout(stk_popup_w)
-        stk_popup_grid.setContentsMargins(6, 6, 6, 6)
-        stk_popup_grid.setSpacing(4)
-        for idx, (st_id, st_lbl, st_ico) in enumerate(sticker_specs):
-            stb = QToolButton(stk_popup_w)
-            stb.setIcon(make_wlpg_icon(st_ico, 24))
-            stb.setIconSize(QSize(24, 24))
-            stb.setFixedSize(34, 34)
-            stb.setCheckable(True)
-            stb.setChecked(st_id == self._mk_active_sticker)
-            stb.setCursor(Qt.PointingHandCursor)
-            stb.setToolTip(f"{st_lbl} sticker — click & drag on photo to draw")
-            stb.clicked.connect(
-                lambda _c=False, sid=st_id: (
-                    self._mk_sticker_menu.close(),
-                    self._on_ribbon_mk_sticker_chosen(sid),
-                )
-            )
-            self.mk_sticker_group.addButton(stb)
-            self.mk_sticker_buttons[st_id] = stb
-            stk_popup_grid.addWidget(stb, idx // 4, idx % 4)
-        stk_wa = QWidgetAction(self._mk_sticker_menu)
-        stk_wa.setDefaultWidget(stk_popup_w)
-        self._mk_sticker_menu.addAction(stk_wa)
-        split_stk, self.btn_mk_stickers, self.btn_mk_stickers_drop = self._make_mk_split_tool_button(
-            "Stickers",
-            self._mk_sticker_icon_map.get(self._mk_active_sticker, "sticker_smiley"),
-            "stickers",
-            "Vector stickers — select a sticker and drag on photo to draw",
-            self._mk_sticker_menu,
-            fix_w=48,
-        )
-        self.mk_tool_group.addButton(self.btn_mk_stickers)
-        self.mk_category_buttons["stickers"] = self.btn_mk_stickers
-        self.grp_mk_tools.content_layout.addWidget(split_stk)
-
-        self.btn_mk_magnify = _make_large_cat("Magnify", "magnify", "magnify", "2-point circular zoom loupe callout", 46)
-
-        # Stamp Split Button (Place / Date / Camera / Watermark — updates Ribbon icon + editable preview box)
-        self._mk_stamp_menu = QMenu(self)
-        self._mk_stamp_action_group = QActionGroup(self)
-        self._mk_stamp_action_group.setExclusive(True)
-        self._mk_stamp_menu_actions: dict[str, QAction] = {}
-        self._mk_stamp_icon_map: dict[str, str] = {
-            "location": "geotag",
-            "date": "calendar",
-            "camera": "camera",
-            "step_number": "stamp_step",
-            "watermark": "stamp",
-        }
-        self._mk_stamp_placeholders: dict[str, str] = {
-            "location": "Place (GPS)",
-            "date": "Date taken",
-            "camera": "Camera EXIF",
-            "step_number": "1, 2, 3… (auto)",
-            "watermark": "Copyright",
-        }
-        self.act_mk_stamp_place = self._mk_stamp_menu.addAction(
-            make_wlpg_icon("geotag", 16), "Place (Auto GPS Location)"
-        )
-        self.act_mk_stamp_date = self._mk_stamp_menu.addAction(
-            make_wlpg_icon("calendar", 16), "Date Taken"
-        )
-        self.act_mk_stamp_cam = self._mk_stamp_menu.addAction(
-            make_wlpg_icon("camera", 16), "Camera & Lens EXIF"
-        )
-        self.act_mk_stamp_step = self._mk_stamp_menu.addAction(
-            make_wlpg_icon("stamp_step", 16), "Step Number (1, 2, 3…)"
-        )
-        self._mk_stamp_menu.addSeparator()
-        self.act_mk_stamp_wm = self._mk_stamp_menu.addAction(
-            make_wlpg_icon("stamp", 16), "Watermark / Copyright"
-        )
-        for skind, sact in (
-            ("location", self.act_mk_stamp_place),
-            ("date", self.act_mk_stamp_date),
-            ("camera", self.act_mk_stamp_cam),
-            ("step_number", self.act_mk_stamp_step),
-            ("watermark", self.act_mk_stamp_wm),
-        ):
-            sact.setCheckable(True)
-            sact.setChecked(skind == self._mk_active_stamp_kind)
-            self._mk_stamp_action_group.addAction(sact)
-            self._mk_stamp_menu_actions[skind] = sact
-            sact.triggered.connect(lambda _c=False, k=skind: self._on_ribbon_mk_stamp_kind_chosen(k))
-        split_smp, self.btn_mk_stamp, self.btn_mk_stamp_drop = self._make_mk_split_tool_button(
-            "Stamp",
-            "stamp",
-            "stamp",
-            "Auto Place / Date / Camera stamps & custom Watermark (edit text, then click Insert)",
-            self._mk_stamp_menu,
-            fix_w=44,
-        )
-        self.mk_tool_group.addButton(self.btn_mk_stamp)
-        self.mk_category_buttons["stamp"] = self.btn_mk_stamp
-        self.grp_mk_tools.content_layout.addWidget(split_smp)
-
-        # Aliases so existing tool_id queries find the owning large button
-        self.mk_tool_buttons["select"] = self.btn_mk_select
-        self.mk_tool_buttons["pen"] = self.btn_mk_pen
-        self.mk_tool_buttons["highlighter"] = self.btn_mk_pen
-        self.mk_tool_buttons["text"] = self.btn_mk_text
-        for sk in ALL_SHAPE_KINDS:
-            self.mk_tool_buttons[sk] = self.btn_mk_shape
-        for lk in ALL_LINE_KINDS:
-            self.mk_tool_buttons[lk] = self.btn_mk_line
-        self.mk_tool_buttons["blur"] = self.btn_mk_obscure
-        self.mk_tool_buttons["pixelate"] = self.btn_mk_obscure
-        self.mk_tool_buttons["sticker"] = self.btn_mk_stickers
-        self.mk_tool_buttons["magnify"] = self.btn_mk_magnify
-        self.mk_tool_buttons["magnifier"] = self.btn_mk_magnify
-
-        self.grp_mk_tools.adjust_to_content()
-        hbox.addWidget(self.grp_mk_tools)
-
-        # Group 2: Dynamic Adaptive Contextual Tool Options Card (Clean, spacious sliders — no duplicate grids!)
-        self.grp_mk_options = _RibbonGroupBox("Pen Options", page)
-        self.mk_options_stack = _AdaptiveStackedWidget(self.grp_mk_options)
-        self.mk_options_stack.setFixedHeight(70)
-        self._mk_option_page_indices: dict[str, int] = {}
-
-        def _make_opt_page() -> tuple[QWidget, QVBoxLayout, QHBoxLayout, QHBoxLayout]:
-            pw = QWidget(self.mk_options_stack)
-            pv = QVBoxLayout(pw)
-            pv.setContentsMargins(6, 4, 6, 3)
-            pv.setSpacing(6)
-            r0 = QHBoxLayout()
-            r0.setContentsMargins(0, 0, 0, 0)
-            r0.setSpacing(5)
-            r1 = QHBoxLayout()
-            r1.setContentsMargins(0, 0, 0, 0)
-            r1.setSpacing(5)
-            pv.addLayout(r0)
-            pv.addLayout(r1)
-            return pw, pv, r0, r1
-
-        self._mk_width_sliders: list[tuple[QSlider, QLabel]] = []
-        self._mk_opacity_sliders: list[tuple[QSlider, QLabel]] = []
-        self._mk_rotation_sliders: list[tuple[QSlider, QLabel, QToolButton]] = []
-        self._mk_option_separators: list[QFrame] = []
-
-        def _make_width_pair(parent_w: QWidget, w_px: int = 104, max_w: int = 150) -> tuple[QSlider, QLabel]:
-            sl = QSlider(Qt.Horizontal, parent_w)
-            sl.setRange(2, max_w)
-            sl.setValue(min(max_w, self._mk_stroke_width))
-            sl.setFixedWidth(w_px)
-            sl.setCursor(Qt.SizeHorCursor)
-            sl.setToolTip("Adjust size or thickness ([ and ] keys)")
-            sl.valueChanged.connect(self._on_ribbon_mk_width_changed)
-            lbl = QLabel(f"{self._mk_stroke_width}px", parent_w)
-            lbl.setFixedWidth(34)
-            lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            self._mk_width_sliders.append((sl, lbl))
-            return sl, lbl
-
-        def _make_opacity_pair(parent_w: QWidget, w_px: int = 104) -> tuple[QSlider, QLabel]:
-            sl = QSlider(Qt.Horizontal, parent_w)
-            sl.setRange(15, 100)
-            sl.setValue(int(round(self._mk_opacity * 100)))
-            sl.setFixedWidth(w_px)
-            sl.setCursor(Qt.SizeHorCursor)
-            sl.setToolTip("Adjust opacity (15%–100%)")
-            sl.valueChanged.connect(self._on_ribbon_mk_opacity_changed)
-            lbl = QLabel(f"{int(round(self._mk_opacity * 100))}%", parent_w)
-            lbl.setFixedWidth(34)
-            lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            self._mk_opacity_sliders.append((sl, lbl))
-            return sl, lbl
-
-        def _make_rotation_pair(
-            parent_w: QWidget,
-            w_px: int = 92,
-            tip: str = "Adjust rotation angle (-180° to 180°)",
-        ) -> tuple[QSlider, QLabel, QToolButton]:
-            sl = QSlider(Qt.Horizontal, parent_w)
-            sl.setRange(-180, 180)
-            sl.setValue(int(round(self._mk_rotation_deg)))
-            sl.setFixedWidth(w_px)
-            sl.setCursor(Qt.SizeHorCursor)
-            sl.setToolTip(tip)
-            sl.valueChanged.connect(lambda v, s=sl: self._on_ribbon_mk_rotation_slider_value(v, s))
-            sl.sliderReleased.connect(lambda s=sl: self._on_ribbon_mk_rotation_slider_released(s))
-            lbl = QLabel("0°", parent_w)
-            lbl.setFixedWidth(30)
-            lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            rb = QToolButton(parent_w)
-            rb.setIcon(make_wlpg_icon("restore", 14))
-            rb.setIconSize(QSize(14, 14))
-            rb.setFixedSize(22, 22)
-            rb.setCursor(Qt.PointingHandCursor)
-            rb.setToolTip("Reset rotation angle to 0°")
-            rb.clicked.connect(self.markup_rotation_reset_requested.emit)
-            self._mk_rotation_sliders.append((sl, lbl, rb))
-            return sl, lbl, rb
-
-        # --- Card 0: Pen Options (Size 2..150px + Opacity 15..100%) ---
-        pg_pen, _, pen_r0, pen_r1 = _make_opt_page()
-        sl_pw, lbl_pw = _make_width_pair(pg_pen, 108, 150)
-        sl_po, lbl_po = _make_opacity_pair(pg_pen, 108)
-        self.slider_mk_width = sl_pw
-        self.lbl_mk_width_val = lbl_pw
-        self.slider_mk_opacity = sl_po
-        self.lbl_mk_opacity_val = lbl_po
-        self.lbl_mk_size = QLabel("Size:", pg_pen)
-        self.lbl_mk_opacity = QLabel("Opacity:", pg_pen)
-        self.lbl_mk_size.setFixedWidth(50)
-        self.lbl_mk_opacity.setFixedWidth(50)
-        pen_r0.addWidget(self.lbl_mk_size)
-        pen_r0.addWidget(sl_pw)
-        pen_r0.addWidget(lbl_pw)
-        pen_r1.addWidget(self.lbl_mk_opacity)
-        pen_r1.addWidget(sl_po)
-        pen_r1.addWidget(lbl_po)
-        self._mk_option_page_indices["pen"] = self.mk_options_stack.addWidget(pg_pen)
-
-        # --- Card 1: Text Options (Spacious Typography + Size + Rotate; Background lives in its own Ribbon Group!) ---
-        pg_txt, txt_v, txt_r0, txt_r1 = _make_opt_page()
-        txt_v.setContentsMargins(4, 4, 4, 3)
-        txt_r0.setSpacing(3)
-        txt_r1.setSpacing(3)
-        self.cmb_mk_font = QComboBox(pg_txt)
-        self.cmb_mk_font.setFixedWidth(116)
-        self.cmb_mk_font.setFixedHeight(23)
-        self.cmb_mk_font.setToolTip("Font family for text callouts")
-        font_families = get_markup_font_families()
-        self.cmb_mk_font.addItems(font_families)
-        if "Segoe UI" in font_families:
-            self.cmb_mk_font.setCurrentText("Segoe UI")
-        self.cmb_mk_font.currentTextChanged.connect(self.markup_font_family_changed.emit)
-
-        self.btn_mk_bold = QToolButton(pg_txt)
-        self.btn_mk_bold.setText("B")
-        self.btn_mk_bold.setCheckable(True)
-        self.btn_mk_bold.setChecked(True)
-        self.btn_mk_bold.setFixedSize(22, 23)
-        self.btn_mk_bold.setCursor(Qt.PointingHandCursor)
-        self.btn_mk_bold.setToolTip("Bold text label")
-        self.btn_mk_bold.toggled.connect(lambda _c: self._emit_ribbon_mk_text_format())
-
-        self.btn_mk_italic = QToolButton(pg_txt)
-        self.btn_mk_italic.setText("I")
-        self.btn_mk_italic.setCheckable(True)
-        self.btn_mk_italic.setChecked(False)
-        self.btn_mk_italic.setFixedSize(22, 23)
-        self.btn_mk_italic.setCursor(Qt.PointingHandCursor)
-        self.btn_mk_italic.setToolTip("Italic text label")
-        self.btn_mk_italic.toggled.connect(lambda _c: self._emit_ribbon_mk_text_format())
-
-        self.mk_align_group = QButtonGroup(self)
-        self.mk_align_group.setExclusive(True)
-        self.btn_mk_align_left = QToolButton(pg_txt)
-        self.btn_mk_align_center = QToolButton(pg_txt)
-        self.btn_mk_align_right = QToolButton(pg_txt)
-        for al_btn, al_id, al_ico, al_tip in [
-            (self.btn_mk_align_left, "left", "align_left", "Align left inside box"),
-            (self.btn_mk_align_center, "center", "align_center", "Align center inside box"),
-            (self.btn_mk_align_right, "right", "align_right", "Align right inside box"),
-        ]:
-            al_btn.setIcon(make_wlpg_icon(al_ico, 15))
-            al_btn.setIconSize(QSize(15, 15))
-            al_btn.setCheckable(True)
-            al_btn.setChecked(al_id == "left")
-            al_btn.setFixedSize(22, 23)
-            al_btn.setCursor(Qt.PointingHandCursor)
-            al_btn.setToolTip(al_tip)
-            al_btn.clicked.connect(lambda _c=False, aid=al_id: self._set_ribbon_mk_text_align(aid))
-            self.mk_align_group.addButton(al_btn)
-
-        txt_r0.addWidget(self.cmb_mk_font)
-        txt_r0.addWidget(self.btn_mk_bold)
-        txt_r0.addWidget(self.btn_mk_italic)
-        txt_r0.addSpacing(2)
-        txt_r0.addWidget(self.btn_mk_align_left)
-        txt_r0.addWidget(self.btn_mk_align_center)
-        txt_r0.addWidget(self.btn_mk_align_right)
-        txt_r0.addStretch(1)
-
-        self._mk_text_size_presets: list[int] = [
-            12, 14, 16, 18, 21, 24, 28, 32, 36, 42, 48, 56, 64, 72, 80, 88, 96, 104, 120, 144, 168, 192, 240, 288, 360
-        ]
-        self.lbl_mk_txt_font = QLabel("Size:", pg_txt)
-        self.lbl_mk_txt_font.setFixedWidth(30)
-
-        size_pill = QFrame(pg_txt)
-        size_pill.setObjectName("MarkupTextSizePill")
-        size_pill.setFixedHeight(24)
-        self._mk_text_size_pill = size_pill
-        size_pill.setStyleSheet(
-            "QFrame#MarkupTextSizePill { background: #FFFFFF; border: 1px solid #B8C4D4; border-radius: 6px; }"
-            "QFrame#MarkupTextSizePill:hover { border-color: #60A5FA; }"
-        )
-        sp_h = QHBoxLayout(size_pill)
-        sp_h.setContentsMargins(1, 0, 1, 0)
-        sp_h.setSpacing(0)
-
-        self.btn_mk_txt_size_dec = QToolButton(size_pill)
-        self.btn_mk_txt_size_dec.setText("−")
-        self.btn_mk_txt_size_dec.setFixedSize(19, 22)
-        self.btn_mk_txt_size_dec.setCursor(Qt.PointingHandCursor)
-        self.btn_mk_txt_size_dec.setToolTip("Decrease text size")
-        self.btn_mk_txt_size_dec.setStyleSheet(
-            "QToolButton { border: none; background: transparent; font-size: 11pt; font-weight: 600; color: #334155; }"
-            "QToolButton:hover { background: #E2E8F0; border-radius: 4px; }"
-        )
-        self.btn_mk_txt_size_dec.clicked.connect(lambda: self._step_ribbon_mk_text_size(-1))
-
-        self.cmb_mk_txt_size = QComboBox(size_pill)
-        self.cmb_mk_txt_size.setEditable(True)
-        self.cmb_mk_txt_size.setInsertPolicy(QComboBox.NoInsert)
-        self.cmb_mk_txt_size.setFixedSize(44, 22)
-        self.cmb_mk_txt_size.setMaxVisibleItems(14)
-        self.cmb_mk_txt_size.setToolTip("Text font size (pt) — click for presets or type any size up to 440")
-        for pt in self._mk_text_size_presets:
-            self.cmb_mk_txt_size.addItem(str(pt), pt)
-        init_pt = max(10, int(round(self._mk_stroke_width * 2.2)))
-        self.cmb_mk_txt_size.setCurrentText(str(init_pt))
-        if self.cmb_mk_txt_size.lineEdit() is not None:
-            self.cmb_mk_txt_size.lineEdit().setAlignment(Qt.AlignCenter)
-            self.cmb_mk_txt_size.lineEdit().editingFinished.connect(self._on_ribbon_mk_text_size_edited)
-        self.cmb_mk_txt_size.setStyleSheet(
-            "QComboBox { border: none; background: transparent; color: #0F172A; "
-            "font-family: 'Segoe UI'; font-size: 9pt; font-weight: 600; padding: 0 2px 0 2px; }"
-            "QComboBox::drop-down { border: none; width: 0px; background: transparent; }"
-            "QComboBox::down-arrow { image: none; width: 0px; height: 0px; }"
-        )
-        self.cmb_mk_txt_size.activated.connect(self._on_ribbon_mk_text_size_activated)
-
-        self.btn_mk_txt_size_inc = QToolButton(size_pill)
-        self.btn_mk_txt_size_inc.setText("+")
-        self.btn_mk_txt_size_inc.setFixedSize(19, 22)
-        self.btn_mk_txt_size_inc.setCursor(Qt.PointingHandCursor)
-        self.btn_mk_txt_size_inc.setToolTip("Increase text size")
-        self.btn_mk_txt_size_inc.setStyleSheet(
-            "QToolButton { border: none; background: transparent; font-size: 11pt; font-weight: 600; color: #334155; }"
-            "QToolButton:hover { background: #E2E8F0; border-radius: 4px; }"
-        )
-        self.btn_mk_txt_size_inc.clicked.connect(lambda: self._step_ribbon_mk_text_size(+1))
-
-        sp_h.addWidget(self.btn_mk_txt_size_dec)
-        sp_h.addWidget(self.cmb_mk_txt_size)
-        sp_h.addWidget(self.btn_mk_txt_size_inc)
-
-        self.cmb_mk_text_style = QComboBox(pg_txt)
-        self.cmb_mk_text_style.setFixedWidth(124)
-        self.cmb_mk_text_style.setFixedHeight(23)
-        self.cmb_mk_text_style.setToolTip("Text style: Pill, Outline, Drop Shadow, or Plain")
-        self.cmb_mk_text_style.addItem(_make_mk_text_style_icon("pill"), "Pill", "pill")
-        self.cmb_mk_text_style.addItem(_make_mk_text_style_icon("outline"), "Outline", "outline")
-        self.cmb_mk_text_style.addItem(_make_mk_text_style_icon("shadow"), "Shadow", "shadow")
-        self.cmb_mk_text_style.addItem(_make_mk_text_style_icon("plain"), "Plain", "plain")
-        self.cmb_mk_text_style.currentIndexChanged.connect(self._on_ribbon_mk_text_style_changed)
-        txt_r1.addWidget(self.lbl_mk_txt_font)
-        txt_r1.addWidget(size_pill)
-        txt_r1.addSpacing(6)
-        txt_r1.addWidget(self.cmb_mk_text_style)
-        txt_r1.addStretch(1)
-        self._mk_option_page_indices["text"] = self.mk_options_stack.addWidget(pg_txt)
-
-        # --- Card 2: Shape Options (Balanced 2-column Office layout: Outline+Opacity | Style+Rotate) ---
-        pg_shp = QWidget(self.mk_options_stack)
-        shp_outer = QHBoxLayout(pg_shp)
-        shp_outer.setContentsMargins(6, 4, 6, 3)
-        shp_outer.setSpacing(8)
-
-        shp_left = QVBoxLayout()
-        shp_left.setContentsMargins(0, 0, 0, 0)
-        shp_left.setSpacing(6)
-        shp_lr0 = QHBoxLayout()
-        shp_lr0.setContentsMargins(0, 0, 0, 0)
-        shp_lr0.setSpacing(4)
-        shp_lr1 = QHBoxLayout()
-        shp_lr1.setContentsMargins(0, 0, 0, 0)
-        shp_lr1.setSpacing(4)
-        sl_sw, lbl_sw = _make_width_pair(pg_shp, 72, 64)
-        sl_so, lbl_so = _make_opacity_pair(pg_shp, 72)
-        self.lbl_mk_shp_w = QLabel("Outline:", pg_shp)
-        self.lbl_mk_shp_w.setFixedWidth(46)
-        self.lbl_mk_shp_o = QLabel("Opacity:", pg_shp)
-        self.lbl_mk_shp_o.setFixedWidth(46)
-        shp_lr0.addWidget(self.lbl_mk_shp_w)
-        shp_lr0.addWidget(sl_sw)
-        shp_lr0.addWidget(lbl_sw)
-        shp_lr1.addWidget(self.lbl_mk_shp_o)
-        shp_lr1.addWidget(sl_so)
-        shp_lr1.addWidget(lbl_so)
-        shp_left.addLayout(shp_lr0)
-        shp_left.addLayout(shp_lr1)
-
-        shp_sep = QFrame(pg_shp)
-        shp_sep.setFixedWidth(1)
-        shp_sep.setFixedHeight(50)
-        self._mk_option_separators.append(shp_sep)
-
-        shp_right = QVBoxLayout()
-        shp_right.setContentsMargins(0, 0, 0, 0)
-        shp_right.setSpacing(6)
-        shp_rr0 = QHBoxLayout()
-        shp_rr0.setContentsMargins(0, 0, 0, 0)
-        shp_rr0.setSpacing(4)
-        shp_rr1 = QHBoxLayout()
-        shp_rr1.setContentsMargins(0, 0, 0, 0)
-        shp_rr1.setSpacing(4)
-
-        self.lbl_mk_shp_fill = QLabel("Style:", pg_shp)
-        self.lbl_mk_shp_fill.setFixedWidth(40)
-        self.cmb_mk_shape_style = QComboBox(pg_shp)
-        self.cmb_mk_shape_style.setFixedWidth(114)
-        self.cmb_mk_shape_style.setFixedHeight(23)
-        self.cmb_mk_shape_style.setToolTip("Shape style — Fill uses Background colour")
-        self.cmb_mk_shape_style.addItem(_make_mk_shape_style_icon("outline"), "Outline", "outline")
-        self.cmb_mk_shape_style.addItem(_make_mk_shape_style_icon("solid"), "Solid", "solid")
-        self.cmb_mk_shape_style.addItem(_make_mk_shape_style_icon("both"), "Both", "both")
-        self.cmb_mk_shape_style.currentIndexChanged.connect(self._on_ribbon_mk_shape_style_changed)
-
-        # Hidden compatibility toggle kept synced with cmb_mk_shape_style for tests/menu
-        self.btn_mk_shape_fill = QToolButton(pg_shp)
-        self.btn_mk_shape_fill.setText("Fill")
-        self.btn_mk_shape_fill.setIcon(make_wlpg_icon("fill_bucket", 14))
-        self.btn_mk_shape_fill.setCheckable(True)
-        self.btn_mk_shape_fill.setChecked(False)
-        self.btn_mk_shape_fill.hide()
-        self.btn_mk_shape_fill.toggled.connect(self._on_ribbon_mk_shape_filled_toggled)
-
-        self.lbl_mk_shp_dash = QLabel("Line:", pg_shp)
-        self.lbl_mk_shp_dash.setFixedWidth(40)
-        self.cmb_mk_shape_dash = QComboBox(pg_shp)
-        self.cmb_mk_shape_dash.setFixedWidth(114)
-        self.cmb_mk_shape_dash.setFixedHeight(23)
-        self.cmb_mk_shape_dash.setToolTip("Shape border line style (Solid, Outlined, Dashed, Dotted)")
-        self.cmb_mk_shape_dash.addItem(_make_mk_dash_style_icon("solid"), "Solid", "solid")
-        self.cmb_mk_shape_dash.addItem(_make_mk_dash_style_icon("outlined"), "Outlined", "outlined")
-        self.cmb_mk_shape_dash.addItem(_make_mk_dash_style_icon("dashed"), "Dashed", "dashed")
-        self.cmb_mk_shape_dash.addItem(_make_mk_dash_style_icon("dotted"), "Dotted", "dotted")
-        self.cmb_mk_shape_dash.currentIndexChanged.connect(
-            lambda _i: self._on_ribbon_mk_dash_style_changed(str(self.cmb_mk_shape_dash.currentData() or "solid"))
-        )
-
-        shp_rr0.addWidget(self.lbl_mk_shp_fill)
-        shp_rr0.addWidget(self.cmb_mk_shape_style)
-        shp_rr0.addStretch(1)
-        shp_rr1.addWidget(self.lbl_mk_shp_dash)
-        shp_rr1.addWidget(self.cmb_mk_shape_dash)
-        shp_rr1.addStretch(1)
-        shp_right.addLayout(shp_rr0)
-        shp_right.addLayout(shp_rr1)
-
-        shp_outer.addLayout(shp_left)
-        shp_outer.addWidget(shp_sep, 0, Qt.AlignVCenter)
-        shp_outer.addLayout(shp_right)
-        self._mk_option_page_indices["shapes"] = self.mk_options_stack.addWidget(pg_shp)
-
-        # --- Card 3: Line Options (Width + Opacity | Line Dash Style) ---
-        pg_line = QWidget(self.mk_options_stack)
-        ln_outer = QHBoxLayout(pg_line)
-        ln_outer.setContentsMargins(6, 4, 6, 3)
-        ln_outer.setSpacing(8)
-        ln_left = QVBoxLayout()
-        ln_left.setContentsMargins(0, 0, 0, 0)
-        ln_left.setSpacing(6)
-        ln_r0 = QHBoxLayout()
-        ln_r0.setContentsMargins(0, 0, 0, 0)
-        ln_r0.setSpacing(4)
-        ln_r1 = QHBoxLayout()
-        ln_r1.setContentsMargins(0, 0, 0, 0)
-        ln_r1.setSpacing(4)
-        sl_lw, lbl_lw = _make_width_pair(pg_line, 86, 64)
-        sl_lo, lbl_lo = _make_opacity_pair(pg_line, 86)
-        self.lbl_mk_ln_w = QLabel("Width:", pg_line)
-        self.lbl_mk_ln_o = QLabel("Opacity:", pg_line)
-        self.lbl_mk_ln_w.setFixedWidth(48)
-        self.lbl_mk_ln_o.setFixedWidth(48)
-        ln_r0.addWidget(self.lbl_mk_ln_w)
-        ln_r0.addWidget(sl_lw)
-        ln_r0.addWidget(lbl_lw)
-        ln_r1.addWidget(self.lbl_mk_ln_o)
-        ln_r1.addWidget(sl_lo)
-        ln_r1.addWidget(lbl_lo)
-        ln_left.addLayout(ln_r0)
-        ln_left.addLayout(ln_r1)
-
-        ln_sep = QFrame(pg_line)
-        ln_sep.setFixedWidth(1)
-        ln_sep.setFixedHeight(50)
-        self._mk_option_separators.append(ln_sep)
-
-        ln_right = QVBoxLayout()
-        ln_right.setContentsMargins(0, 0, 0, 0)
-        ln_right.setSpacing(4)
-        self.lbl_mk_ln_dash = QLabel("Line Style:", pg_line)
-        self.cmb_mk_line_dash = QComboBox(pg_line)
-        self.cmb_mk_line_dash.setFixedWidth(106)
-        self.cmb_mk_line_dash.setFixedHeight(23)
-        self.cmb_mk_line_dash.setToolTip("Line stroke style (Solid, Outlined, Dashed, Dotted)")
-        self.cmb_mk_line_dash.addItem(_make_mk_dash_style_icon("solid"), "Solid", "solid")
-        self.cmb_mk_line_dash.addItem(_make_mk_dash_style_icon("outlined"), "Outlined", "outlined")
-        self.cmb_mk_line_dash.addItem(_make_mk_dash_style_icon("dashed"), "Dashed", "dashed")
-        self.cmb_mk_line_dash.addItem(_make_mk_dash_style_icon("dotted"), "Dotted", "dotted")
-        self.cmb_mk_line_dash.currentIndexChanged.connect(
-            lambda _i: self._on_ribbon_mk_dash_style_changed(str(self.cmb_mk_line_dash.currentData() or "solid"))
-        )
-        ln_right.addWidget(self.lbl_mk_ln_dash)
-        ln_right.addWidget(self.cmb_mk_line_dash)
-        ln_right.addStretch(1)
-
-        ln_outer.addLayout(ln_left)
-        ln_outer.addWidget(ln_sep, 0, Qt.AlignVCenter)
-        ln_outer.addLayout(ln_right)
-        self._mk_option_page_indices["line"] = self.mk_options_stack.addWidget(pg_line)
-
-        # --- Card 4: Obscure Options (Size hidden in Box mode; Strength always shown) ---
-        pg_obs, _, obs_r0, obs_r1 = _make_opt_page()
-        sl_ow, lbl_ow = _make_width_pair(pg_obs, 108, 150)
-        self.slider_mk_obs_size = sl_ow
-        self.lbl_mk_obs_sz_val = lbl_ow
-        self.slider_mk_obs_strength = QSlider(Qt.Horizontal, pg_obs)
-        self.slider_mk_obs_strength.setRange(15, 100)
-        self.slider_mk_obs_strength.setValue(self._mk_obscure_strength)
-        self.slider_mk_obs_strength.setFixedWidth(108)
-        self.slider_mk_obs_strength.setCursor(Qt.SizeHorCursor)
-        self.slider_mk_obs_strength.setToolTip("Adjust blur or mosaic pixelation strength (15%–100%)")
-        self.slider_mk_obs_strength.valueChanged.connect(self._on_ribbon_mk_obscure_strength_changed)
-        self.lbl_mk_obs_strength_val = QLabel(f"{self._mk_obscure_strength}%", pg_obs)
-        self.lbl_mk_obs_strength_val.setFixedWidth(34)
-        self.lbl_mk_obs_strength_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.lbl_mk_obs_sz = QLabel("Size:", pg_obs)
-        self.lbl_mk_obs_str = QLabel("Strength:", pg_obs)
-        self.lbl_mk_obs_sz.setFixedWidth(54)
-        self.lbl_mk_obs_str.setFixedWidth(54)
-        obs_r0.addWidget(self.lbl_mk_obs_sz)
-        obs_r0.addWidget(sl_ow)
-        obs_r0.addWidget(lbl_ow)
-        obs_r1.addWidget(self.lbl_mk_obs_str)
-        obs_r1.addWidget(self.slider_mk_obs_strength)
-        obs_r1.addWidget(self.lbl_mk_obs_strength_val)
-        self._mk_option_page_indices["obscure"] = self.mk_options_stack.addWidget(pg_obs)
-
-        # --- Card 5: Sticker Options (Opacity; rotation & resizing live on-canvas) ---
-        pg_stk, _, stk_r0, stk_r1 = _make_opt_page()
-        sl_sto, lbl_sto = _make_opacity_pair(pg_stk, 112)
-        self.lbl_mk_stk_o = QLabel("Opacity:", pg_stk)
-        self.lbl_mk_stk_o.setFixedWidth(50)
-        stk_r0.addWidget(self.lbl_mk_stk_o)
-        stk_r0.addWidget(sl_sto)
-        stk_r0.addWidget(lbl_sto)
-        stk_r0.addStretch(1)
-        self._mk_option_page_indices["stickers"] = self.mk_options_stack.addWidget(pg_stk)
-
-        # --- Card 6: Magnify Options (Zoom Slider 1.2x..5.0x + Circle Size Slider) ---
-        pg_mag, _, mag_r0, mag_r1 = _make_opt_page()
-        self.lbl_mk_mag_zoom = QLabel("Zoom:", pg_mag)
-        self.lbl_mk_mag_zoom.setFixedWidth(46)
-        self.slider_mk_mag_zoom = QSlider(Qt.Horizontal, pg_mag)
-        self.slider_mk_mag_zoom.setRange(12, 50)
-        self.slider_mk_mag_zoom.setValue(int(round(self._mk_magnifier_zoom * 10)))
-        self.slider_mk_mag_zoom.setFixedWidth(108)
-        self.slider_mk_mag_zoom.setCursor(Qt.SizeHorCursor)
-        self.slider_mk_mag_zoom.setToolTip("Adjust magnifier zoom factor (1.2x – 5.0x, or scroll mouse wheel)")
-        self.slider_mk_mag_zoom.valueChanged.connect(
-            lambda v: self._on_ribbon_mk_magnify_zoom_chosen(round(v / 10.0, 1))
-        )
-        self.lbl_mk_mag_zoom_val = QLabel(f"{self._mk_magnifier_zoom:.1f}x", pg_mag)
-        self.lbl_mk_mag_zoom_val.setFixedWidth(34)
-        self.lbl_mk_mag_zoom_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        mag_r0.addWidget(self.lbl_mk_mag_zoom)
-        mag_r0.addWidget(self.slider_mk_mag_zoom)
-        mag_r0.addWidget(self.lbl_mk_mag_zoom_val)
-
-        sl_mw, lbl_mw = _make_width_pair(pg_mag, 108, 48)
-        sl_mw.setToolTip("Adjust initial magnifier circle & loupe size ([ and ] keys)")
-        lbl_mw.setText(f"{int((45 + (min(48, self._mk_stroke_width) - 2) * 5) * 2)}px")
-        self.slider_mk_mag_size = sl_mw
-        self.lbl_mk_mag_sz_val = lbl_mw
-        self.lbl_mk_mag_sz = QLabel("Size:", pg_mag)
-        self.lbl_mk_mag_sz.setFixedWidth(46)
-        self.lbl_mk_mag_sz.setToolTip("Adjust initial magnifier circle & loupe size")
-        mag_r1.addWidget(self.lbl_mk_mag_sz)
-        mag_r1.addWidget(sl_mw)
-        mag_r1.addWidget(lbl_mw)
-        self._mk_option_page_indices["magnify"] = self.mk_options_stack.addWidget(pg_mag)
-
-        # --- Card 7: Watermark & Stamp Options (Place/Date/Camera/Watermark live in Stamp ▾ split menu) ---
-        pg_smp, _, smp_r0, smp_r1 = _make_opt_page()
-        self.txt_mk_watermark = QLineEdit(pg_smp)
-        self.txt_mk_watermark.setPlaceholderText("Copyright")
-        self.txt_mk_watermark.setFixedWidth(134)
-        self.txt_mk_watermark.setFixedHeight(23)
-        self.txt_mk_watermark.setToolTip("Edit stamp text before inserting (press Enter or click Insert)")
-        saved_wm = str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("markup/watermark_text", "") or "")
-        if saved_wm:
-            self.txt_mk_watermark.setText(saved_wm)
-
-        def _on_stamp_text_edited(txt: str) -> None:
-            if getattr(self, "_mk_active_stamp_kind", "watermark") == "watermark":
-                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("markup/watermark_text", txt.strip())
-
-        self.txt_mk_watermark.textChanged.connect(_on_stamp_text_edited)
-
-        def _on_insert_stamp_clicked() -> None:
-            kind = getattr(self, "_mk_active_stamp_kind", "watermark") or "watermark"
-            txt_val = self.txt_mk_watermark.text().strip()
-            if kind == "watermark":
-                qs = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-                qs.setValue("markup/watermark_text", txt_val)
-                qs.sync()
-            self.markup_stamp_requested.emit(kind, txt_val)
-
-        self._on_insert_mk_stamp = _on_insert_stamp_clicked
-        self.txt_mk_watermark.returnPressed.connect(_on_insert_stamp_clicked)
-        self.btn_mk_stamp_wm = QToolButton(pg_smp)
-        self.btn_mk_stamp_wm.setText("Insert")
-        self.btn_mk_stamp_wm.setIcon(make_wlpg_icon("stamp", 14))
-        self.btn_mk_stamp_wm.setIconSize(QSize(14, 14))
-        self.btn_mk_stamp_wm.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.btn_mk_stamp_wm.setFixedSize(68, 23)
-        self.btn_mk_stamp_wm.setCursor(Qt.PointingHandCursor)
-        self.btn_mk_stamp_wm.setToolTip("Insert the stamp text onto the photo (Enter)")
-        self.btn_mk_stamp_wm.clicked.connect(_on_insert_stamp_clicked)
-
-        self.cmb_mk_stamp_style = QComboBox(pg_smp)
-        self.cmb_mk_stamp_style.setFixedWidth(120)
-        self.cmb_mk_stamp_style.setFixedHeight(23)
-        self.cmb_mk_stamp_style.setToolTip("Stamp badge style (Pill, Outline, Shadow, Plain)")
-        self.cmb_mk_stamp_style.addItem(_make_mk_text_style_icon("pill"), "Pill", "pill")
-        self.cmb_mk_stamp_style.addItem(_make_mk_text_style_icon("outline"), "Outline", "outline")
-        self.cmb_mk_stamp_style.addItem(_make_mk_text_style_icon("shadow"), "Shadow", "shadow")
-        self.cmb_mk_stamp_style.addItem(_make_mk_text_style_icon("plain"), "Plain", "plain")
-        self.cmb_mk_stamp_style.currentIndexChanged.connect(
-            lambda idx: self.cmb_mk_text_style.setCurrentIndex(idx) if hasattr(self, "cmb_mk_text_style") else None
-        )
-        smp_r0.addWidget(self.txt_mk_watermark)
-        smp_r0.addWidget(self.cmb_mk_stamp_style)
-        smp_r0.addWidget(self.btn_mk_stamp_wm)
-
-        sl_smo, lbl_smo = _make_opacity_pair(pg_smp, 120)
-        self.lbl_mk_smp_op = QLabel("Opacity:", pg_smp)
-        self.lbl_mk_smp_op.setFixedWidth(52)
-        smp_r1.addWidget(self.lbl_mk_smp_op)
-        smp_r1.addWidget(sl_smo)
-        smp_r1.addWidget(lbl_smo)
-        smp_r1.addStretch(1)
-        self._mk_option_page_indices["stamp"] = self.mk_options_stack.addWidget(pg_smp)
-
-        # --- Card 8: Select Options (Edit Text / Duplicate / Delete; Ctrl+C/V works from any tool) ---
-        pg_sel, _, sel_r0, sel_r1 = _make_opt_page()
-        self.btn_mk_sel_edit_text = QToolButton(pg_sel)
-        self.btn_mk_sel_edit_text.setText("Edit Text")
-        self.btn_mk_sel_edit_text.setIcon(make_wlpg_icon("text", 14))
-        self.btn_mk_sel_edit_text.setIconSize(QSize(14, 14))
-        self.btn_mk_sel_edit_text.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.btn_mk_sel_edit_text.setFixedSize(82, 23)
-        self.btn_mk_sel_edit_text.setCursor(Qt.PointingHandCursor)
-        self.btn_mk_sel_edit_text.setToolTip("Edit text of selected Text or Stamp item (or double-click it)")
-        self.btn_mk_sel_edit_text.setEnabled(False)
-        self.btn_mk_sel_edit_text.clicked.connect(self.markup_edit_text_requested.emit)
-
-        self.btn_mk_sel_dup = QToolButton(pg_sel)
-        self.btn_mk_sel_dup.setText("Duplicate")
-        self.btn_mk_sel_dup.setIcon(make_wlpg_icon("duplicate", 14))
-        self.btn_mk_sel_dup.setIconSize(QSize(14, 14))
-        self.btn_mk_sel_dup.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.btn_mk_sel_dup.setFixedSize(90, 23)
-        self.btn_mk_sel_dup.setCursor(Qt.PointingHandCursor)
-        self.btn_mk_sel_dup.setToolTip("Duplicate selected markup item (Ctrl+D, or Ctrl+C / Ctrl+V from any tool)")
-        self.btn_mk_sel_dup.setEnabled(False)
-        self.btn_mk_sel_dup.clicked.connect(self.markup_duplicate_selected_requested.emit)
-
-        self.btn_mk_sel_delete = QToolButton(pg_sel)
-        self.btn_mk_sel_delete.setText("Delete")
-        self.btn_mk_sel_delete.setIcon(make_wlpg_icon("delete", 14))
-        self.btn_mk_sel_delete.setIconSize(QSize(14, 14))
-        self.btn_mk_sel_delete.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.btn_mk_sel_delete.setFixedSize(74, 23)
-        self.btn_mk_sel_delete.setCursor(Qt.PointingHandCursor)
-        self.btn_mk_sel_delete.setToolTip("Delete selected markup item (Del)")
-        self.btn_mk_sel_delete.setEnabled(False)
-        self.btn_mk_sel_delete.clicked.connect(self.markup_delete_selected_requested.emit)
-
-        sel_r0.addWidget(self.btn_mk_sel_edit_text)
-        sel_r0.addWidget(self.btn_mk_sel_dup)
-        sel_r0.addStretch(1)
-
-        sel_r1.addWidget(self.btn_mk_sel_delete)
-        sel_r1.addStretch(1)
-        self._mk_option_page_indices["select"] = self.mk_options_stack.addWidget(pg_sel)
-
-        self.grp_mk_options.content_layout.addWidget(self.mk_options_stack)
-        hbox.addWidget(self.grp_mk_options)
-
-        self._switch_mk_option_card("pen")
-
-        # Group 3: Colours (Dual Picker + 3x6 Larger 18px Swatches + Paint-style Rainbow Colour Wheel)
-        self.grp_mk_colors = _RibbonGroupBox("Colours", page)
-        colors_w = QWidget(self.grp_mk_colors)
-        colors_h = QHBoxLayout(colors_w)
-        colors_h.setContentsMargins(3, 2, 3, 2)
-        colors_h.setSpacing(4)
-
-        self.mk_color_picker = _PhotoshopColorPickerWidget(colors_w, large=True)
-        self.mk_color_picker.set_primary_color(self._mk_primary_color)
-        self.mk_color_picker.set_secondary_color(self._mk_secondary_color)
-        self.mk_color_picker.primary_color_changed.connect(self._on_ribbon_mk_primary_color)
-        self.mk_color_picker.secondary_color_changed.connect(self._on_ribbon_mk_secondary_color)
-        self.mk_color_picker.swap_requested.connect(self._on_ribbon_mk_colors_swapped)
-        colors_h.addWidget(self.mk_color_picker, 0, Qt.AlignVCenter)
-
-        swatches_w = QWidget(colors_w)
-        swatches_grid = QGridLayout(swatches_w)
-        swatches_grid.setContentsMargins(0, 1, 0, 1)
-        swatches_grid.setSpacing(3)
-        social_palette = [
-            ("#111111", "Black"),
-            ("#64748B", "Slate Grey"),
-            ("#FFFFFF", "White"),
-            ("#E53935", "Red"),
-            ("#FB8C00", "Orange"),
-            ("#FFB300", "Amber"),
-            ("#FFEB3B", "Yellow"),
-            ("#8BC34A", "Lime"),
-            ("#4CAF50", "Green"),
-            ("#009688", "Teal"),
-            ("#00BCD4", "Cyan"),
-            ("#2196F3", "Sky Blue"),
-            ("#3F51B5", "Indigo"),
-            ("#8E24AA", "Purple"),
-            ("#E91E63", "Pink"),
-            ("#F48FB1", "Soft Pink"),
-            ("#795548", "Brown"),
-            ("TRANSPARENT", "Transparent / None"),
-        ]
-        self.mk_swatch_buttons: dict[str, Any] = {}
-        for idx, (hex_col, name) in enumerate(social_palette):
-            col = QColor(0, 0, 0, 0) if hex_col == "TRANSPARENT" else QColor(hex_col)
-            btn_sw = _SwatchButton(col, name, swatches_w, size=18)
-            btn_sw.left_clicked.connect(self._on_ribbon_mk_primary_color)
-            btn_sw.right_clicked.connect(self._on_ribbon_mk_secondary_color)
-            swatches_grid.addWidget(btn_sw, idx // 6, idx % 6)
-            self.mk_swatch_buttons[hex_col.upper()] = btn_sw
-
-        colors_h.addWidget(swatches_w, 0, Qt.AlignVCenter)
-
-        # Standalone MS Paint-style Rainbow Colour Wheel with '+' badge
-        self.btn_mk_custom_color = QToolButton(colors_w)
-        self.btn_mk_custom_color.setFixedSize(36, 36)
-        self.btn_mk_custom_color.setIconSize(QSize(32, 32))
-        self.btn_mk_custom_color.setCursor(Qt.PointingHandCursor)
-        self.btn_mk_custom_color.setToolTip(
-            "Edit colours (Custom colour picker)\n• Left-click: Primary colour\n• Right-click: Secondary colour"
-        )
-        self.btn_mk_custom_color.clicked.connect(self._pick_ribbon_mk_primary_color)
-        self.btn_mk_custom_color.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.btn_mk_custom_color.customContextMenuRequested.connect(lambda _p: self._pick_ribbon_mk_secondary_color())
-        colors_h.addWidget(self.btn_mk_custom_color, 0, Qt.AlignVCenter)
-
-        self.grp_mk_colors.content_layout.addWidget(colors_w)
-        self.grp_mk_colors.adjust_to_content()
-        hbox.addWidget(self.grp_mk_colors)
-        self._update_ribbon_mk_color_indicators()
-
-        # Group 4: Edit (Undo & Clear)
-        self.grp_mk_edit = _RibbonGroupBox("Edit", page)
-        self.btn_mk_undo = self._make_btn("Undo", "undo", self.grp_mk_edit, large=True)
-        self.btn_mk_undo.setFixedWidth(42)
-        self.btn_mk_undo.setMinimumWidth(42)
-        self.btn_mk_undo.setToolTip("Undo last markup element (Ctrl+Z)")
-        self.btn_mk_undo.setEnabled(False)
-        self.btn_mk_undo.clicked.connect(self.markup_undo_requested.emit)
-
-        self.btn_mk_clear = self._make_btn("Clear", "eraser", self.grp_mk_edit, large=True)
-        self.btn_mk_clear.setFixedWidth(42)
-        self.btn_mk_clear.setMinimumWidth(42)
-        self.btn_mk_clear.setToolTip("Clear all annotations from photo")
-        self.btn_mk_clear.clicked.connect(self.markup_clear_requested.emit)
-
-        self.grp_mk_edit.content_layout.addWidget(self.btn_mk_undo)
-        self.grp_mk_edit.content_layout.addWidget(self.btn_mk_clear)
-        self.grp_mk_edit.adjust_to_content()
-        hbox.addWidget(self.grp_mk_edit)
-
-        # Group 5: Save & Close (Save + Split Save as Copy + Close Markup)
-        self.grp_mk_close = _RibbonGroupBox("Save & Close", page)
-        self.btn_mk_save = self._make_btn("Save", "save", self.grp_mk_close, large=True)
-        self.btn_mk_save.setFixedWidth(42)
-        self.btn_mk_save.setMinimumWidth(42)
-        self.btn_mk_save.setToolTip("Save changes to original photo (Ctrl+S)")
-        self.btn_mk_save.clicked.connect(self.markup_save_requested.emit)
-
-        split_mk_copy, self.btn_mk_save_copy = self._make_split_save_copy_button(self.grp_mk_close)
-
-        self.btn_mk_close = self._make_btn("Close\nMarkup", "close_file", self.grp_mk_close, large=True)
-        self.btn_mk_close.setFixedWidth(48)
-        self.btn_mk_close.setMinimumWidth(48)
-        self.btn_mk_close.setToolTip("Finish markup session (Esc)")
-        self.btn_mk_close.clicked.connect(self.markup_close_requested.emit)
-
-        self.grp_mk_close.content_layout.addWidget(self.btn_mk_save)
-        self.grp_mk_close.content_layout.addWidget(split_mk_copy)
-        self.grp_mk_close.content_layout.addWidget(self.btn_mk_close)
-        self.grp_mk_close.adjust_to_content()
-        hbox.addWidget(self.grp_mk_close)
-
-        hbox.addStretch(1)
-        if not getattr(self, "_defer_stylesheet", False):
-            self._apply_markup_tab_theme(getattr(self, "_dark_mode", False))
-        return page
+        return _markup_tab._build_markup_tab(self)
 
     def _switch_mk_option_card(self, cat_id: str) -> None:
-        titles = {
-            "select": "Select Options",
-            "pen": "Pen Options",
-            "text": "Text",
-            "shapes": "Shape Options",
-            "line": "Line Options",
-            "obscure": "Obscure Options",
-            "stickers": "Sticker Options",
-            "magnify": "Magnify Options",
-            "stamp": "Watermark & Stamp",
-        }
-        idx = getattr(self, "_mk_option_page_indices", {}).get(cat_id, 0)
-        if hasattr(self, "mk_options_stack"):
-            self.mk_options_stack.setCurrentIndex(idx)
-            cur_wgt = self.mk_options_stack.currentWidget()
-            if cur_wgt is not None:
-                lay = cur_wgt.layout()
-                if lay is not None:
-                    lay.invalidate()
-                    lay.activate()
-                target_w = max(120, cur_wgt.sizeHint().width())
-                self.mk_options_stack.setFixedWidth(target_w)
-            self.mk_options_stack.updateGeometry()
-        if hasattr(self, "grp_mk_options"):
-            self.grp_mk_options.setTitle(titles.get(cat_id, "Tool Options"))
-            self.grp_mk_options.adjust_to_content()
-        if hasattr(self, "grp_mk_text_bg"):
-            self.grp_mk_text_bg.setVisible(cat_id == "text")
-            if cat_id == "text":
-                self.grp_mk_text_bg.adjust_to_content()
-        btn = getattr(self, "mk_category_buttons", {}).get(cat_id)
-        if btn is not None and not btn.isChecked():
-            btn.blockSignals(True)
-            btn.setChecked(True)
-            btn.blockSignals(False)
+        return _markup_tab._switch_mk_option_card(self, cat_id)
 
     def _on_ribbon_mk_category_clicked(self, cat_id: str) -> None:
-        self._switch_mk_option_card(cat_id)
-        if cat_id == "select":
-            self._mk_active_tool = "select"
-            self.markup_tool_changed.emit("select")
-        elif cat_id == "pen":
-            self._mk_active_tool = "pen"
-            self.markup_tool_changed.emit("pen")
-        elif cat_id == "text":
-            self._mk_active_tool = "text"
-            self.markup_tool_changed.emit("text")
-        elif cat_id == "shapes":
-            self._mk_active_tool = self._mk_active_shape
-            self.markup_tool_changed.emit(self._mk_active_shape)
-        elif cat_id == "line":
-            self._mk_active_tool = self._mk_line_style
-            self.markup_tool_changed.emit(self._mk_line_style)
-        elif cat_id == "obscure":
-            self._mk_active_tool = self._mk_obscure_kind
-            self.markup_tool_changed.emit(self._mk_obscure_kind)
-            self.markup_obscure_mode_changed.emit(self._mk_obscure_mode)
-        elif cat_id == "stickers":
-            self._mk_active_tool = "sticker"
-            self.markup_sticker_requested.emit(self._mk_active_sticker)
-            self.markup_tool_changed.emit("sticker")
-        elif cat_id == "magnify":
-            self._mk_active_tool = "magnify"
-            self.markup_tool_changed.emit("magnify")
-        elif cat_id == "stamp":
-            self._mk_active_tool = "text"
-            self.markup_stamp_kind_selected.emit(getattr(self, "_mk_active_stamp_kind", "watermark"))
+        return _markup_tab._on_ribbon_mk_category_clicked(self, cat_id)
 
     def _on_ribbon_mk_stamp_kind_chosen(self, stamp_kind: str) -> None:
-        kind = (stamp_kind or "watermark").strip().lower()
-        if kind not in ("location", "date", "camera", "step_number", "watermark"):
-            kind = "watermark"
-        self._mk_active_stamp_kind = kind
-        act = getattr(self, "_mk_stamp_menu_actions", {}).get(kind)
-        if act is not None and not act.isChecked():
-            act.blockSignals(True)
-            act.setChecked(True)
-            act.blockSignals(False)
-        ico_kind = getattr(self, "_mk_stamp_icon_map", {}).get(kind, "stamp")
-        if hasattr(self, "btn_mk_stamp"):
-            self.btn_mk_stamp._icon_kind = ico_kind
-            self.btn_mk_stamp.setIcon(make_wlpg_icon(ico_kind, 28))
-        if hasattr(self, "btn_mk_stamp_wm"):
-            self.btn_mk_stamp_wm.setIcon(make_wlpg_icon(ico_kind, 14))
-        if hasattr(self, "txt_mk_watermark"):
-            self.txt_mk_watermark.setPlaceholderText(
-                getattr(self, "_mk_stamp_placeholders", {}).get(kind, "Copyright")
-            )
-        self._switch_mk_option_card("stamp")
-        self.markup_stamp_kind_selected.emit(kind)
+        return _markup_tab._on_ribbon_mk_stamp_kind_chosen(self, stamp_kind)
 
     def set_markup_stamp_preview_text(self, text: str) -> None:
-        """Populates the editable Stamp text box without overwriting saved watermark QSettings."""
-        if hasattr(self, "txt_mk_watermark"):
-            self.txt_mk_watermark.blockSignals(True)
-            self.txt_mk_watermark.setText(str(text or ""))
-            self.txt_mk_watermark.blockSignals(False)
+        return _markup_tab.set_markup_stamp_preview_text(self, text)
 
     def _apply_ribbon_mk_pen_preset(self, opacity: float, width: int) -> None:
-        self._mk_active_tool = "pen"
-        self.markup_tool_changed.emit("pen")
-        self._on_ribbon_mk_width_changed(width)
-        self._on_ribbon_mk_opacity_changed(int(round(opacity * 100)))
+        return _markup_tab._apply_ribbon_mk_pen_preset(self, opacity, width)
 
     def _on_ribbon_mk_sticker_chosen(self, sticker_id: str) -> None:
-        from src.ui.markup_overlay import ALL_STICKER_IDS
-
-        sid = (sticker_id or "smiley").strip().lower()
-        if sid not in ALL_STICKER_IDS:
-            return
-        self._mk_active_sticker = sid
-        self._mk_active_tool = "sticker"
-        stb = getattr(self, "mk_sticker_buttons", {}).get(sid)
-        if stb is not None:
-            stb.blockSignals(True)
-            stb.setChecked(True)
-            stb.blockSignals(False)
-        ico_kind = getattr(self, "_mk_sticker_icon_map", {}).get(sid, f"sticker_{sid}")
-        if hasattr(self, "btn_mk_stickers"):
-            self.btn_mk_stickers._icon_kind = ico_kind
-            self.btn_mk_stickers.setIcon(make_wlpg_icon(ico_kind, 28))
-        self._switch_mk_option_card("stickers")
-        self.markup_sticker_requested.emit(sid)
+        return _markup_tab._on_ribbon_mk_sticker_chosen(self, sticker_id)
 
     def _on_ribbon_mk_shape_chosen(self, shape_id: str) -> None:
-        from src.ui.markup_overlay import ALL_SHAPE_KINDS
-
-        if shape_id in ALL_SHAPE_KINDS:
-            self._mk_active_shape = shape_id
-            self._mk_active_tool = shape_id
-            sb = getattr(self, "mk_shape_buttons", {}).get(shape_id)
-            if sb is not None:
-                sb.blockSignals(True)
-                sb.setChecked(True)
-                sb.blockSignals(False)
-            for s_id, act in getattr(self, "_mk_shape_menu_actions", {}).items():
-                act.setChecked(s_id == shape_id)
-            ico_kind = getattr(self, "_mk_shape_icon_map", {}).get(shape_id, "rect")
-            if hasattr(self, "btn_mk_shape"):
-                self.btn_mk_shape._icon_kind = ico_kind
-                self.btn_mk_shape.setIcon(make_wlpg_icon(ico_kind, 28))
-            self._switch_mk_option_card("shapes")
-            self.markup_shape_changed.emit(shape_id)
+        return _markup_tab._on_ribbon_mk_shape_chosen(self, shape_id)
 
     def _on_ribbon_mk_shape_style_changed(self, _idx: int) -> None:
-        if not hasattr(self, "cmb_mk_shape_style"):
-            return
-        mode = str(self.cmb_mk_shape_style.currentData() or "outline")
-        if mode == "outline":
-            if self._mk_stroke_width <= 0:
-                self._on_ribbon_mk_width_changed(4)
-            self._on_ribbon_mk_shape_filled_toggled(False)
-        elif mode == "both":
-            if self._mk_stroke_width <= 0:
-                self._on_ribbon_mk_width_changed(4)
-            self._on_ribbon_mk_shape_filled_toggled(True)
-        elif mode == "solid":
-            self._on_ribbon_mk_shape_filled_toggled(True)
-            self.markup_stroke_width_changed.emit(0)
+        return _markup_tab._on_ribbon_mk_shape_style_changed(self, _idx)
 
     def _on_ribbon_mk_shape_filled_toggled(self, checked: bool) -> None:
-        self._mk_shape_filled = bool(checked)
-        if hasattr(self, "btn_mk_shape_fill") and self.btn_mk_shape_fill.isChecked() != self._mk_shape_filled:
-            self.btn_mk_shape_fill.blockSignals(True)
-            self.btn_mk_shape_fill.setChecked(self._mk_shape_filled)
-            self.btn_mk_shape_fill.blockSignals(False)
-        if hasattr(self, "_act_mk_shape_fill_menu") and self._act_mk_shape_fill_menu.isChecked() != self._mk_shape_filled:
-            self._act_mk_shape_fill_menu.blockSignals(True)
-            self._act_mk_shape_fill_menu.setChecked(self._mk_shape_filled)
-            self._act_mk_shape_fill_menu.blockSignals(False)
-        if hasattr(self, "cmb_mk_shape_style"):
-            cur_mode = str(self.cmb_mk_shape_style.currentData() or "outline")
-            if self._mk_shape_filled and cur_mode == "outline":
-                self.cmb_mk_shape_style.blockSignals(True)
-                idx_both = self.cmb_mk_shape_style.findData("both")
-                self.cmb_mk_shape_style.setCurrentIndex(idx_both if idx_both >= 0 else 2)
-                self.cmb_mk_shape_style.blockSignals(False)
-            elif not self._mk_shape_filled and cur_mode != "outline":
-                self.cmb_mk_shape_style.blockSignals(True)
-                self.cmb_mk_shape_style.setCurrentIndex(0)
-                self.cmb_mk_shape_style.blockSignals(False)
-        self.markup_shape_filled_changed.emit(self._mk_shape_filled)
+        return _markup_tab._on_ribbon_mk_shape_filled_toggled(self, checked)
 
     def _on_ribbon_mk_dash_style_changed(self, dash_style: str) -> None:
-        norm = (dash_style or "solid").strip().lower()
-        if norm not in ("solid", "outlined", "dashed", "dotted"):
-            norm = "solid"
-        self._mk_dash_style = norm
-        for attr in ("cmb_mk_shape_dash", "cmb_mk_line_dash"):
-            cmb = getattr(self, attr, None)
-            if cmb is not None:
-                idx = cmb.findData(norm)
-                if idx >= 0 and cmb.currentIndex() != idx:
-                    cmb.blockSignals(True)
-                    cmb.setCurrentIndex(idx)
-                    cmb.blockSignals(False)
-        self.markup_dash_style_changed.emit(norm)
+        return _markup_tab._on_ribbon_mk_dash_style_changed(self, dash_style)
 
     def _on_ribbon_mk_line_chosen(self, line_id: str) -> None:
-        from src.ui.markup_overlay import ALL_LINE_KINDS
-
-        if line_id in ALL_LINE_KINDS:
-            self._mk_line_style = line_id
-            self._mk_active_tool = line_id
-            for l_id, act in getattr(self, "_mk_line_menu_actions", {}).items():
-                act.setChecked(l_id == line_id)
-            ico_kind = getattr(self, "_mk_line_icon_map", {}).get(line_id, "arrow")
-            if hasattr(self, "btn_mk_line"):
-                self.btn_mk_line._icon_kind = ico_kind
-                self.btn_mk_line.setIcon(make_wlpg_icon(ico_kind, 28))
-            self._switch_mk_option_card("line")
-            self.markup_line_style_changed.emit(line_id)
-            self.markup_tool_changed.emit(line_id)
+        return _markup_tab._on_ribbon_mk_line_chosen(self, line_id)
 
     def _sync_mk_obscure_size_visibility(self) -> None:
-        is_brush = getattr(self, "_mk_obscure_mode", "brush") == "brush"
-        for attr in ("lbl_mk_obs_sz", "slider_mk_obs_size", "lbl_mk_obs_sz_val"):
-            w = getattr(self, attr, None)
-            if w is not None:
-                w.setVisible(is_brush)
+        return _markup_tab._sync_mk_obscure_size_visibility(self)
 
     def _on_ribbon_mk_obscure_variant(self, kind: str, mode: str) -> None:
-        if kind in ("blur", "pixelate") and mode in ("brush", "box"):
-            self._mk_obscure_kind = kind
-            self._mk_obscure_mode = mode
-            self._mk_active_tool = kind
-            for (k, m), act in getattr(self, "_mk_obscure_menu_actions", {}).items():
-                act.setChecked(k == kind and m == mode)
-            if hasattr(self, "btn_mk_obscure"):
-                ico_k = "blur" if kind == "blur" else "pixelate"
-                self.btn_mk_obscure._icon_kind = ico_k
-                self.btn_mk_obscure.setIcon(make_wlpg_icon(ico_k, 28))
-            self._sync_mk_obscure_size_visibility()
-            self._switch_mk_option_card("obscure")
-            self.markup_obscure_mode_changed.emit(mode)
-            self.markup_tool_changed.emit(kind)
+        return _markup_tab._on_ribbon_mk_obscure_variant(self, kind, mode)
 
     def _on_ribbon_mk_obscure_kind(self, kind: str) -> None:
-        self._on_ribbon_mk_obscure_variant(kind, self._mk_obscure_mode)
+        return _markup_tab._on_ribbon_mk_obscure_kind(self, kind)
 
     def _on_ribbon_mk_obscure_mode(self, mode: str) -> None:
-        self._on_ribbon_mk_obscure_variant(self._mk_obscure_kind, mode)
+        return _markup_tab._on_ribbon_mk_obscure_mode(self, mode)
 
     def _on_ribbon_mk_obscure_strength_changed(self, val: int) -> None:
-        clamped = max(15, min(100, int(val)))
-        self._mk_obscure_strength = clamped
-        if hasattr(self, "lbl_mk_obs_strength_val"):
-            self.lbl_mk_obs_strength_val.setText(f"{clamped}%")
-        self.markup_obscure_strength_changed.emit(clamped)
+        return _markup_tab._on_ribbon_mk_obscure_strength_changed(self, val)
 
     def _on_ribbon_mk_magnify_zoom_chosen(self, zoom_val: float) -> None:
-        clamped = max(1.2, min(5.0, round(float(zoom_val), 1)))
-        self._mk_magnifier_zoom = clamped
-        if hasattr(self, "lbl_mk_mag_zoom_val"):
-            self.lbl_mk_mag_zoom_val.setText(f"{clamped:.1f}x")
-        if hasattr(self, "slider_mk_mag_zoom"):
-            sv = int(round(clamped * 10))
-            if self.slider_mk_mag_zoom.value() != sv:
-                self.slider_mk_mag_zoom.blockSignals(True)
-                self.slider_mk_mag_zoom.setValue(sv)
-                self.slider_mk_mag_zoom.blockSignals(False)
-        self.markup_magnifier_zoom_changed.emit(self._mk_magnifier_zoom)
+        return _markup_tab._on_ribbon_mk_magnify_zoom_chosen(self, zoom_val)
 
-    def _on_ribbon_mk_rotation_slider_value(self, deg_val: int, src_slider: QSlider | None = None) -> None:
-        clamped = max(-180, min(180, int(round(float(deg_val)))))
-        self._mk_rotation_deg = float(clamped)
-        txt = f"{clamped}°" if clamped != 0 else "0°"
-        for sl, lbl, _rst in getattr(self, "_mk_rotation_sliders", []):
-            if sl is not src_slider and sl.value() != clamped:
-                sl.blockSignals(True)
-                sl.setValue(clamped)
-                sl.blockSignals(False)
-            lbl.setText(txt)
-        if src_slider is not None and src_slider.isSliderDown():
-            self.markup_rotation_preview_changed.emit(self._mk_rotation_deg)
-        else:
-            self.markup_rotation_changed.emit(self._mk_rotation_deg)
+    def _on_ribbon_mk_rotation_slider_value(self, deg_val: int, src_slider: QSlider | None=None) -> None:
+        return _markup_tab._on_ribbon_mk_rotation_slider_value(self, deg_val, src_slider)
 
     def _on_ribbon_mk_rotation_slider_released(self, src_slider: QSlider) -> None:
-        clamped = max(-180, min(180, int(src_slider.value())))
-        self._mk_rotation_deg = float(clamped)
-        self.markup_rotation_changed.emit(self._mk_rotation_deg)
+        return _markup_tab._on_ribbon_mk_rotation_slider_released(self, src_slider)
 
     def _on_ribbon_mk_rotation_changed(self, deg_val: int) -> None:
-        self._on_ribbon_mk_rotation_slider_value(deg_val, None)
+        return _markup_tab._on_ribbon_mk_rotation_changed(self, deg_val)
 
     def _apply_ribbon_mk_text_pt(self, pt: int) -> None:
-        clamped_pt = max(10, min(440, int(pt)))
-        sw = max(2, min(200, int(round(clamped_pt / 2.2))))
-        if hasattr(self, "cmb_mk_txt_size"):
-            self.cmb_mk_txt_size.blockSignals(True)
-            self.cmb_mk_txt_size.setCurrentText(str(clamped_pt))
-            self.cmb_mk_txt_size.blockSignals(False)
-        self._on_ribbon_mk_width_changed(sw, keep_txt_pt=clamped_pt)
+        return _markup_tab._apply_ribbon_mk_text_pt(self, pt)
 
     def _step_ribbon_mk_text_size(self, delta: int) -> None:
-        presets = getattr(self, "_mk_text_size_presets", [12, 16, 24, 36, 48, 72, 96, 144, 240])
-        try:
-            cur = int(round(float(self.cmb_mk_txt_size.currentText().strip())))
-        except Exception:
-            cur = max(10, int(round(self._mk_stroke_width * 2.2)))
-        if delta > 0:
-            nxt = next((p for p in presets if p > cur), min(440, cur + 16))
-        else:
-            nxt = next((p for p in reversed(presets) if p < cur), max(10, cur - 4))
-        self._apply_ribbon_mk_text_pt(nxt)
+        return _markup_tab._step_ribbon_mk_text_size(self, delta)
 
     def _on_ribbon_mk_text_size_activated(self, idx: int) -> None:
-        if not hasattr(self, "cmb_mk_txt_size"):
-            return
-        pt = self.cmb_mk_txt_size.itemData(idx)
-        if pt is not None:
-            self._apply_ribbon_mk_text_pt(int(pt))
+        return _markup_tab._on_ribbon_mk_text_size_activated(self, idx)
 
     def _on_ribbon_mk_text_size_edited(self) -> None:
-        if not hasattr(self, "cmb_mk_txt_size"):
-            return
-        txt = self.cmb_mk_txt_size.currentText().strip()
-        try:
-            pt = int(round(float(txt)))
-        except ValueError:
-            pt = max(10, int(round(self._mk_stroke_width * 2.2)))
-        self._apply_ribbon_mk_text_pt(pt)
+        return _markup_tab._on_ribbon_mk_text_size_edited(self)
 
-    def _on_ribbon_mk_width_changed(self, val: int, *, keep_txt_pt: int | None = None) -> None:
-        clamped = max(2, min(200, int(val)))
-        self._mk_stroke_width = clamped
-        mag_lbl = getattr(self, "lbl_mk_mag_sz_val", None)
-        for sl, lbl in getattr(self, "_mk_width_sliders", []):
-            sl_val = min(sl.maximum(), clamped)
-            if sl.value() != sl_val:
-                sl.blockSignals(True)
-                sl.setValue(sl_val)
-                sl.blockSignals(False)
-            if lbl is mag_lbl:
-                lbl.setText(f"{int((45 + (sl_val - 2) * 5) * 2)}px")
-            else:
-                lbl.setText(f"{sl_val}px")
-        if hasattr(self, "cmb_mk_txt_size"):
-            pt_val = keep_txt_pt if keep_txt_pt is not None else max(10, int(round(clamped * 2.2)))
-            self.cmb_mk_txt_size.blockSignals(True)
-            self.cmb_mk_txt_size.setCurrentText(str(pt_val))
-            self.cmb_mk_txt_size.blockSignals(False)
-        self.markup_stroke_width_changed.emit(clamped)
+    def _on_ribbon_mk_width_changed(self, val: int, *, keep_txt_pt: int | None=None) -> None:
+        return _markup_tab._on_ribbon_mk_width_changed(self, val, keep_txt_pt=keep_txt_pt)
 
     def _on_ribbon_mk_opacity_changed(self, val: int) -> None:
-        clamped = max(15, min(100, int(val)))
-        self._mk_opacity = round(clamped / 100.0, 2)
-        for sl, lbl in getattr(self, "_mk_opacity_sliders", []):
-            if sl.value() != clamped:
-                sl.blockSignals(True)
-                sl.setValue(clamped)
-                sl.blockSignals(False)
-            lbl.setText(f"{clamped}%")
-        self.markup_opacity_changed.emit(self._mk_opacity)
+        return _markup_tab._on_ribbon_mk_opacity_changed(self, val)
 
     def _on_ribbon_mk_bg_opacity_changed(self, val: int) -> None:
-        clamped = max(0, min(100, int(val)))
-        self._mk_bg_opacity = round(clamped / 100.0, 2)
-        if hasattr(self, "lbl_mk_bg_opacity_val"):
-            self.lbl_mk_bg_opacity_val.setText(f"{clamped}%")
-        self.markup_bg_opacity_changed.emit(self._mk_bg_opacity)
+        return _markup_tab._on_ribbon_mk_bg_opacity_changed(self, val)
 
     def _on_ribbon_mk_text_style_changed(self, _idx: int) -> None:
-        if hasattr(self, "cmb_mk_text_style"):
-            style = str(self.cmb_mk_text_style.currentData() or "pill")
-            self.markup_text_style_changed.emit(style)
+        return _markup_tab._on_ribbon_mk_text_style_changed(self, _idx)
 
     def _set_ribbon_mk_text_align(self, align_id: str) -> None:
-        norm = (align_id or "left").strip().lower()
-        if norm not in ("left", "center", "right"):
-            norm = "left"
-        self._mk_text_align = norm
-        for a_name, attr in (("left", "btn_mk_align_left"), ("center", "btn_mk_align_center"), ("right", "btn_mk_align_right")):
-            ab = getattr(self, attr, None)
-            if ab is not None:
-                ab.blockSignals(True)
-                ab.setChecked(a_name == norm)
-                ab.blockSignals(False)
-        self.markup_text_align_changed.emit(norm)
+        return _markup_tab._set_ribbon_mk_text_align(self, align_id)
 
     def _emit_ribbon_mk_text_format(self) -> None:
-        is_b = bool(self.btn_mk_bold.isChecked()) if hasattr(self, "btn_mk_bold") else True
-        is_i = bool(self.btn_mk_italic.isChecked()) if hasattr(self, "btn_mk_italic") else False
-        self.markup_text_format_changed.emit(is_b, is_i)
+        return _markup_tab._emit_ribbon_mk_text_format(self)
 
     def _on_ribbon_mk_primary_color(self, col: QColor) -> None:
-        if not col.isValid():
-            return
-        self._mk_primary_color = QColor(col)
-        if hasattr(self, "mk_color_picker"):
-            self.mk_color_picker.blockSignals(True)
-            self.mk_color_picker.set_primary_color(col)
-            self.mk_color_picker.blockSignals(False)
-        self._update_ribbon_mk_color_indicators()
-        self.markup_primary_color_changed.emit(QColor(col))
+        return _markup_tab._on_ribbon_mk_primary_color(self, col)
 
     def _on_ribbon_mk_secondary_color(self, col: QColor) -> None:
-        if not col.isValid():
-            return
-        self._mk_secondary_color = QColor(col)
-        if hasattr(self, "mk_color_picker"):
-            self.mk_color_picker.blockSignals(True)
-            self.mk_color_picker.set_secondary_color(col)
-            self.mk_color_picker.blockSignals(False)
-        if hasattr(self, "btn_mk_pill_bg"):
-            self.btn_mk_pill_bg.blockSignals(True)
-            self.btn_mk_pill_bg.setChecked(col.alpha() > 0)
-            self.btn_mk_pill_bg.blockSignals(False)
-        self._update_ribbon_mk_color_indicators()
-        self.markup_secondary_color_changed.emit(QColor(col))
+        return _markup_tab._on_ribbon_mk_secondary_color(self, col)
 
     def _on_ribbon_mk_colors_swapped(self) -> None:
-        if hasattr(self, "mk_color_picker"):
-            self._mk_primary_color = QColor(self.mk_color_picker.primary_color)
-            self._mk_secondary_color = QColor(self.mk_color_picker.secondary_color)
-        if hasattr(self, "btn_mk_pill_bg"):
-            self.btn_mk_pill_bg.blockSignals(True)
-            self.btn_mk_pill_bg.setChecked(self._mk_secondary_color.alpha() > 0)
-            self.btn_mk_pill_bg.blockSignals(False)
-        self._update_ribbon_mk_color_indicators()
-        self.markup_colors_swapped.emit(QColor(self._mk_primary_color), QColor(self._mk_secondary_color))
+        return _markup_tab._on_ribbon_mk_colors_swapped(self)
 
     def _pick_ribbon_mk_primary_color(self) -> None:
-        col = QColorDialog.getColor(self._mk_primary_color, self, "Select Primary (Foreground) Color")
-        if col.isValid():
-            self._on_ribbon_mk_primary_color(col)
+        return _markup_tab._pick_ribbon_mk_primary_color(self)
 
     def _pick_ribbon_mk_secondary_color(self) -> None:
-        col = QColorDialog.getColor(self._mk_secondary_color, self, "Select Secondary (Background) Color")
-        if col.isValid():
-            self._on_ribbon_mk_secondary_color(col)
+        return _markup_tab._pick_ribbon_mk_secondary_color(self)
 
     def _update_ribbon_mk_color_indicators(self) -> None:
-        if not hasattr(self, "mk_swatch_buttons"):
-            return
-        p_hex = self._mk_primary_color.name().upper()
-        s_hex = self._mk_secondary_color.name().upper()
-        for hex_col, btn in self.mk_swatch_buttons.items():
-            if getattr(btn, "is_transparent", False):
-                is_p = self._mk_primary_color.alpha() == 0
-                is_s = self._mk_secondary_color.alpha() == 0
-                btn.setText("•" if is_p else ("◦" if is_s else ""))
-                btn.update()
-                continue
-            is_p = hex_col == p_hex and self._mk_primary_color.alpha() != 0
-            is_s = hex_col == s_hex and self._mk_secondary_color.alpha() != 0
-            if is_p and is_s:
-                btn.setText("•")
-                btn.setStyleSheet(
-                    f"QPushButton {{ background-color: {hex_col}; color: #00FFCC; font-weight: 900; "
-                    f"font-size: 13px; border: 2px solid #005FB8; border-radius: 9px; padding-bottom: 2px; }}"
-                )
-            elif is_p:
-                dot_color = "#FFFFFF" if QColor(hex_col).lightness() < 140 else "#000000"
-                btn.setText("•")
-                btn.setStyleSheet(
-                    f"QPushButton {{ background-color: {hex_col}; color: {dot_color}; font-weight: 900; "
-                    f"font-size: 13px; border: 2px solid #005FB8; border-radius: 9px; padding-bottom: 2px; }}"
-                )
-            elif is_s:
-                dot_color = "#FFFFFF" if QColor(hex_col).lightness() < 140 else "#000000"
-                btn.setText("○")
-                btn.setStyleSheet(
-                    f"QPushButton {{ background-color: {hex_col}; color: {dot_color}; font-weight: bold; "
-                    f"font-size: 10px; border: 2px dashed #334155; border-radius: 9px; padding-bottom: 1px; }}"
-                )
-            else:
-                if hex_col == "#FFFFFF":
-                    border_col = "#999999"
-                elif getattr(self, "_dark_mode", False):
-                    border_col = "#64748B"
-                else:
-                    border_col = hex_col
-                btn.setText("")
-                btn.setStyleSheet(
-                    f"QPushButton {{ background-color: {hex_col}; border: 1px solid {border_col}; border-radius: 9px; }}"
-                    f"QPushButton:hover {{ border: 2px solid #005FB8; }}"
-                )
+        return _markup_tab._update_ribbon_mk_color_indicators(self)
 
     def _apply_markup_tab_theme(self, is_dark: bool) -> None:
-        if not hasattr(self, "tab_markup"):
-            return
-        icons_posix = get_icons_dir().as_posix()
-        arrow_svg = (
-            f"{icons_posix}/arrow_dropdown_mini_dark.svg"
-            if is_dark
-            else f"{icons_posix}/arrow_dropdown_mini.svg"
-        )
-        from src.ui.theme_tokens import build_combobox_qss
+        return _markup_tab._apply_markup_tab_theme(self, is_dark)
 
-        cmb_qss = build_combobox_qss(is_dark, compact=True)
-        if is_dark:
-            view_qss = (
-                "QAbstractItemView { background-color: #1B1E24; color: #E2E8F0; "
-                "selection-background-color: #2563EB; selection-color: #FFFFFF; outline: none; }"
-            )
-            edit_qss = (
-                "QLineEdit { background: #252B36; color: #F1F5F9; border: 1px solid #475569; "
-                "border-radius: 4px; padding: 1px 7px; font-family: 'Segoe UI'; font-size: 8.5pt; }"
-                "QLineEdit:focus { border-color: #3B82F6; }"
-            )
-            btn_qss = (
-                "QToolButton { background: #262C36; color: #E2E8F0; border: 1px solid #3E4756; "
-                "border-radius: 4px; padding: 1px 6px; font-family: 'Segoe UI'; font-size: 8.5pt; }"
-                "QToolButton:hover { background: #313946; border-color: #60A5FA; }"
-                "QToolButton:checked { background: #1E3A5F; border-color: #3B82F6; color: #FFFFFF; }"
-                "QToolButton:disabled { color: #64748B; background: #1E222A; border-color: #2E3440; }"
-            )
-            lbl_qss = "QLabel { color: #D8E0EA; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent; }"
-        else:
-            view_qss = (
-                "QAbstractItemView { background-color: #FFFFFF; color: #1E293B; "
-                "selection-background-color: #E4F0FC; selection-color: #0F172A; outline: none; }"
-            )
-            edit_qss = (
-                "QLineEdit { background: #FFFFFF; color: #1E293B; border: 1px solid #CBD5E1; "
-                "border-radius: 4px; padding: 1px 7px; font-family: 'Segoe UI'; font-size: 8.5pt; }"
-                "QLineEdit:focus { border-color: #2563EB; }"
-            )
-            btn_qss = (
-                "QToolButton { background: #F8FAFC; color: #1E395B; border: 1px solid #CBD5E1; "
-                "border-radius: 4px; padding: 1px 6px; font-family: 'Segoe UI'; font-size: 8.5pt; }"
-                "QToolButton:hover { background: #E4F0FC; border-color: #7BA7C9; }"
-                "QToolButton:checked { background: #CBE2F8; border-color: #3388E8; color: #0E294B; }"
-                "QToolButton:disabled { color: #94A3B8; background: #F1F5F9; border-color: #CBD5E1; }"
-            )
-            lbl_qss = "QLabel { color: #1E395B; font-family: 'Segoe UI'; font-size: 8.5pt; background: transparent; }"
-        for cmb_attr, min_popup_w in (
-            ("cmb_mk_font", 148),
-            ("cmb_mk_text_style", 124),
-            ("cmb_mk_stamp_style", 118),
-            ("cmb_mk_shape_style", 132),
-            ("cmb_mk_shape_dash", 118),
-            ("cmb_mk_line_dash", 114),
-        ):
-            cmb = getattr(self, cmb_attr, None)
-            if cmb is not None:
-                cmb.setStyleSheet(cmb_qss)
-                if cmb.view() is not None:
-                    cmb.view().setStyleSheet(view_qss)
-                    cmb.view().setMinimumWidth(max(min_popup_w, cmb.width()))
-        for cmb_attr in ("cmb_mk_text_style", "cmb_mk_stamp_style"):
-            cmb = getattr(self, cmb_attr, None)
-            if cmb is not None:
-                for idx, sk in enumerate(("pill", "outline", "shadow", "plain")):
-                    if idx < cmb.count():
-                        cmb.setItemIcon(idx, _make_mk_text_style_icon(sk, is_dark))
-        if hasattr(self, "cmb_mk_shape_style"):
-            for idx, sk in enumerate(("outline", "solid", "both")):
-                if idx < self.cmb_mk_shape_style.count():
-                    self.cmb_mk_shape_style.setItemIcon(idx, _make_mk_shape_style_icon(sk, is_dark))
-        for cmb_attr in ("cmb_mk_shape_dash", "cmb_mk_line_dash"):
-            cmb = getattr(self, cmb_attr, None)
-            if cmb is not None:
-                for idx, dk in enumerate(("solid", "outlined", "dashed", "dotted")):
-                    if idx < cmb.count():
-                        cmb.setItemIcon(idx, _make_mk_dash_style_icon(dk, is_dark))
-        if hasattr(self, "txt_mk_watermark"):
-            self.txt_mk_watermark.setStyleSheet(edit_qss)
-        for lbl_attr in (
-            "lbl_mk_size", "lbl_mk_width_val", "lbl_mk_opacity", "lbl_mk_opacity_val",
-            "lbl_mk_txt_font", "lbl_mk_txt_rot", "lbl_mk_txt_bg_op", "lbl_mk_bg_opacity_val",
-            "lbl_mk_shp_w", "lbl_mk_shp_o", "lbl_mk_shp_fill", "lbl_mk_shp_dash",
-            "lbl_mk_ln_w", "lbl_mk_ln_o", "lbl_mk_ln_dash", "lbl_mk_obs_sz", "lbl_mk_obs_str",
-            "lbl_mk_obs_strength_val", "lbl_mk_stk_o", "lbl_mk_stk_r",
-            "lbl_mk_mag_zoom", "lbl_mk_mag_zoom_val", "lbl_mk_mag_sz", "lbl_mk_smp_op", "lbl_mk_sel_r",
-        ):
-            lbl = getattr(self, lbl_attr, None)
-            if lbl is not None:
-                lbl.setStyleSheet(lbl_qss)
-        for sep in getattr(self, "_mk_option_separators", []):
-            sep.setStyleSheet(f"background: {'#2E3440' if is_dark else '#C5D5E6'}; border: none;")
-        for _sl, wlbl in getattr(self, "_mk_width_sliders", []):
-            wlbl.setStyleSheet(lbl_qss)
-        for _sl, olbl in getattr(self, "_mk_opacity_sliders", []):
-            olbl.setStyleSheet(lbl_qss)
-        for _sl, rlbl, _rb in getattr(self, "_mk_rotation_sliders", []):
-            rlbl.setStyleSheet(lbl_qss)
-        if hasattr(self, "mk_color_picker") and hasattr(self.mk_color_picker, "set_dark_mode"):
-            self.mk_color_picker.set_dark_mode(is_dark)
-        self._update_ribbon_mk_color_indicators()
-
-        icon_only_btn_qss = btn_qss.replace("padding: 1px 6px;", "padding: 0px;")
-        for b in (
-            list(getattr(self, "mk_shape_buttons", {}).values())
-            + list(getattr(self, "mk_sticker_buttons", {}).values())
-        ):
-            if b is not None:
-                b.setStyleSheet(icon_only_btn_qss)
-
-        small_btns = [
-            "btn_mk_bold", "btn_mk_italic",
-            "btn_mk_align_left", "btn_mk_align_center", "btn_mk_align_right",
-            "btn_mk_txt_rot0", "btn_mk_shape_fill", "btn_mk_shp_rot0",
-            "btn_mk_stk_rot0", "btn_mk_stamp_wm", "btn_mk_custom_color",
-            "btn_mk_sel_edit_text", "btn_mk_sel_dup", "btn_mk_sel_copy", "btn_mk_sel_paste", "btn_mk_sel_delete",
-        ]
-        for attr in small_btns:
-            b = getattr(self, attr, None)
-            if b is not None:
-                if attr == "btn_mk_bold":
-                    b.setStyleSheet(icon_only_btn_qss.replace("font-size: 8.5pt;", "font-size: 9pt; font-weight: 900;"))
-                elif attr == "btn_mk_italic":
-                    b.setStyleSheet(icon_only_btn_qss.replace("font-size: 8.5pt;", "font-size: 9pt; font-style: italic; font-weight: bold;"))
-                elif attr in (
-                    "btn_mk_align_left", "btn_mk_align_center", "btn_mk_align_right",
-                    "btn_mk_txt_rot0", "btn_mk_shp_rot0", "btn_mk_stk_rot0", "btn_mk_custom_color",
-                ):
-                    b.setStyleSheet(icon_only_btn_qss)
-                else:
-                    b.setStyleSheet(btn_qss)
-
-        # Render crisp theme-aware alignment bars & reset-angle arrows so dark mode has high contrast
-        bar_col = QColor("#E2E8F0") if is_dark else QColor("#1E395B")
-        for attr, al_mode in (
-            ("btn_mk_align_left", "left"),
-            ("btn_mk_align_center", "center"),
-            ("btn_mk_align_right", "right"),
-        ):
-            ab = getattr(self, attr, None)
-            if ab is not None:
-                pm = QPixmap(30, 30)
-                pm.setDevicePixelRatio(2.0)
-                pm.fill(Qt.transparent)
-                p = QPainter(pm)
-                p.setRenderHint(QPainter.Antialiasing, True)
-                p.setPen(QPen(bar_col, 1.5, Qt.SolidLine, Qt.RoundCap))
-                for y_pos, frac in ((3.2, 0.80), (6.1, 0.52), (9.0, 0.78), (11.9, 0.46)):
-                    lw = 15.0 * frac
-                    if al_mode == "left":
-                        x0 = 1.6
-                    elif al_mode == "center":
-                        x0 = (15.0 - lw) * 0.5
-                    else:
-                        x0 = 13.4 - lw
-                    p.drawLine(QPointF(x0, y_pos), QPointF(x0 + lw, y_pos))
-                p.end()
-                ab.setIcon(QIcon(pm))
-
-        rst_col = QColor("#60A5FA") if is_dark else QColor("#1D6FD8")
-        rst_pm = QPixmap(28, 28)
-        rst_pm.setDevicePixelRatio(2.0)
-        rst_pm.fill(Qt.transparent)
-        rp = QPainter(rst_pm)
-        rp.setRenderHint(QPainter.Antialiasing, True)
-        rp.setPen(QPen(rst_col, 1.65, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        rp.drawArc(QRectF(2.5, 2.5, 9.0, 9.0), 40 * 16, 280 * 16)
-        rp.setBrush(rst_col)
-        rp.setPen(Qt.NoPen)
-        rp.drawPolygon(QPolygonF([QPointF(10.6, 1.6), QPointF(11.6, 5.1), QPointF(8.0, 4.3)]))
-        rp.end()
-        rst_ico = QIcon(rst_pm)
-        rst_btn_qss = (
-            "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 0px; }"
-            + (
-                "QToolButton:hover { background: #313946; border-color: #60A5FA; }"
-                "QToolButton:pressed { background: #1E3A5F; border-color: #3B82F6; }"
-                if is_dark
-                else "QToolButton:hover { background: #E4F0FC; border-color: #7BA7C9; }"
-                "QToolButton:pressed { background: #CBE2F8; border-color: #3388E8; }"
-            )
-        )
-        for _sl, _rlbl, rb in getattr(self, "_mk_rotation_sliders", []):
-            rb.setIcon(rst_ico)
-            rb.setStyleSheet(rst_btn_qss)
-
-        # Paint-style circular rainbow colour wheel with top-right '+' badge
-        if hasattr(self, "btn_mk_custom_color"):
-            self.btn_mk_custom_color.setIcon(make_rainbow_color_wheel_icon(is_dark, 32))
-            self.btn_mk_custom_color.setStyleSheet(
-                "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 18px; padding: 0px; }"
-                + (
-                    "QToolButton:hover { background: #313946; border-color: #60A5FA; }"
-                    if is_dark
-                    else "QToolButton:hover { background: #E4F0FC; border-color: #7BA7C9; }"
-                )
-            )
-
-    def set_markup_selection_state(self, has_selection: bool, is_text: bool = False) -> None:
-        """Enables/disables contextual Select Options actions based on active markup selection."""
-        has_sel = bool(has_selection)
-        for attr in ("btn_mk_sel_delete", "btn_mk_sel_dup", "btn_mk_sel_copy"):
-            b = getattr(self, attr, None)
-            if b is not None:
-                b.setEnabled(has_sel)
-        if hasattr(self, "btn_mk_sel_edit_text"):
-            self.btn_mk_sel_edit_text.setEnabled(has_sel and bool(is_text))
+    def set_markup_selection_state(self, has_selection: bool, is_text: bool=False) -> None:
+        return _markup_tab.set_markup_selection_state(self, has_selection, is_text)
 
     def flash_markup_saved(self) -> None:
-        if hasattr(self, "btn_mk_save"):
-            self.btn_mk_save.setText("Saved!")
-            QTimer.singleShot(
-                1500,
-                lambda: self.btn_mk_save.setText("Save") if hasattr(self, "btn_mk_save") else None,
-            )
+        return _markup_tab.flash_markup_saved(self)
 
-    def sync_markup_state(
-        self,
-        *,
-        active_tool: str | None = None,
-        active_shape: str | None = None,
-        active_sticker: str | None = None,
-        stroke_width: int | None = None,
-        primary_color: QColor | None = None,
-        secondary_color: QColor | None = None,
-        font_family: str | None = None,
-        is_bold: bool | None = None,
-        is_italic: bool | None = None,
-        text_style: str | None = None,
-        text_align: str | None = None,
-        opacity: float | None = None,
-        bg_opacity: float | None = None,
-        shape_filled: bool | None = None,
-        line_style: str | None = None,
-        obscure_mode: str | None = None,
-        obscure_strength: int | None = None,
-        magnifier_zoom: float | None = None,
-        can_undo: bool | None = None,
-        rotation_deg: float | None = None,
-    ) -> None:
-        """Syncs contextual Markup Ribbon widgets and active option card from viewer/toolbar state."""
-        from src.ui.markup_overlay import ALL_LINE_KINDS, ALL_SHAPE_KINDS, ALL_STICKER_IDS
+    def sync_markup_state(self, *, active_tool: str | None=None, active_shape: str | None=None, active_sticker: str | None=None, stroke_width: int | None=None, primary_color: QColor | None=None, secondary_color: QColor | None=None, font_family: str | None=None, is_bold: bool | None=None, is_italic: bool | None=None, text_style: str | None=None, text_align: str | None=None, opacity: float | None=None, bg_opacity: float | None=None, shape_filled: bool | None=None, line_style: str | None=None, obscure_mode: str | None=None, obscure_strength: int | None=None, magnifier_zoom: float | None=None, can_undo: bool | None=None, rotation_deg: float | None=None) -> None:
+        return _markup_tab.sync_markup_state(self, active_tool=active_tool, active_shape=active_shape, active_sticker=active_sticker, stroke_width=stroke_width, primary_color=primary_color, secondary_color=secondary_color, font_family=font_family, is_bold=is_bold, is_italic=is_italic, text_style=text_style, text_align=text_align, opacity=opacity, bg_opacity=bg_opacity, shape_filled=shape_filled, line_style=line_style, obscure_mode=obscure_mode, obscure_strength=obscure_strength, magnifier_zoom=magnifier_zoom, can_undo=can_undo, rotation_deg=rotation_deg)
 
-        if active_sticker in ALL_STICKER_IDS:
-            self._mk_active_sticker = active_sticker
-            stb = getattr(self, "mk_sticker_buttons", {}).get(active_sticker)
-            if stb is not None:
-                stb.blockSignals(True)
-                stb.setChecked(True)
-                stb.blockSignals(False)
-            ico_kind = getattr(self, "_mk_sticker_icon_map", {}).get(active_sticker, f"sticker_{active_sticker}")
-            if hasattr(self, "btn_mk_stickers"):
-                self.btn_mk_stickers._icon_kind = ico_kind
-                self.btn_mk_stickers.setIcon(make_wlpg_icon(ico_kind, 28))
-
-        if active_shape in ALL_SHAPE_KINDS:
-            self._mk_active_shape = active_shape
-            sb = getattr(self, "mk_shape_buttons", {}).get(active_shape)
-            if sb is not None:
-                sb.blockSignals(True)
-                sb.setChecked(True)
-                sb.blockSignals(False)
-            for s_id, act in getattr(self, "_mk_shape_menu_actions", {}).items():
-                act.setChecked(s_id == active_shape)
-            ico_kind = getattr(self, "_mk_shape_icon_map", {}).get(active_shape, "rect")
-            if hasattr(self, "btn_mk_shape"):
-                self.btn_mk_shape._icon_kind = ico_kind
-                self.btn_mk_shape.setIcon(make_wlpg_icon(ico_kind, 28))
-
-        if line_style in ALL_LINE_KINDS:
-            self._mk_line_style = line_style
-            lb = getattr(self, "mk_line_buttons", {}).get(line_style)
-            if lb is not None:
-                lb.blockSignals(True)
-                lb.setChecked(True)
-                lb.blockSignals(False)
-            for l_id, act in getattr(self, "_mk_line_menu_actions", {}).items():
-                act.setChecked(l_id == line_style)
-            ico_kind = getattr(self, "_mk_line_icon_map", {}).get(line_style, "arrow")
-            if hasattr(self, "btn_mk_line"):
-                self.btn_mk_line._icon_kind = ico_kind
-                self.btn_mk_line.setIcon(make_wlpg_icon(ico_kind, 28))
-
-        if shape_filled is not None and hasattr(self, "btn_mk_shape_fill"):
-            self._mk_shape_filled = bool(shape_filled)
-            self.btn_mk_shape_fill.blockSignals(True)
-            self.btn_mk_shape_fill.setChecked(bool(shape_filled))
-            self.btn_mk_shape_fill.blockSignals(False)
-            if hasattr(self, "_act_mk_shape_fill_menu"):
-                self._act_mk_shape_fill_menu.blockSignals(True)
-                self._act_mk_shape_fill_menu.setChecked(bool(shape_filled))
-                self._act_mk_shape_fill_menu.blockSignals(False)
-
-        if obscure_mode in ("brush", "box"):
-            self._mk_obscure_mode = obscure_mode
-            for (k, m), act in getattr(self, "_mk_obscure_menu_actions", {}).items():
-                act.setChecked(k == self._mk_obscure_kind and m == obscure_mode)
-            self._sync_mk_obscure_size_visibility()
-
-        if obscure_strength is not None and hasattr(self, "slider_mk_obs_strength"):
-            clamped_s = max(15, min(100, int(obscure_strength)))
-            self._mk_obscure_strength = clamped_s
-            self.slider_mk_obs_strength.blockSignals(True)
-            self.slider_mk_obs_strength.setValue(clamped_s)
-            self.slider_mk_obs_strength.blockSignals(False)
-            if hasattr(self, "lbl_mk_obs_strength_val"):
-                self.lbl_mk_obs_strength_val.setText(f"{clamped_s}%")
-
-        if active_tool is not None:
-            norm = "magnify" if active_tool in ("magnify", "magnifier") else active_tool
-            self._mk_active_tool = norm
-            if norm == "select":
-                cat = "select"
-            elif norm in ("pen", "highlighter"):
-                cat = "pen"
-            elif norm == "text":
-                cat = "text"
-            elif norm in ALL_SHAPE_KINDS:
-                cat = "shapes"
-            elif norm in ALL_LINE_KINDS:
-                cat = "line"
-            elif norm in ("blur", "pixelate"):
-                cat = "obscure"
-                self._mk_obscure_kind = norm
-                for (k, m), act in getattr(self, "_mk_obscure_menu_actions", {}).items():
-                    act.setChecked(k == norm and m == self._mk_obscure_mode)
-                if hasattr(self, "btn_mk_obscure"):
-                    ico_k = "blur" if norm == "blur" else "pixelate"
-                    self.btn_mk_obscure._icon_kind = ico_k
-                    self.btn_mk_obscure.setIcon(make_wlpg_icon(ico_k, 28))
-            elif norm == "sticker":
-                cat = "stickers"
-            elif norm == "magnify":
-                cat = "magnify"
-            else:
-                cat = "pen"
-            self._switch_mk_option_card(cat)
-
-        if stroke_width is not None:
-            clamped = max(2, min(200, int(stroke_width)))
-            self._mk_stroke_width = clamped
-            mag_lbl = getattr(self, "lbl_mk_mag_sz_val", None)
-            for sl, lbl in getattr(self, "_mk_width_sliders", []):
-                sl_val = min(sl.maximum(), clamped)
-                sl.blockSignals(True)
-                sl.setValue(sl_val)
-                sl.blockSignals(False)
-                if lbl is mag_lbl:
-                    lbl.setText(f"{int((45 + (sl_val - 2) * 5) * 2)}px")
-                else:
-                    lbl.setText(f"{clamped}px")
-            if hasattr(self, "cmb_mk_txt_size"):
-                self.cmb_mk_txt_size.blockSignals(True)
-                self.cmb_mk_txt_size.setCurrentText(str(max(10, int(round(clamped * 2.2)))))
-                self.cmb_mk_txt_size.blockSignals(False)
-
-        if primary_color is not None and primary_color.isValid():
-            self._mk_primary_color = QColor(primary_color)
-            if hasattr(self, "mk_color_picker"):
-                self.mk_color_picker.blockSignals(True)
-                self.mk_color_picker.set_primary_color(primary_color)
-                self.mk_color_picker.blockSignals(False)
-
-        if secondary_color is not None and secondary_color.isValid():
-            self._mk_secondary_color = QColor(secondary_color)
-            if hasattr(self, "mk_color_picker"):
-                self.mk_color_picker.blockSignals(True)
-                self.mk_color_picker.set_secondary_color(secondary_color)
-                self.mk_color_picker.blockSignals(False)
-
-        self._update_ribbon_mk_color_indicators()
-
-        if font_family is not None and hasattr(self, "cmb_mk_font"):
-            self.cmb_mk_font.blockSignals(True)
-            idx = self.cmb_mk_font.findText(font_family)
-            if idx >= 0:
-                self.cmb_mk_font.setCurrentIndex(idx)
-            self.cmb_mk_font.blockSignals(False)
-
-        if is_bold is not None and hasattr(self, "btn_mk_bold"):
-            self.btn_mk_bold.blockSignals(True)
-            self.btn_mk_bold.setChecked(bool(is_bold))
-            self.btn_mk_bold.blockSignals(False)
-
-        if is_italic is not None and hasattr(self, "btn_mk_italic"):
-            self.btn_mk_italic.blockSignals(True)
-            self.btn_mk_italic.setChecked(bool(is_italic))
-            self.btn_mk_italic.blockSignals(False)
-
-        if text_style is not None and hasattr(self, "cmb_mk_text_style"):
-            self.cmb_mk_text_style.blockSignals(True)
-            idx_st = self.cmb_mk_text_style.findData(str(text_style).lower())
-            if idx_st >= 0:
-                self.cmb_mk_text_style.setCurrentIndex(idx_st)
-            self.cmb_mk_text_style.blockSignals(False)
-            if hasattr(self, "cmb_mk_stamp_style"):
-                self.cmb_mk_stamp_style.blockSignals(True)
-                if idx_st >= 0:
-                    self.cmb_mk_stamp_style.setCurrentIndex(idx_st)
-                self.cmb_mk_stamp_style.blockSignals(False)
-
-        if text_align is not None:
-            norm_al = str(text_align).lower()
-            if norm_al in ("left", "center", "right"):
-                self._mk_text_align = norm_al
-                for a_name, attr in (("left", "btn_mk_align_left"), ("center", "btn_mk_align_center"), ("right", "btn_mk_align_right")):
-                    ab = getattr(self, attr, None)
-                    if ab is not None:
-                        ab.blockSignals(True)
-                        ab.setChecked(a_name == norm_al)
-                        ab.blockSignals(False)
-
-        if opacity is not None:
-            pct = max(15, min(100, int(round(float(opacity) * 100))))
-            self._mk_opacity = round(pct / 100.0, 2)
-            for sl, lbl in getattr(self, "_mk_opacity_sliders", []):
-                sl.blockSignals(True)
-                sl.setValue(pct)
-                sl.blockSignals(False)
-                lbl.setText(f"{pct}%")
-
-        if bg_opacity is not None and hasattr(self, "slider_mk_bg_opacity"):
-            bg_pct = max(0, min(100, int(round(float(bg_opacity) * 100))))
-            self._mk_bg_opacity = round(bg_pct / 100.0, 2)
-            self.slider_mk_bg_opacity.blockSignals(True)
-            self.slider_mk_bg_opacity.setValue(bg_pct)
-            self.slider_mk_bg_opacity.blockSignals(False)
-            if hasattr(self, "lbl_mk_bg_opacity_val"):
-                self.lbl_mk_bg_opacity_val.setText(f"{bg_pct}%")
-
-        if magnifier_zoom is not None:
-            clamped_z = max(1.2, min(5.0, round(float(magnifier_zoom), 1)))
-            self._mk_magnifier_zoom = clamped_z
-            if hasattr(self, "slider_mk_mag_zoom"):
-                self.slider_mk_mag_zoom.blockSignals(True)
-                self.slider_mk_mag_zoom.setValue(int(round(clamped_z * 10)))
-                self.slider_mk_mag_zoom.blockSignals(False)
-            if hasattr(self, "lbl_mk_mag_zoom_val"):
-                self.lbl_mk_mag_zoom_val.setText(f"{clamped_z:.1f}x")
-
-        if can_undo is not None and hasattr(self, "btn_mk_undo"):
-            self.btn_mk_undo.setEnabled(bool(can_undo))
-
-        if rotation_deg is not None:
-            deg_val = float(rotation_deg)
-            clamped_r = max(-180, min(180, int(round(deg_val))))
-            self._mk_rotation_deg = float(clamped_r)
-            lbl_rot = f"{clamped_r}°" if abs(clamped_r) >= 1 else "0°"
-            for sl, rlbl, _rst in getattr(self, "_mk_rotation_sliders", []):
-                sl.blockSignals(True)
-                sl.setValue(clamped_r)
-                sl.blockSignals(False)
-                rlbl.setText(lbl_rot)
 
     def _set_gallery_layout_enabled(self, enabled: bool) -> None:
         """Enable Gallery Layout split button and menu actions only in Grid View."""

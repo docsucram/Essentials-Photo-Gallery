@@ -642,6 +642,7 @@ class ImportDestinationPanel(QFrame):
         dlay.addWidget(self.lbl_mtp_note)
 
         self.chk_delete_after = QCheckBox("Delete from device after verified import", self.more_drawer)
+        self.chk_delete_after.setChecked(self._load_bool_setting("import/delete_after_import", False))
         self.chk_delete_after.toggled.connect(lambda _c: self.options_changed.emit())
         dlay.addWidget(self.chk_delete_after)
 
@@ -752,6 +753,30 @@ class ImportDestinationPanel(QFrame):
 
     def dest_root(self) -> Path:
         return self._dest_root
+
+    def _load_bool_setting(self, key: str, default: bool = False) -> bool:
+        try:
+            raw = get_app_settings().value(key, default)
+            if isinstance(raw, bool):
+                return raw
+            return str(raw).strip().lower() in ("true", "1", "yes")
+        except Exception:
+            return default
+
+    def reload_settings(self) -> None:
+        """Reload destination folder, naming presets, and default transfer flags from app settings."""
+        self._dest_root = self._load_dest_root()
+        self._refresh_path_labels()
+        self._custom_folder_templates = self._load_custom_templates("import/custom_folder_templates")
+        self._custom_filename_templates = self._load_custom_templates("import/custom_filename_templates")
+        self._rebuild_folder_template_combo(select_key=self._load_str_setting("import/folder_template", "ym"))
+        self._rebuild_filename_template_combo(select_key=self._load_str_setting("import/filename_template", "original"))
+        if hasattr(self, "chk_delete_after") and self.transfer_mode() == "copy":
+            self.chk_delete_after.blockSignals(True)
+            self.chk_delete_after.setChecked(self._load_bool_setting("import/delete_after_import", False))
+            self.chk_delete_after.blockSignals(False)
+        self.update_disk_space()
+        self.options_changed.emit()
 
     def backup_root(self) -> Path | None:
         if self.chk_backup.isChecked() and self._backup_root is not None:
