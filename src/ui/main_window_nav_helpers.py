@@ -318,6 +318,19 @@ def handle_hierarchical_escape(win: Any) -> bool:
             win.show_grid_view(preserve_view_tab=keep_view)
             return True
 
+    cgv = getattr(win, "_category_grid_view", None)
+    if cgv is not None and cur == cgv:
+        if cgv.step_up():
+            return True
+        keep_view = (
+            hasattr(win, "ribbon")
+            and hasattr(win.ribbon, "tab_widget")
+            and hasattr(win.ribbon, "tab_view")
+            and win.ribbon.tab_widget.currentWidget() == win.ribbon.tab_view
+        )
+        win.show_grid_view(preserve_view_tab=keep_view)
+        return True
+
     pdv = getattr(win, "_people_directory_view", None)
     if pdv is not None and cur == pdv:
         keep_view = (
@@ -396,6 +409,39 @@ def apply_timeline_nav_state(win: Any, state: dict[str, Any], ensure_fn: Any = N
     v.set_timeline_state(int(yr) if yr is not None else None, emit_state=False)
     win.scope_bar.set_scope_label("Timeline")
     win.ribbon.set_scope_label("Timeline")
+    win._update_status_counts()
+    if hasattr(win, "_sync_window_title_for_current_view"):
+        win._sync_window_title_for_current_view()
+    win._update_nav_buttons()
+    return v
+
+
+def on_category_grid_state_changed(win: Any, state: dict[str, Any]) -> None:
+    """Records CategoryGridView mode/drill-down transitions onto Back/Forward history."""
+    if getattr(win, "_is_navigating_history", False):
+        return
+    win._push_nav_state({"view": "category_grid", "category_state": dict(state)})
+
+
+def apply_category_grid_nav_state(win: Any, state: dict[str, Any], ensure_fn: Any = None) -> Any:
+    """Restores a CategoryGridView entry during Back/Forward navigation."""
+    v = ensure_fn(win) if ensure_fn is not None else getattr(win, "_category_grid_view", None)
+    if v is None:
+        return None
+    win._restore_docks_after_batch_people()
+    win._active_map_media_ids = None
+    win.grid_view.set_person_header(None)
+    win.card_delegate.set_face_crop_person_id(None)
+    win.central_stack.setCurrentWidget(v)
+    from src.ui.batch_people_zoom_helpers import enter_category_grid_zoom
+
+    enter_category_grid_zoom(win)
+    cstate = dict(state.get("category_state") or {"mode": "places"})
+    v.set_view_state(cstate, emit_state=False)
+    labels = {"places": "Places", "cameras": "Cameras", "subjects": "Subjects"}
+    lbl = labels.get(str(cstate.get("mode") or "places"), "Browse")
+    win.scope_bar.set_scope_label(lbl)
+    win.ribbon.set_scope_label(lbl)
     win._update_status_counts()
     if hasattr(win, "_sync_window_title_for_current_view"):
         win._sync_window_title_for_current_view()

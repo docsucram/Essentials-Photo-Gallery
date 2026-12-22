@@ -1,4 +1,4 @@
-"""Expanded Subject preset catalog (~64 concepts across 6 categories) & custom subject persistence.
+"""Expanded Subject preset catalog (100 built-in concepts) & custom subject persistence.
 
 Pure core/data module with zero Qt UI imports.
 """
@@ -53,6 +53,10 @@ EXPANDED_SUBJECT_PRESETS: tuple[SubjectPreset, ...] = (
     SubjectPreset("birthday", "Birthdays & Parties", "People & Events", ("birthday cake candles celebration party", "festive party balloons"), 0.145),
     SubjectPreset("concert", "Concerts & Stage", "People & Events", ("live music concert stage crowd lights", "band performing on stage"), 0.145),
     SubjectPreset("graduation", "Graduations", "People & Events", ("graduation cap and gown ceremony", "students graduating"), 0.15),
+    SubjectPreset("couple", "Couples", "People & Events", ("a romantic couple hugging or posing together", "two partners smiling together outdoors", "husband and wife portrait"), 0.145),
+    SubjectPreset("friends", "Friends", "People & Events", ("friends laughing and hanging out together", "small group of young adults socializing", "buddies smiling for a candid photo"), 0.14),
+    SubjectPreset("costume", "Costumes & Halloween", "People & Events", ("people wearing halloween costumes or fancy dress", "carved pumpkin jack-o-lantern halloween decor", "cosplay or masquerade costume outfit"), 0.15),
+    SubjectPreset("festival", "Festivals & Parades", "People & Events", ("street festival parade colorful floats crowd", "outdoor cultural festival celebration banners", "carnival fairground lights and people"), 0.145),
     # --- Nature & Weather ---
     SubjectPreset("landscape", "Landscape", "Nature & Weather", ("scenic landscape mountains hills countryside view", "panoramic nature scenery"), 0.145),
     SubjectPreset("nature", "Nature & Flowers", "Nature & Weather", ("flowers plants trees wildlife nature closeup", "botanical garden"), 0.13),
@@ -67,6 +71,12 @@ EXPANDED_SUBJECT_PRESETS: tuple[SubjectPreset, ...] = (
     SubjectPreset("lake", "Lakes & Rivers", "Nature & Weather", ("calm lake reflection river pond water", "scenic lakeside view"), 0.14),
     SubjectPreset("garden", "Gardens & Parks", "Nature & Weather", ("flower garden backyard lawn park path", "blooming garden beds"), 0.14),
     SubjectPreset("stars", "Stars & Milky Way", "Nature & Weather", ("night sky stars milky way astrophotography", "moon and stars"), 0.15),
+    SubjectPreset("autumn", "Autumn Foliage", "Nature & Weather", ("autumn fall foliage colorful orange red leaves", "trees with golden yellow autumn leaves", "forest path covered in fallen leaves"), 0.145),
+    SubjectPreset("flowers", "Flowers & Blossoms", "Nature & Weather", ("close-up of colorful blooming flowers petals", "cherry blossom spring tree branches", "bouquet of fresh roses tulips flowers"), 0.145),
+    SubjectPreset("desert", "Deserts & Dunes", "Nature & Weather", ("sandy desert dunes arid landscape", "cactus desert canyon red rock scenery", "sunlit sand ripples in vast desert"), 0.15),
+    SubjectPreset("rainbow", "Rainbows", "Nature & Weather", ("colorful rainbow arc in the sky", "bright rainbow over landscape after rain"), 0.155),
+    SubjectPreset("fog", "Fog & Mist", "Nature & Weather", ("foggy misty morning landscape", "trees and hills shrouded in thick fog", "atmospheric haze over valley or water"), 0.15),
+    SubjectPreset("island", "Islands & Tropics", "Nature & Weather", ("tropical island palm trees turquoise water", "exotic beach cove coral reef clear sea", "paradise resort lagoon with palm trees"), 0.145),
     # --- Animals & Pets ---
     SubjectPreset("pets", "Pets", "Animals & Pets", ("a pet dog or cat animal photo", "cute dog or cat indoors or outdoors"), 0.13),
     SubjectPreset("dogs", "Dogs", "Animals & Pets", ("a dog puppy photograph", "golden retriever terrier pet dog"), 0.15),
@@ -74,6 +84,10 @@ EXPANDED_SUBJECT_PRESETS: tuple[SubjectPreset, ...] = (
     SubjectPreset("birds", "Birds", "Animals & Pets", ("a wild bird perched or flying photograph", "birdwatching wildlife"), 0.15),
     SubjectPreset("wildlife", "Wildlife", "Animals & Pets", ("wild animal deer fox zoo safari wildlife", "nature wildlife animal"), 0.145),
     SubjectPreset("horses", "Horses", "Animals & Pets", ("horse pony equestrian riding pasture", "horses in field"), 0.155),
+    SubjectPreset("insects", "Butterflies & Insects", "Animals & Pets", ("macro photo of a butterfly on a flower", "bee ladybug dragonfly insect close-up", "colorful wings of a moth or butterfly"), 0.155),
+    SubjectPreset("marine_life", "Fish & Marine Life", "Animals & Pets", ("underwater fish coral reef aquarium", "jellyfish sea turtle dolphin marine life", "colorful tropical fish swimming"), 0.15),
+    SubjectPreset("farm_animals", "Farm Animals", "Animals & Pets", ("cows sheep goats pigs in a farm pasture", "chickens roosters ducks on a farm", "livestock grazing in rural field"), 0.15),
+    SubjectPreset("zoo", "Zoo & Exotic Animals", "Animals & Pets", ("elephant giraffe lion tiger at a zoo", "exotic wildlife panda koala kangaroo", "monkeys or bears in zoo enclosure"), 0.15),
     # --- Food & Drink ---
     SubjectPreset("food", "Food", "Food & Drink", ("a photograph of plated food, meal or dessert", "restaurant dish"), 0.135),
     SubjectPreset("coffee", "Coffee & Tea", "Food & Drink", ("coffee cup latte art mug cafe espresso", "tea cup saucer"), 0.15),
@@ -81,6 +95,11 @@ EXPANDED_SUBJECT_PRESETS: tuple[SubjectPreset, ...] = (
     SubjectPreset("restaurant", "Dining & Restaurants", "Food & Drink", ("restaurant table dinner plates wine glasses", "eating out"), 0.14),
     SubjectPreset("cooking", "Cooking & Kitchen", "Food & Drink", ("cooking kitchen stove ingredients preparation", "home cooked meal"), 0.14),
     SubjectPreset("drinks", "Drinks & Cocktails", "Food & Drink", ("glass of wine beer cocktail beverage", "drinks at bar"), 0.145),
+    SubjectPreset("breakfast", "Breakfast & Brunch", "Food & Drink", ("breakfast plate eggs bacon toast pancakes", "brunch table waffles fruit coffee", "bowl of cereal oatmeal yogurt berries"), 0.145),
+    SubjectPreset("bbq", "BBQ & Grilling", "Food & Drink", ("barbecue grill cooking meat burgers sausages", "smoky outdoor charcoal bbq skewers", "grilled steak ribs on barbecue plate"), 0.15),
+    SubjectPreset("pizza", "Pizza & Pasta", "Food & Drink", ("freshly baked pizza slices melted cheese", "plate of spaghetti pasta tomato sauce", "italian pasta or wood-fired pizza"), 0.15),
+    SubjectPreset("seafood", "Seafood & Sushi", "Food & Drink", ("sushi rolls sashimi platter chopsticks", "grilled salmon shrimp crab lobster seafood", "fresh fish dish with lemon herbs"), 0.15),
+    SubjectPreset("fruit", "Fruit & Markets", "Food & Drink", ("fresh colorful fruit apples berries oranges", "farmers market stalls produce baskets", "sliced tropical fruit bowl"), 0.145),
     # --- Places & Travel ---
     SubjectPreset("architecture", "Architecture", "Places & Travel", ("building architecture cityscape bridge facade", "historic or modern building"), 0.135),
     SubjectPreset("cityscape", "Cityscapes & Skylines", "Places & Travel", ("city skyline downtown buildings urban view", "city streets skyline"), 0.14),
@@ -93,6 +112,12 @@ EXPANDED_SUBJECT_PRESETS: tuple[SubjectPreset, ...] = (
     SubjectPreset("boat", "Boats & Sailing", "Places & Travel", ("boat sailboat yacht ship harbor", "harbor boats on water"), 0.145),
     SubjectPreset("car", "Cars & Vehicles", "Places & Travel", ("car automobile parked driving classic car", "vehicle road photo"), 0.145),
     SubjectPreset("bicycle", "Bicycles", "Places & Travel", ("bicycle bike parked or riding trail", "cycling bicycle"), 0.15),
+    SubjectPreset("castle", "Castles & Ruins", "Places & Travel", ("historic stone castle fortress towers", "ancient ruins abbey medieval wall", "palace ramparts overlooking countryside"), 0.15),
+    SubjectPreset("lighthouse", "Lighthouses", "Places & Travel", ("coastal lighthouse tower by the sea", "striped lighthouse beacon on rocky cliff"), 0.155),
+    SubjectPreset("motorcycle", "Motorcycles", "Places & Travel", ("motorcycle motorbike parked on road", "rider on cruiser or sport motorcycle", "motorbike handlebar engine close-up"), 0.155),
+    SubjectPreset("classic_car", "Classic Cars & Motorsport", "Places & Travel", ("vintage classic automobile car show", "race car motorsport track pit lane", "retro sports car gleaming bodywork"), 0.15),
+    SubjectPreset("harbor", "Harbours & Marinas", "Places & Travel", ("harbour marina docked boats and yachts", "waterfront pier fishing boats calm water", "seaside port buildings and moorings"), 0.145),
+    SubjectPreset("hotel", "Hotels & Resorts", "Places & Travel", ("luxury hotel lobby bedroom suite", "resort swimming pool palm trees loungers", "vacation villa balcony sea view"), 0.145),
     # --- Sports & Activities ---
     SubjectPreset("sports", "Sports", "Sports & Activities", ("people playing sports or athletic action", "running cycling soccer"), 0.14),
     SubjectPreset("hiking", "Hiking & Trails", "Sports & Activities", ("hiking trail backpacker mountain path", "people hiking outdoors"), 0.145),
@@ -101,6 +126,9 @@ EXPANDED_SUBJECT_PRESETS: tuple[SubjectPreset, ...] = (
     SubjectPreset("skiing", "Skiing & Snowboarding", "Sports & Activities", ("skiing snowboarding alpine ski slope", "winter ski trip"), 0.15),
     SubjectPreset("camping", "Camping & Tents", "Sports & Activities", ("tent campfire campsite outdoors woods", "camping under stars"), 0.15),
     SubjectPreset("music", "Musical Instruments", "Sports & Activities", ("guitar piano violin drums musician playing", "musical instrument"), 0.145),
+    SubjectPreset("football", "Football & Soccer", "Sports & Activities", ("soccer football match players on green pitch", "football stadium goal kick ball", "youth or amateur soccer game outdoors"), 0.15),
+    SubjectPreset("running", "Running & Fitness", "Sports & Activities", ("marathon runner jogging outdoors on road", "gym workout fitness weights exercise", "athletic training track running shoes"), 0.145),
+    SubjectPreset("water_sports", "Kayaking & Water Sports", "Sports & Activities", ("kayak canoe paddleboard on lake or sea", "surfing waves jet ski sailing action", "people paddling on calm river water"), 0.15),
     # --- Documents Sub-Categories (unpinned by default; available in Customize Subjects & Nav) ---
     SubjectPreset("doc_receipts_bills", "Receipts & Bills", "Documents", ("paper receipt invoice utility bill price total", "shopping receipt statement"), 0.16),
     SubjectPreset("doc_notes_whiteboards", "Notes & Whiteboards", "Documents", ("handwritten notes whiteboard diagram study sheet", "notebook page lecture board"), 0.155),
@@ -120,6 +148,8 @@ EXPANDED_SUBJECT_PRESETS: tuple[SubjectPreset, ...] = (
     SubjectPreset("interiors", "Home Interiors", "Documents & Objects", ("living room bedroom kitchen interior furniture", "indoor room decor"), 0.14),
     SubjectPreset("holidays", "Christmas & Seasonal", "Documents & Objects", ("christmas tree lights ornaments holiday decor", "festive seasonal lights"), 0.145),
     SubjectPreset("fireworks", "Fireworks", "Documents & Objects", ("fireworks bursting dark night sky", "colorful fireworks celebration"), 0.155),
+    SubjectPreset("street_art", "Street Art & Signs", "Documents & Objects", ("colorful street art mural graffiti wall", "painted road sign neon shop sign", "urban wall artwork painted facade"), 0.145),
+    SubjectPreset("houseplants", "Houseplants", "Documents & Objects", ("potted indoor houseplants on windowsill", "succulents monstera fern plants indoors", "green potted plants on home shelf"), 0.15),
 )
 
 _BUILTIN_MAP: dict[str, SubjectPreset] = {p.key: p for p in EXPANDED_SUBJECT_PRESETS}
@@ -256,7 +286,7 @@ def make_custom_subject_key(label: str, existing_keys: set[str]) -> str:
 
 
 def get_all_subject_presets() -> list[SubjectPreset]:
-    """Return built-in ~64 concepts followed by any user-defined custom subjects."""
+    """Return all 100 built-in concepts followed by any user-defined custom subjects."""
     return list(EXPANDED_SUBJECT_PRESETS) + load_custom_subjects()
 
 

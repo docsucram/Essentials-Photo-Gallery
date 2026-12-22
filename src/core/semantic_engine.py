@@ -615,6 +615,7 @@ class SemanticVectorRepository:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._local = threading.local()
+        self._all_connections: list[sqlite3.Connection] = []
         self._matrix_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
         self._init_schema()
 
@@ -626,6 +627,7 @@ class SemanticVectorRepository:
             c.execute("PRAGMA synchronous = NORMAL;")
             c.execute("PRAGMA busy_timeout = 5000;")
             self._local.conn = c
+            self._all_connections.append(c)
         return c
 
     def _init_schema(self) -> None:
@@ -970,7 +972,7 @@ class SemanticVectorRepository:
             self._matrix_cache[eff_ver] = pair
             return pair
 
-    def close(self) -> None:
+    def close_thread_connection(self) -> None:
         with self._lock:
             c = getattr(self._local, "conn", None)
             if c is not None:
@@ -979,6 +981,21 @@ class SemanticVectorRepository:
                 except Exception:
                     pass
                 self._local.conn = None
+                try:
+                    self._all_connections.remove(c)
+                except ValueError:
+                    pass
+
+    def close(self) -> None:
+        with self._lock:
+            conns = list(self._all_connections)
+            self._all_connections.clear()
+            self._local = threading.local()
+        for c in conns:
+            try:
+                c.close()
+            except Exception:
+                pass
 
 
 def preprocess_image_bytes_for_clip(

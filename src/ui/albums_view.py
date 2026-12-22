@@ -763,6 +763,12 @@ class AlbumsView(QWidget):
         cols = self._compute_columns()
         if cols != self._last_cols:
             self._reflow_grids()
+        else:
+            for grid in (self.static_grid, self.smart_grid):
+                grid.invalidate()
+            if hasattr(self, "content_widget"):
+                self.content_widget.adjustSize()
+                self.content_widget.updateGeometry()
         if changed:
             self.card_size_changed.emit(clamped)
 
@@ -1019,14 +1025,25 @@ class AlbumsView(QWidget):
         cols = self._compute_columns()
         self._last_cols = cols
         for grid in (self.static_grid, self.smart_grid):
+            old_rows = grid.rowCount()
+            old_cols = grid.columnCount()
             widgets: list[QWidget] = []
             while grid.count() > 0:
                 item = grid.takeAt(0)
                 w = item.widget()
                 if w is not None:
                     widgets.append(w)
+            for r in range(old_rows):
+                grid.setRowMinimumHeight(r, 0)
+                grid.setRowStretch(r, 0)
+            for c in range(old_cols):
+                grid.setColumnStretch(c, 0)
             for idx, w in enumerate(widgets):
                 grid.addWidget(w, idx // cols, idx % cols)
+            grid.invalidate()
+        if hasattr(self, "content_widget"):
+            self.content_widget.adjustSize()
+            self.content_widget.updateGeometry()
 
     def _rebuild_grids(self) -> None:
         cols = self._compute_columns()

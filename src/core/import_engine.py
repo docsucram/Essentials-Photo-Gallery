@@ -33,6 +33,7 @@ from typing import Any, Literal
 
 from src.core.date_repair import parse_date_from_filename
 from src.utils.paths import is_cloud_only_file, is_cloud_only_stat
+from src.utils.runtime_helpers import safe_fromtimestamp
 from src.utils.wpd_mtp import (
     MtpDeviceSession,
     MtpDisconnectedError,
@@ -321,8 +322,9 @@ def _atomic_copy_file(
         if capture_dt is not None:
             try:
                 ts = float(capture_dt.timestamp())
-                os.utime(dest, (ts, ts))
-            except OSError:
+                if ts >= 0:
+                    os.utime(dest, (ts, ts))
+            except (OSError, ValueError, OverflowError):
                 pass
         else:
             try:
@@ -927,9 +929,10 @@ def scan_folder_candidates(
             if dt is None:
                 parsed_ts = parse_date_from_filename(fname)
                 if parsed_ts is not None:
-                    dt = datetime.fromtimestamp(parsed_ts, tz=timezone.utc).replace(tzinfo=None)
-                else:
-                    dt = datetime.fromtimestamp(st.st_mtime)
+                    parsed_dt = safe_fromtimestamp(parsed_ts, utc=True)
+                    dt = parsed_dt.replace(tzinfo=None) if parsed_dt is not None else None
+                if dt is None:
+                    dt = safe_fromtimestamp(st.st_mtime)
 
             dup_status = classify_duplicate_status(fname, file_size, dt, dedup_index)
             item_id = f"{eff_source_key}|{os.path.normcase(str(fpath))}"

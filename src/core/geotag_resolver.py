@@ -303,6 +303,34 @@ _ISO_COUNTRY_NAMES_EN: dict[str, str] = {
 _GAZETTEER_LOCK = threading.Lock()
 _GAZETTEER_LOADED = False
 
+# Real approximate populations for major cities whose BUILTIN_PLACES seed entries
+# were written into places.tsv.gz with a placeholder population of 10000.
+_MAJOR_CITY_POP_OVERRIDES: dict[tuple[str, str, str], int] = {
+    ("london", "england", "GB"): 8982000,
+    ("london", "ontario", "CA"): 422324,
+    ("paris", "ile-de-france", "FR"): 2161000,
+    ("tokyo", "tokyo", "JP"): 13960000,
+    ("berlin", "state of berlin", "DE"): 3669000,
+    ("rome", "lazio", "IT"): 2873000,
+    ("madrid", "madrid", "ES"): 3223000,
+    ("amsterdam", "north holland", "NL"): 872680,
+    ("vienna", "vienna", "AT"): 1911000,
+    ("dublin", "leinster", "IE"): 592713,
+    ("moscow", "moscow", "RU"): 12678000,
+    ("warsaw", "mazovia", "PL"): 1790658,
+    ("geneva", "geneva", "CH"): 203856,
+    ("sydney", "new south wales", "AU"): 5312000,
+    ("manchester", "england", "GB"): 553230,
+    ("liverpool", "england", "GB"): 498042,
+    ("birmingham", "england", "GB"): 1141816,
+    ("glasgow", "scotland", "GB"): 635640,
+    ("edinburgh", "scotland", "GB"): 524930,
+    ("belfast", "northern ireland", "GB"): 343542,
+    ("york", "england", "GB"): 210618,
+    ("cambridge", "england", "GB"): 145700,
+    ("oxford", "england", "GB"): 162100,
+}
+
 # Tier 1 compact tuple: (name, admin2, admin1, country, cc, lat, lon, pop, name_low, a2_low, a1_low, co_low)
 _TIER1_ROWS: list[tuple[str, str, str, str, str, float, float, int, str, str, str, str]] = []
 _TIER1_TREE: _NumPyCoordTree | None = None
@@ -348,10 +376,16 @@ def _ensure_gazetteer_loaded() -> None:
                         lat = float(cols[5])
                         lon = float(cols[6])
                         pop = int(cols[7]) if len(cols) > 7 and cols[7] else 0
+                        nm_low = nm.lower()
+                        a1_low = a1.lower()
+                        if pop == 10000:
+                            override_pop = _MAJOR_CITY_POP_OVERRIDES.get((nm_low, a1_low, cc))
+                            if override_pop is not None:
+                                pop = override_pop
                         t1.append(
                             (
                                 nm, a2, a1, co, cc, lat, lon, pop,
-                                nm.lower(), a2.lower(), a1.lower(), co.lower(),
+                                nm_low, a2.lower(), a1_low, co.lower(),
                             )
                         )
             except Exception as exc:

@@ -117,6 +117,34 @@ def sync_timeline_zoom_slider(win: Any, size_px: int) -> None:
     slider.blockSignals(False)
 
 
+def enter_category_grid_zoom(win: Any) -> None:
+    """Backs up gallery zoom slider and configures it for CategoryGridView card sizes."""
+    cgv = getattr(win, "_category_grid_view", None)
+    slider = getattr(win, "slider_status_zoom", None)
+    if cgv is None or slider is None:
+        return
+    if getattr(win, "_gallery_zoom_val_backup", None) is None:
+        win._gallery_zoom_val_backup = int(slider.value())
+    slider.blockSignals(True)
+    slider.setRange(cgv.MIN_CARD_SIZE, cgv.MAX_CARD_SIZE)
+    slider.setValue(cgv.card_size())
+    slider.blockSignals(False)
+    if not getattr(win, "_cgv_zoom_connected", False):
+        win._cgv_zoom_connected = True
+        cgv.card_size_changed.connect(lambda sz: sync_category_grid_zoom_slider(win, sz))
+
+
+def sync_category_grid_zoom_slider(win: Any, size_px: int) -> None:
+    """Syncs status-bar zoom slider when CategoryGridView card size changes."""
+    cgv = getattr(win, "_category_grid_view", None)
+    slider = getattr(win, "slider_status_zoom", None)
+    if cgv is None or slider is None or win.central_stack.currentWidget() != cgv:
+        return
+    slider.blockSignals(True)
+    slider.setValue(int(size_px))
+    slider.blockSignals(False)
+
+
 def enter_duplicates_zoom(win: Any) -> None:
     """Backs up gallery zoom slider and configures it for DuplicateFinderView card sizes."""
     dfv = getattr(win, "_duplicate_finder_view", None)
@@ -216,6 +244,12 @@ def step_batch_people_zoom(win: Any, delta: int) -> bool:
         tv.set_card_size(new_sz)
         sync_timeline_zoom_slider(win, new_sz)
         return True
+    cgv = getattr(win, "_category_grid_view", None)
+    if cgv is not None and cur == cgv:
+        new_sz = max(cgv.MIN_CARD_SIZE, min(cgv.MAX_CARD_SIZE, cgv.card_size() + delta))
+        cgv.set_card_size(new_sz)
+        sync_category_grid_zoom_slider(win, new_sz)
+        return True
     dfv = getattr(win, "_duplicate_finder_view", None)
     if dfv is not None and cur == dfv:
         new_sz = max(dfv.MIN_CARD_SIZE, min(dfv.MAX_CARD_SIZE, dfv.card_size() + delta))
@@ -253,6 +287,11 @@ def handle_ribbon_zoom_changed(win: Any, size_px: int) -> bool:
         tv.set_card_size(size_px)
         sync_timeline_zoom_slider(win, tv.card_size())
         return True
+    cgv = getattr(win, "_category_grid_view", None)
+    if cgv is not None and cur == cgv:
+        cgv.set_card_size(size_px)
+        sync_category_grid_zoom_slider(win, cgv.card_size())
+        return True
     dfv = getattr(win, "_duplicate_finder_view", None)
     if dfv is not None and cur == dfv:
         dfv.set_card_size(size_px)
@@ -283,6 +322,10 @@ def handle_status_zoom_changed(win: Any, size_px: int) -> bool:
     tv = getattr(win, "_timeline_view", None)
     if tv is not None and cur == tv:
         tv.set_card_size(size_px)
+        return True
+    cgv = getattr(win, "_category_grid_view", None)
+    if cgv is not None and cur == cgv:
+        cgv.set_card_size(size_px)
         return True
     dfv = getattr(win, "_duplicate_finder_view", None)
     if dfv is not None and cur == dfv:

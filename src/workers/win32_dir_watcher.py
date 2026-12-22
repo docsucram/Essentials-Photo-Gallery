@@ -11,12 +11,15 @@ rename, or delete any subfolder freely without sharing-violation errors.
 from __future__ import annotations
 
 import ctypes
+import logging
 import os
 import sys
 import threading
 from collections.abc import Callable, Sequence
 from ctypes import wintypes
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 FILE_LIST_DIRECTORY = 0x0001
 FILE_SHARE_READ = 0x00000001
@@ -221,9 +224,18 @@ class _RootWatcherThread:
             except Exception:
                 pass
         t = self._thread
+        still_alive = False
         if t is not None and t.is_alive():
             t.join(timeout=join_timeout)
+            still_alive = t.is_alive()
         self._thread = None
+        if still_alive:
+            logger.warning(
+                "Watcher thread for %s did not stop within %.1fs; deferring handle close",
+                self.root_path,
+                join_timeout,
+            )
+            return
         self._close_handles()
 
     def _close_handles(self) -> None:

@@ -2422,35 +2422,44 @@ class ThumbnailGridView(QListView):
     def _sync_metrics_and_scrollbar(self) -> None:
         if self.catalog_model is None or self.card_delegate is None:
             return
-        cell_w, cell_h = self._cell_dimensions()
-        self.card_delegate.set_cell_size(QSize(cell_w, cell_h))
-        vw = max(240, self.viewport().width())
-        is_tiles = (self.card_delegate._layout_mode == "tiles")
-        uniform_rows = bool(
-            is_tiles
-            or self.card_delegate.is_horizontal_card
-            or self.card_delegate.face_crop_person_id is not None
-        )
-        chrome_h = (
-            0
-            if is_tiles
-            else (
-                None
-                if uniform_rows
-                else max(0, cell_h - self._thumb_size - (self._cell_padding * 2) + 14)
+        if getattr(self, "_in_sync_metrics", False):
+            return
+        self._in_sync_metrics = True
+        try:
+            # Update top bars and scrubber rail margins first so set_grid_metrics() sees the final viewport width.
+            self._update_top_bars_geometry()
+            self._sync_scrubber_rail()
+            cell_w, cell_h = self._cell_dimensions()
+            self.card_delegate.set_cell_size(QSize(cell_w, cell_h))
+            vw = max(240, self.viewport().width())
+            is_tiles = (self.card_delegate._layout_mode == "tiles")
+            uniform_rows = bool(
+                is_tiles
+                or self.card_delegate.is_horizontal_card
+                or self.card_delegate.face_crop_person_id is not None
             )
-        )
-        self.catalog_model.set_grid_metrics(
-            viewport_width=vw,
-            cell_width=cell_w,
-            cell_height=cell_h,
-            spacing=self._grid_spacing,
-            chrome_height=chrome_h,
-            uniform_row_heights=uniform_rows,
-        )
-        self._update_scrollbar_range()
-        self._sync_scrubber_rail()
-        self.viewport().update()
+            chrome_h = (
+                0
+                if is_tiles
+                else (
+                    None
+                    if uniform_rows
+                    else max(0, cell_h - self._thumb_size - (self._cell_padding * 2) + 14)
+                )
+            )
+            self.catalog_model.set_grid_metrics(
+                viewport_width=vw,
+                cell_width=cell_w,
+                cell_height=cell_h,
+                spacing=self._grid_spacing,
+                chrome_height=chrome_h,
+                uniform_row_heights=uniform_rows,
+            )
+            self._update_scrollbar_range()
+            self._sync_scrubber_rail()
+            self.viewport().update()
+        finally:
+            self._in_sync_metrics = False
 
     def _update_scrollbar_range(self) -> None:
         if self.catalog_model is None:

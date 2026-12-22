@@ -40,6 +40,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QCursor,
+    QDoubleValidator,
     QFont,
     QMouseEvent,
     QPainter,
@@ -52,11 +53,13 @@ from PySide6.QtGui import (
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QCompleter,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -2696,9 +2699,21 @@ def _generate_adjust_pin_leaflet_html(
     initial_lon: float,
     initial_zoom: int,
     qwebchannel_js: str | None = None,
+    initial_style: str = "clean",
+    is_dark: bool = False,
 ) -> str:
-    """Generates Leaflet HTML with a draggable pin and click-to-reposition support."""
+    """Generates Leaflet HTML with a draggable pin, click-to-reposition, and WorldMapView parity."""
     bridge_script = qwebchannel_js if qwebchannel_js is not None else get_qwebchannel_js()
+    style_bgs = {
+        "satellite": "#0B1D33",
+        "dark": "#161A20",
+        "clean": "#D8E8F4",
+        "street": "#D8E8F4",
+        "terrain": "#D8E8F4",
+    }
+    safe_style = initial_style if initial_style in style_bgs else "clean"
+    init_bg = style_bgs[safe_style]
+    body_cls = ' class="map-dark"' if is_dark else ""
     return f"""<!DOCTYPE html>
 <html>
 <head>
@@ -2713,15 +2728,31 @@ def _generate_adjust_pin_leaflet_html(
     padding: 0;
     width: 100%;
     height: 100%;
-    background: #D9ECFA;
+    background: {init_bg};
     font-family: 'Segoe UI', sans-serif;
+  }}
+  body.map-dark .leaflet-control-zoom a {{
+    background-color: #252932;
+    color: #E5E7EB;
+    border-color: #3A404D;
+  }}
+  body.map-dark .leaflet-control-zoom a:hover {{
+    background-color: #303642;
+    color: #FFFFFF;
+  }}
+  body.map-dark .leaflet-control-attribution {{
+    background: rgba(22, 26, 32, 0.85);
+    color: #9CA3AF;
+  }}
+  body.map-dark .leaflet-control-attribution a {{
+    color: #60A5FA;
   }}
 </style>
 <script>
 {bridge_script}
 </script>
 </head>
-<body>
+<body{body_cls}>
 <div id="map"></div>
 <script>
   let bridge = null;
@@ -2729,31 +2760,110 @@ def _generate_adjust_pin_leaflet_html(
   let currentBaseLayer = null;
   let currentUnderlayLayer = null;
 
-  const tileLayers = {{
-    'clean': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
-      maxZoom: 19, maxNativeZoom: 17, attribution: 'Tiles &copy; Esri'
-    }}),
-    'street': L.tileLayer('https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png', {{
-      maxZoom: 19, maxNativeZoom: 19, attribution: '&copy; OpenStreetMap'
-    }}),
-    'satellite': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
-      maxZoom: 19, maxNativeZoom: 17, attribution: 'Tiles &copy; Esri'
-    }}),
-    'dark': L.tileLayer('https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png', {{
-      subdomains: 'abcd', maxZoom: 19, maxNativeZoom: 19, attribution: '&copy; OpenStreetMap &copy; CARTO'
-    }}),
-    'terrain': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
-      maxZoom: 19, maxNativeZoom: 17, attribution: 'Tiles &copy; Esri'
-    }})
+  const tileSpecs = {{
+    'clean': {{
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{{z}}/{{y}}/{{x}}',
+      maxNativeZoom: 17,
+      attribution: 'Tiles &copy; Esri'
+    }},
+    'street': {{
+      url: 'https://tile.openstreetmap.org/{{z}}/{{x}}/{{y}}.png',
+      maxNativeZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    }},
+    'satellite': {{
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{{z}}/{{y}}/{{x}}',
+      maxNativeZoom: 17,
+      attribution: 'Tiles &copy; Esri'
+    }},
+    'dark': {{
+      url: 'https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png',
+      subdomains: 'abcd',
+      maxNativeZoom: 19,
+      attribution: '&copy; OpenStreetMap &copy; CARTO'
+    }},
+    'terrain': {{
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{{z}}/{{y}}/{{x}}',
+      maxNativeZoom: 17,
+      attribution: 'Tiles &copy; Esri'
+    }}
+  }};
+
+  const tileLayers = {{}};
+  const underlayLayers = {{}};
+  Object.keys(tileSpecs).forEach(function(key) {{
+    const spec = tileSpecs[key];
+    const baseOpts = {{
+      maxZoom: 19,
+      maxNativeZoom: spec.maxNativeZoom,
+      keepBuffer: 5,
+      updateWhenZooming: false,
+      updateWhenIdle: false,
+      zIndex: 1,
+      attribution: spec.attribution
+    }};
+    const underlayOpts = {{
+      maxZoom: 19,
+      maxNativeZoom: 4,
+      keepBuffer: 5,
+      updateWhenZooming: false,
+      updateWhenIdle: false,
+      zIndex: 0
+    }};
+    if (spec.subdomains) {{
+      baseOpts.subdomains = spec.subdomains;
+      underlayOpts.subdomains = spec.subdomains;
+    }}
+    tileLayers[key] = L.tileLayer(spec.url, baseOpts);
+    underlayLayers[key] = L.tileLayer(spec.url, underlayOpts);
+  }});
+
+  const styleBackgrounds = {{
+    'satellite': '#0B1D33',
+    'dark': '#161A20',
+    'clean': '#D8E8F4',
+    'street': '#D8E8F4',
+    'terrain': '#D8E8F4'
   }};
 
   const map = L.map('map', {{
     center: [{initial_lat:.6f}, {initial_lon:.6f}],
     zoom: {int(initial_zoom)},
+    minZoom: 2,
+    maxZoom: 19,
+    maxBounds: [[-85, -200], [85, 200]],
+    maxBoundsViscosity: 0.8,
     worldCopyJump: true
   }});
-  currentBaseLayer = tileLayers['clean'];
-  currentBaseLayer.addTo(map);
+
+  window.setMapTheme = function(isDark) {{
+    if (document.body) {{
+      document.body.classList.toggle('map-dark', Boolean(isDark));
+    }}
+  }};
+
+  window.switchBaseLayer = function(name) {{
+    const key = tileLayers[name] ? name : 'clean';
+    const target = tileLayers[key];
+    const targetUnderlay = underlayLayers[key];
+    if (currentBaseLayer && map.hasLayer(currentBaseLayer)) {{
+      map.removeLayer(currentBaseLayer);
+    }}
+    if (currentUnderlayLayer && map.hasLayer(currentUnderlayLayer)) {{
+      map.removeLayer(currentUnderlayLayer);
+    }}
+    currentUnderlayLayer = targetUnderlay;
+    currentBaseLayer = target;
+    currentUnderlayLayer.addTo(map);
+    currentBaseLayer.addTo(map);
+    const bg = styleBackgrounds[key] || '#D8E8F4';
+    document.documentElement.style.backgroundColor = bg;
+    if (document.body) document.body.style.backgroundColor = bg;
+    const mapEl = document.getElementById('map');
+    if (mapEl) mapEl.style.backgroundColor = bg;
+  }};
+
+  window.switchBaseLayer({json.dumps(safe_style)});
 
   pinMarker = L.marker([{initial_lat:.6f}, {initial_lon:.6f}], {{
     draggable: true
@@ -2774,15 +2884,6 @@ def _generate_adjust_pin_leaflet_html(
     pinMarker.setLatLng(e.latlng);
     notifyBridge(e.latlng.lat, e.latlng.lng);
   }});
-
-  window.switchBaseLayer = function(name) {{
-    const target = tileLayers[name] || tileLayers['clean'];
-    if (currentBaseLayer && map.hasLayer(currentBaseLayer)) {{
-      map.removeLayer(currentBaseLayer);
-    }}
-    currentBaseLayer = target;
-    currentBaseLayer.addTo(map);
-  }};
 
   window.setPin = function(lat, lon, zoom) {{
     const ll = L.latLng(lat, lon);
@@ -2886,6 +2987,60 @@ class _PinPickCanvas(_InteractiveMapCanvas):
         super().mouseReleaseEvent(event)
 
 
+class _CoordLineEdit(QLineEdit):
+    """Lightweight decimal coordinate input with clean 6-decimal formatting and no spinbox arrows."""
+
+    valueChanged = Signal(float)
+
+    def __init__(self, min_val: float, max_val: float, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._min_val = float(min_val)
+        self._max_val = float(max_val)
+        self._value = 0.0
+        validator = QDoubleValidator(self._min_val, self._max_val, 6, self)
+        validator.setNotation(QDoubleValidator.Notation.StandardNotation)
+        self.setValidator(validator)
+        self.setText(f"{self._value:.6f}")
+        self.textEdited.connect(self._on_text_edited)
+        self.editingFinished.connect(self._commit_text)
+
+    def _clamp(self, val: float) -> float:
+        return max(self._min_val, min(self._max_val, float(val)))
+
+    def value(self) -> float:
+        try:
+            raw = self.text().strip()
+            if raw:
+                return self._clamp(float(raw))
+        except ValueError:
+            pass
+        return self._value
+
+    def setValue(self, val: float) -> None:
+        clamped = self._clamp(val)
+        formatted = f"{clamped:.6f}"
+        changed = abs(clamped - self._value) > 1e-9
+        self._value = clamped
+        if self.text() != formatted:
+            self.setText(formatted)
+        if changed:
+            self.valueChanged.emit(self._value)
+
+    def _on_text_edited(self, text: str) -> None:
+        try:
+            parsed = float(text.strip())
+        except ValueError:
+            return
+        if self._min_val <= parsed <= self._max_val:
+            clamped = float(parsed)
+            if abs(clamped - self._value) > 1e-9:
+                self._value = clamped
+                self.valueChanged.emit(self._value)
+
+    def _commit_text(self) -> None:
+        self.setValue(self.value())
+
+
 class AdjustLocationDialog(QDialog):
     """
     Interactive dialog allowing the user to click/drag a map pin, search nearby towns,
@@ -2893,6 +3048,13 @@ class AdjustLocationDialog(QDialog):
     """
 
     _refine_online_ready = Signal(int, object, str)
+    _STYLE_BACKGROUNDS: dict[str, str] = {
+        "satellite": "#0B1D33",
+        "dark": "#161A20",
+        "clean": "#D8E8F4",
+        "street": "#D8E8F4",
+        "terrain": "#D8E8F4",
+    }
 
     def __init__(
         self,
@@ -2906,46 +3068,83 @@ class AdjustLocationDialog(QDialog):
         initial_search: str = "",
     ) -> None:
         super().__init__(parent)
+        from src.ui.theme_tokens import get_theme_tokens
+
+        theme_name = getattr(parent, "current_theme", None) or "wlpg_aero"
+        self._tok = get_theme_tokens(theme_name)
         self._db_engine = db_engine
         self._item_count = max(1, int(item_count))
         self._ungeotagged_count = max(0, int(ungeotagged_count))
         self._apply_only_ungeotagged = False
         self._refine_gen = 0
+        self._cleaned_up = False
+        self._current_map_style = "clean"
         self._refine_online_ready.connect(self._on_refine_online_ready)
+
         self._has_initial_coords = initial_lat is not None and initial_lon is not None
-        self._lat = float(initial_lat) if initial_lat is not None else 20.0
-        self._lon = float(initial_lon) if initial_lon is not None else 0.0
+        self._init_zoom = 12 if self._has_initial_coords else 2
+        if self._has_initial_coords:
+            self._lat = float(initial_lat)  # type: ignore[arg-type]
+            self._lon = float(initial_lon)  # type: ignore[arg-type]
+        else:
+            centroid = None
+            if db_engine is not None:
+                try:
+                    from src.db.geotag_ops import get_library_home_centroid
+
+                    centroid = get_library_home_centroid(db_engine)
+                except Exception:
+                    centroid = None
+            if centroid is not None:
+                self._lat, self._lon = float(centroid[0]), float(centroid[1])
+                self._init_zoom = 6
+            else:
+                self._lat, self._lon = 20.0, 0.0
+                self._init_zoom = 2
+
         self._user_typed_name = False
         self._last_auto_name = (initial_name or "").strip()
         self._updating_fields = False
         self._web_loaded = False
 
-        self.setWindowTitle("Adjust Photo Location" if self._item_count == 1 else f"Adjust Location ({self._item_count} Photos)")
+        self.setObjectName("AdjustLocationDialog")
+        self.setWindowTitle(
+            "Adjust Photo Location"
+            if self._item_count == 1
+            else f"Adjust Location ({self._item_count} Photos)"
+        )
         self.setMinimumSize(720, 560)
         self.resize(780, 620)
+        self._dark_titlebar_applied = False
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 12)
+        root.setContentsMargins(14, 12, 14, 12)
         root.setSpacing(8)
 
         header_text = (
-            f"Adjusting location for {self._item_count} selected photos — click map or drag pin to place:"
+            f"Click the map or drag the pin to set GPS coordinates for {self._item_count} selected photos:"
             if self._item_count > 1
-            else "Click the map or drag the pin to position the exact village/spot:"
+            else "Click the map or drag the pin to set the photo's GPS coordinates:"
         )
         self.lbl_header = QLabel(header_text, self)
-        self.lbl_header.setStyleSheet("font-weight: 600; font-size: 10pt;")
+        self.lbl_header.setObjectName("AdjustLocHeader")
         root.addWidget(self.lbl_header)
 
-        # Search + map style bar
+        # Detect WebEngine availability early so toolbar avoids duplicate zoom buttons
+        has_webengine, QWebEngineView, QWebChannel = _load_webengine()
+        use_web = has_webengine and "PYTEST_CURRENT_TEST" not in os.environ
+
+        # Search + segmented map style bar
         top_bar = QHBoxLayout()
         top_bar.setSpacing(6)
         self.search_box = _MapLocationSearchBox(self)
         self.search_box._db_engine = db_engine
+        self.search_box.apply_theme_mode(self._tok.name)
         if self._has_initial_coords:
             self.search_box.set_bias_coords(self._lat, self._lon)
         self.search_box.setMaximumWidth(420)
-        self.search_box.setPlaceholderText("Search town, street, or landmark...")
+        self.search_box.setFixedHeight(28)
+        self.search_box.setPlaceholderText("Find on map (town, street, postcode)...")
         self.search_box.location_chosen.connect(self._on_search_location_chosen)
         top_bar.addWidget(self.search_box, 1)
         clean_init_search = (initial_search or "").strip()
@@ -2953,110 +3152,173 @@ class AdjustLocationDialog(QDialog):
             self.search_box.setText(clean_init_search)
             QTimer.singleShot(0, self.search_box.trigger_search)
 
-        btn_go = QPushButton("Go", self)
-        btn_go.setFixedHeight(26)
-        btn_go.clicked.connect(self.search_box.trigger_search)
-        top_bar.addWidget(btn_go)
+        self.btn_go = QPushButton("Find", self)
+        self.btn_go.setObjectName("AdjustLocSecondaryBtn")
+        self.btn_go.setFixedHeight(28)
+        self.btn_go.clicked.connect(self.search_box.trigger_search)
+        top_bar.addWidget(self.btn_go)
 
-        for style_id, label in [("clean", "Map"), ("street", "Street"), ("satellite", "Satellite")]:
+        top_bar.addStretch(1)
+
+        # Segmented pill group for map styles
+        self._style_group = QButtonGroup(self)
+        self._style_group.setExclusive(True)
+        self._style_buttons: dict[str, QToolButton] = {}
+        seg_row = QHBoxLayout()
+        seg_row.setContentsMargins(0, 0, 0, 0)
+        seg_row.setSpacing(0)
+        style_defs = [("clean", "Map"), ("street", "Street"), ("satellite", "Satellite")]
+        for idx, (style_id, label) in enumerate(style_defs):
             b = QToolButton(self)
             b.setText(label)
-            b.setFixedHeight(26)
+            b.setCheckable(True)
+            b.setFixedHeight(28)
+            b.setCursor(Qt.PointingHandCursor)
+            pos = "left" if idx == 0 else ("right" if idx == len(style_defs) - 1 else "mid")
+            b.setProperty("segPos", pos)
+            b.setProperty("styleId", style_id)
+            if style_id == self._current_map_style:
+                b.setChecked(True)
             b.clicked.connect(lambda _c=False, s=style_id: self.set_map_style(s))
-            top_bar.addWidget(b)
+            self._style_group.addButton(b)
+            self._style_buttons[style_id] = b
+            seg_row.addWidget(b)
+        top_bar.addLayout(seg_row)
 
-        btn_zoom_in = QToolButton(self)
-        btn_zoom_in.setText("+")
-        btn_zoom_in.setFixedSize(26, 26)
-        btn_zoom_in.setToolTip("Zoom in")
-        btn_zoom_in.clicked.connect(lambda: self._zoom_step(0.5))
-        top_bar.addWidget(btn_zoom_in)
+        self.btn_zoom_in: QToolButton | None = None
+        self.btn_zoom_out: QToolButton | None = None
+        if not use_web:
+            self.btn_zoom_in = QToolButton(self)
+            self.btn_zoom_in.setObjectName("AdjustLocZoomBtn")
+            self.btn_zoom_in.setText("+")
+            self.btn_zoom_in.setFixedSize(28, 28)
+            self.btn_zoom_in.setToolTip("Zoom in")
+            self.btn_zoom_in.clicked.connect(lambda: self._zoom_step(0.5))
+            top_bar.addWidget(self.btn_zoom_in)
 
-        btn_zoom_out = QToolButton(self)
-        btn_zoom_out.setText("-")
-        btn_zoom_out.setFixedSize(26, 26)
-        btn_zoom_out.setToolTip("Zoom out")
-        btn_zoom_out.clicked.connect(lambda: self._zoom_step(2.0))
-        top_bar.addWidget(btn_zoom_out)
+            self.btn_zoom_out = QToolButton(self)
+            self.btn_zoom_out.setObjectName("AdjustLocZoomBtn")
+            self.btn_zoom_out.setText("-")
+            self.btn_zoom_out.setFixedSize(28, 28)
+            self.btn_zoom_out.setToolTip("Zoom out")
+            self.btn_zoom_out.clicked.connect(lambda: self._zoom_step(2.0))
+            top_bar.addWidget(self.btn_zoom_out)
         root.addLayout(top_bar)
 
-        # Map viewport (Leaflet if QtWebEngine available outside pytest, else _PinPickCanvas)
-        self.canvas = _PinPickCanvas(self._lat, self._lon, self)
+        # Map viewport framed in a 1px border_subtle container
+        self.map_frame = QFrame(self)
+        self.map_frame.setObjectName("AdjustLocMapFrame")
+        map_frame_layout = QVBoxLayout(self.map_frame)
+        map_frame_layout.setContentsMargins(1, 1, 1, 1)
+        map_frame_layout.setSpacing(0)
+
+        self.canvas = _PinPickCanvas(self._lat, self._lon, self.map_frame)
         self.canvas.pin_moved.connect(self._on_pin_moved_from_map)
         self.canvas.viewport_bbox_dragged.connect(self._on_canvas_zoom_bbox)
         if self._has_initial_coords:
             self.canvas.focus_pin(lat_span=0.5, lon_span=0.8)
+        elif self._init_zoom == 6:
+            self.canvas.focus_pin(lat_span=12.0, lon_span=18.0)
 
         self.web_view: Any = None
         self._bridge: _AdjustPinBridge | None = None
         self._channel: Any = None
-        has_webengine, QWebEngineView, QWebChannel = _load_webengine()
-        use_web = has_webengine and "PYTEST_CURRENT_TEST" not in os.environ
         if use_web:
-            self.map_stack = QStackedWidget(self)
-            self.web_view = QWebEngineView(self)
+            self.map_stack = QStackedWidget(self.map_frame)
+            bg_hex = self._STYLE_BACKGROUNDS.get(self._current_map_style, "#D8E8F4")
+            self.web_view = QWebEngineView(self.map_stack)
+            self.web_view.page().setBackgroundColor(QColor(bg_hex))
             self._bridge = _AdjustPinBridge(self)
             self._bridge.pin_moved.connect(self._on_pin_moved_from_map)
             self._channel = QWebChannel(self.web_view.page())
             self._channel.registerObject("adjustPinBridge", self._bridge)
             self.web_view.page().setWebChannel(self._channel)
-            init_zoom = 12 if self._has_initial_coords else 2
-            html = _generate_adjust_pin_leaflet_html(self._lat, self._lon, init_zoom)
+            html = _generate_adjust_pin_leaflet_html(
+                self._lat,
+                self._lon,
+                self._init_zoom,
+                initial_style=self._current_map_style,
+                is_dark=self._tok.is_dark,
+            )
             from PySide6.QtWebEngineCore import QWebEngineProfile
+
             _install_gallery_scheme_handler(QWebEngineProfile.defaultProfile())
             self.web_view.loadFinished.connect(self._on_web_loaded)
             self.web_view.setHtml(html, QUrl("gallerythumb://leaflet/"))
             self.map_stack.addWidget(self.web_view)
             self.map_stack.addWidget(self.canvas)
             self.map_stack.setCurrentWidget(self.web_view)
-            root.addWidget(self.map_stack, 1)
+            map_frame_layout.addWidget(self.map_stack, 1)
         else:
-            root.addWidget(self.canvas, 1)
+            map_frame_layout.addWidget(self.canvas, 1)
+        root.addWidget(self.map_frame, 1)
 
-        # Form inputs for exact village/location name + coordinates
+        # Compact bottom form
         form = QFormLayout()
-        form.setSpacing(6)
+        form.setContentsMargins(0, 2, 0, 0)
+        form.setVerticalSpacing(6)
+        form.setHorizontalSpacing(10)
 
         name_row = QHBoxLayout()
         name_row.setSpacing(6)
         self.txt_location_name = QLineEdit(self)
+        self.txt_location_name.setObjectName("AdjustLocInput")
+        self.txt_location_name.setFixedHeight(28)
         self.txt_location_name.setText((initial_name or "").strip())
-        self.txt_location_name.setPlaceholderText("Enter village, landmark, or city name (English)...")
+        self.txt_location_name.setPlaceholderText("Optional display name (auto-filled from pin if blank)...")
         self.txt_location_name.textEdited.connect(self._on_name_user_edited)
         name_row.addWidget(self.txt_location_name, 1)
 
-        self.btn_reverse_lookup = QPushButton("Use nearest town name", self)
+        self.btn_reverse_lookup = QPushButton("Nearest town", self)
+        self.btn_reverse_lookup.setObjectName("AdjustLocSecondaryBtn")
+        self.btn_reverse_lookup.setFixedHeight(28)
+        self.btn_reverse_lookup.setToolTip("Fill the saved name from the nearest town in the offline gazetteer")
         self.btn_reverse_lookup.clicked.connect(self._apply_nearest_town_name)
         name_row.addWidget(self.btn_reverse_lookup)
 
-        self.btn_refine_online = QPushButton("Refine (Online)", self)
+        self.btn_refine_online = QPushButton("Refine online", self)
+        self.btn_refine_online.setObjectName("AdjustLocSecondaryBtn")
+        self.btn_refine_online.setFixedHeight(28)
         self.btn_refine_online.setToolTip("Look up exact park, street, or neighbourhood name online for this pin")
         self.btn_refine_online.clicked.connect(self._refine_name_online)
         name_row.addWidget(self.btn_refine_online)
-        form.addRow("Location label:", name_row)
+        form.addRow("Saved name:", name_row)
 
         coords_row = QHBoxLayout()
-        coords_row.setSpacing(10)
-        self.spin_lat = QDoubleSpinBox(self)
-        self.spin_lat.setRange(-90.0, 90.0)
-        self.spin_lat.setDecimals(6)
-        self.spin_lat.setSingleStep(0.001)
+        coords_row.setSpacing(6)
+        self.spin_lat = _CoordLineEdit(-90.0, 90.0, self)
+        self.spin_lat.setObjectName("AdjustLocSpin")
+        self.spin_lat.setFixedWidth(98)
+        self.spin_lat.setFixedHeight(26)
         self.spin_lat.setValue(self._lat)
         self.spin_lat.valueChanged.connect(self._on_spin_changed)
 
-        self.spin_lon = QDoubleSpinBox(self)
-        self.spin_lon.setRange(-180.0, 180.0)
-        self.spin_lon.setDecimals(6)
-        self.spin_lon.setSingleStep(0.001)
+        self.spin_lon = _CoordLineEdit(-180.0, 180.0, self)
+        self.spin_lon.setObjectName("AdjustLocSpin")
+        self.spin_lon.setFixedWidth(98)
+        self.spin_lon.setFixedHeight(26)
         self.spin_lon.setValue(self._lon)
         self.spin_lon.valueChanged.connect(self._on_spin_changed)
 
-        coords_row.addWidget(QLabel("Lat:", self))
-        coords_row.addWidget(self.spin_lat, 1)
-        coords_row.addWidget(QLabel("Lon:", self))
-        coords_row.addWidget(self.spin_lon, 1)
+        lbl_lat = QLabel("Lat:", self)
+        lbl_lat.setObjectName("AdjustLocMuted")
+        lbl_lon = QLabel("Lon:", self)
+        lbl_lon.setObjectName("AdjustLocMuted")
+        coords_row.addWidget(lbl_lat)
+        coords_row.addWidget(self.spin_lat)
+        coords_row.addSpacing(8)
+        coords_row.addWidget(lbl_lon)
+        coords_row.addWidget(self.spin_lon)
+        coords_row.addStretch(1)
         form.addRow("Coordinates:", coords_row)
         root.addLayout(form)
+
+        # Subtle 1px divider above footer buttons
+        divider = QFrame(self)
+        divider.setObjectName("AdjustLocDivider")
+        divider.setFrameShape(QFrame.HLine)
+        divider.setFixedHeight(1)
+        root.addWidget(divider)
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
@@ -3066,6 +3328,8 @@ class AdjustLocationDialog(QDialog):
             self.btn_apply_ungeotagged = QPushButton(
                 f"Apply to {self._ungeotagged_count} without geotag", self
             )
+            self.btn_apply_ungeotagged.setObjectName("AdjustLocSecondaryBtn")
+            self.btn_apply_ungeotagged.setFixedHeight(30)
             self.btn_apply_ungeotagged.setToolTip(
                 "Apply this location only to selected photos that do not already have GPS coordinates"
             )
@@ -3073,15 +3337,186 @@ class AdjustLocationDialog(QDialog):
             btn_row.addWidget(self.btn_apply_ungeotagged)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
-        ok_btn = buttons.button(QDialogButtonBox.Ok)
-        if ok_btn is not None:
-            ok_btn.setText(
+        self.btn_apply = buttons.button(QDialogButtonBox.Ok)
+        if self.btn_apply is not None:
+            self.btn_apply.setObjectName("AdjustLocPrimaryBtn")
+            self.btn_apply.setFixedHeight(30)
+            self.btn_apply.setText(
                 f"Apply to {self._item_count} Photos" if self._item_count > 1 else "Apply Location"
             )
+        cancel_btn = buttons.button(QDialogButtonBox.Cancel)
+        if cancel_btn is not None:
+            cancel_btn.setObjectName("AdjustLocSecondaryBtn")
+            cancel_btn.setFixedHeight(30)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         btn_row.addWidget(buttons)
         root.addLayout(btn_row)
+
+        self._apply_theme(self._tok.name)
+
+    def _apply_theme(self, theme_name: str) -> None:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        self._tok = tok
+        self.search_box.apply_theme_mode(tok.name)
+        r_sm = tok.radius_sm
+        self.setStyleSheet(
+            f"""
+            QDialog#AdjustLocationDialog {{
+                background-color: {tok.bg_surface};
+                color: {tok.text_primary};
+            }}
+            QLabel#AdjustLocHeader {{
+                color: {tok.text_primary};
+                font-weight: 600;
+                font-size: 10pt;
+            }}
+            QLabel {{
+                color: {tok.text_primary};
+                font-size: 9pt;
+            }}
+            QLabel#AdjustLocMuted {{
+                color: {tok.text_secondary};
+                font-size: 8.5pt;
+            }}
+            QFrame#AdjustLocMapFrame {{
+                border: 1px solid {tok.border_subtle};
+                border-radius: {r_sm}px;
+                background-color: {tok.bg_card};
+            }}
+            QFrame#AdjustLocDivider {{
+                background-color: {tok.border_subtle};
+                border: none;
+            }}
+            QLineEdit#AdjustLocInput, QLineEdit#AdjustLocSpin {{
+                background-color: {tok.bg_input};
+                color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle};
+                border-radius: {r_sm}px;
+                padding: 2px 6px;
+                font-size: 9pt;
+            }}
+            QLineEdit#AdjustLocSpin {{
+                color: {tok.text_secondary};
+                font-size: 8.5pt;
+            }}
+            QLineEdit#AdjustLocInput:focus, QLineEdit#AdjustLocSpin:focus {{
+                border: 1.5px solid {tok.accent};
+                color: {tok.text_primary};
+            }}
+            QPushButton#AdjustLocSecondaryBtn, QToolButton#AdjustLocZoomBtn {{
+                background-color: {tok.bg_card};
+                color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle};
+                border-radius: {r_sm}px;
+                padding: 0px 10px;
+                font-size: 9pt;
+            }}
+            QToolButton#AdjustLocZoomBtn {{
+                padding: 0px;
+                font-weight: 600;
+            }}
+            QPushButton#AdjustLocSecondaryBtn:hover, QToolButton#AdjustLocZoomBtn:hover {{
+                background-color: {tok.bg_hover};
+                border-color: {tok.accent};
+            }}
+            QPushButton#AdjustLocPrimaryBtn {{
+                background-color: {tok.accent};
+                color: {tok.text_on_accent};
+                border: 1px solid {tok.accent};
+                border-radius: {r_sm}px;
+                padding: 0px 14px;
+                font-weight: 600;
+                font-size: 9pt;
+            }}
+            QPushButton#AdjustLocPrimaryBtn:hover {{
+                background-color: {tok.accent_hover};
+                border-color: {tok.accent_hover};
+            }}
+            QToolButton[segPos] {{
+                background-color: {tok.bg_card};
+                color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle};
+                padding: 0px 12px;
+                font-size: 9pt;
+            }}
+            QToolButton[segPos="left"] {{
+                border-top-left-radius: {r_sm}px;
+                border-bottom-left-radius: {r_sm}px;
+            }}
+            QToolButton[segPos="mid"] {{
+                border-left: none;
+                border-radius: 0px;
+            }}
+            QToolButton[segPos="right"] {{
+                border-left: none;
+                border-top-right-radius: {r_sm}px;
+                border-bottom-right-radius: {r_sm}px;
+            }}
+            QToolButton[segPos]:hover {{
+                background-color: {tok.bg_hover};
+            }}
+            QToolButton[segPos]:checked {{
+                background-color: {tok.accent};
+                color: {tok.text_on_accent};
+                border-color: {tok.accent};
+                font-weight: 600;
+            }}
+            """
+        )
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        if not getattr(self, "_dark_titlebar_applied", False):
+            self._dark_titlebar_applied = True
+            from src.ui.win32_frame import apply_windows_dark_titlebar
+
+            apply_windows_dark_titlebar(self, self._tok.is_dark)
+
+    def _cleanup_webengine(self) -> None:
+        if self._cleaned_up:
+            return
+        self._cleaned_up = True
+        self._refine_gen += 1
+        timer = getattr(self.search_box, "_nominatim_timer", None)
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:
+                pass
+        wv = self.web_view
+        if wv is not None:
+            self.web_view = None
+            try:
+                wv.loadFinished.disconnect(self._on_web_loaded)
+            except Exception:
+                pass
+            try:
+                wv.stop()
+            except Exception:
+                pass
+            try:
+                page = wv.page()
+                if page is not None:
+                    page.setWebChannel(None)
+            except Exception:
+                pass
+            try:
+                wv.deleteLater()
+            except Exception:
+                pass
+        self._channel = None
+        self._bridge = None
+
+    def done(self, r: int) -> None:
+        self._cleanup_webengine()
+        super().done(r)
+
+    def closeEvent(self, event: Any) -> None:
+        self._cleanup_webengine()
+        super().closeEvent(event)
 
     def _accept_ungeotagged_only(self) -> None:
         self._apply_only_ungeotagged = True
@@ -3092,11 +3527,32 @@ class AdjustLocationDialog(QDialog):
 
     def _on_web_loaded(self, ok: bool) -> None:
         self._web_loaded = bool(ok)
+        if self._cleaned_up:
+            return
+        if ok and self.web_view is not None:
+            is_dark_js = "true" if self._tok.is_dark else "false"
+            self.web_view.page().runJavaScript(
+                f"if (window.setMapTheme) setMapTheme({is_dark_js});"
+            )
+        elif hasattr(self, "map_stack"):
+            self.map_stack.setCurrentWidget(self.canvas)
 
     def set_map_style(self, style_name: str) -> None:
+        self._current_map_style = style_name
+        btn = self._style_buttons.get(style_name)
+        if btn is not None and not btn.isChecked():
+            btn.setChecked(True)
+        bg_hex = self._STYLE_BACKGROUNDS.get(style_name, "#D8E8F4")
+        if self.web_view is not None:
+            try:
+                self.web_view.page().setBackgroundColor(QColor(bg_hex))
+            except Exception:
+                pass
         if self._web_loaded and self.web_view is not None:
             safe = json.dumps(style_name)
-            self.web_view.page().runJavaScript(f"if (window.switchBaseLayer) switchBaseLayer({safe});")
+            self.web_view.page().runJavaScript(
+                f"if (window.switchBaseLayer) switchBaseLayer({safe});"
+            )
 
     def _on_canvas_zoom_bbox(self, min_la: float, max_la: float, min_lo: float, max_lo: float) -> None:
         self.canvas.set_viewport(min_la, max_la, min_lo, max_lo)
@@ -3157,7 +3613,7 @@ class AdjustLocationDialog(QDialog):
         if gen != self._refine_gen:
             return
         self.btn_refine_online.setEnabled(True)
-        self.btn_refine_online.setText("Refine (Online)")
+        self.btn_refine_online.setText("Refine online")
         if isinstance(place, dict):
             label = str(place.get("formatted_address") or place.get("name") or "").strip()
             if label:

@@ -160,6 +160,22 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         mw.set_badge_visibility(people_tags=action_id.endswith(":1"))
     elif action_id == "batch_people_tag":
         mw.open_batch_people_view()
+    elif action_id in ("open_batch_outliers", "open_batch_boxless"):
+        target_mode = "outliers" if action_id == "open_batch_outliers" else "boxless"
+        if not mw._is_active_lazy_view("_batch_people_view"):
+            mw.open_batch_people_view()
+        bpv = getattr(mw, "_batch_people_view", None)
+        if bpv is not None and mw.central_stack.currentWidget() == bpv:
+            bpv.set_view_mode(target_mode)
+            if hasattr(mw, "ribbon"):
+                for attr, mode_key in (
+                    ("btn_batch_mode_sugg", "suggestions"),
+                    ("btn_batch_mode_outliers", "outliers"),
+                    ("btn_batch_mode_boxless", "boxless"),
+                ):
+                    btn = getattr(mw.ribbon, attr, None)
+                    if btn is not None:
+                        btn.setChecked(mode_key == target_mode)
     elif action_id == "batch_select_all":
         bpv = getattr(mw, "_batch_people_view", None)
         if bpv is not None:

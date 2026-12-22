@@ -2644,6 +2644,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             elif view == "timeline":
                 from src.ui.main_window_nav_helpers import apply_timeline_nav_state; from src.ui.secondary_view_factory import ensure_timeline_view
                 apply_timeline_nav_state(self, state, ensure_timeline_view)
+            elif view == "category_grid":
+                from src.ui.main_window_nav_helpers import apply_category_grid_nav_state; from src.ui.secondary_view_factory import ensure_category_grid_view
+                apply_category_grid_nav_state(self, state, ensure_category_grid_view)
             elif view == "albums_view":
                 if self._is_active_lazy_view("_media_viewer"):
                     self.show_grid_view()
@@ -2754,6 +2757,23 @@ class PhotoGalleryMainWindow(QMainWindow):
                     self.ribbon.set_active_mode("grid")
                 self._update_scope_bar_visibility()
                 self.rebuild_and_run_query()
+            elif view == "grid_subject":
+                if self._is_active_lazy_view("_media_viewer"):
+                    self.show_grid_view()
+                self._active_map_media_ids = None
+                self._active_special_people_filter = None
+                self._active_special_people_label = None
+                self._active_subject_ids = list(state.get("media_ids") or ())
+                self._active_subject_label = str(state.get("label") or "")
+                if self.central_stack.currentWidget() != self.grid_view:
+                    self.central_stack.setCurrentWidget(self.grid_view)
+                    self.ribbon.set_active_mode("grid")
+                self.grid_view.set_person_header(None)
+                self.card_delegate.set_face_crop_person_id(None)
+                self.scope_bar.set_scope_label(f"Subject: {self._active_subject_label}" if self._active_subject_label else "Subjects")
+                self.ribbon.set_scope_label(self._active_subject_label or "Subjects")
+                self._update_scope_bar_visibility()
+                self.rebuild_and_run_query()
             else:
                 # Standard grid view (view == "grid" or legacy filter dict)
                 if self._is_active_lazy_view("_media_viewer"):
@@ -2761,6 +2781,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self._active_map_media_ids = None
                 self._active_special_people_filter = None
                 self._active_special_people_label = None
+                self._active_subject_ids = None
+                self._active_subject_label = ""
                 filt = state.get("filter", state)
                 self.left_nav_dock.restore_filter_state(filt)
                 if self.central_stack.currentWidget() != self.grid_view:
@@ -2868,7 +2890,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         if not in_map_view:
             if self._is_active_lazy_view("_media_viewer"):
                 self.show_grid_view()
-            elif self.central_stack.currentWidget() in (getattr(self, "_people_directory_view", None), getattr(self, "_albums_view", None), getattr(self, "_timeline_view", None)):
+            elif self.central_stack.currentWidget() in (getattr(self, "_people_directory_view", None), getattr(self, "_albums_view", None), getattr(self, "_timeline_view", None), getattr(self, "_category_grid_view", None)):
                 self.show_grid_view()
             elif self._is_active_lazy_view("_batch_people_view"):
                 self.close_batch_people_view()
@@ -4478,6 +4500,12 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.lbl_status_counts.setText(f"{cnt:,} {word} · {total:,} {'item' if total == 1 else 'items'}")
             self.right_tag_dock.set_total_view_count(total)
             return
+        cgv = getattr(self, "_category_grid_view", None)
+        if cgv is not None and current == cgv:
+            cnt, total = cgv.bucket_count(), cgv.total_item_count()
+            self.lbl_status_counts.setText(f"{cnt:,} {'group' if cnt == 1 else 'groups'} · {total:,} {'item' if total == 1 else 'items'}")
+            self.right_tag_dock.set_total_view_count(total)
+            return
         dfv = getattr(self, "_duplicate_finder_view", None)
         if dfv is not None and current == dfv:
             cnt = len(getattr(dfv, "groups", []))
@@ -4634,22 +4662,41 @@ class PhotoGalleryMainWindow(QMainWindow):
     def _on_card_favourite_toggled(self, media_id: int, is_fav: bool) -> None:
         self.apply_favourite_to_selection(is_fav, target_ids=[int(media_id)])
 
+    def _clear_scope_for_builtin_smart_album(self) -> None:
+        """Clears folder, album, flag, and transient overlay filters for built-in Smart Albums."""
+        dock = self.left_nav_dock
+        dock._folder_id = None
+        dock._folder_ids = []
+        dock._folder_name = "All folders"
+        dock._folder_names = []
+        dock._clear_album_fields()
+        dock._flag_filter = None
+        dock._flagged_only = False
+        self._active_subject_ids = None
+        self._active_subject_label = ""
+        self._active_map_media_ids = None
+        self._active_bbox = None
+        self._active_map_location_label = None
+        self._active_special_people_filter = None
+        self._active_special_people_label = None
+        self._active_similar_order = None
+        if hasattr(self, "_active_similar_scores"):
+            self._active_similar_scores = {}
+        if hasattr(self, "_active_similar_source_id"):
+            self._active_similar_source_id = None
+
     def _on_favourite_filter_selected(self, enabled: bool) -> None:
         self._favourites_only = bool(enabled)
         if self._favourites_only:
-            # Clear folder/album/flag scope so the permanent Favourites smart album shows all favourites
-            self.left_nav_dock._folder_id = None
-            self.left_nav_dock._clear_album_fields()
-            self.left_nav_dock._flag_filter = None
-            self.left_nav_dock._flagged_only = False
+            # Clear folder/album/flag/overlay scope so the permanent Favourites smart album shows all favourites
+            self._clear_scope_for_builtin_smart_album()
         self._update_scope_bar_visibility()
         self.rebuild_and_run_query()
 
     def _on_nav_smart_flag_selected(self, flag_val: object) -> None:
         if flag_val is not None:
             self._favourites_only = False
-            self.left_nav_dock._folder_id = None
-            self.left_nav_dock._clear_album_fields()
+            self._clear_scope_for_builtin_smart_album()
         self.left_nav_dock.set_flag_filter(flag_val)
 
     def _save_builtin_smart_albums_prefs(self) -> None:
@@ -8924,6 +8971,13 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._active_subject_label = joined_label
         if self.central_stack.currentWidget() != self.grid_view:
             self.show_grid_view()
+        if not self._is_navigating_history:
+            self._push_nav_state({
+                "view": "grid_subject",
+                "media_ids": list(ordered),
+                "label": joined_label,
+                "subject_keys": [k for k, _ in subj_list],
+            })
         self._update_scope_bar_visibility()
         self.rebuild_and_run_query()
         if ordered and (not getattr(self.left_nav_dock, "_subject_counts", None) or (
@@ -8967,6 +9021,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.left_nav_dock.refresh_subjects()
         self._refresh_subjects_nav_counts()
         self._sync_subjects_menus()
+        cgv = getattr(self, "_category_grid_view", None)
+        if cgv is not None and cgv.current_mode() == "subjects":
+            cgv.reload()
         self.show_status_message(f"✓ Subjects updated ({len(new_pinned)} pinned topic(s))", 3000)
 
     def open_print_dialog(self) -> None:
@@ -11623,6 +11680,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 getattr(self, "_people_directory_view", None),
                 getattr(self, "_albums_view", None),
                 getattr(self, "_timeline_view", None),
+                getattr(self, "_category_grid_view", None),
                 getattr(self, "_date_heatmap_popover", None),
                 getattr(self, "_batch_people_view", None),
                 getattr(self, "_duplicate_finder_view", None),
@@ -12704,6 +12762,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         elif w == getattr(self, "_timeline_view", None):
             yr = self._timeline_view.current_year() if self._timeline_view.current_level() == "months" else None
             self.setWindowTitle(f"Timeline · {yr} - Essentials Photo Gallery" if yr is not None else "Timeline - Essentials Photo Gallery")
+        elif w == getattr(self, "_category_grid_view", None):
+            tmap = {"places": "Places", "cameras": "Cameras", "subjects": "Subjects"}
+            self.setWindowTitle(f"{tmap.get(self._category_grid_view.current_mode(), 'Browse')} - Essentials Photo Gallery")
         elif w == getattr(self, "_compare_view", None):
             self.setWindowTitle("Compare - Essentials Photo Gallery")
         elif w == getattr(self, "_batch_people_view", None):
@@ -12743,6 +12804,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                     return
         if getattr(self, "_single_instance_server", None) is not None: self._single_instance_server.close()
         if getattr(self, "_timeline_view", None) is not None: self._timeline_view.shutdown_workers()
+        if getattr(self, "_category_grid_view", None) is not None: self._category_grid_view.shutdown_workers()
         if getattr(self, "_import_workspace", None) is not None: self._import_workspace.shutdown_workers()
         if mv_v is not None and hasattr(mv_v, "_prefetch_cache"): mv_v._prefetch_cache.shutdown()
         self._save_app_state()

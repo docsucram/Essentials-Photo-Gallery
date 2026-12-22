@@ -829,9 +829,14 @@ class TimelineView(QWidget):
         self._cols, self._card_w, self._card_h = cols, card_w, card_h
         for grid, tiles in self._section_grids:
             if cols_changed:
-                for t in tiles:
-                    grid.removeWidget(t)
-                for c in range(grid.columnCount()):
+                old_rows = grid.rowCount()
+                old_cols = grid.columnCount()
+                while grid.count() > 0:
+                    grid.takeAt(0)
+                for r in range(old_rows):
+                    grid.setRowMinimumHeight(r, 0)
+                    grid.setRowStretch(r, 0)
+                for c in range(old_cols):
                     grid.setColumnStretch(c, 0)
             for idx, t in enumerate(tiles):
                 if size_changed:
@@ -840,6 +845,10 @@ class TimelineView(QWidget):
                     grid.addWidget(t, idx // cols, idx % cols)
             if cols_changed:
                 grid.setColumnStretch(cols, 1)
+            grid.invalidate()
+        if hasattr(self, "content_widget"):
+            self.content_widget.adjustSize()
+            self.content_widget.updateGeometry()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)

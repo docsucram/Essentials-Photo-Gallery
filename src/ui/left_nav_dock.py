@@ -180,9 +180,23 @@ class _LeftNavItemDelegate(QStyledItemDelegate):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._tokens: ThemeTokens = get_theme_tokens("wlpg_aero")
+        self._star_pixmap: QPixmap | None = None
 
     def set_tokens(self, tokens: ThemeTokens) -> None:
         self._tokens = tokens
+
+    def _get_star_pixmap(self) -> QPixmap:
+        if self._star_pixmap is None or self._star_pixmap.isNull():
+            self._star_pixmap = make_wlpg_icon("star_filled", 14).pixmap(14, 14)
+        return self._star_pixmap
+
+    def sizeHint(self, option: QStyleOptionViewItem, index: Any) -> QSize:
+        sz = super().sizeHint(option, index)
+        if index.data(_NODE_TYPE_ROLE) == "rating":
+            r_val = int(index.data(_NODE_PAYLOAD_ROLE) or 0)
+            if r_val > 0:
+                sz.setWidth(sz.width() + r_val * 15 + 5)
+        return sz
 
     def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: Any) -> None:
         tree = self.parent()
@@ -190,42 +204,88 @@ class _LeftNavItemDelegate(QStyledItemDelegate):
         is_sel = bool(option.state & QStyle.StateFlag.State_Selected) or (
             sel_model is not None and bool(sel_model.isSelected(index))
         )
-        if not is_sel:
-            super().paint(painter, option, index)
-            return
-
         tok = self._tokens
-        has_focus = bool(tree.hasFocus()) if isinstance(tree, QWidget) else bool(
-            option.state & QStyle.StateFlag.State_Active
-        )
-        is_desc = bool(index.data(_DESCENDANT_SELECTED_ROLE))
+        fg_col: QColor | None = None
+        if is_sel:
+            has_focus = bool(tree.hasFocus()) if isinstance(tree, QWidget) else bool(
+                option.state & QStyle.StateFlag.State_Active
+            )
+            is_desc = bool(index.data(_DESCENDANT_SELECTED_ROLE))
+            if not has_focus:
+                bg_col = QColor(tok.nav_sel_unfocused_bg or tok.bg_card)
+                if is_desc:
+                    bg_col.setAlpha(165)
+                fg_col = QColor(tok.nav_sel_unfocused_text or tok.text_primary)
+            elif is_desc:
+                bg_col = QColor(tok.nav_sel_sub_bg or tok.selection_bg)
+                fg_col = QColor(tok.nav_sel_sub_text or tok.text_primary)
+            else:
+                bg_col = QColor(tok.nav_sel_bg or tok.selection_bg)
+                fg_col = QColor(tok.nav_sel_text or tok.text_primary)
 
-        if not has_focus:
-            bg_col = QColor(tok.nav_sel_unfocused_bg or tok.bg_card)
-            if is_desc:
-                bg_col.setAlpha(165)
-            fg_col = QColor(tok.nav_sel_unfocused_text or tok.text_primary)
-        elif is_desc:
-            bg_col = QColor(tok.nav_sel_sub_bg or tok.selection_bg)
-            fg_col = QColor(tok.nav_sel_sub_text or tok.text_primary)
-        else:
-            bg_col = QColor(tok.nav_sel_bg or tok.selection_bg)
-            fg_col = QColor(tok.nav_sel_text or tok.text_primary)
+            radius = 4.0 if tok.style_family == "modern" else 2.0
+            pill = option.rect.adjusted(1, 1, -2, -1)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(bg_col)
+            painter.drawRoundedRect(pill, radius, radius)
+            painter.restore()
 
-        radius = 4.0 if tok.style_family == "modern" else 2.0
-        pill = option.rect.adjusted(1, 1, -2, -1)
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(bg_col)
-        painter.drawRoundedRect(pill, radius, radius)
-        painter.restore()
+        r_stars = 0
+        if index.data(_NODE_TYPE_ROLE) == "rating":
+            r_stars = max(0, min(5, int(index.data(_NODE_PAYLOAD_ROLE) or 0)))
 
         opt = QStyleOptionViewItem(option)
-        opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
-        opt.palette.setColor(QPalette.ColorRole.Text, fg_col)
-        opt.palette.setColor(QPalette.ColorRole.HighlightedText, fg_col)
-        super().paint(painter, opt, index)
+        if is_sel and fg_col is not None:
+            opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
+            opt.palette.setColor(QPalette.ColorRole.Text, fg_col)
+            opt.palette.setColor(QPalette.ColorRole.HighlightedText, fg_col)
+
+        if r_stars <= 0:
+            super().paint(painter, opt, index)
+            return
+
+        count_text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        widget = tree if isinstance(tree, QWidget) else None
+        style = widget.style() if widget is not None else QApplication.style()
+        self.initStyleOption(opt, index)
+        if is_sel and fg_col is not None:
+            opt.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
+            opt.palette.setColor(QPalette.ColorRole.Text, fg_col)
+            opt.palette.setColor(QPalette.ColorRole.HighlightedText, fg_col)
+        opt.text = ""
+        opt.icon = QIcon()
+        opt.features &= ~(
+            QStyleOptionViewItem.ViewItemFeature.HasDisplay
+            | QStyleOptionViewItem.ViewItemFeature.HasDecoration
+        )
+        # Draw only checkbox and item chrome directly; super().paint() re-runs initStyleOption().
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, widget)
+
+        check_rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, widget)
+        text_rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, widget)
+        star_pm = self._get_star_pixmap()
+        star_sz = 14
+        star_step = 15
+        sx = (check_rect.right() + 6) if check_rect.isValid() else (text_rect.left() + 2)
+        sy = option.rect.top() + (option.rect.height() - star_sz) // 2
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        for i in range(r_stars):
+            painter.drawPixmap(sx + i * star_step, sy, star_sz, star_sz, star_pm)
+        if count_text:
+            tx = sx + r_stars * star_step + 5
+            tw = max(0, option.rect.right() - tx - 4)
+            painter.setFont(option.font)
+            painter.setPen(fg_col if fg_col is not None else QColor(tok.text_primary))
+            painter.drawText(
+                QRect(tx, option.rect.top(), tw, option.rect.height()),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                count_text,
+            )
+        painter.restore()
 
 
 class _LeftNavTree(QTreeWidget):
@@ -995,6 +1055,9 @@ class LeftNavigationDock(QDockWidget):
     people_directory_requested = Signal()
     albums_view_requested = Signal()
     timeline_view_requested = Signal()
+    places_root_clicked = Signal()
+    cameras_root_clicked = Signal()
+    subjects_root_clicked = Signal()
     albums_section_requested = Signal(str)  # "all" | "my" | "smart"
     dates_section_requested = Signal()
     section_order_changed = Signal(list)
@@ -1343,7 +1406,9 @@ class LeftNavigationDock(QDockWidget):
                     item.setIcon(0, person_icon)
 
             for r_val, item in self._rating_items.items():
-                item.setIcon(0, star_icon if r_val > 0 else empty_star_icon)
+                item.setIcon(0, QIcon() if r_val > 0 else empty_star_icon)
+            if hasattr(self, "_nav_delegate") and self._nav_delegate is not None:
+                self._nav_delegate._star_pixmap = None
 
             if hasattr(self, "root_places") and self.root_places is not None:
                 _update_recursive_icons(self.root_places, places_icon)
@@ -2139,23 +2204,20 @@ class LeftNavigationDock(QDockWidget):
                 if not full_rebuild:
                     self.root_ratings.takeChildren()
                     self._rating_items.clear()
-                star_icon = make_wlpg_icon("star_filled", 16)
                 empty_star_icon = make_wlpg_icon("star_empty", 16)
                 rating_counts = repo.get_rating_counts()
-                rating_labels = [
-                    (5, "★★★★★ (5 stars)"),
-                    (4, "★★★★☆ (4 stars)"),
-                    (3, "★★★☆☆ (3 stars)"),
-                    (2, "★★☆☆☆ (2 stars)"),
-                    (1, "★☆☆☆☆ (1 star)"),
-                    (0, "Unrated"),
-                ]
-                for r_val, r_label in rating_labels:
+                for r_val in (5, 4, 3, 2, 1, 0):
                     cnt = rating_counts.get(r_val, 0)
-                    r_item = QTreeWidgetItem([f"{r_label} ({cnt})"])
+                    if r_val > 0:
+                        r_item = QTreeWidgetItem([f"({cnt})"])
+                        word = "star" if r_val == 1 else "stars"
+                        r_item.setToolTip(0, f"{r_val} {word} ({cnt})")
+                    else:
+                        r_item = QTreeWidgetItem([f"Unrated ({cnt})"])
+                        r_item.setIcon(0, empty_star_icon)
+                        r_item.setToolTip(0, f"Unrated ({cnt})")
                     r_item.setData(0, _NODE_TYPE_ROLE, "rating")
                     r_item.setData(0, _NODE_PAYLOAD_ROLE, r_val)
-                    r_item.setIcon(0, star_icon if r_val > 0 else empty_star_icon)
                     r_item.setFlags(r_item.flags() | Qt.ItemIsUserCheckable)
                     r_item.setCheckState(
                         0, Qt.Checked if r_val in self._ratings else Qt.Unchecked
@@ -2571,11 +2633,6 @@ class LeftNavigationDock(QDockWidget):
             for salb in smart_albums:
                 sid = int(salb["id"])
                 name = str(salb["name"])
-                if recent_item is not None and name.strip().lower() == "recently added":
-                    idx = self.root_smart_albums.indexOfChild(recent_item)
-                    if idx >= 0:
-                        self.root_smart_albums.takeChild(idx)
-                    recent_item = None
                 cnt = int(salb.get("item_count", 0))
                 self._smart_album_count_cache[sid] = cnt
                 item = self._smart_album_items.get(sid)
@@ -3367,11 +3424,23 @@ class LeftNavigationDock(QDockWidget):
                 self._include_tag_ids.clear()
                 self._exclude_tag_ids.clear()
                 self._untagged_only = False
-                if hasattr(self, "item_untagged") and self.item_untagged is not None:
-                    self.item_untagged.setSelected(False)
+                for d_it in getattr(self, "_descendant_selected_items", []):
+                    try:
+                        d_it.setData(0, _DESCENDANT_SELECTED_ROLE, False)
+                        d_it.setSelected(False)
+                    except RuntimeError:
+                        pass
+                self._descendant_selected_items.clear()
+                if item.childCount() > 0:
+                    item.setExpanded(True)
                 for t_item in self._tag_items.values():
                     t_item.setSelected(False)
                     self._apply_tag_item_visual_state(t_item, "neutral")
+                self._mark_descendants_selected(item, True, skip_excluded_tags=True)
+                if hasattr(self, "item_untagged") and self.item_untagged is not None:
+                    self.item_untagged.setData(0, _DESCENDANT_SELECTED_ROLE, False)
+                    self.item_untagged.setSelected(False)
+                item.setSelected(True)
             finally:
                 self._updating_tree = False
             self._update_summary_label()
@@ -3382,14 +3451,20 @@ class LeftNavigationDock(QDockWidget):
             self.people_directory_requested.emit()
             return
         if ntype == "section_ratings":
-            self.select_ratings([])
+            if item.childCount() > 0:
+                item.setExpanded(not item.isExpanded())
             return
-        if ntype in ("section_places", "section_cameras"):
-            item.setExpanded(not item.isExpanded())
+        if ntype == "section_places":
+            if item.childCount() > 0:
+                item.setExpanded(True)
+            self.places_root_clicked.emit()
+            return
+        if ntype == "section_cameras":
+            self.cameras_root_clicked.emit()
             return
         if ntype == "section_subjects":
-            item.setExpanded(not item.isExpanded())
             self.subjects_section_clicked.emit()
+            self.subjects_root_clicked.emit()
             return
         if ntype == "place":
             if ctrl_held or shift_held or len(self._locations) > 1:

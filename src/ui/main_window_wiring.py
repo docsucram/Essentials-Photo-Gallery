@@ -338,6 +338,12 @@ def connect_signals(mw: Any) -> None:
     mw.left_nav_dock.place_selected.connect(mw._on_place_selected)
     mw.left_nav_dock.subjects_selected.connect(mw._on_subjects_selected)
     mw.left_nav_dock.subjects_section_clicked.connect(mw._on_subjects_section_clicked)
+    def _open_cat(mode: str) -> None:
+        from src.ui.secondary_view_factory import open_category_grid_view
+        open_category_grid_view(mw, mode)
+    mw.left_nav_dock.places_root_clicked.connect(lambda: _open_cat("places"))
+    mw.left_nav_dock.cameras_root_clicked.connect(lambda: _open_cat("cameras"))
+    mw.left_nav_dock.subjects_root_clicked.connect(lambda: _open_cat("subjects"))
     mw.left_nav_dock.new_album_requested.connect(mw._on_new_album_requested)
     mw.left_nav_dock.rename_album_requested.connect(mw._on_rename_album_requested)
     mw.left_nav_dock.delete_album_requested.connect(mw._on_delete_album_requested)

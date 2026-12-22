@@ -1666,7 +1666,7 @@ class RibbonToolbar(QWidget):
             self.btn_detail_badges.blockSignals(False)
 
     def _make_split_people_tag_button(self, parent: QWidget) -> tuple[QWidget, QToolButton]:
-        """Split 'People tag ▾' button: top click opens Batch People Tag; bottom menu offers Single Image & People View."""
+        """Split 'People' / '▾' button: top click opens People view; bottom menu offers tagging & review tools."""
         container = QWidget(parent)
         container.setObjectName("TagDescSplitContainer")
         container.setFixedSize(48, 73)
@@ -1679,19 +1679,21 @@ class RibbonToolbar(QWidget):
         btn_top.setObjectName("TagDescTopBtn")
         btn_top.setFixedSize(48, 38)
         btn_top.setCursor(Qt.PointingHandCursor)
-        btn_top.setIcon(make_wlpg_icon("batch_people", 32))
+        btn_top.setIcon(make_wlpg_icon("people_tag", 32))
         btn_top.setIconSize(QSize(28, 28))
         btn_top.setToolButtonStyle(Qt.ToolButtonIconOnly)
-        btn_top.setToolTip("Batch people tag — identify and confirm faces across your library")
-        btn_top.clicked.connect(lambda: self.action_triggered.emit("batch_people_tag"))
+        btn_top.setToolTip(
+            "Open People view to browse named people and unnamed face groups (click the arrow below for tagging tools)"
+        )
+        btn_top.clicked.connect(lambda: self.action_triggered.emit("toggle_people_directory"))
         vbox.addWidget(btn_top)
 
         btn_bot = QToolButton(container)
         btn_bot.setObjectName("TagDescBottomBtn")
         btn_bot.setFixedSize(48, 35)
         btn_bot.setCursor(Qt.PointingHandCursor)
-        btn_bot.setText("People\ntag ▾")
-        btn_bot.setToolTip("People tagging options")
+        btn_bot.setText("People\n▾")
+        btn_bot.setToolTip("People view and tagging tools")
         btn_bot.setPopupMode(QToolButton.InstantPopup)
 
         menu = QMenu(btn_bot)
@@ -1708,6 +1710,17 @@ class RibbonToolbar(QWidget):
         )
         menu.addSeparator()
         menu.addAction(
+            make_wlpg_icon("warning", 16),
+            "Review outliers",
+            lambda: self.action_triggered.emit("open_batch_outliers"),
+        )
+        menu.addAction(
+            make_wlpg_icon("tag", 16),
+            "Missing face boxes",
+            lambda: self.action_triggered.emit("open_batch_boxless"),
+        )
+        menu.addSeparator()
+        menu.addAction(
             make_wlpg_icon("person", 16),
             "Open People view",
             lambda: self.action_triggered.emit("toggle_people_directory"),
@@ -1721,7 +1734,7 @@ class RibbonToolbar(QWidget):
         btn_top.container_widget = container
         btn_top.btn_bottom = btn_bot
         if hasattr(self, "_all_themed_buttons"):
-            btn_top._icon_kind = "batch_people"
+            btn_top._icon_kind = "people_tag"
             btn_top._is_large = True
             btn_top._icon_px = 28
             self._all_themed_buttons.append(btn_top)
@@ -2314,8 +2327,10 @@ class RibbonToolbar(QWidget):
                         break
             elif page is getattr(self, "tab_home", None) and width > 200 and needed > width:
                 hc = getattr(self, "home_face_carousel", None)
-                for step_fn in (
-                    lambda: hc.set_visible_faces(3) if hc is not None else None,
+                steps = [
+                    lambda _n=n: hc.set_visible_faces(_n) if hc is not None else None
+                    for n in (9, 8, 7, 6, 5, 4, 3)
+                ] + [
                     lambda: [self._set_button_compact(b, True) for b in getattr(self, "home_qf_buttons", [])],
                     lambda: hc.set_visible_faces(2) if hc is not None else None,
                     lambda: [self._set_button_compact(b, True) for b in getattr(self, "home_manage_rot_delete", [])],
@@ -2323,7 +2338,8 @@ class RibbonToolbar(QWidget):
                     lambda: [self._set_button_compact(b, True) for b in getattr(self, "home_manage_select_copy_paste", [])],
                     lambda: [self._set_button_compact(b, True) for b in getattr(self, "home_org_geotag_rate_flag", [])],
                     lambda: [self._set_button_compact(b, True) for b in getattr(self, "home_org_batch_desc_caption", [])],
-                ):
+                ]
+                for step_fn in steps:
                     step_fn()
                     needed = _sync_page_group_widths(page)
                     if needed <= width:

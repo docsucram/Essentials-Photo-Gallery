@@ -102,11 +102,13 @@ def compute_scrim_layout(
     if content_h == 0:
         return None
 
-    # Higher, stronger fade headroom above the top text line for bright photos, capped at <= 55% of tile height.
-    pad_bottom = 5
+    # Separate visual gradient fade headroom from the actual rendered text/star band height.
+    pad_bottom = 6
     fade_headroom = 32
+    text_band_h = content_h + pad_bottom
+    content_top = target_rect.bottom() - text_band_h + 1
     max_scrim_h = max(24, int(target_rect.height() * 0.55))
-    scrim_h = min(max_scrim_h, content_h + pad_bottom + fade_headroom)
+    scrim_h = min(max_scrim_h, text_band_h + fade_headroom)
     scrim_top = target_rect.bottom() - scrim_h + 1
     scrim_rect = QRect(target_rect.left(), scrim_top, target_rect.width(), scrim_h)
 
@@ -117,7 +119,10 @@ def compute_scrim_layout(
         sw = min(star_w, max(25, target_rect.width() - 12))
         star_rect = QRect(sx, sy, sw, star_h)
 
-    badge_bottom_y = max(target_rect.top() + 30, scrim_top - 4)
+    # Anchor bottom badges tightly above the actual text band (not the fade headroom),
+    # and clamp so they never climb into the top badge row (top + 30) on short landscape tiles.
+    top_safe_y = target_rect.top() + 30
+    badge_bottom_y = max(top_safe_y + 30, min(target_rect.bottom() - 4, content_top - 4))
     return ScrimLayout(
         scrim_rect=scrim_rect,
         star_rect=star_rect,
@@ -177,7 +182,7 @@ def paint_bottom_scrim_overlay(
     painter.setBrush(grad)
     painter.drawRect(sr)
 
-    y_bot = target_rect.bottom() - 5
+    y_bot = target_rect.bottom() - 6
     text_left = target_rect.left() + 7
     text_w = max(20, target_rect.width() - 14)
 

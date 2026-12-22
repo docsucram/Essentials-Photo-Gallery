@@ -9,6 +9,8 @@ setting (`"ask"`, `"auto"`, `"never"`).
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -29,10 +31,47 @@ from PySide6.QtWidgets import (
 logger = logging.getLogger(__name__)
 
 PICASA_AUTO_IMPORT_POLICY_KEY = "picasa/auto_import_policy"
+PICASA_DISMISSED_BANNER_KEY = "picasa/dismissed_banner_mtimes"
 PICASA_POLICY_ASK = "ask"
 PICASA_POLICY_AUTO = "auto"
 PICASA_POLICY_NEVER = "never"
 _VALID_PICASA_POLICIES = {PICASA_POLICY_ASK, PICASA_POLICY_AUTO, PICASA_POLICY_NEVER}
+
+
+def _picasa_folder_digest(folder_path: str | Path) -> str:
+    """Return a compact stable digest for a normalized folder path."""
+    norm = os.path.normcase(os.path.normpath(str(folder_path)))
+    return hashlib.blake2b(norm.encode("utf-8", errors="surrogateescape"), digest_size=6).hexdigest()
+
+
+def _load_dismissed_banner_mtimes() -> dict[str, int]:
+    """Load `{folder_digest: ini_mtime}` entries dismissed from the library discovery banner."""
+    raw = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(PICASA_DISMISSED_BANNER_KEY, "")
+    if not raw or not isinstance(raw, str):
+        return {}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict[str, int] = {}
+    for k, v in data.items():
+        if isinstance(k, str) and k:
+            try:
+                out[k] = int(v)
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def _save_dismissed_banner_mtimes(mtimes: dict[str, int]) -> None:
+    """Persist `{folder_digest: ini_mtime}` entries dismissed from the library discovery banner."""
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
+    if not mtimes:
+        settings.remove(PICASA_DISMISSED_BANNER_KEY)
+        return
+    settings.setValue(PICASA_DISMISSED_BANNER_KEY, json.dumps(mtimes, separators=(",", ":")))
 
 
 def get_picasa_auto_import_policy() -> str:
@@ -543,12 +582,13 @@ class PicasaAutoPromptController(QObject):
 class PicasaLibraryBannerController(QObject):
     """Lightweight stat-only post-startup check that shows a quiet banner when library folders have pending Picasa INI metadata."""
 
-    _check_done = Signal(int, object)  # pending_count, err
+    _check_done = Signal(int, object, object)  # pending_count, pending_mtimes, err
 
     def __init__(self, win: Any) -> None:
         super().__init__(win if isinstance(win, QObject) else None)
         self._win = win
         self._dismissed: bool = False
+        self._last_pending_mtimes: dict[str, int] = {}
         self._banner: QFrame | None = None
         self._active_workers: set[QRunnable] = set()
         self._check_done.connect(self._on_check_done, Qt.ConnectionType.QueuedConnection)
@@ -568,13 +608,16 @@ class PicasaLibraryBannerController(QObject):
         if engine is None and fallback_repo is None:
             return
 
-        def _stat_scan() -> int:
+        dismissed_snapshot = _load_dismissed_banner_mtimes()
+
+        def _stat_scan() -> tuple[int, dict[str, int]]:
             from src.core.picasa_importer import find_folder_picasa_ini
             from src.db.repository import CatalogRepository
             from src.utils.paths import is_cloud_only_file
 
             repo = CatalogRepository(engine) if engine is not None else fallback_repo
             pending = 0
+            pending_mtimes: dict[str, int] = {}
             try:
                 for f in repo.get_folders_with_picasa_state():
                     if getattr(self._win, "_is_shutting_down", False):
@@ -583,18 +626,25 @@ class PicasaLibraryBannerController(QObject):
                     ini_p = find_folder_picasa_ini(fpath)
                     if ini_p is None or is_cloud_only_file(ini_p):
                         continue
-                    raw_prev = f.get("picasa_imported_mtime")
-                    if raw_prev is None:
-                        pending += 1
-                        continue
                     try:
-                        prev_m = int(raw_prev)
                         cur_m = int(ini_p.stat().st_mtime)
-                        if cur_m > prev_m:
-                            pending += 1
                     except (OSError, TypeError, ValueError):
                         continue
-                return pending
+                    raw_prev = f.get("picasa_imported_mtime")
+                    if raw_prev is not None:
+                        try:
+                            prev_m = int(raw_prev)
+                            if cur_m <= prev_m:
+                                continue
+                        except (TypeError, ValueError):
+                            continue
+                    digest = _picasa_folder_digest(fpath)
+                    prev_dismissed = dismissed_snapshot.get(digest)
+                    if prev_dismissed is not None and cur_m <= prev_dismissed:
+                        continue
+                    pending += 1
+                    pending_mtimes[digest] = cur_m
+                return pending, pending_mtimes
             finally:
                 if engine is not None:
                     engine.close_thread_connections()
@@ -604,7 +654,11 @@ class PicasaLibraryBannerController(QObject):
         def _wrapped(res: Any, err: Any) -> None:
             self._active_workers.discard(w)
             try:
-                self._check_done.emit(int(res or 0) if err is None else 0, err)
+                if err is None and isinstance(res, tuple) and len(res) == 2:
+                    count, mtimes = res
+                    self._check_done.emit(int(count or 0), mtimes, None)
+                else:
+                    self._check_done.emit(0, {}, err)
             except RuntimeError:
                 pass
 
@@ -612,8 +666,10 @@ class PicasaLibraryBannerController(QObject):
         self._active_workers.add(w)
         QThreadPool.globalInstance().start(w)
 
-    @Slot(int, object)
-    def _on_check_done(self, pending_count: int, err: Any) -> None:
+    @Slot(int, object, object)
+    def _on_check_done(self, pending_count: int, pending_mtimes: Any, err: Any) -> None:
+        if isinstance(pending_mtimes, dict):
+            self._last_pending_mtimes = dict(pending_mtimes)
         if err or pending_count <= 0 or self._dismissed or getattr(self._win, "_is_shutting_down", False):
             return
         self.show_banner(pending_count)
@@ -690,15 +746,27 @@ class PicasaLibraryBannerController(QObject):
         if getattr(self, "_toolbar", None) is not None:
             self._toolbar.setVisible(True)
 
-    def _on_review_clicked(self) -> None:
-        self.dismiss()
-        if hasattr(self._win, "open_picasa_folders_dialog"):
-            self._win.open_picasa_folders_dialog()
-
-    def dismiss(self) -> None:
+    def _hide_banner(self) -> None:
         self._dismissed = True
         if getattr(self, "_toolbar", None) is not None:
             self._toolbar.setVisible(False)
         if self._banner is not None:
             self._banner.setVisible(False)
+
+    def _on_review_clicked(self) -> None:
+        self._hide_banner()
+        if hasattr(self._win, "open_picasa_folders_dialog"):
+            self._win.open_picasa_folders_dialog()
+
+    def dismiss(self) -> None:
+        if self._last_pending_mtimes:
+            dismissed = _load_dismissed_banner_mtimes()
+            changed = False
+            for digest, mtime in self._last_pending_mtimes.items():
+                if dismissed.get(digest, -1) < mtime:
+                    dismissed[digest] = mtime
+                    changed = True
+            if changed:
+                _save_dismissed_banner_mtimes(dismissed)
+        self._hide_banner()
 

@@ -492,7 +492,7 @@ class DeltaSyncWorker(QRunnable):
                     mid, prev_mtime, prev_size, prev_width = existing_map[fname_l]
                     mtime_changed = abs(mtime_int - prev_mtime) > 2
                     if mtime_changed or prev_size != size_int or prev_width is None:
-                        if prev_width is None and not mtime_changed and prev_size == size_int and is_cloud_only_stat(st):
+                        if is_cloud_only_stat(st):
                             continue
                         # Prevent self-triggered watcher loop
                         if prev_width is not None and is_recently_written(entry.path, size=size_int, mtime=mtime_int, window_secs=20.0):

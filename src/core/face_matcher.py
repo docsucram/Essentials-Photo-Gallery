@@ -74,9 +74,12 @@ def deserialize_embedding(blob: bytes, allow_multi: bool = False) -> np.ndarray:
 
 
 def deserialize_centroids(blob: bytes) -> np.ndarray:
-    """Converts raw K*2048 bytes from SQLite BLOB into a (K, 512) float32 NumPy array (K >= 1)."""
+    """Converts raw K*2048 bytes (float32) or 1024 bytes (float16) into a (K, 512) float32 NumPy array (K >= 1)."""
     if not blob or len(blob) < 4:
         return np.zeros((1, 512), dtype=np.float32)
+    if len(blob) == 1024:
+        arr = np.frombuffer(blob, dtype=np.float16).astype(np.float32).reshape(1, 512)
+        return normalize_vector(arr)
     arr = np.frombuffer(blob, dtype=np.float32).copy()
     if arr.size % 512 != 0 or arr.size == 0:
         return np.zeros((1, 512), dtype=np.float32)

@@ -527,6 +527,129 @@ def open_timeline_view(mw: Any, *, year: int | None = None, push_history: bool =
     return v
 
 
+def ensure_category_grid_view(mw: Any) -> Any:
+    """Lazy-construct CategoryGridView and connect signals once (keeps cold boot clean)."""
+    v = getattr(mw, "_category_grid_view", None)
+    if v is not None:
+        v.set_semantic_services(getattr(mw, "semantic_repo", None), getattr(mw, "semantic_engine", None))
+        return v
+
+    from src.ui.category_grid_view import CategoryGridView
+
+    v = CategoryGridView(
+        mw.engine,
+        mw.catalog_repo,
+        mw.thumb_repo,
+        mw.central_stack,
+        semantic_repo=getattr(mw, "semantic_repo", None),
+        semantic_engine=getattr(mw, "semantic_engine", None),
+        theme_name=getattr(mw, "current_theme", "wlpg_aero"),
+    )
+    v.drill_to_gallery_requested.connect(lambda payload: _on_category_drill_to_gallery(mw, payload))
+    v.open_map_requested.connect(lambda _st: mw.show_map_view() if hasattr(mw, "show_map_view") else None)
+    v.customize_subjects_requested.connect(
+        lambda: mw.open_customize_subjects_dialog() if hasattr(mw, "open_customize_subjects_dialog") else None
+    )
+    v.subjects_pins_changed.connect(
+        lambda: (
+            mw.refresh_navigation_and_autocomplete({"subjects"})
+            if hasattr(mw, "refresh_navigation_and_autocomplete")
+            else None,
+            mw._sync_subjects_menus() if hasattr(mw, "_sync_subjects_menus") else None,
+        )
+    )
+    v.install_semantic_requested.connect(
+        lambda: mw._ensure_semantic_addon_with_prompt() if hasattr(mw, "_ensure_semantic_addon_with_prompt") else None
+    )
+    v.data_loaded.connect(mw._update_status_counts)
+    v.state_changed.connect(lambda st: _on_category_state_changed(mw, st))
+    mw.central_stack.addWidget(v)
+    mw._category_grid_view = v
+    _sync_view_theme(mw, v)
+    return v
+
+
+def _on_category_state_changed(mw: Any, state: dict[str, Any]) -> None:
+    from src.ui.main_window_nav_helpers import on_category_grid_state_changed
+
+    on_category_grid_state_changed(mw, state)
+    mw._update_status_counts()
+    if hasattr(mw, "_sync_window_title_for_current_view"):
+        mw._sync_window_title_for_current_view()
+
+
+def _on_category_drill_to_gallery(mw: Any, payload: dict[str, Any]) -> None:
+    mode = str(payload.get("mode") or "places")
+    v = getattr(mw, "_category_grid_view", None)
+    if v is not None and not getattr(mw, "_is_navigating_history", False):
+        mw._push_nav_state({"view": "category_grid", "category_state": v.current_state()})
+
+    _clear_scope_for_timeline_drill(mw)
+    mw.show_grid_view()
+
+    if mode == "places":
+        c = str(payload.get("country") or "")
+        s = str(payload.get("state") or "")
+        ci = str(payload.get("city") or "")
+        mw.left_nav_dock.select_place(c, s, ci, clear_scope=True)
+        return
+
+    if mode == "cameras":
+        cams = [str(m) for m in (payload.get("camera_models") or ()) if str(m).strip()]
+        if cams:
+            dock = mw.left_nav_dock
+            dock._camera_models = list(cams)
+            dock._camera_model = cams[0]
+            dock._sync_tree_selection(scroll_to_selected=False)
+            dock._update_summary_label()
+            dock.filter_changed.emit()
+        return
+
+    if mode == "subjects":
+        key = str(payload.get("subject_key") or "").strip()
+        label = str(payload.get("label") or key)
+        if key and hasattr(mw, "_on_subject_selected"):
+            mw._on_subject_selected(key, label)
+
+
+def open_category_grid_view(
+    mw: Any,
+    mode: str,
+    *,
+    country: str | None = None,
+    state: str | None = None,
+    manufacturer: str | None = None,
+    push_history: bool = True,
+) -> Any:
+    """Opens CategoryGridView for 'places', 'cameras', or 'subjects'."""
+    v = ensure_category_grid_view(mw)
+    mw._restore_docks_after_batch_people()
+    mw._active_map_media_ids = None
+    mw.grid_view.set_person_header(None)
+    mw.card_delegate.set_face_crop_person_id(None)
+    mw.central_stack.setCurrentWidget(v)
+    from src.ui.batch_people_zoom_helpers import enter_category_grid_zoom
+
+    enter_category_grid_zoom(mw)
+    target_state = {
+        "mode": str(mode),
+        "country": country,
+        "state": state,
+        "manufacturer": manufacturer,
+    }
+    v.set_view_state(target_state, emit_state=False)
+    labels = {"places": "Places", "cameras": "Cameras", "subjects": "Subjects"}
+    lbl = labels.get(str(mode), str(mode).title())
+    mw.scope_bar.set_scope_label(lbl)
+    mw.ribbon.set_scope_label(lbl)
+    mw._update_status_counts()
+    if hasattr(mw, "_sync_window_title_for_current_view"):
+        mw._sync_window_title_for_current_view()
+    if push_history and not getattr(mw, "_is_navigating_history", False):
+        mw._push_nav_state({"view": "category_grid", "category_state": target_state})
+    return v
+
+
 def open_year_in_review_workspace(mw: Any, *, initial_year: int | None = None) -> Any:
     """Lazy-construct and open Create -> Year in Review inside MainWindow."""
     from src.ui.create_studio.year_in_review_workspace import YearInReviewWorkspace

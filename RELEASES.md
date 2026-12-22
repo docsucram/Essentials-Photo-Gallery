@@ -4,6 +4,91 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.43.0
+
+**Essentials Photo Gallery 0.43.0** introduces visual **Places**, **Cameras**, and **Subjects** cover-card browsers and expands the built-in semantic subject catalog to 100 concepts, while making the **Home** tab **People** button open **People** view directly, refreshing the **Adjust Photo Location** dialog, improving offline city search ranking, and fixing reliability and pre-1970 timestamp issues.
+
+### What's New
+
+- **100 Built-In Subjects:** Expanded the built-in semantic subject catalog from 70 to 100 concepts with new topics across **People & Events**, **Nature & Weather**, **Animals & Pets**, **Food & Drink**, **Places & Travel**, **Sports & Activities**, and **Documents & Objects**. Existing pinned subjects stay unchanged, and upgrades encode only the 30 newly added subject prompts.
+- **Visual Places, Cameras & Subjects Browsers:** Clicking the **Places**, **Cameras**, or **Subjects** heading in the left navigation bar now opens a shared cover-card browser with zoomable `16:10` photo tiles, clickable breadcrumbs, **View all** shortcuts, right-click cover cycling, **Open on World Map** for places, and category jump pills with sidebar pinning for subjects.
+
+### Improvements & Fixes
+
+- **Home Ribbon People Button:** Clicking the top of the **People / ▾** split button on the **Home** tab now opens **People** view directly to browse named people and unnamed face groups. The dropdown arrow sits centered on a second line below **People**, and the menu keeps **Batch people tag**, **Single image face tagging**, **Review outliers**, **Missing face boxes**, and **Open People view**.
+- **Major-City Offline Location Search:** Fixed offline place searches such as **London**, **Paris**, **Rome**, **Dublin**, **Moscow**, **Amsterdam**, **Vienna**, and **Warsaw** ranking smaller namesake towns ahead of the major world cities when no proximity bias is active.
+- **Left Sidebar Smart Album Refresh:** Fixed an error when refreshing item counts for **Smart Albums** in the left navigation panel.
+- **Persistent Picasa Banner Dismissal:** Dismissing the **Found Google Picasa metadata** banner now stays dismissed across restarts unless new folders or updated `.picasa.ini` files are found. Clicking **Review & Import…** only hides the banner for the current session so canceling the dialog does not hide future reminders.
+- **Subjects Back & Forward Navigation:** Fixed clicking **Back** after opening a subject's photos (for example **Subjects → Kids**) skipping straight back past the **Subjects** view. Subject filters now record their own history step so **Back** and **Forward** move one step at a time and clear the subject filter when returning to a standard view.
+- **Left Navigation Polish:** Star rating rows now show uniform gold stars and a single item count (with tooltips keeping the full star label), single-clicking the **Ratings** heading expands or collapses it, single-clicking **Subjects** or **Cameras** opens their visual browsers without expanding the sidebar tree, and clicking **Descriptive tags** highlights all sub-tags under it.
+- **Photo-Layout Badge Positioning & Reset Speed:** Bottom status badges in **Tiles**, **Mosaic**, and **Masonry** layouts now sit directly above the rendered text instead of above the gradient fade headroom and clamp below the top badge row on short landscape tiles. Loading new results in **Mosaic** mode also avoids a duplicate layout pass caused by viewport margin updates.
+- **Subjects Custom Subject Button:** Fixed the **+ Custom Subject** button in **Subjects** view doing nothing, and refreshed the view immediately after saving custom or pinned subjects.
+- **Refreshed Adjust Photo Location Dialog:** Styled the **Adjust Photo Location** dialog to match all four app themes (including dark titlebars), replaced the plain map buttons with a segmented **Map | Street | Satellite** control, removed duplicate zoom buttons when the interactive map is shown, tightened the location label and coordinate rows above a clear **Apply Location** footer, centered ungeotagged photos on your library's home area, and matched the map's smooth loading, bounds, dark controls, and clean close behavior.
+- **Smooth Zoom Relayout & Icon Consistency:** Kept card rows and spacing aligned when resizing zoom across **Places**, **Cameras**, **Subjects**, **Visual Timeline**, and **Albums**; matched the **Home** tab **People** icon to **View → People**; and displayed literal `&` characters on **Subjects** category pills.
+- **Smart Albums Favourites & Flag Scope Fix:** Fixed opening **Smart Albums → Favourites** (or **Picked** / **Rejected** / **Unflagged**) showing no photos when a multi-folder selection or previous overlay filter was still active, and aligned sidebar counts with the grid by excluding missing files and collapsed stack members.
+- **Preserved Pending Metadata Edits on Transient Errors:** Kept unsaved metadata edits queued for retry instead of clearing them when a file is temporarily locked or fails to write back.
+- **Pre-1970 Timestamp & Import Safety:** Avoided rewriting pre-1970 photo file-modified times to `1970-01-01` when updating dates, and handled pre-1970 or out-of-range timestamps safely during folder imports.
+- **OneDrive Cloud-Only Watcher Protection:** Prevented background folder reconciliation from reading cloud-only placeholder files even when their modification timestamp or size changes.
+- **Semantic Database Cleanup & Watcher Shutdown:** Closed semantic search database connections opened on background worker threads during database reset/relocation, and deferred Win32 directory handle closure if a watcher thread is still unwinding.
+- **Consistent UTC Date Search & Face Centroids:** Standardized day-based search bounds on UTC across modern and pre-1970 dates, and added `float16` single-vector support when decoding face centroids.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Home Ribbon People Split Button (`src/ui/ribbon_toolbar.py`, `src/ui/ribbon_action_dispatcher.py`):**
+  - Updated `_make_split_people_tag_button()` so the top button emits `toggle_people_directory`, changed the bottom label from `People\ntag ▾` to `People\n▾`, updated tooltips, and added `open_batch_outliers` and `open_batch_boxless` dropdown entries alongside `batch_people_tag`, `people_tag`, and `toggle_people_directory`.
+  - Added `open_batch_outliers` / `open_batch_boxless` dispatch handling to open `BatchPeopleView` when inactive, switch to the requested mode, and sync the checked mode button on the ribbon.
+- **Subject Catalog (`src/core/subject_catalog.py`, `src/core/semantic_engine.py`):**
+  - Added 30 new `SubjectPreset` entries to `EXPANDED_SUBJECT_PRESETS` (70 → 100 unique keys) while keeping all existing keys and `DEFAULT_PINNED_SUBJECT_KEYS` (12 items) unchanged, and confirmed `ensure_subject_vectors()` encodes only keys missing from `subject_vectors`.
+- **Category Grid Browser (`src/db/category_cover_queries.py`, `src/ui/category_grid_view.py`, `src/ui/secondary_view_factory.py`, `src/ui/left_nav_dock.py`, `src/ui/main_window_nav_helpers.py`, `src/ui/batch_people_zoom_helpers.py`, `src/ui/main_window_wiring.py`, `src/ui/main_window.py`):**
+  - Added Qt-free/cv2-free `category_cover_queries.py` for Places (UK state normalization, blank-state skip to cities), Cameras (manufacturer collapsing, model-prefix fallback, `"No Camera Recorded"` last), and Subjects (all populated presets grouped by category, ordered by semantic score DESC).
+  - Added lazy-loaded `CategoryGridView` (imported exclusively in `secondary_view_factory.py`) with fluid `16:10` zoomable cover cards (`160..442 px`), bottom gradient scrim, face-aware crops, near-black skipping, breadcrumbs, jump pills, in-place cover cycling, sidebar pin/unpin, async `QRunnable` workers, and 4-theme `ThemeTokens` + `scrollbar_qss()` styling.
+  - Added `places_root_clicked`, `cameras_root_clicked`, and `subjects_root_clicked` signals on `LeftNavigationDock`, Back/Forward `category_grid` history, hierarchical `Esc` step-up, zoom slider sync, theme propagation, and clean shutdown.
+- **Geotag Gazetteer Ranking (`scripts/build_gazetteer.py`, `src/core/geotag_resolver.py`):**
+  - Updated `_add_place()` to upgrade placeholder populations when GeoNames provides a larger value instead of discarding duplicates.
+  - Added `_MAJOR_CITY_POP_OVERRIDES` applied in `_ensure_gazetteer_loaded()` for `pop == 10000` seed entries so major colliding cities rank ahead of smaller namesakes with the existing `places.tsv.gz`.
+- **Left Nav Smart Album Counts & Polish (`src/ui/left_nav_dock.py`):**
+  - Removed the undefined `recent_item` reference inside `_on_smart_album_counts_ready()` that raised `UnboundLocalError`.
+  - Rendered `1`–`5` star rating rows as count-only items with uniform `14×14` `make_wlpg_icon("star_filled", 14)` pixmaps painted in `_LeftNavItemDelegate` via `CE_ItemViewItem` (no `super().paint()` duplicate text/icon, `QIcon()` kept on `1`–`5` star rows in `refresh_icons()`, cached `_star_pixmap` reset on icon theme change, `Unrated (N)` and full star tooltips retained).
+  - Toggled `section_ratings` expansion on single-click, stopped auto-expanding `section_cameras` / `section_subjects` on single-click, and highlighted all sub-tags (excluding `item_untagged`) via `_mark_descendants_selected()` when clicking `section_tags`.
+- **Photo-Layout Scrim Badge Anchor & Mosaic Reset (`src/ui/grid_scrim_overlay.py`, `src/ui/grid_view.py`):**
+  - Separated `text_band_h` (`content_h + pad_bottom`) from `fade_headroom` in `compute_scrim_layout()` so `badge_bottom_y` anchors directly above the rendered text (`content_top - 4`) and clamps to `max(target_rect.top() + 60, ...)` to prevent overlap with the top badge row on short landscape tiles.
+  - Guarded `ThumbnailGridView._sync_metrics_and_scrollbar()` with `_in_sync_metrics` and ran `_update_top_bars_geometry()` / `_sync_scrubber_rail()` before `set_grid_metrics()` to eliminate the re-entrant double `compute_mosaic_geometry()` pass during `set_records()`.
+- **Subjects Customize Dialog Wiring (`src/ui/secondary_view_factory.py`, `src/ui/main_window.py`):**
+  - Connected `CategoryGridView.customize_subjects_requested` to `mw.open_customize_subjects_dialog()` (replacing the non-existent `_on_customize_subjects_requested` lookup) and reloaded `_category_grid_view` after saving when in `"subjects"` mode.
+- **Smart Album Favourites / Flag Scope & Counts (`src/ui/main_window.py`, `src/db/repository.py`):**
+  - Added `_clear_scope_for_builtin_smart_album()` clearing `_folder_ids`, `_folder_id`, folder names, album/flag fields, and transient overlay filters (`_active_subject_ids`, `_active_map_media_ids`, `_active_bbox`, `_active_special_people_filter`, `_active_similar_order`) when opening **Favourites** or built-in flag smart albums.
+  - Added `COALESCE(m.is_missing, 0) = 0` and `(m.stack_parent_id IS NULL OR m.stack_parent_id = m.id)` to `get_favourite_and_flag_counts()` to match `query_media_records()`.
+- **Metadata Sync & Pre-1970 mtime Safety (`src/workers/xmp_sync_worker.py`):**
+  - Updated `_AsyncFlushWorker.run()` to retain `metadata_dirty = 1` on exceptions from `write_metadata_lossless()` and added `_TRANSIENT_FAILURE_COUNTS` (cleared by `clear_conflict_skipped_entries()`) with `_MAX_TRANSIENT_RETRIES` to prevent tight retry loops.
+  - Removed `max(0, ...)` clamping in `write_date_taken_directly()` and skipped `os.utime()` for negative pre-1970 timestamps or `(OSError, ValueError, OverflowError)`.
+- **Watchers (`src/workers/folder_watcher.py`, `src/workers/win32_dir_watcher.py`):**
+  - Moved the `is_cloud_only_stat(st)` check ahead of queueing existing files into `to_update_enrich` during delta reconciliation.
+  - Guarded `_close_handles()` in `_RootWatcherThread.stop()` with `if not still_alive:` after `join(timeout=1.5)` and added warning logging when a watcher thread does not exit in time.
+- **Semantic Vector Repository (`src/core/semantic_engine.py`):**
+  - Tracked opened thread-local SQLite connections in `_all_connections` under `_lock`, added `close_thread_connection()`, and closed all tracked connections while swapping `_local` in `close()`.
+- **Import, Search & Face Decoding (`src/core/import_engine.py`, `src/core/query_parser.py`, `src/core/face_matcher.py`):**
+  - Replaced unguarded `datetime.fromtimestamp()` calls in `scan_local_source_candidates()` with `safe_fromtimestamp()`, and guarded `capture_dt.timestamp()` / `os.utime()` against negative epochs and `(OSError, ValueError, OverflowError)`.
+  - Standardized `_local_day_ts_bounds()` on UTC `EPOCH_UTC` subtraction to match month/year/relative filters and SQL predicates.
+  - Added the 1,024-byte `float16` single-vector path in `deserialize_centroids()` matching `deserialize_embedding()`.
+- **Picasa Library Banner (`src/ui/picasa_auto_prompt.py`):**
+  - Persisted dismissed `{folder_digest: ini_mtime}` entries in `QSettings` (`picasa/dismissed_banner_mtimes`) so `PicasaLibraryBannerController` skips previously dismissed unchanged folders across restarts while still reporting new folders or newer `.picasa.ini` modification times.
+  - Split `_hide_banner()` from `dismiss()` so clicking **Review & Import…** hides the banner for the current session without persisting dismissal.
+- **Subject History Navigation (`src/ui/main_window.py`):**
+  - Pushed a `grid_subject` entry (`media_ids`, `label`, `subject_keys`) in `_on_subjects_selected()` when not navigating history.
+  - Handled `grid_subject` in `_apply_nav_state()` and cleared `_active_subject_ids` / `_active_subject_label` when restoring a standard `grid` entry.
+- **Adjust Location Dialog Polish (`src/ui/map_view.py`):**
+  - Styled `AdjustLocationDialog` via `ThemeTokens` across all 4 themes with `search_box.apply_theme_mode()`, a `QButtonGroup(exclusive=True)` segmented **Map | Street | Satellite** switcher, hidden duplicate zoom buttons when WebEngine is active, `_CoordLineEdit` (replacing `QDoubleSpinBox` arrows) alongside clearer **Find** / **Saved name** labels above a `1 px` divider, and `get_library_home_centroid()` default centering at zoom `6` for ungeotagged photos.
+  - Eliminated the first-open WebEngine flash by deferring `apply_windows_dark_titlebar()` to `showEvent()` and showing `web_view` directly in `map_stack` with a style-matched `setBackgroundColor()`.
+  - Brought `_generate_adjust_pin_leaflet_html()` to `WorldMapView` parity (`updateWhenIdle: false`, `keepBuffer: 5`, `updateWhenZooming: false`, `maxBounds`, `maxBoundsViscosity`, low-res underlay layer, style-matched backgrounds, and `body.map-dark` zoom/attribution rules) and added non-blocking WebEngine teardown in `done()` / `closeEvent()`.
+- **Zoom Relayout & Home Ribbon Alignment (`src/ui/category_grid_view.py`, `src/ui/timeline_view.py`, `src/ui/albums_view.py`, `src/ui/ribbon_toolbar.py`):**
+  - Cleared stale row/column stretch metadata, invalidated layouts, and refreshed `content_widget` geometry on zoom relayout across `CategoryGridView`, `TimelineView`, and `AlbumsView`, and escaped `&` as `&&` on `CategoryGridView` category jump pills.
+  - Aligned the **Home** tab **People** split button icon kind to `"people_tag"` (matching **View → People**) and stepped `home_face_carousel` down gradually (`9..3`) during responsive ribbon compaction.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.42.1
 
 **Essentials Photo Gallery 0.42.1** fixes group order reversal across text and metadata groupings, protects pending metadata edits during library rescans, keeps **Recently Added** accessible in the left sidebar, restores stacked photo visibility in Visual Timeline, and improves overall database reliability.

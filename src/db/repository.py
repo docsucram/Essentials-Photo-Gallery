@@ -2522,6 +2522,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             FROM media m
             JOIN folders f ON f.id = m.folder_id
             WHERE m.live_companion_for_id IS NULL
+              AND COALESCE(m.is_missing, 0) = 0
+              AND (m.stack_parent_id IS NULL OR m.stack_parent_id = m.id)
               AND {priv_clause};
             """
         ).fetchone()

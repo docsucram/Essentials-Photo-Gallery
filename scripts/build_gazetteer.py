@@ -253,7 +253,7 @@ def main() -> None:
     admin2_map = _parse_admin2()
 
     places: list[tuple[str, str, str, str, str, float, float, int]] = []
-    seen_place_keys: set[tuple[str, str, int, int]] = set()
+    place_idx_by_key: dict[tuple[str, str, int, int], int] = {}
 
     def _add_place(name: str, a2: str, a1: str, country: str, cc: str, lat: float, lon: float, pop: int) -> None:
         nm = _clean_field(name)
@@ -261,9 +261,13 @@ def main() -> None:
             return
         a2_n, a1_n = _normalize_admin(_clean_field(a2), _clean_field(a1), _clean_field(country), cc)
         key = (nm.lower(), cc.upper(), int(round(lat * 20)), int(round(lon * 20)))
-        if key in seen_place_keys:
+        existing_idx = place_idx_by_key.get(key)
+        if existing_idx is not None:
+            cur = places[existing_idx]
+            if int(pop) > cur[7]:
+                places[existing_idx] = (cur[0], cur[1], cur[2], cur[3], cur[4], cur[5], cur[6], int(pop))
             return
-        seen_place_keys.add(key)
+        place_idx_by_key[key] = len(places)
         places.append((nm, a2_n, a1_n, _clean_field(country), cc.upper(), lat, lon, int(pop)))
 
     # 1. Seed BUILTIN_PLACES first (ensures UK villages like Claygate keep curated metadata)

@@ -177,6 +177,9 @@ _RECENTLY_WRITTEN: dict[str, tuple[int, int, float]] = {}  # normpath -> (size, 
 _RECENTLY_WRITTEN_LOCK = threading.Lock()
 _CONFLICT_SKIPPED: dict[int, tuple[int, int]] = {}  # media_id -> (disk_mtime_int, disk_size)
 _CONFLICT_SKIPPED_LOCK = threading.Lock()
+_TRANSIENT_FAILURE_COUNTS: dict[int, int] = {}  # media_id -> consecutive transient failure count
+_TRANSIENT_FAILURE_LOCK = threading.Lock()
+_MAX_TRANSIENT_RETRIES = 3
 _EXTERNAL_MTIME_TOLERANCE_SECS = 2.0
 
 
@@ -190,6 +193,8 @@ def clear_conflict_skipped_entries() -> None:
     """Clears the in-session external-modification conflict cache."""
     with _CONFLICT_SKIPPED_LOCK:
         _CONFLICT_SKIPPED.clear()
+    with _TRANSIENT_FAILURE_LOCK:
+        _TRANSIENT_FAILURE_COUNTS.clear()
 
 
 def record_recently_written(file_path: Path | str, size: int, mtime: int) -> None:
@@ -1382,22 +1387,29 @@ def write_date_taken_directly(
             if folder_path and filename:
                 file_path = Path(folder_path) / str(filename)
                 if file_path.is_file() and not is_cloud_only_file(file_path):
-                    new_ts = max(0, int(item["date_taken"]))
-                    try:
-                        os.utime(file_path, (new_ts, new_ts))
-                        st = os.stat(file_path)
-                        new_mtime_int = int(st.st_mtime)
-                        new_size = int(st.st_size)
-                        record_recently_written(file_path, new_size, new_mtime_int)
-                        with engine.write_lock:
-                            conn = engine.catalog_conn()
-                            conn.execute(
-                                "UPDATE media SET mtime = ?, size = ? WHERE id = ?;",
-                                (new_mtime_int, new_size, mid),
-                            )
-                            conn.commit()
-                    except OSError:
-                        logger.warning("Failed to update file mtime for %s", file_path, exc_info=True)
+                    new_ts = int(item["date_taken"])
+                    if new_ts < 0:
+                        logger.debug(
+                            "Skipping os.utime for pre-1970 date_taken (%s) on %s",
+                            new_ts,
+                            file_path,
+                        )
+                    else:
+                        try:
+                            os.utime(file_path, (new_ts, new_ts))
+                            st = os.stat(file_path)
+                            new_mtime_int = int(st.st_mtime)
+                            new_size = int(st.st_size)
+                            record_recently_written(file_path, new_size, new_mtime_int)
+                            with engine.write_lock:
+                                conn = engine.catalog_conn()
+                                conn.execute(
+                                    "UPDATE media SET mtime = ?, size = ? WHERE id = ?;",
+                                    (new_mtime_int, new_size, mid),
+                                )
+                                conn.commit()
+                        except (OSError, ValueError, OverflowError):
+                            logger.warning("Failed to update file mtime for %s", file_path, exc_info=True)
     return written_count, catalog_only_count
 
 
@@ -1452,6 +1464,9 @@ class _AsyncFlushWorker(QRunnable):
                 mid = int(item["id"])
                 if int(item.get("is_video") or 0) == 0 and item.get("width") is None:
                     continue
+                with _TRANSIENT_FAILURE_LOCK:
+                    if _TRANSIENT_FAILURE_COUNTS.get(mid, 0) >= _MAX_TRANSIENT_RETRIES:
+                        continue
                 fp = item.get("folder_path")
                 fn = item.get("filename")
                 fpath = (Path(fp) / fn) if (fp and fn) else None
@@ -1479,6 +1494,8 @@ class _AsyncFlushWorker(QRunnable):
                         item, write_raw_sidecars=self.write_raw_sidecars
                     )
                     if new_mtime is not None:
+                        with _TRANSIENT_FAILURE_LOCK:
+                            _TRANSIENT_FAILURE_COUNTS.pop(mid, None)
                         synced_ids.append(mid)
                         updated_mtimes[mid] = new_mtime
                         if fpath is not None:
@@ -1493,8 +1510,17 @@ class _AsyncFlushWorker(QRunnable):
                             except OSError:
                                 pass
                 except Exception as exc:
+                    with _TRANSIENT_FAILURE_LOCK:
+                        fail_count = _TRANSIENT_FAILURE_COUNTS.get(mid, 0) + 1
+                        _TRANSIENT_FAILURE_COUNTS[mid] = fail_count
+                    logger.warning(
+                        "Transient XMP write failure for media_id=%s (attempt %d/%d): %s",
+                        mid,
+                        fail_count,
+                        _MAX_TRANSIENT_RETRIES,
+                        exc,
+                    )
                     self.signals.sync_error.emit(mid, str(exc))
-                    synced_ids.append(mid)
 
             if synced_ids:
                 repo.mark_media_clean(synced_ids, updated_mtimes, updated_sizes)
