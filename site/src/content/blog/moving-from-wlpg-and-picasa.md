@@ -22,7 +22,7 @@ Essentials Photo Gallery never copies your photos into a hidden library package 
 
 If you want to test the waters first, add just one or two folders during the **First-Run Setup Wizard** (or click **Home → Add folder**). You can add the rest of your `Pictures` folder or external archive drives whenever you are ready.
 
-![Existing folder tree, nested descriptive tags, and people loaded in the Left Navigation Pane](../../../../docs/images/blog/migration-folder-tree.png)
+![Home ribbon showing the Add folder button with the Add a folder to the gallery tooltip](../../../../docs/images/blog/migration-add-folder.png)
 
 ## What Carries Over from Windows Live Photo Gallery
 
@@ -58,9 +58,22 @@ Because Essentials Photo Gallery reads standard **EXIF**, **XMP**, and **MWG fac
 
 ## Safe with OneDrive Files On-Demand
 
-If your `Pictures` folder uses **OneDrive Files On-Demand**, older photos often sit as cloud-only placeholder files until you open them.
+Even if you do not think of yourself as a cloud-storage user, there is a good chance your `Pictures` folder is connected to **OneDrive**. Windows 10 and 11 often turn on OneDrive folder backup automatically during initial setup or after a Windows update, and many people also use OneDrive to sync their phone's Camera Roll to their PC.
 
-Essentials Photo Gallery checks file attributes before reading any image. Cloud-only placeholders are skipped by background scanners, thumbnail generation, face detection, OCR, and duplicate checks—so pointing the app at a OneDrive folder will not trigger surprise multi-gigabyte downloads.
+To stop large photo archives from filling up your hard drive—especially on laptops with smaller SSDs—OneDrive uses a feature called **Files On-Demand**:
+
+- **Your photos still look like normal files** inside your `Pictures` folder in File Explorer, but older or rarely opened ones often show a small **blue cloud icon** next to them.
+- Those cloud-only files are lightweight **placeholders** that take up almost no local disk space; the full image lives online in OneDrive.
+- Normally, the moment any program tries to open or read a placeholder file, Windows automatically downloads the full photo back to your PC.
+
+That creates a common headache with desktop photo managers. Many photo apps open every file in a folder during a scan to read EXIF metadata, generate thumbnails, or check for faces and duplicates—which tricks Windows into downloading tens or hundreds of gigabytes of archived photos all at once, saturating your internet connection or filling up your drive.
+
+**Essentials Photo Gallery avoids this completely:**
+
+- Before reading any image or video, it checks the file's Windows attributes first.
+- Cloud-only placeholders are skipped automatically by background folder scans, thumbnail generation, face detection, OCR, AI indexing, and duplicate checks—so pointing the app at your `Pictures` folder will not trigger surprise multi-gigabyte downloads.
+- **Want a OneDrive folder included in your local library?** Right-click that folder in Windows File Explorer and choose **Always keep on this device** so Windows downloads the files locally, and Essentials Photo Gallery will pick them up cleanly.
+- **Pulling phone shots out of OneDrive Camera Roll?** Use the built-in **Import** workspace instead—it lets you browse OneDrive Camera Roll thumbnails and copy only the photos you want into a local folder without forcing Windows to download the entire archive first.
 
 ## Suggested First 10 Minutes
 
