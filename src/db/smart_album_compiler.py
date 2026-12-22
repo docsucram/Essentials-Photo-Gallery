@@ -183,7 +183,7 @@ def _compile_single_smart_rule(
     # 4. Time of Day
     if raw_field in ("time_of_day", "time_taken"):
         has_dt = f"({alias}.date_taken IS NOT NULL AND {alias}.date_taken != 0)"
-        hr_expr = f"CAST(strftime('%H', {alias}.date_taken, 'unixepoch', 'localtime') AS INTEGER)"
+        hr_expr = f"CAST(strftime('%H', {alias}.date_taken, 'unixepoch') AS INTEGER)"
         if op == "between_hours":
             hours_txt = val_str
             m_hm = re.match(r"^\s*(\d{1,2})(?::\d{2})?\s*-\s*(\d{1,2})(?::\d{2})?\s*$", hours_txt)
@@ -213,7 +213,7 @@ def _compile_single_smart_rule(
     eff_dt = f"COALESCE({alias}.date_taken, {alias}.mtime, 0)"
     # 5. On This Day
     if raw_field == "on_this_day":
-        sql = f"({eff_dt} != 0 AND strftime('%m-%d', {eff_dt}, 'unixepoch', 'localtime') = strftime('%m-%d', 'now', 'localtime'))"
+        sql = f"({eff_dt} != 0 AND strftime('%m-%d', {eff_dt}, 'unixepoch') = strftime('%m-%d', 'now', 'localtime'))"
         return ("NOT " + sql if op in ("is_not", "neq") else sql), []
 
     # 6. Year
@@ -245,7 +245,7 @@ def _compile_single_smart_rule(
         if m_num is None:
             return None
         has_dt = f"({eff_dt} != 0)"
-        m_expr = f"CAST(strftime('%m', {eff_dt}, 'unixepoch', 'localtime') AS INTEGER)"
+        m_expr = f"CAST(strftime('%m', {eff_dt}, 'unixepoch') AS INTEGER)"
         if op in ("neq", "!=", "is_not"):
             return f"({has_dt} AND {m_expr} != ?)", [m_num]
         return f"({has_dt} AND {m_expr} = ?)", [m_num]
@@ -341,12 +341,13 @@ def _compile_single_smart_rule(
         dims_ok = f"(COALESCE({alias}.width, 0) > 0 AND COALESCE({alias}.height, 0) > 0)"
         neg = op in ("is_not", "neq", "!=")
         if "portrait" in ori:
-            sql = f"({dims_ok} AND {alias}.height > {alias}.width)"
+            cond = f"{alias}.height > {alias}.width"
         elif "square" in ori:
-            sql = f"({dims_ok} AND {alias}.width = {alias}.height)"
+            cond = f"{alias}.width = {alias}.height"
         else:
-            sql = f"({dims_ok} AND {alias}.width > {alias}.height)"
-        return (f"NOT {sql}" if neg else sql), []
+            cond = f"{alias}.width > {alias}.height"
+        sql = f"({dims_ok} AND NOT ({cond}))" if neg else f"({dims_ok} AND {cond})"
+        return sql, []
 
     # 15. File Size (MB)
     if raw_field in ("file_size_mb", "file_size", "size_mb"):

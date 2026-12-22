@@ -315,6 +315,7 @@ def connect_signals(mw: Any) -> None:
     mw.left_nav_dock.favourite_filter_requested.connect(mw._on_favourite_filter_selected)
     mw.left_nav_dock.flag_filter_requested.connect(mw._on_nav_smart_flag_selected)
     mw.left_nav_dock.builtin_smart_albums_changed.connect(mw._save_builtin_smart_albums_prefs)
+    mw.left_nav_dock.builtin_smart_album_requested.connect(mw._on_albums_view_builtin_smart_album_selected)
     mw.left_nav_dock.people_directory_requested.connect(mw.open_people_directory_view)
     mw.left_nav_dock.timeline_view_requested.connect(mw._on_open_visual_timeline_requested)
     mw.left_nav_dock.albums_section_requested.connect(mw.open_albums_view)

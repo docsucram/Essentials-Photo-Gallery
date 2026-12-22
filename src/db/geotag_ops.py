@@ -51,6 +51,8 @@ def search_library_places(
     db_engine: Any,
     query: str,
     limit: int = 8,
+    *,
+    include_private: bool = False,
 ) -> list[dict[str, Any]]:
     """
     Return distinct place names/cities already used in `catalog.db` matching `query`
@@ -62,27 +64,32 @@ def search_library_places(
 
     q_lower = clean.lower()
     query_is_latin = _is_latin(clean)
-    like_pat = f"%{clean}%"
+    escaped = clean.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    like_pat = f"%{escaped}%"
+    priv_sql = "" if include_private else "AND COALESCE(f.is_private, 0) = 0"
     results: list[tuple[int, int, dict[str, Any]]] = []
     seen_fmt: set[str] = set()
 
     try:
         conn = db_engine.catalog_conn()
         rows = conn.execute(
-            """
+            f"""
             SELECT
-                COALESCE(NULLIF(TRIM(location_name), ''), TRIM(location_city)) AS label,
-                TRIM(COALESCE(location_city, '')) AS city,
-                TRIM(COALESCE(location_state, '')) AS state,
-                TRIM(COALESCE(location_country, '')) AS country,
-                AVG(lat) AS avg_lat,
-                AVG(lon) AS avg_lon,
+                COALESCE(NULLIF(TRIM(m.location_name), ''), TRIM(m.location_city)) AS label,
+                TRIM(COALESCE(m.location_city, '')) AS city,
+                TRIM(COALESCE(m.location_state, '')) AS state,
+                TRIM(COALESCE(m.location_country, '')) AS country,
+                AVG(CASE WHEN ABS(m.lat) > 1e-5 OR ABS(m.lon) > 1e-5 THEN m.lat END) AS avg_lat,
+                AVG(CASE WHEN ABS(m.lat) > 1e-5 OR ABS(m.lon) > 1e-5 THEN m.lon END) AS avg_lon,
                 COUNT(*) AS cnt
-            FROM media
-            WHERE is_missing = 0
+            FROM media m
+            JOIN folders f ON f.id = m.folder_id
+            WHERE m.is_missing = 0
+              AND COALESCE(f.monitor_mode, 'always') != 'excluded'
+              {priv_sql}
               AND (
-                  location_name LIKE ?
-                  OR location_city LIKE ?
+                  m.location_name LIKE ? ESCAPE '\\'
+                  OR m.location_city LIKE ? ESCAPE '\\'
               )
             GROUP BY label, city, state, country
             ORDER BY cnt DESC
@@ -166,12 +173,15 @@ def get_library_home_centroid(db_engine: Any) -> tuple[float, float] | None:
         conn = db_engine.catalog_conn()
         rows = conn.execute(
             """
-            SELECT lat, lon
-            FROM media
-            WHERE is_missing = 0
-              AND lat IS NOT NULL
-              AND lon IS NOT NULL
-              AND (ABS(lat) > 1e-5 OR ABS(lon) > 1e-5)
+            SELECT m.lat, m.lon
+            FROM media m
+            JOIN folders f ON f.id = m.folder_id
+            WHERE m.is_missing = 0
+              AND COALESCE(f.monitor_mode, 'always') != 'excluded'
+              AND COALESCE(f.is_private, 0) = 0
+              AND m.lat IS NOT NULL
+              AND m.lon IS NOT NULL
+              AND (ABS(m.lat) > 1e-5 OR ABS(m.lon) > 1e-5)
             LIMIT 10000;
             """
         ).fetchall()
@@ -318,7 +328,8 @@ def refresh_offline_place_names(
         FROM media
         WHERE is_missing = 0
           AND lat IS NOT NULL
-          AND lon IS NOT NULL;
+          AND lon IS NOT NULL
+          AND (ABS(lat) > 1e-5 OR ABS(lon) > 1e-5);
         """
     ).fetchall()
 

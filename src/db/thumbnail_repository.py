@@ -179,13 +179,18 @@ class ThumbnailRepository:
         cur = conn.cursor()
         cur.row_factory = None
         for chunk in _iter_id_chunks(media_ids, 900):
-            placeholders = ",".join("?" for _ in chunk)
-            row = cur.execute(
-                f"SELECT media_id FROM thumbnails WHERE media_id IN ({placeholders}) LIMIT 1;",
-                list(chunk),
-            ).fetchone()
-            if row is not None:
-                return int(row[0])
+            chunk_list = list(chunk)
+            placeholders = ",".join("?" for _ in chunk_list)
+            cached = {
+                int(r[0])
+                for r in cur.execute(
+                    f"SELECT media_id FROM thumbnails WHERE media_id IN ({placeholders});",
+                    chunk_list,
+                ).fetchall()
+            }
+            for mid in chunk_list:
+                if int(mid) in cached:
+                    return int(mid)
         return None
 
     def put_webp_blob(

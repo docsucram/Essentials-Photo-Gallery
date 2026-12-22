@@ -79,11 +79,11 @@ def load_import_dedup_index(engine: Any) -> dict[str, Any]:
         name_str = str(fname or "")
         if name_str:
             catalog_name_size.add((name_str.lower(), sz))
-            if dt_taken is not None:
+            if dt_taken is not None and int(dt_taken) != 0:
                 stem_low = Path(name_str).stem.lower()
                 if stem_low:
                     catalog_stem_dates.setdefault(stem_low, []).append(int(dt_taken))
-        if dt_taken is not None and sz > 0:
+        if dt_taken is not None and int(dt_taken) != 0 and sz > 0:
             catalog_size_date.add((sz, int(dt_taken)))
 
     for epochs in catalog_stem_dates.values():

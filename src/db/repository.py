@@ -918,8 +918,9 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         Renames a folder in catalog.db, updating the folder row itself,
         any descendant folders, and any media items located within the folder tree.
         """
-        norm_old = str(Path(old_path)).replace("\\", "/")
-        norm_new = str(Path(new_path)).replace("\\", "/")
+        norm_old = str(Path(old_path)).replace("\\", "/").rstrip("/")
+        norm_new = str(Path(new_path)).replace("\\", "/").rstrip("/")
+        like_old = _escape_like_term(norm_old)
         with self.engine.write_lock:
             conn = self.engine.catalog_conn()
             # 1. Update the folder itself
@@ -935,9 +936,9 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             sub_rows = conn.execute(
                 """
                 SELECT id, path FROM folders
-                WHERE REPLACE(LOWER(path), '\\', '/') LIKE LOWER(?) || '/%';
+                WHERE REPLACE(LOWER(path), '\\', '/') LIKE LOWER(?) || '/%' ESCAPE '\\';
                 """,
-                (norm_old,),
+                (like_old,),
             ).fetchall()
             for r in sub_rows:
                 old_sub = str(r["path"]).replace("\\", "/")
@@ -1029,18 +1030,23 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         if not media_ids:
             return 0
         total_count = 0
+        chunks = list(_iter_id_chunks(media_ids, 900))
         with self.engine.write_lock:
             conn = self.engine.catalog_conn()
-            thumb_conn = self.engine.thumbnails_conn()
-            for chunk in _iter_id_chunks(media_ids, 900):
+            for chunk in chunks:
                 placeholders = ",".join("?" for _ in chunk)
                 total_count += conn.execute(
                     f"DELETE FROM media WHERE id IN ({placeholders});", list(chunk)
                 ).rowcount
+            conn.commit()
+        thumb_lock = getattr(self.engine, "thumb_write_lock", self.engine.write_lock)
+        with thumb_lock:
+            thumb_conn = self.engine.thumbnails_conn()
+            for chunk in chunks:
+                placeholders = ",".join("?" for _ in chunk)
                 thumb_conn.execute(
                     f"DELETE FROM thumbnails WHERE media_id IN ({placeholders});", list(chunk)
                 )
-            conn.commit()
             thumb_conn.commit()
         return total_count
 
@@ -1184,17 +1190,17 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                         loc_name = resolved_fmt
 
                 res = cur.execute(
-                    """
+                    f"""
                     INSERT INTO media (
                         folder_id, filename, ext, size, mtime, date_taken, added_at,
-                        rating, flag, width, height, orientation,
+                        rating, flag, is_rejected, width, height, orientation,
                         lat, lon, location_name, location_country, location_state, location_city,
                         caption, camera_make, camera_model, lens_model, author, exposure_time,
                         f_number, focal_length, focal_length_35mm, iso, published,
                         is_video, duration_ms, video_codec, video_fps, metadata_dirty
                     ) VALUES (
                         :folder_id, :filename, :ext, :size, :mtime, :date_taken, :added_at,
-                        :rating, :flag, :width, :height, :orientation,
+                        :rating, :flag, :is_rejected, :width, :height, :orientation,
                         :lat, :lon, :location_name, :location_country, :location_state, :location_city,
                         :caption, :camera_make, :camera_model, :lens_model, :author, :exposure_time,
                         :f_number, :focal_length, :focal_length_35mm, :iso, :published,
@@ -1205,12 +1211,14 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                         mtime = excluded.mtime,
                         added_at = COALESCE(media.added_at, excluded.added_at),
                         date_taken = CASE
+                            WHEN media.metadata_dirty = 1 THEN media.date_taken
                             WHEN excluded.date_taken IS NOT NULL THEN excluded.date_taken
                             WHEN media.date_taken < 315532800 AND (media.is_video = 1 OR media.date_taken < -2000000000) THEN NULL
                             ELSE media.date_taken
                         END,
                         rating = CASE WHEN media.metadata_dirty = 1 THEN media.rating WHEN excluded.rating > 0 THEN excluded.rating ELSE media.rating END,
                         flag = CASE WHEN media.metadata_dirty = 1 THEN media.flag WHEN excluded.flag > 0 THEN excluded.flag ELSE media.flag END,
+                        is_rejected = CASE WHEN media.metadata_dirty = 1 THEN media.is_rejected WHEN excluded.is_rejected = 1 THEN 1 ELSE media.is_rejected END,
                         face_scan_version = CASE
                             WHEN (excluded.width IS NOT NULL AND media.width IS NOT NULL AND excluded.width != media.width)
                               OR (excluded.height IS NOT NULL AND media.height IS NOT NULL AND excluded.height != media.height)
@@ -1218,23 +1226,23 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                             ELSE media.face_scan_version
                         END,
                         metadata_dirty = CASE
-                            WHEN (media.rating > 0 AND excluded.rating = 0) THEN 1
+                            WHEN (media.rating > 0 AND excluded.rating = 0) AND ({WRITABLE_MEDIA_ROW_SQL}) THEN 1
                             ELSE media.metadata_dirty
                         END,
                         width = COALESCE(excluded.width, media.width),
                         height = COALESCE(excluded.height, media.height),
                         orientation = CASE WHEN media.metadata_dirty = 1 AND media.orientation != 1 THEN media.orientation ELSE COALESCE(excluded.orientation, media.orientation) END,
-                        lat = COALESCE(excluded.lat, media.lat),
-                        lon = COALESCE(excluded.lon, media.lon),
-                        location_name = COALESCE(excluded.location_name, media.location_name),
-                        location_country = COALESCE(excluded.location_country, media.location_country),
-                        location_state = COALESCE(excluded.location_state, media.location_state),
-                        location_city = COALESCE(excluded.location_city, media.location_city),
+                        lat = CASE WHEN media.metadata_dirty = 1 THEN media.lat ELSE COALESCE(excluded.lat, media.lat) END,
+                        lon = CASE WHEN media.metadata_dirty = 1 THEN media.lon ELSE COALESCE(excluded.lon, media.lon) END,
+                        location_name = CASE WHEN media.metadata_dirty = 1 THEN media.location_name ELSE COALESCE(excluded.location_name, media.location_name) END,
+                        location_country = CASE WHEN media.metadata_dirty = 1 THEN media.location_country ELSE COALESCE(excluded.location_country, media.location_country) END,
+                        location_state = CASE WHEN media.metadata_dirty = 1 THEN media.location_state ELSE COALESCE(excluded.location_state, media.location_state) END,
+                        location_city = CASE WHEN media.metadata_dirty = 1 THEN media.location_city ELSE COALESCE(excluded.location_city, media.location_city) END,
                         caption = CASE WHEN media.metadata_dirty = 1 AND COALESCE(media.caption, '') != '' THEN media.caption ELSE COALESCE(NULLIF(excluded.caption, ''), media.caption) END,
                         camera_make = COALESCE(excluded.camera_make, media.camera_make),
                         camera_model = COALESCE(excluded.camera_model, media.camera_model),
                         lens_model = COALESCE(NULLIF(excluded.lens_model, ''), media.lens_model),
-                        author = COALESCE(excluded.author, media.author),
+                        author = CASE WHEN media.metadata_dirty = 1 THEN media.author ELSE COALESCE(excluded.author, media.author) END,
                         exposure_time = COALESCE(excluded.exposure_time, media.exposure_time),
                         f_number = COALESCE(excluded.f_number, media.f_number),
                         focal_length = COALESCE(excluded.focal_length, media.focal_length),
@@ -1255,6 +1263,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                         "added_at": int(r["added_at"]) if r.get("added_at") is not None else int(time.time()),
                         "rating": r.get("rating", 0),
                         "flag": r.get("flag", 0),
+                        "is_rejected": int(r.get("is_rejected", 0) or 0),
                         "width": r.get("width"),
                         "height": r.get("height"),
                         "orientation": r.get("orientation", 1),
@@ -1286,7 +1295,9 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                     ids.append(int(res[0]))
             conn.commit()
 
-            if dim_changed_ids:
+        if dim_changed_ids:
+            thumb_lock = getattr(self.engine, "thumb_write_lock", self.engine.write_lock)
+            with thumb_lock:
                 thumb_conn = self.engine.thumbnails_conn()
                 with thumb_conn:
                     for chunk in _iter_id_chunks(dim_changed_ids, 900):
@@ -1309,6 +1320,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         where_clauses: list[str] = [
             f"EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND {self._private_folder_clause('f')})",
             "m.live_companion_for_id IS NULL",
+            "COALESCE(m.is_missing, 0) = 0",
         ]
         params: list[Any] = []
 
@@ -1398,7 +1410,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         dows = [str(int(d)) for d in (getattr(spec, "days_of_week", ()) or ()) if 0 <= int(d) <= 6 or int(d) == -1]
         if dows:
             where_clauses.append(
-                f"strftime('%w', COALESCE(m.date_taken, m.mtime, 0), 'unixepoch', 'localtime') IN ({','.join('?' for _ in dows)})"
+                f"strftime('%w', COALESCE(m.date_taken, m.mtime, 0), 'unixepoch') IN ({','.join('?' for _ in dows)})"
             )
             params.extend(dows)
 
@@ -1721,28 +1733,46 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         extra_col = "'' AS group_name"
 
         if group_mode in ("auto",):
-            grp_expr = "strftime('%Y-%m', datetime(COALESCE(m.date_taken, m.mtime, 0), 'unixepoch'))"
+            grp_expr = f"CASE WHEN COALESCE(m.date_taken, m.mtime, 0) = 0 THEN 1 ELSE 0 END ASC, strftime('%Y-%m', datetime(COALESCE(m.date_taken, m.mtime, 0), 'unixepoch')) {grp_dir}"
         elif group_mode in ("date", "date taken", "day"):
-            grp_expr = "strftime('%Y-%m-%d', datetime(COALESCE(m.date_taken, m.mtime, 0), 'unixepoch'))"
+            grp_expr = f"CASE WHEN COALESCE(m.date_taken, m.mtime, 0) = 0 THEN 1 ELSE 0 END ASC, strftime('%Y-%m-%d', datetime(COALESCE(m.date_taken, m.mtime, 0), 'unixepoch')) {grp_dir}"
         elif group_mode in ("month", "month taken"):
-            grp_expr = "strftime('%Y-%m', datetime(COALESCE(m.date_taken, m.mtime, 0), 'unixepoch'))"
+            grp_expr = f"CASE WHEN COALESCE(m.date_taken, m.mtime, 0) = 0 THEN 1 ELSE 0 END ASC, strftime('%Y-%m', datetime(COALESCE(m.date_taken, m.mtime, 0), 'unixepoch')) {grp_dir}"
         elif group_mode in ("year", "year taken"):
-            grp_expr = "strftime('%Y', datetime(COALESCE(m.date_taken, m.mtime, 0), 'unixepoch'))"
+            grp_expr = f"CASE WHEN COALESCE(m.date_taken, m.mtime, 0) = 0 THEN 1 ELSE 0 END ASC, strftime('%Y', datetime(COALESCE(m.date_taken, m.mtime, 0), 'unixepoch')) {grp_dir}"
         elif group_mode in ("time", "time taken"):
-            grp_expr = "CASE WHEN m.date_taken IS NULL THEN 5 WHEN strftime('%H', datetime(m.date_taken, 'unixepoch')) BETWEEN '06' AND '11' THEN 1 WHEN strftime('%H', datetime(m.date_taken, 'unixepoch')) BETWEEN '12' AND '17' THEN 2 WHEN strftime('%H', datetime(m.date_taken, 'unixepoch')) BETWEEN '18' AND '21' THEN 3 ELSE 4 END"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            grp_expr = f"CASE WHEN m.date_taken IS NULL OR m.date_taken = 0 THEN 1 ELSE 0 END ASC, CASE WHEN m.date_taken IS NULL OR m.date_taken = 0 THEN 5 WHEN strftime('%H', datetime(m.date_taken, 'unixepoch')) BETWEEN '06' AND '11' THEN 1 WHEN strftime('%H', datetime(m.date_taken, 'unixepoch')) BETWEEN '12' AND '17' THEN 2 WHEN strftime('%H', datetime(m.date_taken, 'unixepoch')) BETWEEN '18' AND '21' THEN 3 ELSE 4 END {grp_dir}"
         elif group_mode in ("size", "file size", "file_size"):
             grp_expr = "CASE WHEN m.size >= 104857600 THEN 1 WHEN m.size >= 26214400 THEN 2 WHEN m.size >= 5242880 THEN 3 WHEN m.size >= 1048576 THEN 4 ELSE 5 END"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
         elif group_mode in ("image_size", "image size", "dimensions"):
-            grp_expr = "CASE WHEN (COALESCE(m.width, 0) * COALESCE(m.height, 0)) >= 16000000 THEN 1 WHEN (COALESCE(m.width, 0) * COALESCE(m.height, 0)) >= 8000000 THEN 2 WHEN (COALESCE(m.width, 0) * COALESCE(m.height, 0)) >= 2000000 THEN 3 WHEN (COALESCE(m.width, 0) * COALESCE(m.height, 0)) > 0 THEN 4 ELSE 5 END"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            grp_expr = f"CASE WHEN (COALESCE(m.width, 0) * COALESCE(m.height, 0)) <= 0 THEN 1 ELSE 0 END ASC, CASE WHEN (COALESCE(m.width, 0) * COALESCE(m.height, 0)) >= 16000000 THEN 1 WHEN (COALESCE(m.width, 0) * COALESCE(m.height, 0)) >= 8000000 THEN 2 WHEN (COALESCE(m.width, 0) * COALESCE(m.height, 0)) >= 2000000 THEN 3 WHEN (COALESCE(m.width, 0) * COALESCE(m.height, 0)) > 0 THEN 4 ELSE 5 END {grp_dir}"
         elif group_mode in ("orientation",):
-            grp_expr = "CASE WHEN COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 THEN CASE WHEN m.width > m.height THEN 1 WHEN m.height > m.width THEN 2 ELSE 3 END ELSE 4 END"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            grp_expr = f"CASE WHEN COALESCE(m.width, 0) <= 0 OR COALESCE(m.height, 0) <= 0 THEN 1 ELSE 0 END ASC, CASE WHEN COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 THEN CASE WHEN m.width > m.height THEN 1 WHEN m.height > m.width THEN 2 ELSE 3 END ELSE 4 END {grp_dir}"
         elif group_mode in ("file_type", "file type"):
-            grp_expr = "LOWER(COALESCE(m.ext, ''))"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            ext_norm = "LOWER(LTRIM(TRIM(COALESCE(m.ext, '')), '.'))"
+            raw_in = ",".join(f"'{re_ext}'" for re_ext in sorted(RAW_EXTENSIONS))
+            ft_bucket = (
+                f"CASE WHEN {ext_norm} = '' THEN 'Unknown Format' "
+                f"WHEN {ext_norm} IN ('jpg','jpeg','jfif') THEN 'JPEG Image (*.jpg, *.jpeg, *.jfif)' "
+                f"WHEN {ext_norm} = 'png' THEN 'PNG Image (*.png)' "
+                f"WHEN {ext_norm} IN ({raw_in}) THEN 'RAW Digital Negative (*.raw, *.dng)' "
+                f"WHEN {ext_norm} = 'mp4' THEN 'MP4 Video (*.mp4)' "
+                f"WHEN {ext_norm} IN ('mov','qt') THEN 'QuickTime Video (*.mov)' "
+                f"WHEN {ext_norm} = 'webp' THEN 'WebP Image (*.webp)' "
+                f"WHEN {ext_norm} IN ('heic','heif','hif') THEN 'HEIF Image (*.heic, *.heif)' "
+                f"WHEN {ext_norm} = 'avif' THEN 'AVIF Image (*.avif)' "
+                f"WHEN {ext_norm} = 'jxl' THEN 'JPEG XL Image (*.jxl)' "
+                f"WHEN {ext_norm} IN ('jxr','wdp','hdp') THEN 'JPEG XR Image (*.jxr, *.wdp, *.hdp)' "
+                f"WHEN {ext_norm} IN ('tif','tiff') THEN 'TIFF Image (*.tif, *.tiff)' "
+                f"WHEN {ext_norm} = 'gif' THEN 'GIF Image (*.gif)' "
+                f"ELSE UPPER({ext_norm}) || ' File (*.' || {ext_norm} || ')' END"
+            )
+            grp_expr = f"CASE WHEN {ext_norm} = '' THEN 1 ELSE 0 END ASC, {ft_bucket} COLLATE NOCASE {grp_dir}"
         elif group_mode in ("media_type", "media type"):
             grp_expr = "m.is_video"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
@@ -1758,38 +1788,38 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             grp_dir = "ASC" if getattr(spec, "group_reverse", False) else "DESC"
             extra_col = "CASE WHEN COALESCE(m.is_favourite, 0) = 1 THEN 'Favourites' ELSE 'Not favourited' END AS group_name"
         elif group_mode in ("folder",):
-            grp_expr = "COALESCE(f.name, '') COLLATE NOCASE"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            grp_expr = f"COALESCE(f.name, '') COLLATE NOCASE {grp_dir}"
         elif group_mode in ("published",):
             grp_expr = "m.published"
             grp_dir = "ASC" if getattr(spec, "group_reverse", False) else "DESC"
         elif group_mode in ("geotag", "location"):
-            grp_expr = "CASE WHEN m.location_name IS NOT NULL AND m.location_name != '' THEN 1 WHEN m.lat IS NOT NULL THEN 2 ELSE 3 END, COALESCE(m.location_name, '') COLLATE NOCASE"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            grp_expr = f"CASE WHEN m.location_name IS NOT NULL AND m.location_name != '' THEN 1 WHEN m.lat IS NOT NULL THEN 2 ELSE 3 END, COALESCE(m.location_name, '') COLLATE NOCASE {grp_dir}"
         elif group_mode in ("camera",):
-            grp_expr = "CASE WHEN (m.camera_make IS NULL OR m.camera_make = '') AND (m.camera_model IS NULL OR m.camera_model = '') THEN 1 ELSE 0 END, COALESCE(NULLIF(CASE WHEN TRIM(COALESCE(m.camera_make, '')) != '' AND (LOWER(TRIM(COALESCE(m.camera_model, ''))) LIKE LOWER(TRIM(m.camera_make)) || '%' OR LOWER(TRIM(COALESCE(m.camera_model, ''))) LIKE LOWER(SUBSTR(TRIM(m.camera_make), 1, CASE WHEN INSTR(TRIM(m.camera_make), ' ') > 0 THEN INSTR(TRIM(m.camera_make), ' ') - 1 ELSE LENGTH(TRIM(m.camera_make)) END)) || ' %') THEN TRIM(m.camera_model) ELSE TRIM(COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, '')) END, ''), NULLIF(m.camera_model, ''), NULLIF(m.camera_make, ''), 'Unknown Camera') COLLATE NOCASE"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            grp_expr = f"CASE WHEN (m.camera_make IS NULL OR m.camera_make = '') AND (m.camera_model IS NULL OR m.camera_model = '') THEN 1 ELSE 0 END, COALESCE(NULLIF(CASE WHEN TRIM(COALESCE(m.camera_make, '')) != '' AND (LOWER(TRIM(COALESCE(m.camera_model, ''))) LIKE LOWER(TRIM(m.camera_make)) || '%' OR LOWER(TRIM(COALESCE(m.camera_model, ''))) LIKE LOWER(SUBSTR(TRIM(m.camera_make), 1, CASE WHEN INSTR(TRIM(m.camera_make), ' ') > 0 THEN INSTR(TRIM(m.camera_make), ' ') - 1 ELSE LENGTH(TRIM(m.camera_make)) END)) || ' %') THEN TRIM(m.camera_model) ELSE TRIM(COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, '')) END, ''), NULLIF(m.camera_model, ''), NULLIF(m.camera_make, ''), 'Unknown Camera') COLLATE NOCASE {grp_dir}"
             extra_col = "COALESCE(m.camera_make, '') || char(31) || COALESCE(m.camera_model, '') AS group_name"
         elif group_mode in ("lens", "lens_model"):
-            grp_expr = "CASE WHEN COALESCE(TRIM(m.lens_model), '') = '' THEN 1 ELSE 0 END, COALESCE(NULLIF(TRIM(m.lens_model), ''), 'Unknown lens') COLLATE NOCASE"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            grp_expr = f"CASE WHEN COALESCE(TRIM(m.lens_model), '') = '' THEN 1 ELSE 0 END, COALESCE(NULLIF(TRIM(m.lens_model), ''), 'Unknown lens') COLLATE NOCASE {grp_dir}"
             extra_col = "COALESCE(NULLIF(TRIM(m.lens_model), ''), 'Unknown lens') AS group_name"
         elif group_mode in ("film_mode", "film_sim", "film_profile"):
-            grp_expr = "CASE WHEN COALESCE(TRIM(m.film_mode), '') = '' THEN 1 ELSE 0 END, COALESCE(NULLIF(TRIM(m.film_mode), ''), 'No film profile') COLLATE NOCASE"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            grp_expr = f"CASE WHEN COALESCE(TRIM(m.film_mode), '') = '' THEN 1 ELSE 0 END, COALESCE(NULLIF(TRIM(m.film_mode), ''), 'No film profile') COLLATE NOCASE {grp_dir}"
             extra_col = "COALESCE(NULLIF(TRIM(m.film_mode), ''), 'No film profile') AS group_name"
         elif group_mode in ("iso",):
-            grp_expr = "CASE WHEN m.iso IS NULL OR m.iso <= 0 THEN 6 WHEN m.iso <= 100 THEN 1 WHEN m.iso <= 400 THEN 2 WHEN m.iso <= 1600 THEN 3 WHEN m.iso <= 6400 THEN 4 ELSE 5 END"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            grp_expr = f"CASE WHEN m.iso IS NULL OR m.iso <= 0 THEN 1 ELSE 0 END ASC, CASE WHEN m.iso IS NULL OR m.iso <= 0 THEN 6 WHEN m.iso <= 100 THEN 1 WHEN m.iso <= 400 THEN 2 WHEN m.iso <= 1600 THEN 3 WHEN m.iso <= 6400 THEN 4 ELSE 5 END {grp_dir}"
             extra_col = "CASE WHEN m.iso IS NULL OR m.iso <= 0 THEN 'Unknown ISO' WHEN m.iso <= 100 THEN 'Very Low ISO (≤100)' WHEN m.iso <= 400 THEN 'Low ISO (101–400)' WHEN m.iso <= 1600 THEN 'Medium ISO (401–1600)' WHEN m.iso <= 6400 THEN 'High ISO (1601–6400)' ELSE 'Very High ISO (>6400)' END AS group_name"
         elif group_mode in ("aperture", "f_number"):
-            grp_expr = "CASE WHEN m.f_number IS NULL OR m.f_number <= 0 THEN 6 WHEN m.f_number <= 1.8 THEN 1 WHEN m.f_number <= 2.8 THEN 2 WHEN m.f_number <= 5.6 THEN 3 WHEN m.f_number <= 11.0 THEN 4 ELSE 5 END"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            grp_expr = f"CASE WHEN m.f_number IS NULL OR m.f_number <= 0 THEN 1 ELSE 0 END ASC, CASE WHEN m.f_number IS NULL OR m.f_number <= 0 THEN 6 WHEN m.f_number <= 1.8 THEN 1 WHEN m.f_number <= 2.8 THEN 2 WHEN m.f_number <= 5.6 THEN 3 WHEN m.f_number <= 11.0 THEN 4 ELSE 5 END {grp_dir}"
             extra_col = "CASE WHEN m.f_number IS NULL OR m.f_number <= 0 THEN 'Unknown Aperture' WHEN m.f_number <= 1.8 THEN 'Very Wide (≤f/1.8)' WHEN m.f_number <= 2.8 THEN 'Wide (f/1.8–f/2.8)' WHEN m.f_number <= 5.6 THEN 'Medium (f/2.8–f/5.6)' WHEN m.f_number <= 11.0 THEN 'Narrow (f/5.6–f/11)' ELSE 'Very Narrow (>f/11)' END AS group_name"
         elif group_mode in ("focal_length", "focal"):
             fl_g = "COALESCE(m.focal_length_35mm, m.focal_length)"
-            grp_expr = f"CASE WHEN {fl_g} IS NULL OR {fl_g} <= 0 THEN 6 WHEN {fl_g} < 24.0 THEN 1 WHEN {fl_g} <= 35.0 THEN 2 WHEN {fl_g} <= 70.0 THEN 3 WHEN {fl_g} <= 200.0 THEN 4 ELSE 5 END"
             grp_dir = "DESC" if getattr(spec, "group_reverse", False) else "ASC"
+            grp_expr = f"CASE WHEN {fl_g} IS NULL OR {fl_g} <= 0 THEN 1 ELSE 0 END ASC, CASE WHEN {fl_g} IS NULL OR {fl_g} <= 0 THEN 6 WHEN {fl_g} < 24.0 THEN 1 WHEN {fl_g} <= 35.0 THEN 2 WHEN {fl_g} <= 70.0 THEN 3 WHEN {fl_g} <= 200.0 THEN 4 ELSE 5 END {grp_dir}"
             extra_col = f"CASE WHEN {fl_g} IS NULL OR {fl_g} <= 0 THEN 'Unknown Focal Length' WHEN {fl_g} < 24.0 THEN 'Super-wide (<24mm)' WHEN {fl_g} <= 35.0 THEN 'Wide (24–35mm)' WHEN {fl_g} <= 70.0 THEN 'Standard (35–70mm)' WHEN {fl_g} <= 200.0 THEN 'Telephoto (70–200mm)' ELSE 'Super-telephoto (>200mm)' END AS group_name"
         elif group_mode in ("colour", "color"):
             grp_expr = None
@@ -1848,7 +1878,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             "year taken",
         )
         if is_chrono_group and sort_mode == "date" and grp_dir == sort_dir:
-            order_sql = f"ORDER BY COALESCE(m.date_taken, m.mtime, 0) {sort_dir}, m.id ASC"
+            order_sql = f"ORDER BY CASE WHEN COALESCE(m.date_taken, m.mtime, 0) = 0 THEN 1 ELSE 0 END ASC, COALESCE(m.date_taken, m.mtime, 0) {sort_dir}, m.id ASC"
         elif grp_expr is not None:
             if " COLLATE " in grp_expr or grp_expr.endswith(" ASC") or grp_expr.endswith(" DESC"):
                 order_sql = f"ORDER BY {grp_expr}, {sort_expr} {sort_dir}, m.id ASC"
@@ -2096,7 +2126,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 else:
                     gkey = _epoch_to_datetime_utc(eff_dt).strftime("%Y")
             elif group_mode in ("time", "time taken"):
-                if dt_taken is None:
+                if dt_taken is None or dt_taken == 0:
                     gkey = "Unknown Time"
                 else:
                     dt = _epoch_to_datetime_utc(dt_taken)
@@ -2142,7 +2172,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 else:
                     gkey = "Unknown Orientation"
             elif group_mode in ("file_type", "file type"):
-                e = (ext or "").lower().strip()
+                raw_e = (ext or "").lower().strip().lstrip(".")
+                e = f".{raw_e}" if raw_e else ""
                 if e in (".jpg", ".jpeg", ".jfif"):
                     gkey = "JPEG Image (*.jpg, *.jpeg, *.jfif)"
                 elif e == ".png":
@@ -2255,7 +2286,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             rev_grp = bool(getattr(spec, "group_reverse", False))
             records.sort(
                 key=lambda r: (
-                    (order_map.get(r.group_key, 99) if not rev_grp else -order_map.get(r.group_key, 99)),
+                    1 if r.group_key == "Unclassified" else 0,
+                    order_map.get(r.group_key, 99) if not rev_grp else -order_map.get(r.group_key, 99),
                 )
             )
         return self._annotate_media_records(cur, records)
@@ -2485,7 +2517,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 SUM(CASE WHEN m.is_favourite = 1 THEN 1 ELSE 0 END),
                 SUM(CASE WHEN m.flag = 1 THEN 1 ELSE 0 END),
                 SUM(CASE WHEN m.is_rejected = 1 THEN 1 ELSE 0 END),
-                SUM(CASE WHEN COALESCE(m.flag, 0) = 0 AND COALESCE(m.is_rejected, 0) = 0 THEN 1 ELSE 0 END)
+                SUM(CASE WHEN COALESCE(m.flag, 0) = 0 AND COALESCE(m.is_rejected, 0) = 0 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN COALESCE(m.added_at, m.mtime, 0) >= strftime('%s', 'now', '-30 days') THEN 1 ELSE 0 END)
             FROM media m
             JOIN folders f ON f.id = m.folder_id
             WHERE m.live_companion_for_id IS NULL
@@ -2497,6 +2530,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             "picked": int((row[1] if row else 0) or 0),
             "rejected": int((row[2] if row else 0) or 0),
             "unflagged": int((row[3] if row else 0) or 0),
+            "recently_added": int((row[4] if row else 0) or 0),
         }
 
     # -------------------------------------------------------------------------
@@ -2995,8 +3029,10 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             for chunk in _iter_id_chunks(media_ids, 900):
                 placeholders = ",".join("?" for _ in chunk)
                 conn.execute(
-                    f"UPDATE media SET flag = ?, is_rejected = ? WHERE id IN ({placeholders});",
-                    [db_flag, db_rej, *chunk],
+                    f"UPDATE media SET flag = ?, is_rejected = ?, "
+                    f"metadata_dirty = CASE WHEN COALESCE(is_rejected, 0) != ? AND ({WRITABLE_MEDIA_ROW_SQL}) THEN 1 ELSE metadata_dirty END "
+                    f"WHERE id IN ({placeholders});",
+                    [db_flag, db_rej, db_rej, *chunk],
                 )
             conn.commit()
 
@@ -4194,7 +4230,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         if not blob or face_id <= 0:
             return
         try:
-            with self.engine.write_lock:
+            thumb_lock = getattr(self.engine, "thumb_write_lock", self.engine.write_lock)
+            with thumb_lock:
                 tconn = self.engine.thumbnails_conn()
                 tconn.execute(
                     """
@@ -4213,7 +4250,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         if not clean_ids:
             return
         try:
-            with self.engine.write_lock:
+            thumb_lock = getattr(self.engine, "thumb_write_lock", self.engine.write_lock)
+            with thumb_lock:
                 tconn = self.engine.thumbnails_conn()
                 for chunk in _iter_id_chunks(clean_ids, 900):
                     placeholders = ",".join("?" for _ in chunk)
@@ -5298,13 +5336,15 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                             conn.execute(f"UPDATE media SET metadata_dirty = 1 WHERE id = ? AND {WRITABLE_MEDIA_ROW_SQL};", (mid,))
                             deleted_count += len(delete_ids) + len(unassign_ids)
 
-            if all_deleted_crop_ids:
+            conn.commit()
+        if all_deleted_crop_ids:
+            thumb_lock = getattr(self.engine, "thumb_write_lock", self.engine.write_lock)
+            with thumb_lock:
                 thumb_conn = self.engine.thumbnails_conn()
                 for chunk in _iter_id_chunks(all_deleted_crop_ids, 900):
                     ph = ",".join("?" for _ in chunk)
                     thumb_conn.execute(f"DELETE FROM face_thumbnails WHERE face_id IN ({ph});", list(chunk))
                 thumb_conn.commit()
-            conn.commit()
         return deleted_count
 
     # -------------------------------------------------------------------------
@@ -6050,13 +6090,25 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         )
 
         match_triplets = [(s.face_id, s.person_id, s.score) for s in suggestions]
+        if match_triplets:
+            self.update_suggested_matches(match_triplets)
+        matched_ids = [int(s.face_id) for s in suggestions]
         with self.engine.write_lock:
-            conn.execute(
-                "UPDATE media_people SET suggested_person_id = NULL, similarity_score = NULL WHERE state = 0;"
-            )
+            if matched_ids:
+                conn.execute("CREATE TEMP TABLE IF NOT EXISTS _rematch_keep (id INTEGER PRIMARY KEY);")
+                conn.execute("DELETE FROM _rematch_keep;")
+                conn.executemany("INSERT OR IGNORE INTO _rematch_keep (id) VALUES (?);", [(fid,) for fid in matched_ids])
+                conn.execute(
+                    "UPDATE media_people SET suggested_person_id = NULL, similarity_score = NULL "
+                    "WHERE state = 0 AND (suggested_person_id IS NOT NULL OR similarity_score IS NOT NULL) "
+                    "AND id NOT IN (SELECT id FROM _rematch_keep);"
+                )
+                conn.execute("DELETE FROM _rematch_keep;")
+            else:
+                conn.execute(
+                    "UPDATE media_people SET suggested_person_id = NULL, similarity_score = NULL WHERE state = 0;"
+                )
             conn.commit()
-
-        self.update_suggested_matches(match_triplets)
         return len(match_triplets)
 
     def ignore_face(self, media_people_ids: Sequence[int] | int) -> None:

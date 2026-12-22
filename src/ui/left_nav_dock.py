@@ -142,6 +142,12 @@ def _make_builtin_smart_icon(kind: str) -> QIcon:
         p.drawPolygon(banner)
         p.setPen(QPen(QColor("#EF4444"), 2.8, Qt.SolidLine, Qt.RoundCap))
         p.drawLine(5, 26, 27, 5)
+    elif kind == "recently_added":
+        p.setPen(QPen(QColor("#2563EB"), 2.6, Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(16.0, 16.0), 10.5, 10.5)
+        p.drawLine(QPointF(16.0, 9.2), QPointF(16.0, 16.4))
+        p.drawLine(QPointF(16.0, 16.4), QPointF(21.4, 19.2))
     else:  # unflagged
         p.setPen(QPen(QColor("#94A3B8"), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.setBrush(Qt.NoBrush)
@@ -1012,6 +1018,7 @@ class LeftNavigationDock(QDockWidget):
     private_mode_toggled = Signal(bool)  # include_private
     flag_filter_requested = Signal(object)  # int | None (1=picked, -1=rejected, 0=unflagged, None=all)
     builtin_smart_albums_changed = Signal()
+    builtin_smart_album_requested = Signal(str)
     manage_tags_requested = Signal()
     customize_subjects_requested = Signal()
     hide_subject_requested = Signal(str)
@@ -1091,6 +1098,7 @@ class LeftNavigationDock(QDockWidget):
         self._show_smart_picked: bool = True
         self._show_smart_rejected: bool = True
         self._show_smart_unflagged: bool = False
+        self._show_smart_recently_added: bool = True
         self._default_section_order: tuple[str, ...] = (
             "all_media",
             "section_albums",
@@ -2437,6 +2445,7 @@ class LeftNavigationDock(QDockWidget):
         picked_cnt = int(counts.get("picked", 0))
         rejected_cnt = int(counts.get("rejected", 0))
         unflagged_cnt = int(counts.get("unflagged", 0))
+        recent_cnt = int(counts.get("recently_added", 0))
 
         if getattr(self, "_show_smart_favourites", True):
             fav_item = QTreeWidgetItem([f"Favourites ({fav_cnt})"])
@@ -2466,6 +2475,14 @@ class LeftNavigationDock(QDockWidget):
             unf_item.setIcon(0, _make_builtin_smart_icon("unflagged"))
             self.root_smart_albums.addChild(unf_item)
 
+        recent_item: QTreeWidgetItem | None = None
+        if getattr(self, "_show_smart_recently_added", True):
+            recent_item = QTreeWidgetItem([f"Recently Added ({recent_cnt})"])
+            recent_item.setData(0, _NODE_TYPE_ROLE, "smart_recently_added")
+            recent_item.setData(0, _NODE_PAYLOAD_ROLE, "recently_added")
+            recent_item.setIcon(0, _make_builtin_smart_icon("recently_added"))
+            self.root_smart_albums.addChild(recent_item)
+
         try:
             static_albums = repo.get_albums_with_counts()
         except Exception:
@@ -2493,6 +2510,11 @@ class LeftNavigationDock(QDockWidget):
             for salb in smart_albums:
                 sid = int(salb["id"])
                 name = str(salb["name"])
+                if recent_item is not None and name.strip().lower() == "recently added":
+                    idx = self.root_smart_albums.indexOfChild(recent_item)
+                    if idx >= 0:
+                        self.root_smart_albums.takeChild(idx)
+                    recent_item = None
                 cnt = int(salb.get("item_count", 0))
                 self._smart_album_count_cache[sid] = cnt
                 item = QTreeWidgetItem([f"{name} ({cnt})"])
@@ -2511,6 +2533,11 @@ class LeftNavigationDock(QDockWidget):
             for r in rows:
                 sid = int(r["id"])
                 name = str(r["name"])
+                if recent_item is not None and name.strip().lower() == "recently added":
+                    idx = self.root_smart_albums.indexOfChild(recent_item)
+                    if idx >= 0:
+                        self.root_smart_albums.takeChild(idx)
+                    recent_item = None
                 cached_cnt = self._smart_album_count_cache.get(sid)
                 label = f"{name} ({cached_cnt})" if cached_cnt is not None else name
                 item = QTreeWidgetItem([label])
@@ -2544,6 +2571,11 @@ class LeftNavigationDock(QDockWidget):
             for salb in smart_albums:
                 sid = int(salb["id"])
                 name = str(salb["name"])
+                if recent_item is not None and name.strip().lower() == "recently added":
+                    idx = self.root_smart_albums.indexOfChild(recent_item)
+                    if idx >= 0:
+                        self.root_smart_albums.takeChild(idx)
+                    recent_item = None
                 cnt = int(salb.get("item_count", 0))
                 self._smart_album_count_cache[sid] = cnt
                 item = self._smart_album_items.get(sid)
@@ -2588,6 +2620,7 @@ class LeftNavigationDock(QDockWidget):
         picked: bool | None = None,
         rejected: bool | None = None,
         unflagged: bool | None = None,
+        recently_added: bool | None = None,
         emit_signal: bool = True,
     ) -> None:
         if favourites is not None:
@@ -2598,6 +2631,8 @@ class LeftNavigationDock(QDockWidget):
             self._show_smart_rejected = bool(rejected)
         if unflagged is not None:
             self._show_smart_unflagged = bool(unflagged)
+        if recently_added is not None:
+            self._show_smart_recently_added = bool(recently_added)
         if getattr(self, "_repo", None) is not None:
             self.refresh_albums_only(self._repo)
         if emit_signal:
@@ -3024,6 +3059,9 @@ class LeftNavigationDock(QDockWidget):
             elif ntype == "smart_flag" and payload is not None:
                 self.favourite_filter_requested.emit(False)
                 self.flag_filter_requested.emit(int(payload))
+                return
+            elif ntype == "smart_recently_added":
+                self.builtin_smart_album_requested.emit("recently_added")
                 return
             elif ntype == "all_media":
                 self.favourite_filter_requested.emit(False)
@@ -3832,6 +3870,14 @@ class LeftNavigationDock(QDockWidget):
                 lambda checked: self.set_builtin_smart_albums_visibility(unflagged=checked)
             )
             menu.addAction(act_show_unf)
+
+            act_show_recent = QAction("Show Recently Added", menu)
+            act_show_recent.setCheckable(True)
+            act_show_recent.setChecked(bool(getattr(self, "_show_smart_recently_added", True)))
+            act_show_recent.toggled.connect(
+                lambda checked: self.set_builtin_smart_albums_visibility(recently_added=checked)
+            )
+            menu.addAction(act_show_recent)
         elif ntype in ("section_subjects", "subject_category", "subject_item"):
             from src.core.subject_catalog import load_subjects_grouped
 

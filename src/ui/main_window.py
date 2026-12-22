@@ -4658,6 +4658,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         settings.setValue("smart_show_picked", getattr(self.left_nav_dock, "_show_smart_picked", True))
         settings.setValue("smart_show_rejected", getattr(self.left_nav_dock, "_show_smart_rejected", True))
         settings.setValue("smart_show_unflagged", getattr(self.left_nav_dock, "_show_smart_unflagged", False))
+        settings.setValue("smart_show_recently_added", getattr(self.left_nav_dock, "_show_smart_recently_added", True))
 
     def select_all_rejected(self) -> list[int]:
         rejected = self.catalog_repo.get_rejected_media_ids()
@@ -12028,6 +12029,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             settings.setValue("smart_show_picked", getattr(self.left_nav_dock, "_show_smart_picked", True))
             settings.setValue("smart_show_rejected", getattr(self.left_nav_dock, "_show_smart_rejected", True))
             settings.setValue("smart_show_unflagged", getattr(self.left_nav_dock, "_show_smart_unflagged", False))
+            settings.setValue("smart_show_recently_added", getattr(self.left_nav_dock, "_show_smart_recently_added", True))
             settings.setValue("nav_section_order", json.dumps(self.left_nav_dock.get_section_order()))
             settings.setValue("find_people_enabled", getattr(self, "find_people_enabled", True))
             settings.setValue("tooltip_previews", getattr(self, "tooltip_previews", True))
@@ -12218,6 +12220,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 picked=_to_bool(_get_val("smart_show_picked", True), True),
                 rejected=_to_bool(_get_val("smart_show_rejected", True), True),
                 unflagged=_to_bool(_get_val("smart_show_unflagged", False), False),
+                recently_added=_to_bool(_get_val("smart_show_recently_added", True), True),
                 emit_signal=False,
             )
 

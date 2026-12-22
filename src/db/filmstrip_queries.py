@@ -22,7 +22,8 @@ def fetch_filmstrip_records_by_ids(
         rows = conn.execute(
             f"""
             SELECT m.id, m.folder_id, m.filename, m.size, m.mtime, m.date_taken,
-                   m.rating, m.flag, m.width, m.height, m.orientation, m.is_video,
+                   m.rating, m.flag, COALESCE(m.is_rejected, 0) AS is_rejected,
+                   m.width, m.height, m.orientation, m.is_video,
                    COALESCE(m.caption, '') AS caption,
                    COALESCE(f.volume_offline, 0) AS is_offline,
                    COALESCE(m.is_favourite, 0) AS is_favourite,
@@ -35,15 +36,17 @@ def fetch_filmstrip_records_by_ids(
         ).fetchall()
         for r in rows:
             mid = int(r["id"])
+            eff_flag = -1 if int(r["is_rejected"] or 0) else int(r["flag"] or 0)
+            eff_dt = int(r["date_taken"]) if r["date_taken"] is not None else int(r["mtime"] or 0)
             by_id[mid] = record_cls(
                 id=mid,
                 folder_id=int(r["folder_id"]),
                 filename=str(r["filename"] or ""),
                 size=int(r["size"] or 0),
                 mtime=int(r["mtime"] or 0),
-                date_taken=int(r["date_taken"] or 0),
+                date_taken=eff_dt,
                 rating=int(r["rating"] or 0),
-                flag=int(r["flag"] or 0),
+                flag=eff_flag,
                 width=int(r["width"] or 0),
                 height=int(r["height"] or 0),
                 orientation=int(r["orientation"] or 1),

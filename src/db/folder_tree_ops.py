@@ -222,6 +222,18 @@ def move_folder_tree_paths(
         row = conn.execute("SELECT id, path FROM folders WHERE id = ?;", (folder_id,)).fetchone()
         if row is None:
             return 0
+        all_rows = conn.execute("SELECT id, parent_id, path FROM folders;").fetchall()
+        if target_parent_id is not None:
+            tp_id = int(target_parent_id)
+            if tp_id == int(folder_id):
+                raise ValueError(f"Cannot move folder {folder_id} into itself.")
+            folders_map = [
+                {"id": int(r["id"]), "parent_id": r["parent_id"], "path": str(r["path"])}
+                for r in all_rows
+            ]
+            desc_ids = set(collect_descendant_folder_ids(folders_map, [int(folder_id)], include_base=True))
+            if tp_id in desc_ids:
+                raise ValueError(f"Cannot move folder {folder_id} into its own descendant folder {tp_id}.")
         old_root = os.path.normpath(str(row["path"]))
         old_prefix_slash = (old_root.rstrip("/\\") + "/").lower()
         old_prefix_bslash = (old_root.rstrip("/\\") + "\\").lower()
@@ -232,7 +244,7 @@ def move_folder_tree_paths(
         )
         updated_count = 1
 
-        all_folders = conn.execute("SELECT id, path FROM folders WHERE id != ?;", (folder_id,)).fetchall()
+        all_folders = [r for r in all_rows if int(r["id"]) != int(folder_id)]
         updates: list[tuple[str, str, int]] = []
         for f in all_folders:
             fid = int(f["id"])

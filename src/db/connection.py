@@ -230,11 +230,20 @@ class DualDatabaseEngine:
             cat_conn.commit()
             self._configure_catalog_conn(cat_conn)
 
-            if thumbnails_ddl.strip():
+        if thumbnails_ddl.strip():
+            import re as _re
+            thumb_idx_pat = _re.compile(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+[^;]+;", _re.IGNORECASE)
+            thumb_index_stmts = thumb_idx_pat.findall(thumbnails_ddl)
+            thumb_non_index_ddl = thumb_idx_pat.sub("", thumbnails_ddl)
+            with self.write_lock, self.thumb_write_lock:
                 thumb_conn = self.thumbnails_conn()
+                thumb_conn.executescript(thumb_non_index_ddl)
                 self._migrate_thumbnails_schema(thumb_conn)
-                thumb_conn.executescript(thumbnails_ddl)
-                self._migrate_thumbnails_schema(thumb_conn)
+                for idx_sql in thumb_index_stmts:
+                    try:
+                        thumb_conn.execute(idx_sql)
+                    except sqlite3.OperationalError as exc:
+                        logger.warning("Skipping thumbnail index creation during schema init: %s", exc)
                 thumb_conn.commit()
                 self._configure_thumbnails_conn(thumb_conn)
 
@@ -276,6 +285,7 @@ class DualDatabaseEngine:
                 # Check if person_id has legacy NOT NULL constraint (r[3] is notnull flag)
                 person_id_info = next((r for r in mp_info if r[1] == "person_id"), None)
                 if person_id_info and person_id_info[3] == 1:
+                    conn.commit()
                     cur.execute("PRAGMA foreign_keys = OFF;")
                     cur.execute("DROP TRIGGER IF EXISTS trg_media_people_dirty_insert;")
                     cur.execute("DROP TRIGGER IF EXISTS trg_media_people_dirty_update;")
@@ -491,24 +501,34 @@ class DualDatabaseEngine:
                 """).fetchall()
 
                 # Invalidate stale face thumbnails
-                try:
-                    thumb_path = str(self.thumbnails_path.resolve())
-                    cur.execute("ATTACH DATABASE ? AS thumb_db;", (thumb_path,))
-                    cur.execute(
-                        "DELETE FROM thumb_db.face_thumbnails WHERE face_id IN (SELECT id FROM media_people WHERE state = 1);"
-                    )
-                    cur.execute("DETACH DATABASE thumb_db;")
-                except Exception:
-                    pass
+                if str(self.thumbnails_path) != ":memory:":
+                    attached = False
+                    try:
+                        thumb_path = str(self.thumbnails_path.resolve())
+                        cur.execute("ATTACH DATABASE ? AS thumb_db;", (thumb_path,))
+                        attached = True
+                        cur.execute(
+                            "DELETE FROM thumb_db.face_thumbnails WHERE face_id IN (SELECT id FROM media_people WHERE state = 1);"
+                        )
+                    except Exception:
+                        pass
+                    finally:
+                        if attached:
+                            try:
+                                conn.commit()
+                                cur.execute("DETACH DATABASE thumb_db;")
+                            except Exception:
+                                pass
 
                 from src.utils.media_metadata import extract_media_metadata
+                from src.utils.paths import is_cloud_only_file
 
                 for m_row in media_rows:
                     mid = int(m_row[0])
                     fname = str(m_row[1])
                     folder_path = str(m_row[3])
                     fpath = Path(folder_path) / fname
-                    if not fpath.exists():
+                    if not fpath.exists() or is_cloud_only_file(fpath):
                         continue
                     try:
                         meta = extract_media_metadata(fpath, is_video=False)
@@ -621,9 +641,13 @@ class DualDatabaseEngine:
                     "CREATE INDEX IF NOT EXISTS idx_media_places ON media(location_country, location_state, location_city) WHERE location_country IS NOT NULL;"
                 )
 
-            # Idempotent startup backfill: populate location_country, location_state, location_city
+            # One-time backfill: populate location_country, location_state, location_city
             # for any geotagged rows (or rows with location_name) whose hierarchy fields are still empty.
-            if media_cols:
+            cur.execute("CREATE TABLE IF NOT EXISTS schema_flags (name TEXT PRIMARY KEY);")
+            places_done = cur.execute(
+                "SELECT 1 FROM schema_flags WHERE name = 'places_location_migration_v1';"
+            ).fetchone()
+            if media_cols and not places_done:
                 missing_place_rows = cur.execute(
                     """
                     SELECT id, lat, lon, location_name
@@ -663,10 +687,9 @@ class DualDatabaseEngine:
                             """,
                             updates,
                         )
-            cur.execute("CREATE TABLE IF NOT EXISTS schema_flags (name TEXT PRIMARY KEY);")
-            cur.execute(
-                "INSERT OR IGNORE INTO schema_flags(name) VALUES ('places_location_migration_v1');"
-            )
+                cur.execute(
+                    "INSERT OR IGNORE INTO schema_flags(name) VALUES ('places_location_migration_v1');"
+                )
         except Exception as exc:
             logger.warning("Error in places_location_migration_v1: %s", exc)
 
@@ -750,20 +773,29 @@ class DualDatabaseEngine:
                 "SELECT 1 FROM schema_flags WHERE name = 'heal_boxless_and_unscanned_faces_v1';"
             ).fetchone()
             if has_people and not done:
-                try:
-                    thumb_path = str(self.thumbnails_path.resolve())
-                    cur.execute("ATTACH DATABASE ? AS thumb_db;", (thumb_path,))
-                    cur.execute(
-                        """
-                        DELETE FROM thumb_db.face_thumbnails
-                        WHERE face_id IN (
-                            SELECT id FROM media_people WHERE rect_w <= 0.005 OR rect_h <= 0.005
-                        );
-                        """
-                    )
-                    cur.execute("DETACH DATABASE thumb_db;")
-                except Exception:
-                    pass
+                if str(self.thumbnails_path) != ":memory:":
+                    attached = False
+                    try:
+                        thumb_path = str(self.thumbnails_path.resolve())
+                        cur.execute("ATTACH DATABASE ? AS thumb_db;", (thumb_path,))
+                        attached = True
+                        cur.execute(
+                            """
+                            DELETE FROM thumb_db.face_thumbnails
+                            WHERE face_id IN (
+                                SELECT id FROM media_people WHERE rect_w <= 0.005 OR rect_h <= 0.005
+                            );
+                            """
+                        )
+                    except Exception:
+                        pass
+                    finally:
+                        if attached:
+                            try:
+                                conn.commit()
+                                cur.execute("DETACH DATABASE thumb_db;")
+                            except Exception:
+                                pass
 
                 # Clear people avatars that came from boxless or unverified rows
                 cur.execute(
@@ -817,6 +849,7 @@ class DualDatabaseEngine:
             ).fetchone()
             if has_media and not done:
                 from PIL import Image, ExifTags
+                from src.utils.paths import is_cloud_only_file
                 from src.utils.xmp_parser import _parse_iso_or_exif_datetime
 
                 media_rows = cur.execute("""
@@ -828,7 +861,7 @@ class DualDatabaseEngine:
 
                 for mid, fpath, fname, db_dt in media_rows:
                     full_p = Path(fpath) / fname
-                    if not full_p.exists():
+                    if not full_p.exists() or is_cloud_only_file(full_p):
                         continue
                     try:
                         with Image.open(full_p) as img:
@@ -883,11 +916,17 @@ class DualDatabaseEngine:
                     """
                 ).fetchall()
 
+                from src.utils.paths import is_cloud_only_file
+
                 for mid, fpath, fname, is_vid, old_dt in bad_rows:
                     full_p = Path(fpath) / fname
                     new_dt: int | None = None
                     if is_vid:
-                        mvhd_dt = _extract_mp4_creation_time(full_p) if full_p.exists() else None
+                        mvhd_dt = (
+                            _extract_mp4_creation_time(full_p)
+                            if (full_p.exists() and not is_cloud_only_file(full_p))
+                            else None
+                        )
                         fn_dt = _timestamp_from_filename(Path(fname).stem)
                         recovered: int | None = None
                         if old_dt is not None and abs(int(old_dt) - (-2082844800)) > 172800 and abs(int(old_dt)) > 86400:
@@ -902,7 +941,7 @@ class DualDatabaseEngine:
                         else:
                             new_dt = mvhd_dt or fn_dt or recovered
                     else:
-                        if full_p.exists():
+                        if full_p.exists() and not is_cloud_only_file(full_p):
                             try:
                                 new_dt = extract_media_metadata(full_p, False).get("date_taken")
                             except Exception:
@@ -1313,15 +1352,24 @@ class DualDatabaseEngine:
                 "SELECT 1 FROM schema_flags WHERE name = 'video_thumbnails_reorient_v2';"
             ).fetchone()
             if not done:
-                cat_path = str(self.catalog_path.resolve())
-                try:
-                    conn.execute("ATTACH DATABASE ? AS cat_db;", (cat_path,))
-                    conn.execute(
-                        "DELETE FROM thumbnails WHERE media_id IN (SELECT id FROM cat_db.media WHERE is_video = 1);"
-                    )
-                    conn.execute("DETACH DATABASE cat_db;")
-                except Exception:
-                    pass
+                if str(self.catalog_path) != ":memory:":
+                    cat_path = str(self.catalog_path.resolve())
+                    attached = False
+                    try:
+                        conn.execute("ATTACH DATABASE ? AS cat_db;", (cat_path,))
+                        attached = True
+                        conn.execute(
+                            "DELETE FROM thumbnails WHERE media_id IN (SELECT id FROM cat_db.media WHERE is_video = 1);"
+                        )
+                    except Exception:
+                        pass
+                    finally:
+                        if attached:
+                            try:
+                                conn.commit()
+                                conn.execute("DETACH DATABASE cat_db;")
+                            except Exception:
+                                pass
                 cur.execute(
                     "INSERT OR IGNORE INTO schema_flags(name) VALUES ('video_thumbnails_reorient_v2');"
                 )
@@ -1411,7 +1459,8 @@ class DualDatabaseEngine:
                 stats["embeddings_compacted"] += len(updates)
             c_conn.commit()
 
-            if ignored_ids:
+        if ignored_ids:
+            with self.thumb_write_lock:
                 t_conn = self.thumbnails_conn()
                 for start in range(0, len(ignored_ids), 900):
                     chunk = ignored_ids[start : start + 900]
@@ -1438,7 +1487,7 @@ class DualDatabaseEngine:
 
     def compact_thumbnails(self) -> None:
         """Vacuums, analyzes, and truncates the WAL journal for thumbnails.db."""
-        with self.write_lock:
+        with self.thumb_write_lock:
             conn = self.thumbnails_conn()
             conn.commit()
             conn.execute("VACUUM;")
@@ -1489,9 +1538,7 @@ class DualDatabaseEngine:
         with self._lock:
             conns = list(self._all_connections)
             self._all_connections.clear()
-        for attr in ("catalog_conn", "thumbnails_conn"):
-            if hasattr(self._local, attr):
-                delattr(self._local, attr)
+            self._local = threading.local()
         for conn in conns:
             try:
                 conn.execute("PRAGMA optimize;")
@@ -1600,7 +1647,28 @@ def migrate_database_directory(
     dst = Path(dest_dir).resolve()
     if src == dst:
         return []
+    if dst.is_relative_to(src / "Original Images"):
+        raise ValueError(
+            f"Cannot relocate database directory into its own 'Original Images' subfolder: '{dst}'."
+        )
     dst.mkdir(parents=True, exist_ok=True)
+
+    # Checkpoint semantic_vectors.db WAL before copying so no uncheckpointed frames are lost.
+    sem_path = src / "semantic_vectors.db"
+    if sem_path.is_file() and (src / "semantic_vectors.db-wal").exists():
+        sem_conn: sqlite3.Connection | None = None
+        try:
+            sem_conn = sqlite3.connect(str(sem_path), timeout=10.0)
+            sem_conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            sem_conn.commit()
+        except Exception as exc:
+            logger.warning("Could not checkpoint semantic_vectors.db WAL before migration: %s", exc)
+        finally:
+            if sem_conn is not None:
+                try:
+                    sem_conn.close()
+                except Exception:
+                    pass
 
     db_names = ("catalog.db", "thumbnails.db", "semantic_vectors.db")
     to_move: list[tuple[Path, Path, int, str]] = []

@@ -131,55 +131,60 @@ def _camera_match_clause(val: str, params: list[Any]) -> str:
     )
 
 
+def _escape_like_term(val: str) -> str:
+    """Escape SQL LIKE wildcards using backslash as escape character."""
+    return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _phrase_match_clause(phrase: str, params: list[Any]) -> str:
-    like_pat = f"%{phrase.lower()}%"
+    like_pat = f"%{_escape_like_term(phrase.lower())}%"
     params.extend([like_pat] * 14)
     return (
-        "(LOWER(COALESCE(m.filename, '')) LIKE ? "
-        "OR LOWER(COALESCE(m.caption, '')) LIKE ? "
-        "OR LOWER(COALESCE(m.ocr_text, '')) LIKE ? "
-        "OR LOWER(COALESCE(m.location_name, '')) LIKE ? "
-        "OR LOWER(COALESCE(m.location_city, '')) LIKE ? "
-        "OR LOWER(COALESCE(m.location_state, '')) LIKE ? "
-        "OR LOWER(COALESCE(m.location_country, '')) LIKE ? "
-        "OR LOWER(TRIM(COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, ''))) LIKE ? "
-        "OR LOWER(COALESCE(m.lens_model, '')) LIKE ? "
-        "OR LOWER(COALESCE(m.film_mode, '')) LIKE ? "
-        "OR LOWER(COALESCE(m.author, '')) LIKE ? "
-        "OR EXISTS (SELECT 1 FROM folders _f WHERE _f.id = m.folder_id AND LOWER(COALESCE(_f.name, '')) LIKE ?) "
+        "(LOWER(COALESCE(m.filename, '')) LIKE ? ESCAPE '\\' "
+        "OR LOWER(COALESCE(m.caption, '')) LIKE ? ESCAPE '\\' "
+        "OR LOWER(COALESCE(m.ocr_text, '')) LIKE ? ESCAPE '\\' "
+        "OR LOWER(COALESCE(m.location_name, '')) LIKE ? ESCAPE '\\' "
+        "OR LOWER(COALESCE(m.location_city, '')) LIKE ? ESCAPE '\\' "
+        "OR LOWER(COALESCE(m.location_state, '')) LIKE ? ESCAPE '\\' "
+        "OR LOWER(COALESCE(m.location_country, '')) LIKE ? ESCAPE '\\' "
+        "OR LOWER(TRIM(COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, ''))) LIKE ? ESCAPE '\\' "
+        "OR LOWER(COALESCE(m.lens_model, '')) LIKE ? ESCAPE '\\' "
+        "OR LOWER(COALESCE(m.film_mode, '')) LIKE ? ESCAPE '\\' "
+        "OR LOWER(COALESCE(m.author, '')) LIKE ? ESCAPE '\\' "
+        "OR EXISTS (SELECT 1 FROM folders _f WHERE _f.id = m.folder_id AND LOWER(COALESCE(_f.name, '')) LIKE ? ESCAPE '\\') "
         "OR EXISTS (SELECT 1 FROM media_tags mt JOIN tags t ON t.id = mt.tag_id "
-        "WHERE mt.media_id = m.id AND LOWER(t.name) LIKE ?) "
+        "WHERE mt.media_id = m.id AND LOWER(t.name) LIKE ? ESCAPE '\\') "
         "OR EXISTS (SELECT 1 FROM media_people mp JOIN people p ON mp.person_id = p.id "
-        "WHERE mp.media_id = m.id AND mp.state = 1 AND LOWER(p.name) LIKE ?))"
+        "WHERE mp.media_id = m.id AND mp.state = 1 AND LOWER(p.name) LIKE ? ESCAPE '\\'))"
     )
 
 
 def build_literal_term_sql(term: str, *, fts_query: str | None = None) -> tuple[str, list[Any]]:
     """Build SQL predicate for one literal search term across all indexed human-readable metadata."""
-    like_val = f"%{term}%"
+    like_val = f"%{_escape_like_term(term)}%"
     if fts_query:
         ocr_pred = "m.id IN (SELECT media_id FROM media_ocr_fts WHERE media_ocr_fts MATCH ?)"
         ocr_param: Any = fts_query
     else:
-        ocr_pred = "COALESCE(m.ocr_text, '') LIKE ? COLLATE NOCASE"
+        ocr_pred = "COALESCE(m.ocr_text, '') LIKE ? ESCAPE '\\' COLLATE NOCASE"
         ocr_param = like_val
     atom = (
-        "(m.filename LIKE ? COLLATE NOCASE "
-        "OR m.caption LIKE ? COLLATE NOCASE "
-        "OR m.location_name LIKE ? COLLATE NOCASE "
-        "OR COALESCE(m.location_city, '') LIKE ? COLLATE NOCASE "
-        "OR COALESCE(m.location_state, '') LIKE ? COLLATE NOCASE "
-        "OR COALESCE(m.location_country, '') LIKE ? COLLATE NOCASE "
-        "OR (COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, '')) LIKE ? COLLATE NOCASE "
-        "OR COALESCE(m.lens_model, '') LIKE ? COLLATE NOCASE "
-        "OR COALESCE(m.film_mode, '') LIKE ? COLLATE NOCASE "
-        "OR COALESCE(m.author, '') LIKE ? COLLATE NOCASE "
-        "OR m.folder_id IN (SELECT _f.id FROM folders _f WHERE COALESCE(_f.name, '') LIKE ? COLLATE NOCASE) "
+        "(m.filename LIKE ? ESCAPE '\\' COLLATE NOCASE "
+        "OR m.caption LIKE ? ESCAPE '\\' COLLATE NOCASE "
+        "OR m.location_name LIKE ? ESCAPE '\\' COLLATE NOCASE "
+        "OR COALESCE(m.location_city, '') LIKE ? ESCAPE '\\' COLLATE NOCASE "
+        "OR COALESCE(m.location_state, '') LIKE ? ESCAPE '\\' COLLATE NOCASE "
+        "OR COALESCE(m.location_country, '') LIKE ? ESCAPE '\\' COLLATE NOCASE "
+        "OR (COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, '')) LIKE ? ESCAPE '\\' COLLATE NOCASE "
+        "OR COALESCE(m.lens_model, '') LIKE ? ESCAPE '\\' COLLATE NOCASE "
+        "OR COALESCE(m.film_mode, '') LIKE ? ESCAPE '\\' COLLATE NOCASE "
+        "OR COALESCE(m.author, '') LIKE ? ESCAPE '\\' COLLATE NOCASE "
+        "OR m.folder_id IN (SELECT _f.id FROM folders _f WHERE COALESCE(_f.name, '') LIKE ? ESCAPE '\\' COLLATE NOCASE) "
         f"OR {ocr_pred} "
         "OR m.id IN (SELECT mt.media_id FROM media_tags mt JOIN tags t ON mt.tag_id = t.id "
-        "WHERE t.name LIKE ? COLLATE NOCASE) "
+        "WHERE t.name LIKE ? ESCAPE '\\' COLLATE NOCASE) "
         "OR m.id IN (SELECT mp.media_id FROM media_people mp JOIN people p ON mp.person_id = p.id "
-        "WHERE mp.state = 1 AND p.name LIKE ? COLLATE NOCASE))"
+        "WHERE mp.state = 1 AND p.name LIKE ? ESCAPE '\\' COLLATE NOCASE))"
     )
     p_list = [like_val] * 11 + [ocr_param, like_val, like_val]
     return atom, p_list
@@ -196,10 +201,10 @@ def append_hybrid_sql_filters(
     d_from = getattr(spec, "date_from", None)
     d_to = getattr(spec, "date_to", None)
     if d_from is not None and d_to is None:
-        where_clauses.append("m.date_taken >= ?")
+        where_clauses.append("(COALESCE(m.date_taken, m.mtime, 0) != 0 AND COALESCE(m.date_taken, m.mtime, 0) >= ?)")
         params.append(int(d_from))
     elif d_to is not None and d_from is None:
-        where_clauses.append("m.date_taken <= ?")
+        where_clauses.append("(COALESCE(m.date_taken, m.mtime, 0) != 0 AND COALESCE(m.date_taken, m.mtime, 0) <= ?)")
         params.append(int(d_to))
 
     # File size bounds (bytes)
@@ -236,13 +241,14 @@ def append_hybrid_sql_filters(
         if cl:
             where_clauses.append(f"NOT {cl}")
 
+    dims_ok = "(COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0)"
     for ori in getattr(spec, "exclude_orientations", ()) or ():
         if ori == "landscape":
-            where_clauses.append("NOT (COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND m.width > m.height)")
+            where_clauses.append(f"({dims_ok} AND NOT (m.width > m.height))")
         elif ori == "portrait":
-            where_clauses.append("NOT (COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND m.height > m.width)")
+            where_clauses.append(f"({dims_ok} AND NOT (m.height > m.width))")
         elif ori == "panorama":
-            where_clauses.append("NOT (COALESCE(m.width, 0) > 0 AND COALESCE(m.height, 0) > 0 AND CAST(m.width AS REAL) >= CAST(m.height AS REAL) * 2.0)")
+            where_clauses.append(f"({dims_ok} AND NOT (CAST(m.width AS REAL) >= CAST(m.height AS REAL) * 2.0))")
 
     if getattr(spec, "has_faces", False):
         where_clauses.append(
@@ -423,27 +429,27 @@ def append_hybrid_sql_filters(
 
     # Yearless month-day ranges & negated calendar date ranges
     ts_expr = "COALESCE(m.date_taken, m.mtime, 0)"
-    md_expr = f"strftime('%m-%d', {ts_expr}, 'unixepoch', 'localtime')"
+    md_expr = f"strftime('%m-%d', {ts_expr}, 'unixepoch')"
     for s_md, e_md in getattr(spec, "month_day_ranges", ()) or ():
         if s_md == e_md:
-            where_clauses.append(f"({ts_expr} > 0 AND {md_expr} = ?)")
+            where_clauses.append(f"({ts_expr} != 0 AND {md_expr} = ?)")
             params.append(str(s_md))
         elif s_md <= e_md:
-            where_clauses.append(f"({ts_expr} > 0 AND {md_expr} BETWEEN ? AND ?)")
+            where_clauses.append(f"({ts_expr} != 0 AND {md_expr} BETWEEN ? AND ?)")
             params.extend([str(s_md), str(e_md)])
         else:
-            where_clauses.append(f"({ts_expr} > 0 AND ({md_expr} >= ? OR {md_expr} <= ?))")
+            where_clauses.append(f"({ts_expr} != 0 AND ({md_expr} >= ? OR {md_expr} <= ?))")
             params.extend([str(s_md), str(e_md)])
 
     for s_md, e_md in getattr(spec, "exclude_month_day_ranges", ()) or ():
         if s_md == e_md:
-            where_clauses.append(f"NOT ({ts_expr} > 0 AND {md_expr} = ?)")
+            where_clauses.append(f"NOT ({ts_expr} != 0 AND {md_expr} = ?)")
             params.append(str(s_md))
         elif s_md <= e_md:
-            where_clauses.append(f"NOT ({ts_expr} > 0 AND {md_expr} BETWEEN ? AND ?)")
+            where_clauses.append(f"NOT ({ts_expr} != 0 AND {md_expr} BETWEEN ? AND ?)")
             params.extend([str(s_md), str(e_md)])
         else:
-            where_clauses.append(f"NOT ({ts_expr} > 0 AND ({md_expr} >= ? OR {md_expr} <= ?))")
+            where_clauses.append(f"NOT ({ts_expr} != 0 AND ({md_expr} >= ? OR {md_expr} <= ?))")
             params.extend([str(s_md), str(e_md)])
 
     for t0, t1 in getattr(spec, "exclude_date_ranges", ()) or ():
@@ -467,8 +473,8 @@ def compile_smart_text_column_rule(
     if op in ("equals", "eq", "is"):
         return f"LOWER(TRIM(COALESCE({alias}.{col}, ''))) = LOWER(?)", [val_str]
     if op in ("not_contains", "excludes"):
-        return f"LOWER(COALESCE({alias}.{col}, '')) NOT LIKE LOWER(?)", [f"%{val_str}%"]
-    return f"LOWER(COALESCE({alias}.{col}, '')) LIKE LOWER(?)", [f"%{val_str}%"]
+        return f"LOWER(COALESCE({alias}.{col}, '')) NOT LIKE LOWER(?) ESCAPE '\\'", [f"%{_escape_like_term(val_str)}%"]
+    return f"LOWER(COALESCE({alias}.{col}, '')) LIKE LOWER(?) ESCAPE '\\'", [f"%{_escape_like_term(val_str)}%"]
 
 
 def get_distinct_film_modes_db(conn: Any, priv_clause: str, limit: int = 200) -> list[str]:
@@ -590,7 +596,11 @@ def compile_smart_date_rule(
     else:
         ts_expr = f"COALESCE({alias}.date_taken, {alias}.mtime, 0)"
     has_dt = f"({ts_expr} != 0)"
-    d_expr = f"date({ts_expr}, 'unixepoch', 'localtime')"
+    d_expr = (
+        f"date({ts_expr}, 'unixepoch', 'localtime')"
+        if (is_added or is_modified)
+        else f"date({ts_expr}, 'unixepoch')"
+    )
 
     if op == "in_relative":
         bounds = _resolve_relative_date_bounds(val_str)

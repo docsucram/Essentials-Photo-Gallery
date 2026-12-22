@@ -4,6 +4,55 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.42.1
+
+**Essentials Photo Gallery 0.42.1** fixes group order reversal across text and metadata groupings, protects pending metadata edits during library rescans, keeps **Recently Added** accessible in the left sidebar, restores stacked photo visibility in Visual Timeline, and improves overall database reliability.
+
+### Improvements & Fixes
+
+- **Group Ascending / Descending Ordering:** Fixed switching between **Ascending** and **Descending** order doing nothing when grouping by **Folder**, **Location**, **Camera**, **Lens**, or **Film Profile**.
+- **File Type & Unknown Group Placement:** Grouped dotless and dotted file extensions (such as `jpg` and `.jpeg`, or different RAW formats) into a single contiguous group, and kept unknown/unclassified and undated items at the bottom when reversing group order or browsing photos from around 1970.
+- **Recently Added in Sidebar:** Added **Recently Added** under **Smart Albums** in the left navigation bar with a live item count and a **Show Recently Added** toggle in the Smart Albums context menu (avoiding duplicates once opened).
+- **Safer Rescans & Rejected Flag Sync:** Preserved pending catalog edits (date taken, GPS coordinates, location, author, and rejected status) during rescans, avoided marking non-writable files for write-back, and synced **Rejected** flag changes while keeping catalog-only **Pick** flags write-free.
+- **Missing Files & Weekday Consistency:** Filtered missing files out of grid query results so counts match the sidebar and albums, aligned day-of-week and pre-1970 date filtering with UTC across Smart Search and Smart Albums, excluded unknown `0×0` dimensions from negated orientation filters, and escaped `_` / `%` wildcards in literal search and Smart Album text rules.
+- **Visual Timeline, Filmstrip & Cover Order:** Included RAW+JPEG and burst stack heads in Visual Timeline, calendar heatmap counts, and cover candidates while ignoring dismissed/ignored faces during cover framing; showed rejected flags and fallback modification dates in the bottom filmstrip; and respected album item priority order when picking cached cover thumbnails.
+- **Privacy, Folder Safety & Import Deduplication:** Excluded locked private and excluded folders from location autocomplete and home-centroid estimates, skipped `(0, 0)` Null Island coordinates during offline place refreshes, prevented moving a folder into its own descendant, and ignored undated `0` timestamps when deduplicating imports.
+- **Folder Rename & Face Rematch:** Fixed renaming folders containing underscores (`_`) so similarly named sibling folders are left untouched, and avoided blanking face suggestions while recalculating matches.
+- **Database & Startup Reliability:** Isolated thumbnail database writes onto their own write lock, prevented leaked temporary database attachments and stale worker connections after a database reset, skipped repeat location backfill scans on startup, avoided reading cloud-only OneDrive files during migrations, guarded moving the database folder into its own `Original Images` subfolder, and checkpointed the semantic search index before relocating databases.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Catalog Metadata & Write-Back Safety (`src/db/repository.py`):**
+  - Added `is_rejected` to `bulk_upsert_media()` `INSERT` and `ON CONFLICT` clauses, guarded `date_taken`, `lat`, `lon`, `location_name`, `location_country`, `location_state`, `location_city`, and `author` when `media.metadata_dirty = 1`, and guarded the `rating > 0 AND excluded.rating = 0` `metadata_dirty` transition with `WRITABLE_MEDIA_ROW_SQL`.
+  - Updated `set_flag()` to set `metadata_dirty = 1` via `WRITABLE_MEDIA_ROW_SQL` only when `COALESCE(is_rejected, 0)` actually changes.
+  - Verified `trg_media_people_dirty_update` in `src/db/connection.py` already marks writable `media` rows dirty on `confirm_faces()`.
+- **Grouping, Ordering & Query Parity (`src/db/repository.py`):**
+  - Appended `{grp_dir}` to `COLLATE NOCASE` `grp_expr` clauses for `folder`, `geotag`/`location`, `camera`, `lens`/`lens_model`, and `film_mode`/`film_sim`/`film_profile`.
+  - Normalized `file_type` extensions in both SQL `ORDER BY` (bucket `CASE` expression covering `RAW_EXTENSIONS`) and Python label formatting so dotted and dotless values share one contiguous group with `Unknown Format` last.
+  - Added leading `0/1` unknown-last sort keys for `colour`, `iso`, `aperture`, `focal_length`, `time`, `image_size`, `orientation`, and chronological groupings (`auto`, `date`, `month`, `year`, including the fast-path `ORDER BY`), and treated `date_taken = 0` as `Unknown Time`.
+  - Added `COALESCE(m.is_missing, 0) = 0` to `query_media_records()` and removed `'localtime'` from the `days_of_week` `strftime('%w', ...)` predicate.
+- **Locking, Folder Rename & Face Rematch (`src/db/repository.py`):**
+  - Stripped trailing slashes and escaped LIKE wildcards with `_escape_like_term()` and `ESCAPE '\'` in `rename_folder()`.
+  - Acquired `thumb_write_lock` (falling back to `write_lock`) outside `write_lock` for `thumbnails_conn()` writes in `delete_media()`, `bulk_upsert_media()`, `deduplicate_media_people()`, `_put_face_thumbnail_direct()`, and `_invalidate_face_thumbnails_direct()`.
+  - Updated `recalculate_signatures_and_rematch()` to apply `update_suggested_matches()` before clearing stale unmatched `state = 0` suggestions via temp table `_rematch_keep`.
+- **Connection, Migrations & Relocation Safety (`src/db/connection.py`):**
+  - Always `DETACH` temporary `ATTACH DATABASE` handles in `finally:` blocks (skipping `:memory:` paths) across `clean_xmp_media_people_v3`, `heal_boxless_and_unscanned_faces_v1`, and `video_thumbnails_reorient_v2`.
+  - Split index DDL out of `thumbnails_ddl` in `initialize_schemas()` so `_migrate_thumbnails_schema()` runs once between table and index creation under `write_lock` + `thumb_write_lock`.
+  - Gated the `places_location_migration_v1` backfill scan and `geotag_resolver` import behind `schema_flags`, committed before `PRAGMA foreign_keys = OFF;` in `media_people_rebuild`, and guarded migration disk reads with `is_cloud_only_file()`.
+  - Replaced `self._local = threading.local()` in `close_all()` under `self._lock`, moved `compact_thumbnails()` and `compact_face_storage()` thumbnail writes onto `thumb_write_lock`, rejected relocating into `Original Images`, and checkpointed `semantic_vectors.db-wal` before copying in `migrate_database_directory()`.
+- **Timeline, Search Filters, Geotag Privacy & DB Helpers (`src/db/timeline_queries.py`, `src/db/hybrid_sql_filters.py`, `src/db/smart_album_compiler.py`, `src/db/geotag_ops.py`, `src/db/filmstrip_queries.py`, `src/db/thumbnail_repository.py`, `src/db/folder_tree_ops.py`, `src/db/import_history_ops.py`):**
+  - Updated `_visibility_where()` and `get_timeline_cover_candidates()` to include stack heads (`stack_parent_id IS NULL OR stack_parent_id = m.id`), and added `COALESCE(state, 0) >= 0` in `get_timeline_cover_face_boxes()`.
+  - Updated open-ended `date_from`/`date_to` to use `COALESCE(m.date_taken, m.mtime, 0) != 0`, switched `month_day_ranges`, `exclude_month_day_ranges`, `date_taken` Smart Album rules, `time_of_day`, `on_this_day`, and `month` to UTC (`!= 0`), wrapped negated orientation checks in `dims_ok`, and escaped LIKE wildcards with `ESCAPE '\'` in `_phrase_match_clause()`, `build_literal_term_sql()`, and `compile_smart_text_column_rule()`.
+  - Joined `folders` and filtered `monitor_mode != 'excluded'` / `is_private = 0` in `search_library_places()` (with `include_private: bool = False` and LIKE escaping) and `get_library_home_centroid()`, and excluded `(0, 0)` Null Island coordinates from `AVG(lat/lon)` and `refresh_offline_place_names()`.
+  - Added `is_rejected` (`flag = -1`) and `mtime` date fallback in `fetch_filmstrip_records_by_ids()`, preserved input ID priority order in `ThumbnailRepository.get_first_cached_media_id()`, rejected self/descendant cycles in `move_folder_tree_paths()`, and ignored `date_taken == 0` in `load_import_dedup_index()`.
+- **Left Nav Recently Added (`src/db/repository.py`, `src/ui/left_nav_dock.py`, `src/ui/main_window_wiring.py`, `src/ui/main_window.py`):**
+  - Added `recently_added` count to `get_favourite_and_flag_counts()`, added the built-in `Recently Added` node (suppressed when a saved `"Recently Added"` smart album row exists), icon, context-menu toggle, `builtin_smart_album_requested` signal wiring, and `smart_show_recently_added` `QSettings` persistence.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.42.0
 
 **Essentials Photo Gallery 0.42.0** adds **Reload metadata from file**, permanent **Date added** tracking with a **Recently Added** view, a unified **Google Picasa** importer, **Import Workspace** and **Cloud Drives** improvements, ribbon quick toggles for theme and updates, and a polished **First-Run Setup Wizard**.

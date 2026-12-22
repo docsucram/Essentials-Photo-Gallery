@@ -84,7 +84,7 @@ def _visibility_where(*, include_private: bool = False) -> str:
     return (
         "m.is_missing = 0\n"
         "AND m.live_companion_for_id IS NULL\n"
-        "AND m.stack_parent_id IS NULL\n"
+        "AND (m.stack_parent_id IS NULL OR m.stack_parent_id = m.id)\n"
         "AND COALESCE(f.monitor_mode, 'always') != 'excluded'\n"
         f"{private_clause}"
         f"AND {_EFF_TS} != 0\n"
@@ -278,7 +278,7 @@ def get_timeline_cover_candidates(
         "m.is_missing = 0\n"
         f"AND {_EFF_TS} != 0\n"
         "AND m.live_companion_for_id IS NULL\n"
-        "AND m.stack_parent_id IS NULL\n"
+        "AND (m.stack_parent_id IS NULL OR m.stack_parent_id = m.id)\n"
         f"{folder_filter}"
         f"AND {_EFF_TS} BETWEEN ? AND ?"
     )
@@ -392,7 +392,7 @@ def get_timeline_cover_face_boxes(
         ph = ",".join("?" for _ in chunk)
         rows = conn.execute(
             f"SELECT media_id, rect_x, rect_y, rect_w, rect_h FROM media_people "
-            f"WHERE media_id IN ({ph}) AND rect_w > 0.001;",
+            f"WHERE media_id IN ({ph}) AND rect_w > 0.001 AND COALESCE(state, 0) >= 0;",
             chunk,
         ).fetchall()
         for mid, rx, ry, rw, rh in rows:
