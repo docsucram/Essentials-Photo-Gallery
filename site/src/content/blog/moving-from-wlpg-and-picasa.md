@@ -17,12 +17,12 @@ Essentials Photo Gallery never copies your photos into a hidden library package 
 
 - Every photo and video stays in its exact place on disk.
 - Your folder structure appears directly in the left **Navigation Pane**.
-- Catalog data, thumbnails, and search indexes are stored separately in `%LOCALAPPDATA%\PhotoGallery\db\`.
+- Catalog data, thumbnails, and search indexes are stored separately in `%LOCALAPPDATA%\EssentialsPhotoGallery\db\`.
 - **Write metadata to files** is **off by default** (catalog-only Safe Mode), so scanning, browsing, tagging, and testing will not alter your files until you choose to enable write-back.
 
 If you want to test the waters first, add just one or two folders during the **First-Run Setup Wizard** (or click **Home → Add folder**). You can add the rest of your `Pictures` folder or external archive drives whenever you are ready.
 
-<!-- IMAGE: docs/images/blog/migration-folder-tree.jpg — Existing folder tree and tags loaded in the Left Navigation Pane -->
+![Existing folder tree, nested descriptive tags, and people loaded in the Left Navigation Pane](../../../../docs/images/blog/migration-folder-tree.png)
 
 ## What Carries Over from Windows Live Photo Gallery
 
@@ -37,15 +37,15 @@ WLPG stored most of its organisation inside your JPEG (and TIFF) files. As soon 
 
 Google Picasa stored much of its data outside the images in hidden `.picasa.ini` (and older `Picasa.ini`) files inside each folder, plus `contacts.xml` for people names.
 
-When Essentials Photo Gallery scans a folder containing Picasa files, it offers to import them non-destructively (you can also review and import them anytime under **File → Options → Import → View Picasa Folders…**):
+When Essentials Photo Gallery scans a folder containing Picasa metadata, it shows a quiet discovery banner offering to import it non-destructively—or you can open the unified **Import from Google Picasa…** dialog anytime from the **File** menu (or **File → Options → Import**):
 
+- **My Library or Specific Folder:** Review all discovered Picasa folders across your library at once, filter between **All** and **Pending only**, or point directly at a single archived folder.
 - **Albums:** Picasa albums become static **Albums** in the Navigation Pane, with album covers filled in automatically.
-- **Stars, captions & tags:** Starred shots, captions, and keywords carry straight into your catalog.
-- **Face boxes & people:** Picasa face rectangles are matched to names from `contacts.xml` so you do not have to re-tag old family folders from scratch.
+- **Stars, captions & tags:** Starred shots (mapped to **Favourites ♥** by default, or customizable under **Customize**), captions, and keywords carry straight into your catalog without overwriting existing captions.
+- **Face boxes & people:** Picasa face rectangles are matched to names from `contacts.xml` (with a **Locate contacts.xml…** button if your contacts file lives on an old backup drive) so you do not have to re-tag family folders from scratch.
+- **Clean archive handling:** Your `.picasa.ini` files are only read—never edited or deleted—and hidden `.picasaoriginals` backup folders are automatically ignored on scan so old pre-edit copies do not show up as duplicates.
 
-Your `.picasa.ini` files are only read—they are never edited or deleted.
-
-<!-- IMAGE: docs/images/blog/migration-picasa-import.jpg — Importing Picasa albums, stars, and face tags from existing folders -->
+![Unified Import from Google Picasa dialog showing discovered folders, summary counts, and import options](../../../../docs/images/blog/migration-picasa-import.png)
 
 ## Coming from Lightroom, digiKam, XnView MP, ACDSee, or darktable
 
@@ -53,8 +53,8 @@ Because Essentials Photo Gallery reads standard **EXIF**, **XMP**, and **MWG fac
 
 - **Ratings, captions, nested tags, GPS, dates & faces:** Imported on scan from Lightroom Classic / Bridge, digiKam, XnView MP, ACDSee, and Windows File Explorer.
 - **Both RAW sidecar conventions:** Reads both `photo.xmp` (Lightroom / Bridge style) and `photo.ext.xmp` (darktable / digiKam style) automatically.
-- **Third-party edits preserved:** If you later turn on file write-back, Lightroom develop settings, darktable edit history, and separate photo titles are left intact.
-- **What stays catalog-only:** Albums, Smart Albums, Pick/Reject culling flags, AI indexes, and adjustment sliders stay in the local database (just as they do in Lightroom and digiKam).
+- **Third-party edits preserved:** If you later turn on file write-back, Lightroom develop settings, darktable edit history, and separate photo titles are left intact—and you can right-click **Scan ▸ Reload metadata from file** anytime to pull external edits back into your catalog.
+- **What stays catalog-only:** Static Albums, Smart Albums, Pick flags, Favourites, AI indexes, and adjustment sliders stay in the local database (while **Rejected** flags can optionally round-trip as standard `xmp:Rating = -1` when write-back is enabled).
 
 ## Safe with OneDrive Files On-Demand
 

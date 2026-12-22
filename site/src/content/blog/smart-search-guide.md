@@ -18,7 +18,7 @@ The search bar stays out of your way until you need it. To open it directly abov
 
 If you like keeping the search bar visible while you browse, click the **Pin** button near the right edge of the bar.
 
-<!-- IMAGE: docs/images/blog/search-bar-smart-pills.jpg — Search bar above the Gallery showing Smart toggle, parsed filter pills, and Save as Smart Album -->
+![Search bar above the Gallery showing the Smart toggle, parsed filter pills, and Save as Smart Album button](../../../../docs/images/blog/search-bar-smart-pills.png)
 
 ## Searching in Plain English
 
@@ -50,16 +50,17 @@ When you remember *roughly* when a photo was taken, click **Date taken** on the 
 - **Months:** Compact year-grouped month grids (empty years hidden), plus an **Any year** strip across the top—click **Jul** there to see every July across your entire archive.
 - **Years & Visual Timeline:** Pick any year directly, or click **Open Visual Timeline…** (or click **Date taken** in the Navigation Pane) to browse visually by decade, year, and month with a clickable 365-day activity heatmap.
 
-<!-- IMAGE: docs/images/blog/date-taken-heatmap-popover.jpg — Find → Date taken popover with quick presets and shaded calendar heatmap -->
+![Find → Date taken popover with quick date presets and shaded calendar density heatmap](../../../../docs/images/blog/date-taken-heatmap-popover.png)
 
 ## Save Useful Searches as Smart Albums
 
 If you find yourself running the same search more than once—like `Alex 5 stars`, `Fujifilm X-S20`, or a recurring family trip—click the **Smart Album (`★+`)** icon on the right side of the search bar.
 
-Essentials Photo Gallery converts your current search into a live **Smart Album** in the Navigation Pane. Whenever new matching photos land in your folders later, the album updates automatically.
+Essentials Photo Gallery converts your current search into a live **Smart Album** in the Navigation Pane alongside built-in views like **Recently Added**, **Favourites**, **Picked**, and **Rejected**. Whenever new matching photos land in your folders later, the album updates automatically.
 
-## Three Quick Shortcuts Worth Knowing
+## Quick Shortcuts & Cleanup Filters Worth Knowing
 
 - **Hide clutter while browsing:** Open the **Filter** dropdown on the right of the search bar and turn on **Hide Docs & Screenshots** to keep receipts and phone screenshots out of your photo results (or switch to **Documents** / **Screenshots** when hunting for one).
+- **Spot missing or broken timestamps:** Use the **Date repair** buttons (**Missing capture date** / **Suspect dates**) in the **Find → Date taken** popover to surface photos with missing or suspect capture dates, then batch-fix them with **Change time taken**.
 - **Click metadata instead of typing:** In the right-hand **Information** pane, clicking any **Camera**, **Lens**, **Film / Profile**, **Tag**, **Person**, or **Folder** segment filters the Gallery immediately.
 - **Narrow big visual searches with a year or place:** Typing `red bicycle Japan 2024` filters the catalog to Japan 2024 first, then scores visual matches only inside that subset—keeping searches fast even on huge libraries.

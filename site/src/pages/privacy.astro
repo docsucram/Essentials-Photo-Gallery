@@ -61,9 +61,9 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
           Gallery stores its index and caches separately in your local Windows AppData folder:
         </p>
         <ul>
-          <li><code>%LOCALAPPDATA%\PhotoGallery\db\catalog.db</code> — SQLite catalog storing folder paths, metadata, tags, albums, faces, and search indexes.</li>
-          <li><code>%LOCALAPPDATA%\PhotoGallery\db\thumbnails.db</code> — cached WebP thumbnails so large galleries scroll smoothly.</li>
-          <li><code>%LOCALAPPDATA%\PhotoGallery\db\Original Images\</code> — untouched original copies backed up automatically before image edits are saved.</li>
+          <li><code>%LOCALAPPDATA%\EssentialsPhotoGallery\db\catalog.db</code> — SQLite catalog storing folder paths, metadata, tags, albums, faces, and search indexes.</li>
+          <li><code>%LOCALAPPDATA%\EssentialsPhotoGallery\db\thumbnails.db</code> — cached WebP thumbnails so large galleries scroll smoothly.</li>
+          <li><code>%LOCALAPPDATA%\EssentialsPhotoGallery\db\Original Images\</code> — untouched original copies backed up automatically before image edits are saved.</li>
         </ul>
         <p>
           You can relocate the database directory (including <code>Original Images</code>) to another
@@ -130,13 +130,13 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
           <li>
             <em>(Optional)</em> To also remove the local catalog, thumbnail cache, logs, and any
             optional downloaded add-ons, run in PowerShell:
-            <pre><code>Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\PhotoGallery"</code></pre>
+            <pre><code>Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:LOCALAPPDATA\EssentialsPhotoGallery"</code></pre>
           </li>
         </ol>
         <p>
           Note: If you edited photos and want to keep your untouched backups in
           <code>Original Images</code>, move or copy that folder before removing
-          <code>%LOCALAPPDATA%\PhotoGallery</code>.
+          <code>%LOCALAPPDATA%\EssentialsPhotoGallery</code>.
         </p>
 
         <div class="article-footer-callout">

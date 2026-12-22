@@ -45,6 +45,8 @@ Thumbnails are fine for obvious rejects, but it is hard to judge focus or expres
 
 ![Fullscreen Quick Preview showing the top filename and star rating bar and bottom keyboard shortcut strip](../../../../docs/images/blog/quick-preview-fullscreen.jpg)
 
+When deciding between nearly identical burst shots, select them in the Gallery and press **`C`** for **Compare Mode**—it uses the same **`Z`**, **`X`**, and **`F`** shortcuts alongside **`Space`** solo-view and **`A`** autofocus brackets.
+
 ## Speeding Up with `Shift` Auto-Advance
 
 Still not fast enough for a big shoot? Hold **`Shift`** while pressing any rating or flag key inside Quick Preview—for example **`Shift + 4`**, **`Shift + Z`**, **`Shift + X`**, or **`Shift + F`**.
@@ -53,7 +55,7 @@ Essentials Photo Gallery applies the rating or flag and **automatically advances
 
 ## Reviewing Rejects Safely Before Deleting
 
-Flagging photos as **Rejected (`X`)** never deletes them immediately, which makes it easy to cull quickly without worrying about mistakes.
+Flagging photos as **Rejected (`X`)** never deletes them immediately, which makes it easy to cull quickly without worrying about mistakes (and if XMP write-back is enabled, **Rejected (`X`)** also syncs as standard `xmp:Rating = -1` for Lightroom Classic and darktable).
 
 When you finish a pass:
 
