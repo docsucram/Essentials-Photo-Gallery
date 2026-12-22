@@ -103,6 +103,30 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         mw.collapse_all_stacks()
     elif action_id in ("toggle_stacks_only:1", "toggle_stacks_only:0"):
         mw.set_stacks_only_filter(action_id.endswith(":1"))
+    elif action_id == "toggle_light_dark_theme":
+        from src.ui.app_state_helper import get_app_settings
+        from src.ui.theme_tokens import paired_light_dark_theme
+
+        prev_icon = getattr(mw, "current_icon_theme", icon_provider.get_icon_theme())
+        target_theme = paired_light_dark_theme(getattr(mw, "current_theme", "wlpg_aero"))
+        try:
+            mw.apply_theme(target_theme, preserve_icon_theme=True)
+        except TypeError:
+            mw.apply_theme(target_theme)
+        mw.current_icon_theme = prev_icon
+        if icon_provider.get_icon_theme() != prev_icon:
+            icon_provider.set_icon_theme(prev_icon)
+        _s = get_app_settings()
+        _s.setValue("theme", mw.current_theme)
+        _s.setValue("icon_theme", prev_icon)
+        if hasattr(mw, "ribbon"):
+            mw.ribbon._sync_view_theme_actions(mw.current_theme, prev_icon)
+    elif action_id == "open_available_update":
+        info = getattr(mw, "_available_update_info", None) or getattr(mw, "_pending_update_info", None)
+        if info:
+            mw._on_update_pill_clicked()
+        else:
+            mw._open_about_dialog()
     elif action_id.startswith(("set_theme:", "set_icon_theme:")):
         if action_id.startswith("set_theme:"):
             mw.apply_theme(action_id.split(":", 1)[1])
@@ -491,7 +515,13 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         mw.trigger_thumbnail_view()
     elif action_id == "toggle_albums_view":
         if mw._is_active_lazy_view("_albums_view"):
-            mw.show_grid_view()
+            keep_view = (
+                hasattr(mw, "ribbon")
+                and hasattr(mw.ribbon, "tab_widget")
+                and hasattr(mw.ribbon, "tab_view")
+                and mw.ribbon.tab_widget.currentWidget() == mw.ribbon.tab_view
+            )
+            mw.show_grid_view(preserve_view_tab=keep_view)
         else:
             mw.open_albums_view()
     elif action_id == "open_compare_view":
@@ -551,7 +581,13 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
     elif action_id == "toggle_people_directory":
         pdv = getattr(mw, "_people_directory_view", None)
         if pdv is not None and mw.central_stack.currentWidget() == pdv:
-            mw.show_grid_view()
+            keep_view = (
+                hasattr(mw, "ribbon")
+                and hasattr(mw.ribbon, "tab_widget")
+                and hasattr(mw.ribbon, "tab_view")
+                and mw.ribbon.tab_widget.currentWidget() == mw.ribbon.tab_view
+            )
+            mw.show_grid_view(preserve_view_tab=keep_view)
         else:
             mw.open_people_directory_view()
     elif action_id == "toggle_map_view":
@@ -559,7 +595,13 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
             mw.show_grid_view()
             return
         if mw.central_stack.currentWidget() == mw.map_view:
-            mw.show_grid_view()
+            keep_view = (
+                hasattr(mw, "ribbon")
+                and hasattr(mw.ribbon, "tab_widget")
+                and hasattr(mw.ribbon, "tab_view")
+                and mw.ribbon.tab_widget.currentWidget() == mw.ribbon.tab_view
+            )
+            mw.show_grid_view(preserve_view_tab=keep_view)
         else:
             mw.show_map_view()
     elif action_id == "map_style_light":

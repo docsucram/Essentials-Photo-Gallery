@@ -15,6 +15,7 @@ from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QFontMetrics
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -34,6 +35,8 @@ from PySide6.QtWidgets import (
 )
 
 from src.core.import_engine import FOLDER_TEMPLATE_PRESETS, ImportSourceInfo
+from src.ui.import_workspace.cloud_sources_tree import CloudProviderCard, build_provider_entries
+from src.ui.import_workspace.tag_completer import CommaTagCompleter
 from src.ui.app_state_helper import get_app_settings
 from src.ui.icon_provider import make_wlpg_icon
 from src.ui.theme_tokens import (
@@ -70,7 +73,7 @@ _FILENAME_PRESET_LABELS: list[tuple[str, str]] = [
 
 _SOURCE_GROUPS: list[tuple[str, str]] = [
     ("devices", "Devices & Drives"),
-    ("cloud_upload", "Cloud Uploads"),
+    ("cloud_upload", "Cloud Drives"),
     ("pinned", "Pinned Folders"),
     ("folder", "Recent Folders"),
 ]
@@ -159,6 +162,9 @@ class ImportSourcesPanel(QFrame):
         self._applied_theme_name: str | None = None
         self._sources: list[ImportSourceInfo] = []
         self._hidden_sources: list[ImportSourceInfo] = []
+        self._cloud_roots: list[tuple[str, str, Path]] = []
+        self._expanded_providers: set[str] = set()
+        self._provider_cards: dict[str, CloudProviderCard] = {}
         self._active_source_id: str | None = None
         self._source_buttons: dict[str, QPushButton] = {}
         self.setMinimumWidth(196)
@@ -220,9 +226,12 @@ class ImportSourcesPanel(QFrame):
         *,
         active_id: str | None = None,
         hidden_sources: Sequence[ImportSourceInfo] = (),
+        cloud_roots: Sequence[tuple[str, str, Path]] | None = None,
     ) -> None:
         self._sources = list(sources)
         self._hidden_sources = list(hidden_sources)
+        if cloud_roots is not None:
+            self._cloud_roots = list(cloud_roots)
         if active_id is not None:
             self._active_source_id = active_id
         self._rebuild_list()
@@ -234,6 +243,12 @@ class ImportSourcesPanel(QFrame):
     def _detected_cloud_roots(self) -> list[tuple[str, Path]]:
         roots: list[tuple[str, Path]] = []
         seen: set[str] = set()
+        for _pkey, display_name, root_path in self._cloud_roots:
+            key = str(root_path).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            roots.append((display_name, root_path))
         for src in (*self._sources, *self._hidden_sources):
             if src.kind != "cloud_upload" or src.cloud_root is None:
                 continue
@@ -335,6 +350,12 @@ class ImportSourcesPanel(QFrame):
             menu.exec(btn.mapToGlobal(pos))
 
     def _rebuild_list(self) -> None:
+        for pkey, card in self._provider_cards.items():
+            if card.is_expanded():
+                self._expanded_providers.add(pkey)
+            else:
+                self._expanded_providers.discard(pkey)
+        self._provider_cards.clear()
         self._source_buttons.clear()
         while self._list_lay.count() > 0:
             item = self._list_lay.takeAt(0)
@@ -347,12 +368,42 @@ class ImportSourcesPanel(QFrame):
             group_items = [s for s in self._sources if _source_group_key(s) == group_key]
             if group_key == "devices":
                 group_items.sort(key=lambda s: 0 if s.kind == "mtp" else 1)
+            elif group_key == "cloud_upload":
+                provider_entries = build_provider_entries(self._cloud_roots, group_items)
+                if not provider_entries:
+                    continue
+                sec_lbl = QLabel(section_title, self._list_host)
+                sec_lbl.setStyleSheet(
+                    f"color: {tok.text_secondary}; font-size: 8.5pt; font-weight: 700; "
+                    f"padding-top: 6px; padding-bottom: 2px;"
+                )
+                self._list_lay.addWidget(sec_lbl)
+                for pkey, dname, rpath, upload_srcs in provider_entries:
+                    card = CloudProviderCard(
+                        pkey,
+                        dname,
+                        rpath,
+                        upload_srcs,
+                        tok,
+                        expanded=(pkey in self._expanded_providers),
+                        parent=self._list_host,
+                    )
+                    card.source_selected.connect(self._on_source_clicked)
+                    card.browse_cloud_root_requested.connect(self.browse_cloud_root_requested.emit)
+                    card.pin_requested.connect(self.pin_requested.emit)
+                    card.unpin_requested.connect(self.unpin_requested.emit)
+                    card.hide_requested.connect(self.hide_requested.emit)
+                    card.context_menu_requested.connect(self._show_source_context_menu)
+                    self._provider_cards[pkey] = card
+                    self._source_buttons.update(card.source_buttons)
+                    self._list_lay.addWidget(card)
+                continue
             elif not group_items:
                 continue
 
             sec_lbl = QLabel(section_title, self._list_host)
             sec_lbl.setStyleSheet(
-                f"color: {tok.text_secondary}; font-size: 8pt; font-weight: 700; "
+                f"color: {tok.text_secondary}; font-size: 8.5pt; font-weight: 700; "
                 f"padding-top: 6px; padding-bottom: 2px;"
             )
             self._list_lay.addWidget(sec_lbl)
@@ -361,7 +412,7 @@ class ImportSourcesPanel(QFrame):
                 empty_dev = QLabel("No cameras, phones, or drives connected", self._list_host)
                 empty_dev.setWordWrap(True)
                 empty_dev.setStyleSheet(
-                    f"color: {tok.text_secondary}; font-size: 8pt; font-style: italic; "
+                    f"color: {tok.text_secondary}; font-size: 8.5pt; font-style: italic; "
                     f"padding: 2px 4px 6px 4px;"
                 )
                 self._list_lay.addWidget(empty_dev)
@@ -399,9 +450,10 @@ class ImportSourcesPanel(QFrame):
             bg = tok.selection_bg if active else "transparent"
             fg = tok.selection_text if active else tok.text_primary
             bd = tok.accent if active else "transparent"
+            pad_left = 18 if btn.property("_cloud_indent") else 8
             btn.setStyleSheet(
-                f"QPushButton {{ text-align: left; padding: 6px 8px; border-radius: {tok.radius_md}px; "
-                f"background: {bg}; color: {fg}; border: 1px solid {bd}; font-size: 8.5pt; }}"
+                f"QPushButton {{ text-align: left; padding: 5px 8px 5px {pad_left}px; border-radius: {tok.radius_md}px; "
+                f"background: {bg}; color: {fg}; border: 1px solid {bd}; font-size: 9pt; }}"
                 f"QPushButton:hover {{ background: {tok.selection_bg if active else tok.bg_hover}; }}"
             )
 
@@ -472,17 +524,35 @@ class ImportDestinationPanel(QFrame):
         lay.setSpacing(10)
 
         self.lbl_heading = QLabel("Destination", body)
-        self.lbl_heading.setStyleSheet("font-weight: 700; font-size: 10pt;")
+        self.lbl_heading.setStyleSheet("font-weight: 600; font-size: 10.5pt;")
         lay.addWidget(self.lbl_heading)
 
         # Import To
         lay.addWidget(self._make_section_label("Import To:", body))
         dest_row = QHBoxLayout()
         dest_row.setSpacing(6)
-        self.lbl_dest_path = QLabel(self._format_elided_path(self._dest_root), body)
+        self.dest_path_box = QFrame(body)
+        self.dest_path_box.setObjectName("ImportPathBox")
+        self.dest_path_box.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.dest_path_box.customContextMenuRequested.connect(self._show_dest_path_context_menu)
+        dp_lay = QHBoxLayout(self.dest_path_box)
+        dp_lay.setContentsMargins(8, 4, 8, 4)
+        dp_lay.setSpacing(6)
+        self._lbl_dest_folder_icon = QLabel(self.dest_path_box)
+        self._lbl_dest_folder_icon.setFixedSize(14, 14)
+        self._lbl_dest_folder_icon.setPixmap(make_wlpg_icon("folder", 14).pixmap(QSize(14, 14)))
+        dp_lay.addWidget(self._lbl_dest_folder_icon)
+        self.lbl_dest_path = QLabel(self._format_elided_path(self._dest_root), self.dest_path_box)
         self.lbl_dest_path.setToolTip(str(self._dest_root))
         self.lbl_dest_path.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        dest_row.addWidget(self.lbl_dest_path, 1)
+        self.lbl_dest_path.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.lbl_dest_path.customContextMenuRequested.connect(
+            lambda pos: self._show_dest_path_context_menu(
+                self.dest_path_box.mapFromGlobal(self.lbl_dest_path.mapToGlobal(pos))
+            )
+        )
+        dp_lay.addWidget(self.lbl_dest_path, 1)
+        dest_row.addWidget(self.dest_path_box, 1)
         self.btn_browse_dest = QPushButton("Browse…", body)
         self.btn_browse_dest.clicked.connect(self._on_browse_dest)
         dest_row.addWidget(self.btn_browse_dest)
@@ -555,6 +625,8 @@ class ImportDestinationPanel(QFrame):
         alay.addWidget(self._make_section_label("Tags:", self.apply_drawer))
         self.txt_apply_tags = QLineEdit(self.apply_drawer)
         self.txt_apply_tags.setPlaceholderText("e.g. Holiday, Family")
+        self._tag_completer = CommaTagCompleter(self.txt_apply_tags)
+        self._tag_completer.attach_to_line_edit(self.txt_apply_tags)
         alay.addWidget(self.txt_apply_tags)
 
         alay.addWidget(self._make_section_label("Add to Album:", self.apply_drawer))
@@ -653,6 +725,7 @@ class ImportDestinationPanel(QFrame):
         bak_row = QHBoxLayout()
         bak_row.setSpacing(6)
         self.lbl_backup_path = QLabel(self._format_elided_path(self._backup_root) if self._backup_root else "Not selected", self.more_drawer)
+        self.lbl_backup_path.setObjectName("ImportBackupPathBox")
         self.lbl_backup_path.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         bak_row.addWidget(self.lbl_backup_path, 1)
         self.btn_browse_backup = QPushButton("Browse…", self.more_drawer)
@@ -727,13 +800,46 @@ class ImportDestinationPanel(QFrame):
         if p is None:
             return "Not selected"
         s = str(p)
-        avail_w = 0
         if label is not None and label.width() > 24:
             avail_w = label.width() - 4
         else:
-            avail_w = max(120, self.width() - 120)
+            avail_w = max(120, self.width() - 150)
         fm = QFontMetrics(label.font() if label is not None else self.font())
-        return fm.elidedText(s, Qt.TextElideMode.ElideMiddle, avail_w)
+        if fm.horizontalAdvance(s) <= avail_w:
+            return s
+
+        sep = "\\" if "\\" in s else "/"
+        anchor = p.anchor
+        parts = [part for part in p.parts if part not in (anchor, "", "\\", "/")]
+        if not parts:
+            return fm.elidedText(s, Qt.TextElideMode.ElideRight, avail_w)
+
+        leaf = parts[-1]
+        prefix = f"{anchor.rstrip('\\/')}{sep}…{sep}" if anchor else f"…{sep}"
+        if len(parts) >= 2:
+            parent_leaf = f"{prefix}{parts[-2]}{sep}{leaf}"
+            if fm.horizontalAdvance(parent_leaf) <= avail_w:
+                return parent_leaf
+        only_leaf = f"{prefix}{leaf}"
+        if fm.horizontalAdvance(only_leaf) <= avail_w:
+            return only_leaf
+        short_leaf = f"…{sep}{leaf}"
+        if fm.horizontalAdvance(short_leaf) <= avail_w:
+            return short_leaf
+        return fm.elidedText(leaf, Qt.TextElideMode.ElideRight, max(24, avail_w))
+
+    def _show_dest_path_context_menu(self, pos: QPoint) -> None:
+        menu = QMenu(self.dest_path_box)
+        menu.setStyleSheet(menu_stylesheet(theme_name=self._tokens.name))
+        act_open = menu.addAction("Open in File Explorer")
+        act_open.triggered.connect(
+            lambda _c=False: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._dest_root)))
+        )
+        act_copy = menu.addAction("Copy path")
+        act_copy.triggered.connect(
+            lambda _c=False: QApplication.clipboard().setText(str(self._dest_root))
+        )
+        menu.exec(self.dest_path_box.mapToGlobal(pos))
 
     def _refresh_path_labels(self) -> None:
         if hasattr(self, "lbl_dest_path"):
@@ -1014,14 +1120,14 @@ class ImportDestinationPanel(QFrame):
 
             p_lbl = QLabel(rel_txt, row)
             p_lbl.setToolTip(abs_txt)
-            p_lbl.setStyleSheet(f"color: {tok.text_primary}; font-size: 8.25pt;")
+            p_lbl.setStyleSheet(f"color: {tok.text_primary}; font-size: 8.5pt;")
             p_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             rlay.addWidget(p_lbl, 1)
 
             # Column 2: Distinct item count
             cnt_lbl = QLabel(f"{cnt:,} item{'s' if cnt != 1 else ''}", row)
             cnt_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            cnt_lbl.setStyleSheet(f"color: {tok.text_secondary}; font-size: 7.75pt;")
+            cnt_lbl.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
             rlay.addWidget(cnt_lbl)
 
             # Column 3: Borderless status label
@@ -1030,14 +1136,14 @@ class ImportDestinationPanel(QFrame):
                 badge.setToolTip("This folder already exists — imported files will be added here.")
                 badge.setStyleSheet(
                     f"background: transparent; border: none; color: {tok.success}; "
-                    f"font-size: 7.5pt; font-weight: 700;"
+                    f"font-size: 8pt; font-weight: 700;"
                 )
             else:
                 badge = QLabel("New", row)
                 badge.setToolTip("This folder does not exist yet and will be created during import.")
                 badge.setStyleSheet(
                     f"background: transparent; border: none; color: {tok.text_secondary}; "
-                    f"font-size: 7.5pt; font-weight: 600;"
+                    f"font-size: 8pt; font-weight: 600;"
                 )
             badge.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             badge.setFixedWidth(52)
@@ -1071,25 +1177,26 @@ class ImportDestinationPanel(QFrame):
         free_bytes, _total_disk = usage
         drive_lbl = self._dest_root.drive or str(self._dest_root.anchor or self._dest_root)
         self.lbl_disk_space.setVisible(True)
+        danger_fg = "#FCA5A5" if tok.is_dark else "#B91C1C"
         if needed > free_bytes:
             self.lbl_disk_space.setText(
                 f"Not enough free space on {drive_lbl} "
                 f"({_format_byte_size(needed)} needed, {_format_byte_size(free_bytes)} free)"
             )
             self.lbl_disk_space.setStyleSheet(
-                f"color: {tok.danger}; font-size: 8pt; font-weight: 600; background: transparent;"
+                f"color: {danger_fg}; font-size: 8.5pt; font-weight: 600; background: transparent;"
             )
         elif needed > 0:
             self.lbl_disk_space.setText(
                 f"{_format_byte_size(needed)} selected · {_format_byte_size(free_bytes)} free on {drive_lbl}"
             )
             self.lbl_disk_space.setStyleSheet(
-                f"color: {tok.text_secondary}; font-size: 8pt; background: transparent;"
+                f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent;"
             )
         else:
             self.lbl_disk_space.setText(f"{_format_byte_size(free_bytes)} free on {drive_lbl}")
             self.lbl_disk_space.setStyleSheet(
-                f"color: {tok.text_secondary}; font-size: 8pt; background: transparent;"
+                f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent;"
             )
 
     def update_import_button(self, count: int, total_bytes: int) -> None:
@@ -1215,6 +1322,37 @@ class ImportDestinationPanel(QFrame):
         self.cmb_apply_album.blockSignals(False)
         self._on_apply_album_changed()
 
+    def refresh_tags_list(self, catalog_repo: Any) -> None:
+        all_tags: list[str] = []
+        recent_tags: list[str] = []
+        if catalog_repo is not None:
+            if hasattr(catalog_repo, "get_tag_tree"):
+                try:
+                    for row in catalog_repo.get_tag_tree():
+                        fp = str(row.get("full_path") or row.get("name") or "").strip()
+                        if fp:
+                            all_tags.append(fp)
+                except Exception:
+                    pass
+            elif hasattr(catalog_repo, "get_all_tags"):
+                try:
+                    for row in catalog_repo.get_all_tags():
+                        if isinstance(row, dict):
+                            fp = str(row.get("full_path") or row.get("name") or "").strip()
+                        else:
+                            fp = str(row or "").strip()
+                        if fp:
+                            all_tags.append(fp)
+                except Exception:
+                    pass
+            if hasattr(catalog_repo, "get_recent_tags"):
+                try:
+                    recent_tags = [str(t).strip() for t in catalog_repo.get_recent_tags(limit=25) if str(t or "").strip()]
+                except Exception:
+                    pass
+        if hasattr(self, "_tag_completer"):
+            self._tag_completer.set_tags(all_tags, recent_tags)
+
     def apply_on_import_options(self) -> dict[str, Any]:
         tags_raw = self.txt_apply_tags.text().strip()
         tags = [t.strip() for t in tags_raw.split(",") if t.strip()] if tags_raw else []
@@ -1251,14 +1389,30 @@ class ImportDestinationPanel(QFrame):
             return
         self._applied_theme_name = tok.name
         self._tokens = tok
+        heading_fg = "#60A5FA" if tok.is_dark else "#1B5E9E"
+        danger_fg = "#FCA5A5" if tok.is_dark else "#B91C1C"
         self.setStyleSheet(
             f"ImportDestinationPanel {{ background: {tok.bg_elevated}; "
             f"border-left: 1px solid {tok.border_subtle}; }}"
             f"QLabel {{ color: {tok.text_primary}; background: transparent; }}"
-            f"QLabel[role='section_label'] {{ color: {tok.text_secondary}; font-size: 8.5pt; font-weight: 700; }}"
-            f"QCheckBox {{ color: {tok.text_primary}; font-size: 8.5pt; }}"
+            f"QLabel[role='section_label'] {{ color: {tok.text_secondary}; font-size: 9pt; font-weight: 700; }}"
+            f"QCheckBox {{ color: {tok.text_primary}; font-size: 9pt; }}"
             f"QLineEdit {{ background: {tok.bg_input}; color: {tok.text_primary}; "
-            f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; padding: 4px 6px; font-size: 8.5pt; }}"
+            f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; padding: 4px 6px; font-size: 9pt; }}"
+        )
+        self.lbl_heading.setStyleSheet(
+            f"color: {heading_fg}; font-family: 'Segoe UI'; font-size: 10.5pt; font-weight: 600; background: transparent;"
+        )
+        self.dest_path_box.setStyleSheet(
+            f"QFrame#ImportPathBox {{ background: {tok.bg_input}; "
+            f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; }}"
+        )
+        self.lbl_dest_path.setStyleSheet(f"color: {tok.text_primary}; font-size: 9pt; background: transparent; border: none;")
+        self._lbl_dest_folder_icon.setPixmap(make_wlpg_icon("folder", 14).pixmap(QSize(14, 14)))
+        self.lbl_backup_path.setStyleSheet(
+            f"QLabel#ImportBackupPathBox {{ background: {tok.bg_input}; color: {tok.text_primary}; "
+            f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; padding: 4px 8px; font-size: 9pt; }}"
+            f"QLabel#ImportBackupPathBox:disabled {{ color: {tok.text_secondary}; }}"
         )
         self.scroll.setStyleSheet(
             "QScrollArea { background: transparent; border: none; }" + scrollbar_qss(theme_name=tok.name)
@@ -1276,7 +1430,7 @@ class ImportDestinationPanel(QFrame):
         self.footer.setStyleSheet(
             f"QFrame {{ background: {tok.bg_header or tok.bg_elevated}; border-top: 1px solid {tok.border_subtle}; }}"
         )
-        cmb_qss = build_combobox_qss(tok.is_dark, compact=False)
+        cmb_qss = build_combobox_qss(tok.is_dark, compact=False) + " QComboBox { font-size: 9pt; }"
         for cmb in (self.cmb_folder_tpl, self.cmb_file_tpl, self.cmb_transfer_mode, self.cmb_apply_album, self.cmb_apply_preset):
             cmb.setStyleSheet(cmb_qss)
         for btn in (self.btn_browse_dest, self.btn_browse_backup, self.btn_cancel):
@@ -1286,7 +1440,7 @@ class ImportDestinationPanel(QFrame):
         accordion_qss = (
             f"QPushButton {{ background: transparent; color: {tok.text_primary}; "
             f"border: none; border-top: 1px solid {tok.border_subtle}; border-radius: 0px; "
-            f"text-align: left; padding: 8px 4px 6px 2px; font-weight: 700; font-size: 8.5pt; }}"
+            f"text-align: left; padding: 8px 4px 6px 2px; font-weight: 700; font-size: 9pt; }}"
             f"QPushButton:hover {{ background: {tok.bg_hover}; }}"
         )
         self.btn_apply_drawer.setStyleSheet(accordion_qss)
@@ -1298,14 +1452,15 @@ class ImportDestinationPanel(QFrame):
             make_chevron_icon(expanded=self.btn_more_options.isChecked(), color=tok.text_secondary, size=12)
         )
         self.btn_import.setStyleSheet(button_qss("primary", theme_name=tok.name))
-        self.chk_delete_after.setStyleSheet(f"QCheckBox {{ color: {tok.danger}; font-size: 8.5pt; font-weight: 600; }}")
-        self.lbl_mtp_note.setStyleSheet(f"color: {tok.warning}; font-size: 8pt;")
-        self.lbl_progress.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8pt;")
+        self.chk_delete_after.setStyleSheet(f"QCheckBox {{ color: {danger_fg}; font-size: 9pt; font-weight: 600; }}")
+        self.lbl_mtp_note.setStyleSheet(f"color: {tok.warning}; font-size: 8.5pt;")
+        self.lbl_progress.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
         self.progress_bar.setStyleSheet(
             f"QProgressBar {{ background: {tok.bg_input}; border: 1px solid {tok.border_subtle}; "
             f"border-radius: 4px; height: 8px; text-align: center; font-size: 7pt; }}"
             f"QProgressBar::chunk {{ background: {tok.accent}; border-radius: 3px; }}"
         )
+        self._refresh_path_labels()
         self.update_disk_space()
         if self._last_folder_summary:
             self.update_folder_preview(self._last_folder_summary)

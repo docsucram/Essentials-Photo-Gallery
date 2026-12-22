@@ -3523,6 +3523,39 @@ def make_symbol_icon(kind: str, size: int = 14) -> QIcon:
     return QIcon(pm)
 
 
+def make_contrast_circle_icon(
+    is_dark: bool,
+    size: int = 15,
+    *,
+    stroke_color: str | None = None,
+    fill_color: str | None = None,
+) -> QIcon:
+    """Renders a crisp 2x DPR half-filled contrast circle (◐/◑) for the Light/Dark toggle."""
+    from src.ui.theme_tokens import get_theme_tokens
+
+    tok = get_theme_tokens(is_dark=is_dark)
+    stroke_col = QColor(stroke_color or tok.text_secondary)
+    fill_col = QColor(fill_color or tok.text_primary)
+    px = max(16, int(size) * 2)
+    pm = QPixmap(px, px)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    pad = px * 0.14
+    rect = QRectF(pad, pad, px - 2.0 * pad, px - 2.0 * pad)
+    p.setPen(Qt.NoPen)
+    p.setBrush(fill_col)
+    # Fill right half in dark mode (hint switch to light), left half in light mode.
+    start_angle = -90 * 16 if is_dark else 90 * 16
+    p.drawPie(rect, start_angle, 180 * 16)
+    p.setPen(QPen(stroke_col, max(1.8, px * 0.068), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setBrush(Qt.NoBrush)
+    p.drawEllipse(rect)
+    p.end()
+    pm.setDevicePixelRatio(2.0)
+    return QIcon(pm)
+
+
 def make_person_avatar_pixmap(
     name: str, blob: bytes | None, size: int = 38, circular: bool = False, framed: bool = False
 ) -> QPixmap:

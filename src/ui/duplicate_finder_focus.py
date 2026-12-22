@@ -111,13 +111,12 @@ def _match_label(group: DuplicateGroup) -> str:
 
 
 def _format_date(item: DuplicateMediaItem) -> str:
-    ts = item.date_taken if item.date_taken > 0 else item.mtime
-    if ts <= 0:
+    ts = item.date_taken if (item.date_taken is not None and item.date_taken != 0) else item.mtime
+    if ts is None or ts == 0:
         return "Unknown"
-    try:
-        return datetime.datetime.fromtimestamp(ts).strftime("%d %b %Y, %H:%M")
-    except Exception:
-        return "Unknown"
+    from src.utils.runtime_helpers import safe_fromtimestamp
+    dt = safe_fromtimestamp(ts)
+    return dt.strftime("%d %b %Y, %H:%M") if dt is not None else "Unknown"
 
 
 def _format_folder_crumbs(folder_path: str) -> str:

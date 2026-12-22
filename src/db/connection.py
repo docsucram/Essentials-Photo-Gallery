@@ -1002,6 +1002,11 @@ class DualDatabaseEngine:
                     cur.execute("ALTER TABLE media ADD COLUMN lens_model TEXT DEFAULT '';")
                 if "focal_length_35mm" not in media_cols:
                     cur.execute("ALTER TABLE media ADD COLUMN focal_length_35mm REAL;")
+                if "added_at" not in media_cols:
+                    cur.execute("ALTER TABLE media ADD COLUMN added_at INTEGER;")
+                cur.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_media_added_at ON media(added_at DESC);"
+                )
                 cur.execute(
                     "CREATE INDEX IF NOT EXISTS idx_media_camera ON media(camera_model, camera_make);"
                 )
@@ -1017,6 +1022,28 @@ class DualDatabaseEngine:
                         "UPDATE media SET focal_length_35mm = NULL WHERE is_video = 0 AND focal_length IS NOT NULL AND focal_length > 0 AND focal_length_35mm IS NOT NULL AND focal_length_35mm < 10.0;"
                     )
                     cur.execute("INSERT OR IGNORE INTO schema_flags(name) VALUES ('recheck_focal35_sub10mm_v1');")
+                if cur.execute("SELECT 1 FROM schema_flags WHERE name = 'backfill_media_added_at_v1';").fetchone() is None:
+                    has_ih = cur.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='import_history';"
+                    ).fetchone() is not None
+                    if has_ih:
+                        cur.execute(
+                            """
+                            UPDATE media
+                            SET added_at = COALESCE(
+                                (SELECT MAX(ih.imported_at) FROM import_history ih WHERE ih.dest_media_id = media.id),
+                                mtime,
+                                date_taken,
+                                0
+                            )
+                            WHERE added_at IS NULL;
+                            """
+                        )
+                    else:
+                        cur.execute(
+                            "UPDATE media SET added_at = COALESCE(mtime, date_taken, 0) WHERE added_at IS NULL;"
+                        )
+                    cur.execute("INSERT OR IGNORE INTO schema_flags(name) VALUES ('backfill_media_added_at_v1');")
 
             cur.execute(
                 """
@@ -1136,6 +1163,8 @@ class DualDatabaseEngine:
             folder_cols = {r[1] for r in cur.execute("PRAGMA table_info(folders);").fetchall()}
             if "volume_offline" not in folder_cols:
                 cur.execute("ALTER TABLE folders ADD COLUMN volume_offline INTEGER NOT NULL DEFAULT 0;")
+            if "picasa_imported_mtime" not in folder_cols:
+                cur.execute("ALTER TABLE folders ADD COLUMN picasa_imported_mtime INTEGER;")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_folders_volume_offline ON folders(volume_offline);")
 
             media_cols = {r[1] for r in cur.execute("PRAGMA table_info(media);").fetchall()}

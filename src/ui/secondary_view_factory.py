@@ -591,6 +591,7 @@ def open_import_workspace(mw: Any, initial_source: Any = None) -> Any:
     else:
         iw.refresh_sources()
     iw.dest_panel.refresh_albums_list(mw.catalog_repo)
+    iw.dest_panel.refresh_tags_list(mw.catalog_repo)
     mw.setWindowTitle("Import - Essentials Photo Gallery")
     return iw
 

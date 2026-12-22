@@ -250,8 +250,8 @@ def _compile_single_smart_rule(
             return f"({has_dt} AND {m_expr} != ?)", [m_num]
         return f"({has_dt} AND {m_expr} = ?)", [m_num]
 
-    # 8. Date Taken & Date Modified (relative presets + YYYY-MM-DD exact/range)
-    if raw_field in ("date_taken", "date", "date_modified", "mtime"):
+    # 8. Date Taken, Date Added & Date Modified (relative presets + YYYY-MM-DD exact/range)
+    if raw_field in ("date_taken", "date", "date_added", "added_at", "date_modified", "mtime"):
         from src.db.hybrid_sql_filters import compile_smart_date_rule
         return compile_smart_date_rule(raw_field, op, val, val_str, alias=alias, year_compiler=_compile_single_smart_rule)
 

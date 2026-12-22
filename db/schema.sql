@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS folders (
     parent_id       INTEGER REFERENCES folders(id) ON DELETE CASCADE,
     mtime           INTEGER NOT NULL DEFAULT 0,
     is_favourite    INTEGER NOT NULL DEFAULT 0 CHECK (is_favourite IN (0, 1)),
-    scan_semantic   INTEGER NOT NULL DEFAULT 1
+    scan_semantic   INTEGER NOT NULL DEFAULT 1,
+    picasa_imported_mtime INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_folders_parent_id
@@ -81,6 +82,7 @@ CREATE TABLE IF NOT EXISTS media (
     exiftool_enriched INTEGER DEFAULT 0,
     recipe_json     TEXT,
     recipe_file_sig TEXT,
+    added_at        INTEGER,
     UNIQUE(folder_id, filename)
 );
 
@@ -90,6 +92,9 @@ CREATE INDEX IF NOT EXISTS idx_media_folder_id
 
 CREATE INDEX IF NOT EXISTS idx_media_date_taken
     ON media(date_taken DESC, id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_media_added_at
+    ON media(added_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_media_effective_date
     ON media(COALESCE(date_taken, mtime, 0) DESC, id ASC);

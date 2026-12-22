@@ -387,9 +387,12 @@ class _ImageComparisonCard(QFrame):
         metrics_row.setSpacing(4)
 
         spec_parts = [f"{self.item.width}×{self.item.height}", self.item.formatted_size]
-        t_val = self.item.date_taken if self.item.date_taken > 0 else self.item.mtime
-        if t_val > 0:
-            spec_parts.append(datetime.datetime.fromtimestamp(t_val).strftime("%d %b %Y"))
+        t_val = self.item.date_taken if (self.item.date_taken is not None and self.item.date_taken != 0) else self.item.mtime
+        if t_val is not None and t_val != 0:
+            from src.utils.runtime_helpers import safe_fromtimestamp
+            _dt = safe_fromtimestamp(t_val)
+            if _dt is not None:
+                spec_parts.append(_dt.strftime("%d %b %Y"))
         if self.group.match_type == "burst" and self.item.sharpness > 0:
             sharp_lbl = "Face" if getattr(self.item, "has_faces", False) else "Sharp"
             sharp_val = int(self.item.face_sharpness if getattr(self.item, "has_faces", False) else self.item.sharpness)

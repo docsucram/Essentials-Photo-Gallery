@@ -42,6 +42,7 @@ from src.core.import_engine import (
     SUPPORTED_PHOTO_EXTS,
     SUPPORTED_VIDEO_EXTS,
     classify_duplicate_status,
+    discover_cloud_roots,
     discover_import_sources,
     execute_import_plan,
     pair_raw_jpeg_candidates,
@@ -75,7 +76,7 @@ logger = logging.getLogger(__name__)
 
 
 class _DiscoverySignals(QObject):
-    finished = Signal(int, object, bool)  # (gen, list[ImportSourceInfo], auto_select_new)
+    finished = Signal(int, object, object, bool)  # (gen, list[ImportSourceInfo], list[cloud_roots], auto_select_new)
 
 
 class _SourceDiscoveryWorker(QRunnable):
@@ -109,7 +110,12 @@ class _SourceDiscoveryWorker(QRunnable):
             logger.debug("Background import source discovery failed: %s", exc)
             sources = []
         try:
-            self._signals.finished.emit(self._gen, sources, self._auto_select_new)
+            cloud_roots = discover_cloud_roots()
+        except Exception as exc:
+            logger.debug("Background cloud root discovery failed: %s", exc)
+            cloud_roots = []
+        try:
+            self._signals.finished.emit(self._gen, sources, cloud_roots, self._auto_select_new)
         except RuntimeError:
             pass
 
@@ -352,6 +358,7 @@ class ImportWorkspaceView(QWidget):
 
         self._build_ui()
         self.dest_panel.refresh_albums_list(self.catalog_repo)
+        self.dest_panel.refresh_tags_list(self.catalog_repo)
         self.apply_theme_mode(self._tokens.name)
         self.refresh_sources()
 
@@ -491,10 +498,19 @@ class ImportWorkspaceView(QWidget):
 
         self.btn_import_filter = self._make_scope_pill("Filter", "filter", "Import filter options")
         self._import_filter_menu = QMenu(self.btn_import_filter)
-        self._act_hide_imported = self._import_filter_menu.addAction("Hide already imported (0)")
+        self._import_scope_group = QActionGroup(self._import_filter_menu)
+        self._import_scope_group.setExclusive(True)
+        self._act_show_all_items = self._import_filter_menu.addAction("All items (0)")
+        self._act_show_all_items.setCheckable(True)
+        self._act_show_all_items.setChecked(not self._hide_imported)
+        self._import_scope_group.addAction(self._act_show_all_items)
+        self._act_show_all_items.triggered.connect(lambda _c=False: self.set_hide_imported(False))
+
+        self._act_hide_imported = self._import_filter_menu.addAction("New items only (0)")
         self._act_hide_imported.setCheckable(True)
         self._act_hide_imported.setChecked(self._hide_imported)
-        self._act_hide_imported.toggled.connect(self.set_hide_imported)
+        self._import_scope_group.addAction(self._act_hide_imported)
+        self._act_hide_imported.triggered.connect(lambda _c=False: self.set_hide_imported(True))
         self.btn_import_filter.setMenu(self._import_filter_menu)
         flay.addWidget(self.btn_import_filter)
         clay.addWidget(self.filter_strip)
@@ -553,6 +569,10 @@ class ImportWorkspaceView(QWidget):
         elay.addWidget(self.lbl_empty_sub)
         ebtns = QHBoxLayout()
         ebtns.addStretch(1)
+        self.btn_empty_show_all = QPushButton("Show All Items (0)", self.empty_card)
+        self.btn_empty_show_all.setVisible(False)
+        self.btn_empty_show_all.clicked.connect(lambda: self.set_hide_imported(False))
+        ebtns.addWidget(self.btn_empty_show_all)
         self.btn_empty_browse = QPushButton("Browse for Folder…", self.empty_card)
         self.btn_empty_browse.clicked.connect(self.browse_source_folder)
         ebtns.addWidget(self.btn_empty_browse)
@@ -648,12 +668,12 @@ class ImportWorkspaceView(QWidget):
 
     def _load_hide_imported(self) -> bool:
         try:
-            raw = get_app_settings().value("import/hide_imported", True)
+            raw = get_app_settings().value("import/hide_imported", False)
             if isinstance(raw, bool):
                 return raw
-            return str(raw).strip().lower() not in ("false", "0", "no")
+            return str(raw).strip().lower() in ("true", "1", "yes")
         except Exception:
-            return True
+            return False
 
     def _load_group_by(self) -> str:
         try:
@@ -675,10 +695,7 @@ class ImportWorkspaceView(QWidget):
             self.btn_sort_order.setText(self._sort_by_labels.get(self._sort_by, "Date taken"))
             self._rebuild_sort_menu()
         self._hide_imported = self._load_hide_imported()
-        if hasattr(self, "_act_hide_imported"):
-            self._act_hide_imported.blockSignals(True)
-            self._act_hide_imported.setChecked(self._hide_imported)
-            self._act_hide_imported.blockSignals(False)
+        self._sync_scope_menu_checks()
         if hasattr(self, "dest_panel") and hasattr(self.dest_panel, "reload_settings"):
             self.dest_panel.reload_settings()
         self._rebuild_groups_and_refresh()
@@ -788,17 +805,25 @@ class ImportWorkspaceView(QWidget):
         self._style_filter_buttons()
         self._rebuild_groups_and_refresh()
 
-    def set_hide_imported(self, hide: bool) -> None:
-        new_val = bool(hide)
-        changed = new_val != self._hide_imported
-        self._hide_imported = new_val
+    def _sync_scope_menu_checks(self) -> None:
+        if hasattr(self, "_act_show_all_items"):
+            self._act_show_all_items.blockSignals(True)
+            self._act_show_all_items.setChecked(not self._hide_imported)
+            self._act_show_all_items.blockSignals(False)
         if hasattr(self, "_act_hide_imported"):
             self._act_hide_imported.blockSignals(True)
             self._act_hide_imported.setChecked(self._hide_imported)
             self._act_hide_imported.blockSignals(False)
+
+    def set_hide_imported(self, hide: bool) -> None:
+        new_val = bool(hide)
+        changed = new_val != self._hide_imported
+        self._hide_imported = new_val
+        self._sync_scope_menu_checks()
         if changed:
             self.hide_imported_changed.emit(self._hide_imported)
         self._rebuild_groups_and_refresh()
+        self._sync_all_imported_banner()
 
     def set_raw_jpeg_mode(self, mode: str) -> None:
         if mode in ("both", "raw_only", "jpg_only"):
@@ -953,16 +978,22 @@ class ImportWorkspaceView(QWidget):
         self._active_workers.append(worker)
         self._pool.start(worker)
 
-    def _on_discovery_finished(self, gen: int, sources_obj: object, auto_select_new: bool) -> None:
+    def _on_discovery_finished(
+        self, gen: int, sources_obj: object, cloud_roots_obj: object, auto_select_new: bool
+    ) -> None:
         if gen != self._discovery_gen:
             return
         sources = list(sources_obj) if isinstance(sources_obj, list) else []
-        self._apply_discovered_sources(sources, auto_select_new=auto_select_new)
+        cloud_roots = list(cloud_roots_obj) if isinstance(cloud_roots_obj, list) else []
+        self._apply_discovered_sources(
+            sources, cloud_roots=cloud_roots, auto_select_new=auto_select_new
+        )
 
     def _apply_discovered_sources(
         self,
         sources: list[ImportSourceInfo],
         *,
+        cloud_roots: list[tuple[str, str, Path]] | None = None,
         auto_select_new: bool = False,
     ) -> None:
         hidden_set = set(self._load_hidden_source_ids())
@@ -981,6 +1012,7 @@ class ImportWorkspaceView(QWidget):
             self._sources,
             active_id=active_id,
             hidden_sources=self._hidden_sources,
+            cloud_roots=cloud_roots,
         )
 
         if auto_select_new and not self._all_candidates and not self._scanning:
@@ -1033,6 +1065,8 @@ class ImportWorkspaceView(QWidget):
         self.grid_view.cancel_thumbnails()
         self.banner.setVisible(False)
         self._active_source = source
+        if source.kind == "folder" and source.cloud_root is not None and source.path is not None:
+            self._save_recent_folder(source.path)
         self.sources_panel.set_active_source_id(source.source_id)
         self.dest_panel.set_is_mtp_source(source.kind == "mtp")
         self._all_candidates = []
@@ -1072,8 +1106,28 @@ class ImportWorkspaceView(QWidget):
         self._group_locations = dict(locations_obj) if isinstance(locations_obj, dict) else {}
 
         self._rebuild_groups_and_refresh()
-        self._maybe_show_large_source_banner()
+        if not self._sync_all_imported_banner():
+            self._maybe_show_large_source_banner()
         self.summary_state_changed.emit(f"Found {len(self._all_candidates)} items")
+
+    def _sync_all_imported_banner(self) -> bool:
+        total = len(self._all_candidates)
+        if total <= 0:
+            return False
+        dup_cnt = sum(1 for c in self._all_candidates if c.dup_status != "new")
+        new_cnt = total - dup_cnt
+        if new_cnt == 0:
+            if not self._hide_imported:
+                self._show_banner(
+                    f"All {dup_cnt:,} item(s) from this source are already in your library — no new photos found.",
+                    tone="info",
+                )
+            elif "already in your library" in self.lbl_banner.text():
+                self.banner.setVisible(False)
+            return True
+        if "already in your library" in self.lbl_banner.text():
+            self.banner.setVisible(False)
+        return False
 
     def _maybe_show_large_source_banner(self) -> None:
         new_items = [c for c in self._all_candidates if c.dup_status == "new"]
@@ -1116,12 +1170,18 @@ class ImportWorkspaceView(QWidget):
         self._filter_buttons["photos"].setText(f"Photos ({photos_cnt})")
         self._filter_buttons["raw"].setText(f"RAW ({raw_cnt})")
         self._filter_buttons["videos"].setText(f"Videos ({vid_cnt})")
-        if hasattr(self, "_act_hide_imported"):
-            self._act_hide_imported.setText(f"Hide already imported ({dup_cnt})")
-        if hasattr(self, "btn_import_filter"):
-            self.btn_import_filter.setText(
-                f"Hiding {dup_cnt} imported" if (self._hide_imported and dup_cnt > 0) else "Filter"
+        new_cnt = total - dup_cnt
+        if hasattr(self, "_act_show_all_items"):
+            self._act_show_all_items.setText(
+                f"All items ({total:,} · {dup_cnt:,} already imported)" if dup_cnt > 0 else f"All items ({total:,})"
             )
+        if hasattr(self, "_act_hide_imported"):
+            self._act_hide_imported.setText(f"New items only ({new_cnt:,})")
+        if hasattr(self, "btn_import_filter"):
+            if dup_cnt > 0:
+                self.btn_import_filter.setText("New only" if self._hide_imported else "All items")
+            else:
+                self.btn_import_filter.setText("Filter")
 
         filtered = self._filtered_candidates()
         groups: list[ImportGroupData] = []
@@ -1214,7 +1274,11 @@ class ImportWorkspaceView(QWidget):
         self.grid_view.set_groups(groups)
         if not groups:
             if self._all_candidates and self._hide_imported and dup_cnt == len(self._all_candidates):
-                self._show_empty("All items are already imported", "Turn off 'Hide already imported' to inspect skipped items.")
+                self._show_empty(
+                    f"All {dup_cnt:,} item(s) from this source are already in your library.",
+                    "Turn off New Only to review already-imported items or check one manually to re-import.",
+                    show_all_count=dup_cnt,
+                )
             elif not self._all_candidates:
                 self._show_empty("Ready to Import Photos & Videos", "Select a source on the left or click Browse for Folder…")
             else:
@@ -1377,12 +1441,21 @@ class ImportWorkspaceView(QWidget):
                         comp.selected = False
 
         self.dest_panel.refresh_albums_list(self.catalog_repo)
+        self.dest_panel.refresh_tags_list(self.catalog_repo)
         self.import_completed.emit(list(summary_obj.created_folders), list(summary_obj.imported_media_paths))
         self._rebuild_groups_and_refresh()
 
-    def _show_empty(self, title: str, subtitle: str) -> None:
+    def _show_empty(self, title: str, subtitle: str, *, show_all_count: int = 0) -> None:
         self.lbl_empty_title.setText(title)
         self.lbl_empty_sub.setText(subtitle)
+        has_show_all = show_all_count > 0
+        if hasattr(self, "btn_empty_show_all"):
+            self.btn_empty_show_all.setText(f"Show All Items ({show_all_count:,})")
+            self.btn_empty_show_all.setVisible(has_show_all)
+        if hasattr(self, "btn_empty_browse"):
+            self.btn_empty_browse.setVisible(not has_show_all)
+        if hasattr(self, "btn_empty_refresh"):
+            self.btn_empty_refresh.setVisible(not has_show_all)
         self.center_stack.setCurrentWidget(self.empty_card)
 
     def _style_banner(self) -> None:
@@ -1487,6 +1560,7 @@ class ImportWorkspaceView(QWidget):
             f"QLabel {{ color: {tok.text_primary}; background: transparent; }}"
         )
         self.lbl_empty_sub.setStyleSheet(f"color: {tok.text_secondary}; font-size: 9.5pt;")
+        self.btn_empty_show_all.setStyleSheet(button_qss("primary", theme_name=tok.name))
         self.btn_empty_browse.setStyleSheet(button_qss("primary", theme_name=tok.name))
         self.btn_empty_refresh.setStyleSheet(button_qss("secondary", theme_name=tok.name))
         self._style_filter_buttons()

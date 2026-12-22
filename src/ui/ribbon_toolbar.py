@@ -142,6 +142,7 @@ from src.ui.ribbon_qss import (
     build_exit_immersive_qss,
     build_file_menu_qss,
     build_fluent_ribbon_qss,
+    build_update_badge_qss,
 )
 
 
@@ -751,20 +752,27 @@ class RibbonToolbar(QWidget):
         self._apply_file_menu_stylesheet(getattr(self, "_dark_mode", False))
         self._apply_crop_and_markup_theme(getattr(self, "_dark_mode", False))
 
-        # Right Corner: Settings, Help, Minimize Ribbon button
+        # Right Corner: Update badge, Light/Dark toggle, Help, Settings, Minimize Ribbon button
         right_corner = QWidget(self.tab_widget)
         rc_layout = QHBoxLayout(right_corner)
         rc_layout.setContentsMargins(2, 0, 8, 0)
         rc_layout.setSpacing(4)
 
-        self.btn_ribbon_settings = QPushButton(right_corner)
-        self.btn_ribbon_settings.setFixedSize(22, 22)
-        self.btn_ribbon_settings.setFlat(True)
-        self.btn_ribbon_settings.setIconSize(QSize(15, 15))
-        self.btn_ribbon_settings.setToolTip("Options / Settings")
-        self.btn_ribbon_settings.setCursor(Qt.PointingHandCursor)
-        self.btn_ribbon_settings.clicked.connect(lambda: self.action_triggered.emit("open_settings"))
-        rc_layout.addWidget(self.btn_ribbon_settings)
+        self._available_update_version: str | None = None
+        self.btn_ribbon_update_badge = QPushButton(right_corner)
+        self.btn_ribbon_update_badge.setFixedHeight(20)
+        self.btn_ribbon_update_badge.setCursor(Qt.PointingHandCursor)
+        self.btn_ribbon_update_badge.setVisible(False)
+        self.btn_ribbon_update_badge.clicked.connect(lambda: self.action_triggered.emit("open_available_update"))
+        rc_layout.addWidget(self.btn_ribbon_update_badge)
+
+        self.btn_ribbon_theme_toggle = QPushButton(right_corner)
+        self.btn_ribbon_theme_toggle.setFixedSize(22, 22)
+        self.btn_ribbon_theme_toggle.setFlat(True)
+        self.btn_ribbon_theme_toggle.setIconSize(QSize(15, 15))
+        self.btn_ribbon_theme_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_ribbon_theme_toggle.clicked.connect(lambda: self.action_triggered.emit("toggle_light_dark_theme"))
+        rc_layout.addWidget(self.btn_ribbon_theme_toggle)
 
         self.btn_ribbon_help = QPushButton(right_corner)
         self.btn_ribbon_help.setFixedSize(22, 22)
@@ -774,6 +782,15 @@ class RibbonToolbar(QWidget):
         self.btn_ribbon_help.setCursor(Qt.PointingHandCursor)
         self.btn_ribbon_help.clicked.connect(lambda: self.action_triggered.emit("show_shortcuts"))
         rc_layout.addWidget(self.btn_ribbon_help)
+
+        self.btn_ribbon_settings = QPushButton(right_corner)
+        self.btn_ribbon_settings.setFixedSize(22, 22)
+        self.btn_ribbon_settings.setFlat(True)
+        self.btn_ribbon_settings.setIconSize(QSize(15, 15))
+        self.btn_ribbon_settings.setToolTip("Options / Settings")
+        self.btn_ribbon_settings.setCursor(Qt.PointingHandCursor)
+        self.btn_ribbon_settings.clicked.connect(lambda: self.action_triggered.emit("open_settings"))
+        rc_layout.addWidget(self.btn_ribbon_settings)
 
         self.btn_collapse_ribbon = QPushButton("▲", right_corner)
         self.btn_collapse_ribbon.setFixedSize(22, 22)
@@ -7323,6 +7340,53 @@ class RibbonToolbar(QWidget):
             ph.end()
             pm_h.setDevicePixelRatio(2.0)
             self.btn_ribbon_help.setIcon(QIcon(pm_h))
+        theme_mode = getattr(self, "_current_theme_mode", "dark" if is_dark else "wlpg_aero")
+        if hasattr(self, "btn_ribbon_theme_toggle"):
+            from src.ui.theme_tokens import get_theme_tokens
+            from src.ui.wlpg_icons import make_contrast_circle_icon
+
+            tok = get_theme_tokens(theme_mode)
+            self.btn_ribbon_theme_toggle.setStyleSheet(corner_qss)
+            self.btn_ribbon_theme_toggle.setIcon(
+                make_contrast_circle_icon(
+                    tok.is_dark, 15, stroke_color=tok.text_secondary, fill_color=tok.text_primary
+                )
+            )
+            self._update_theme_toggle_tooltip(tok.name)
+        if hasattr(self, "btn_ribbon_update_badge"):
+            self.btn_ribbon_update_badge.setStyleSheet(build_update_badge_qss(theme_mode))
+
+    def _update_theme_toggle_tooltip(self, theme_name: str | None = None) -> None:
+        btn = getattr(self, "btn_ribbon_theme_toggle", None)
+        if btn is None:
+            return
+        from src.ui.theme_tokens import get_theme_tokens
+
+        mode = get_theme_tokens(theme_name or getattr(self, "_current_theme_mode", "wlpg_aero")).name
+        _tips = {
+            "wlpg_aero": "Switch to Dark Studio",
+            "dark": "Switch to Light Aero",
+            "modern": "Switch to Dark Modern",
+            "dark_modern": "Switch to Light Modern",
+        }
+        btn.setToolTip(_tips.get(mode, "Switch Light / Dark theme"))
+
+    def set_update_available(self, version_str: str | None) -> None:
+        """Show or hide the subtle corner update-available pill."""
+        clean = str(version_str or "").strip().lstrip("vV")
+        self._available_update_version = clean or None
+        btn = getattr(self, "btn_ribbon_update_badge", None)
+        if btn is None:
+            return
+        if clean:
+            btn.setText(f"↑ v{clean}")
+            btn.setToolTip(
+                f"Essentials Photo Gallery v{clean} is available — click to view details and update"
+            )
+            btn.setStyleSheet(build_update_badge_qss(getattr(self, "_current_theme_mode", "wlpg_aero")))
+            btn.setVisible(True)
+        else:
+            btn.setVisible(False)
 
     def _apply_exit_immersive_theme(self, is_dark: bool, theme_mode: str = "wlpg_aero") -> None:
         btn = getattr(self, "btn_exit_immersive", None)
@@ -7453,6 +7517,7 @@ class RibbonToolbar(QWidget):
         tok = get_theme_tokens(theme_name)
         self._sync_view_theme_actions(tok.name)
         if getattr(self, "_applied_theme_mode", None) == tok.name:
+            self._update_theme_toggle_tooltip(tok.name)
             return
         self._applied_theme_mode = tok.name
         self._current_theme_mode = tok.name
@@ -7464,6 +7529,7 @@ class RibbonToolbar(QWidget):
         else:
             self.set_dark_mode(False)
         self._current_theme_mode = tok.name
+        self._apply_corner_buttons_theme(tok.is_dark)
         for btn in getattr(self, "_responsive_secondary_buttons", []):
             if hasattr(btn, "_theme_mode"):
                 btn._theme_mode = theme_name

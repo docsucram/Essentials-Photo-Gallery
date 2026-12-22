@@ -411,6 +411,29 @@ def activate_builtin_smart_album(mw: Any, key: str) -> None:
     elif norm == "rejected":
         mw._on_nav_smart_flag_selected(-1)
         target_type, target_payload = "smart_flag", -1
+    elif norm == "recently_added":
+        import json as _json
+        repo = getattr(mw, "catalog_repo", None)
+        if repo is None:
+            return
+        sid = None
+        for row in repo.get_smart_albums():
+            if str(row.get("name") or "").strip().lower() == "recently added":
+                sid = int(row["id"])
+                break
+        if sid is None:
+            rules_json = _json.dumps(
+                {
+                    "match_mode": "all",
+                    "rules": [{"field": "date_added", "op": "in_relative", "value": "last_30_days"}],
+                    "sort_by": "added_at",
+                }
+            )
+            sid = repo.create_smart_album("Recently Added", rules_json)
+        if hasattr(mw, "_on_nav_smart_album_selected"):
+            mw._on_nav_smart_album_selected(sid, "Recently Added")
+        mw.show_grid_view()
+        return
     else:
         return
 

@@ -1938,11 +1938,10 @@ class CollageWorkspace(CreateWorkspaceBase):
             return Path(str(fp)).name if fp else ""
         if mode == "date":
             raw_dt = d.get("date_taken") or d.get("date_str") or d.get("mtime")
-            if isinstance(raw_dt, (int, float)) and raw_dt > 100000000:
-                try:
-                    return datetime.datetime.fromtimestamp(raw_dt).strftime("%d %b %Y")
-                except Exception:
-                    return str(raw_dt)
+            if isinstance(raw_dt, (int, float)) and not isinstance(raw_dt, bool) and abs(raw_dt) > 100000000:
+                from src.utils.runtime_helpers import safe_fromtimestamp
+                _dt = safe_fromtimestamp(raw_dt)
+                return _dt.strftime("%d %b %Y") if _dt is not None else str(raw_dt)
             if raw_dt:
                 return str(raw_dt).strip()
             return ""

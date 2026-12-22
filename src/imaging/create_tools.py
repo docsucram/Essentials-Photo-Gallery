@@ -1326,19 +1326,21 @@ def _parse_item_year(item: dict[str, Any]) -> str:
     import re
 
     val = item.get("date_taken") or item.get("date_str")
-    if isinstance(val, (int, float)):
-        if val > 100000000:
-            try:
-                return datetime.datetime.fromtimestamp(val).strftime("%Y")
-            except Exception:
-                pass
+    from src.utils.runtime_helpers import safe_fromtimestamp, safe_to_timestamp
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        if abs(val) > 100000000:
+            _dt = safe_fromtimestamp(val)
+            if _dt is not None:
+                return _dt.strftime("%Y")
         elif 1000 <= val <= 3000:
             return str(int(val))
 
     s = str(val or "").strip()
-    if s.isdigit() and len(s) >= 9:
+    if s.lstrip("-").isdigit() and len(s.lstrip("-")) >= 9:
         try:
-            return datetime.datetime.fromtimestamp(float(s)).strftime("%Y")
+            _dt = safe_fromtimestamp(float(s))
+            if _dt is not None:
+                return _dt.strftime("%Y")
         except Exception:
             pass
 
@@ -1348,11 +1350,10 @@ def _parse_item_year(item: dict[str, Any]) -> str:
 
     # Fallback to file modification time if available
     mtime = item.get("mtime")
-    if isinstance(mtime, (int, float)) and mtime > 100000000:
-        try:
-            return datetime.datetime.fromtimestamp(mtime).strftime("%Y")
-        except Exception:
-            pass
+    if isinstance(mtime, (int, float)) and abs(mtime) > 100000000:
+        _dt = safe_fromtimestamp(mtime)
+        if _dt is not None:
+            return _dt.strftime("%Y")
 
     return ""
 
@@ -1361,13 +1362,14 @@ def _parse_item_timestamp(item: dict[str, Any]) -> float:
     """Extracts a continuous float timestamp for chronological ordering."""
     import datetime
     import re
+    from src.utils.runtime_helpers import safe_to_timestamp
 
     val = item.get("date_taken") or item.get("date_str")
-    if isinstance(val, (int, float)) and val > 100000000:
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and abs(val) > 100000000:
         return float(val)
 
     s = str(val or "").strip()
-    if s.isdigit() and len(s) >= 9:
+    if s.lstrip("-").isdigit() and len(s.lstrip("-")) >= 9:
         try:
             return float(s)
         except Exception:
@@ -1377,7 +1379,7 @@ def _parse_item_timestamp(item: dict[str, Any]) -> float:
     if m:
         try:
             dt = datetime.datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-            return dt.timestamp()
+            return safe_to_timestamp(dt)
         except Exception:
             pass
 
@@ -1385,7 +1387,7 @@ def _parse_item_timestamp(item: dict[str, Any]) -> float:
     if m_yr:
         try:
             dt = datetime.datetime(int(m_yr.group(1)), 1, 1)
-            return dt.timestamp()
+            return safe_to_timestamp(dt)
         except Exception:
             pass
 

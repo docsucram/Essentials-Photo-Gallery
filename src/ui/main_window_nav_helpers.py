@@ -308,12 +308,25 @@ def handle_hierarchical_escape(win: Any) -> bool:
     for attr in ("_compare_view", "_duplicate_finder_view", "_albums_view", "_map_view"):
         sub = getattr(win, attr, None)
         if sub is not None and cur == sub:
-            win.show_grid_view()
+            keep_view = (
+                attr in ("_albums_view", "_map_view")
+                and hasattr(win, "ribbon")
+                and hasattr(win.ribbon, "tab_widget")
+                and hasattr(win.ribbon, "tab_view")
+                and win.ribbon.tab_widget.currentWidget() == win.ribbon.tab_view
+            )
+            win.show_grid_view(preserve_view_tab=keep_view)
             return True
 
     pdv = getattr(win, "_people_directory_view", None)
     if pdv is not None and cur == pdv:
-        win.show_grid_view()
+        keep_view = (
+            hasattr(win, "ribbon")
+            and hasattr(win.ribbon, "tab_widget")
+            and hasattr(win.ribbon, "tab_view")
+            and win.ribbon.tab_widget.currentWidget() == win.ribbon.tab_view
+        )
+        win.show_grid_view(preserve_view_tab=keep_view)
         win.rebuild_and_run_query()
         return True
 

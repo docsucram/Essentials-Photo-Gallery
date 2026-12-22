@@ -580,8 +580,10 @@ class CatalogListModel(QAbstractListModel):
                 try:
                     import datetime
                     if isinstance(ts, (int, float)):
-                        dt = datetime.datetime.fromtimestamp(ts)
-                        item_str = dt.strftime("%d/%m/%Y %H:%M")
+                        from src.utils.runtime_helpers import safe_fromtimestamp
+                        dt = safe_fromtimestamp(ts)
+                        if dt is not None:
+                            item_str = dt.strftime("%d/%m/%Y %H:%M")
                     elif hasattr(ts, "strftime"):
                         item_str = ts.strftime("%d/%m/%Y %H:%M")
                     elif isinstance(ts, str):

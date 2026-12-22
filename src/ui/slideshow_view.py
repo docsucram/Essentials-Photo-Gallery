@@ -875,16 +875,11 @@ class FullscreenSlideshowDialog(QDialog):
             except Exception:
                 pass
 
-        if date_taken:
-            if isinstance(date_taken, (int, float)) and not isinstance(date_taken, bool) and date_taken > 0:
-                ts = float(date_taken)
-                if ts > 1e11:
-                    ts /= 1000.0
-                try:
-                    dt = datetime.datetime.fromtimestamp(ts)
-                    d_str = f"{dt.day} {dt.strftime('%b %Y')}"
-                except (OSError, OverflowError, ValueError):
-                    d_str = str(date_taken)
+        if date_taken is not None and date_taken != 0:
+            if isinstance(date_taken, (int, float)) and not isinstance(date_taken, bool):
+                from src.utils.runtime_helpers import safe_fromtimestamp
+                dt = safe_fromtimestamp(float(date_taken), allow_ms=True)
+                d_str = f"{dt.day} {dt.strftime('%b %Y')}" if dt is not None else str(date_taken)
             else:
                 d_str = str(date_taken).split("T")[0].split(" ")[0]
             if title and title != str(getattr(rec, "filename", "")):

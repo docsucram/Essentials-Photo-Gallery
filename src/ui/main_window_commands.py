@@ -896,3 +896,210 @@ class _FramelessResizeFilter(QObject):
                         return True
 
         return super().eventFilter(obj, event)
+
+
+class _ReloadMetadataSignals(QObject):
+    """Qt signals emitted by background metadata reload worker."""
+
+    progress = Signal(int, int, str)
+    finished = Signal(dict)
+
+
+class _ReloadMetadataWorker(QRunnable):
+    """Background worker for batch (> 10 items) metadata reloads from disk."""
+
+    def __init__(self, repo: CatalogRepository, media_ids: Sequence[int]) -> None:
+        super().__init__()
+        self.repo = repo
+        self.media_ids = list(media_ids)
+        self.signals = _ReloadMetadataSignals()
+
+    @Slot()
+    def run(self) -> None:
+        from src.core.metadata_reload import reload_metadata_from_disk
+
+        summary = reload_metadata_from_disk(
+            self.repo,
+            self.media_ids,
+            progress_cb=lambda cur, total, name: self.signals.progress.emit(cur, total, name),
+        )
+        self.signals.finished.emit(summary)
+
+
+def _confirm_dirty_metadata_reload(main_win: PhotoGalleryMainWindow, dirty_count: int) -> bool:
+    """Shows a ThemeTokens-styled confirmation dialog when selected items have unsaved catalog edits."""
+    from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+
+    from src.ui.theme_tokens import apply_windows_dark_titlebar, get_theme_tokens
+
+    theme_name = getattr(main_win, "current_theme", None) or getattr(main_win, "_theme_name", "wlpg_aero")
+    tokens = get_theme_tokens(theme_name)
+    is_dark = bool(getattr(tokens, "is_dark", False))
+
+    dlg = QDialog(main_win)
+    dlg.setWindowTitle("Reload Metadata from File")
+    dlg.setModal(True)
+    dlg.setMinimumWidth(420)
+    dlg.setStyleSheet(
+        f"""
+        QDialog {{
+            background-color: {tokens.bg_surface};
+            color: {tokens.text_primary};
+        }}
+        QLabel {{
+            color: {tokens.text_primary};
+            background: transparent;
+            font-size: 9.5pt;
+        }}
+        QPushButton {{
+            background-color: {tokens.bg_card};
+            color: {tokens.text_primary};
+            border: 1px solid {tokens.border_subtle};
+            border-radius: 3px;
+            padding: 6px 16px;
+            min-width: 80px;
+        }}
+        QPushButton:hover {{
+            background-color: {tokens.bg_hover};
+            border-color: {tokens.accent_primary};
+        }}
+        QPushButton#primaryBtn {{
+            background-color: {tokens.accent_primary};
+            color: #FFFFFF;
+            border-color: {tokens.accent_primary};
+        }}
+        QPushButton#primaryBtn:hover {{
+            background-color: {tokens.accent_hover};
+        }}
+        """
+    )
+    apply_windows_dark_titlebar(dlg, is_dark)
+
+    layout = QVBoxLayout(dlg)
+    layout.setContentsMargins(20, 18, 20, 16)
+    layout.setSpacing(14)
+
+    msg = QLabel(
+        f"{dirty_count} photo(s) have catalog metadata changes not yet written to disk. "
+        "Reloading will replace them with the metadata stored in the file. Continue?"
+    )
+    msg.setWordWrap(True)
+    layout.addWidget(msg)
+
+    btn_row = QHBoxLayout()
+    btn_row.addStretch(1)
+    btn_cancel = QPushButton("Cancel")
+    btn_cancel.clicked.connect(dlg.reject)
+    btn_continue = QPushButton("Reload")
+    btn_continue.setObjectName("primaryBtn")
+    btn_continue.setDefault(True)
+    btn_continue.clicked.connect(dlg.accept)
+    btn_row.addWidget(btn_cancel)
+    btn_row.addWidget(btn_continue)
+    layout.addLayout(btn_row)
+
+    return dlg.exec() == QDialog.DialogCode.Accepted
+
+
+def _finish_metadata_reload_ui(main_win: PhotoGalleryMainWindow, summary: dict[str, int]) -> None:
+    """Refreshes active view, inspector pane, and nav counts after metadata reload."""
+    reloaded = int(summary.get("reloaded", 0))
+    skipped_cloud = int(summary.get("skipped_cloud", 0))
+    skipped_missing = int(summary.get("skipped_missing", 0))
+    errors = int(summary.get("errors", 0))
+
+    if hasattr(main_win, "reload_grid_data"):
+        main_win.reload_grid_data()
+    elif hasattr(main_win, "_refresh_current_view"):
+        main_win._refresh_current_view()
+
+    if hasattr(main_win, "refresh_nav_counts"):
+        main_win.refresh_nav_counts()
+    elif hasattr(main_win, "_refresh_nav_tree"):
+        main_win._refresh_nav_tree()
+
+    active_ids = (
+        main_win.get_active_target_ids()
+        if hasattr(main_win, "get_active_target_ids")
+        else getattr(main_win, "_selected_ids", [])
+    )
+    if active_ids and hasattr(main_win, "right_tag_dock"):
+        try:
+            sel_summary = main_win.catalog_repo.get_selection_summary(active_ids)
+            main_win.right_tag_dock.bind_selection(active_ids, sel_summary)
+        except Exception:
+            pass
+
+    noun = "photo" if reloaded == 1 else "photos"
+    parts = [f"Reloaded metadata for {reloaded} {noun}"]
+    extras: list[str] = []
+    if skipped_cloud:
+        extras.append(f"{skipped_cloud} cloud-only skipped")
+    if skipped_missing:
+        extras.append(f"{skipped_missing} missing skipped")
+    if errors:
+        extras.append(f"{errors} failed")
+    if extras:
+        parts.append(f"({', '.join(extras)})")
+    if hasattr(main_win, "show_status_message"):
+        main_win.show_status_message(" ".join(parts), 5000)
+
+
+def reload_metadata_for_selection(
+    main_win: PhotoGalleryMainWindow,
+    media_ids: Sequence[int] | None = None,
+) -> None:
+    """Reloads file-backed metadata from disk for the given or selected media items."""
+    from PySide6.QtCore import QThreadPool
+
+    from src.core.metadata_reload import reload_metadata_from_disk
+
+    if media_ids is None:
+        if (
+            hasattr(main_win, "_is_active_lazy_view")
+            and main_win._is_active_lazy_view("_media_viewer")
+            and getattr(main_win.media_viewer, "current_media_id", None) is not None
+        ):
+            media_ids = [main_win.media_viewer.current_media_id]
+        else:
+            media_ids = main_win.grid_view.selected_media_ids() or list(getattr(main_win, "_selected_ids", []))
+
+    mids = list(dict.fromkeys(int(m) for m in (media_ids or []) if m is not None))
+    if not mids:
+        return
+
+    # Conflict guard: warn if any selected item has metadata_dirty = 1
+    dirty_count = 0
+    try:
+        conn = main_win.catalog_repo.engine.catalog_conn()
+        ph = ",".join("?" for _ in mids)
+        row = conn.execute(
+            f"SELECT COUNT(*) FROM media WHERE id IN ({ph}) AND COALESCE(metadata_dirty, 0) = 1;",
+            mids,
+        ).fetchone()
+        dirty_count = int((row[0] if row else 0) or 0)
+    except Exception:
+        dirty_count = 0
+
+    if dirty_count > 0 and not _confirm_dirty_metadata_reload(main_win, dirty_count):
+        return
+
+    if len(mids) <= 10:
+        summary = reload_metadata_from_disk(main_win.catalog_repo, mids)
+        _finish_metadata_reload_ui(main_win, summary)
+        return
+
+    if hasattr(main_win, "show_status_message"):
+        main_win.show_status_message(f"Reloading metadata for {len(mids)} photos...", 0)
+
+    worker = _ReloadMetadataWorker(main_win.catalog_repo, mids)
+    worker.signals.progress.connect(
+        lambda cur, total, name: main_win.show_status_message(
+            f"Reloading metadata ({cur}/{total}): {name}", 0
+        )
+        if hasattr(main_win, "show_status_message")
+        else None
+    )
+    worker.signals.finished.connect(lambda summary: _finish_metadata_reload_ui(main_win, summary))
+    QThreadPool.globalInstance().start(worker)
+

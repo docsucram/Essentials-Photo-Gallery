@@ -281,6 +281,20 @@ def is_modern_theme(theme_name: str | None = None) -> bool:
     return get_theme_tokens(theme_name).style_family == "modern"
 
 
+_PAIRED_THEME_MAP: dict[str, str] = {
+    "wlpg_aero": "dark",
+    "dark": "wlpg_aero",
+    "modern": "dark_modern",
+    "dark_modern": "modern",
+}
+
+
+def paired_light_dark_theme(theme_name: str) -> str:
+    """Return the paired Light ↔ Dark theme within the same visual style family."""
+    canonical = get_theme_tokens(theme_name).name
+    return _PAIRED_THEME_MAP.get(canonical, "dark" if canonical == "wlpg_aero" else "wlpg_aero")
+
+
 def set_ui_role(widget: QWidget, role: str) -> None:
     """Assign a semantic `uiRole` QSS property and re-polish only the target widget."""
     widget.setProperty("uiRole", role)
@@ -908,11 +922,13 @@ def popup_chrome_qss(tokens: ThemeTokens | None = None, *, theme_name: str | Non
     rad = tok.radius_sm
     return (
         f"QToolTip,\n"
+        f"QTipLabel,\n"
         f"QLabel#qtooltip_label {{\n"
+        f"    background: {bg};\n"
         f"    background-color: {bg};\n"
         f"    color: {fg};\n"
         f"    border: 1px solid {brd};\n"
-        f"    border-radius: {rad}px;\n"
+        f"    border-radius: 0px;\n"
         f"    padding: 4px 8px;\n"
         f"    font-family: 'Segoe UI', sans-serif;\n"
         f"    font-style: normal;\n"
@@ -999,11 +1015,12 @@ def completer_popup_qss(
 def _build_tooltip_qss(tok: ThemeTokens) -> str:
     brd = tok.border_subtle or tok.border_strong
     return (
-        f"QToolTip, QLabel#qtooltip_label {{ "
+        f"QToolTip, QTipLabel, QLabel#qtooltip_label {{ "
+        f"background: {tok.bg_elevated}; "
         f"background-color: {tok.bg_elevated}; "
         f"color: {tok.text_primary}; "
         f"border: 1px solid {brd}; "
-        f"border-radius: {tok.radius_sm}px; "
+        f"border-radius: 0px; "
         f"padding: 4px 8px; "
         f"font-family: 'Segoe UI', sans-serif; "
         f"font-style: normal; "
@@ -1051,8 +1068,9 @@ def sync_app_tooltip_chrome(app: Any, tokens: ThemeTokens | None = None, *, them
     if cur_app is None:
         return
     try:
-        # Disable Qt's QRollEffect tooltip animation which can snapshot a black frame on Windows 11.
+        # Disable Qt's tooltip roll/fade animations which can snapshot a black frame on Windows 11.
         cur_app.setEffectEnabled(Qt.UIEffect.UI_AnimateTooltip, False)
+        cur_app.setEffectEnabled(Qt.UIEffect.UI_FadeTooltip, False)
     except Exception:
         pass
     tok = tokens or get_theme_tokens(theme_name or getattr(cur_app, "_active_theme_name", None))
@@ -1067,10 +1085,10 @@ def sync_app_tooltip_chrome(app: Any, tokens: ThemeTokens | None = None, *, them
         if _is_tooltip_label_widget(w):
             try:
                 w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+                w.setAutoFillBackground(False)
                 w.setPalette(_apply_tooltip_palette_roles(w.palette(), tok))
-                w.setStyleSheet("")
-                w.setStyleSheet(tooltip_qss)
-                w.setAutoFillBackground(True)
+                if w.styleSheet() != tooltip_qss:
+                    w.setStyleSheet(tooltip_qss)
             except Exception:
                 pass
 
@@ -1141,14 +1159,12 @@ def install_universal_tooltip_filter(app: object = None) -> object:
                 try:
                     if isinstance(obj, QWidget):
                         obj.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+                        obj.setAutoFillBackground(False)
                     pal = _apply_tooltip_palette_roles(obj.palette(), tok)
                     obj.setPalette(pal)
                     QToolTip.setPalette(pal)
                     if obj.styleSheet() != tooltip_qss:
-                        obj.setStyleSheet("")
                         obj.setStyleSheet(tooltip_qss)
-                    if isinstance(obj, QWidget):
-                        obj.setAutoFillBackground(True)
                     if ev_type == QEvent.Type.Show and isinstance(obj, QWidget):
                         obj.adjustSize()
                 except Exception:

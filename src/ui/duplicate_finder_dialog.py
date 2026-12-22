@@ -1704,11 +1704,12 @@ class DuplicateFinderView(QWidget):
             return sorted(groups_list, key=lambda g: (str(g.items[0].folder_path).lower() if g.items else "", _item_sort_tuple(g)))
         if group_by == "month":
             def _month_sort_key(g: DuplicateGroup) -> tuple[int, int]:
-                ts = max(((it.date_taken if it.date_taken > 0 else it.mtime) for it in g.items), default=0.0)
-                if ts > 0:
-                    import datetime
-                    dt = datetime.datetime.fromtimestamp(ts)
-                    return (-dt.year, -dt.month)
+                ts = max(((it.date_taken if (it.date_taken is not None and it.date_taken != 0) else it.mtime) for it in g.items), default=0.0)
+                if ts is not None and ts != 0:
+                    from src.utils.runtime_helpers import safe_fromtimestamp
+                    dt = safe_fromtimestamp(ts)
+                    if dt is not None:
+                        return (-dt.year, -dt.month)
                 return (9999, 99)
             return sorted(groups_list, key=lambda g: (_month_sort_key(g), _item_sort_tuple(g)))
         return sorted(groups_list, key=_item_sort_tuple)
@@ -2001,11 +2002,12 @@ class DuplicateFinderView(QWidget):
                 b = str(grp.items[0].folder_path) if grp.items else ""
                 return b, (b if b else "Unknown Folder")
             if group_by == "month":
-                ts = max(((it.date_taken if it.date_taken > 0 else it.mtime) for it in grp.items), default=0.0)
-                if ts > 0:
-                    import datetime
-                    dt = datetime.datetime.fromtimestamp(ts)
-                    return (dt.year, dt.month), dt.strftime("%B %Y")
+                ts = max(((it.date_taken if (it.date_taken is not None and it.date_taken != 0) else it.mtime) for it in grp.items), default=0.0)
+                if ts is not None and ts != 0:
+                    from src.utils.runtime_helpers import safe_fromtimestamp
+                    dt = safe_fromtimestamp(ts)
+                    if dt is not None:
+                        return (dt.year, dt.month), dt.strftime("%B %Y")
                 return (0, 0), "Unknown Date"
             return None, ""
 

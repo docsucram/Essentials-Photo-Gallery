@@ -328,10 +328,19 @@ def _season_ts_bounds(season: str, year: int) -> tuple[int, int]:
 
 
 def _local_day_ts_bounds(start_d: date, end_d: date) -> tuple[int, int]:
-    """Return local-time unix epoch bounds covering start_d 00:00:00 through end_d 23:59:59."""
-    t0 = int(datetime(start_d.year, start_d.month, start_d.day, 0, 0, 0).timestamp())
-    t1 = int(datetime(end_d.year, end_d.month, end_d.day, 23, 59, 59).timestamp())
-    return t0, t1
+    """Return unix epoch bounds covering start_d 00:00:00 through end_d 23:59:59.
+
+    Uses UTC math when local ``datetime.timestamp()`` raises OSError (e.g.
+    pre-1970 dates on Windows).
+    """
+    try:
+        t0 = int(datetime(start_d.year, start_d.month, start_d.day, 0, 0, 0).timestamp())
+        t1 = int(datetime(end_d.year, end_d.month, end_d.day, 23, 59, 59).timestamp())
+        return t0, t1
+    except (OSError, OverflowError, ValueError):
+        t0 = int(datetime(start_d.year, start_d.month, start_d.day, 0, 0, 0, tzinfo=timezone.utc).timestamp())
+        t1 = int(datetime(end_d.year, end_d.month, end_d.day, 23, 59, 59, tzinfo=timezone.utc).timestamp())
+        return t0, t1
 
 
 def _entity_alts_for_phrase(key: str, idx: CatalogEntityIndex) -> list[tuple[str, str]]:

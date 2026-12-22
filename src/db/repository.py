@@ -118,6 +118,7 @@ GROUP_BY_CRITERIA: tuple[tuple[str, str], ...] = (
 # Single source of truth for View -> Sort by, SearchScopeBar Sort, and Grid right-click -> Sort by
 SORT_BY_CRITERIA: tuple[tuple[str, str], ...] = (
     ("Date taken", "date"),
+    ("Date added", "added_at"),
     ("Name", "name"),
     ("Rating", "rating"),
     ("File size", "size"),
@@ -536,6 +537,69 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             """
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def get_folders_with_picasa_state(self) -> list[dict[str, Any]]:
+        """Returns folder id, path, and picasa_imported_mtime for active catalog folders."""
+        conn = self.engine.catalog_conn()
+        clause = self._private_folder_clause("f")
+        rows = conn.execute(
+            f"""
+            SELECT f.id, f.path, f.picasa_imported_mtime
+            FROM folders f
+            WHERE {clause}
+            ORDER BY f.path COLLATE NOCASE ASC;
+            """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_picasa_imported_mtimes(self) -> dict[str, int]:
+        """Returns `{norm_folder_key(path): int(picasa_imported_mtime)}` for imported folders."""
+        conn = self.engine.catalog_conn()
+        rows = conn.execute(
+            "SELECT path, picasa_imported_mtime FROM folders WHERE picasa_imported_mtime IS NOT NULL;"
+        ).fetchall()
+        out: dict[str, int] = {}
+        for r in rows:
+            nk = os.path.normcase(os.path.normpath(str(r[0])))
+            try:
+                out[nk] = int(r[1])
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def mark_picasa_folders_imported_db(self, folder_mtimes: dict[str, int]) -> int:
+        """Updates `folders.picasa_imported_mtime` for matching normalized paths in one transaction."""
+        if not folder_mtimes:
+            return 0
+        norm_targets: dict[str, int] = {}
+        for k, v in folder_mtimes.items():
+            if not k:
+                continue
+            nk = os.path.normcase(os.path.normpath(str(k)))
+            try:
+                norm_targets[nk] = int(v)
+            except (TypeError, ValueError):
+                norm_targets[nk] = 0
+        if not norm_targets:
+            return 0
+        updated = 0
+        with self.engine.write_lock:
+            conn = self.engine.catalog_conn()
+            rows = conn.execute("SELECT id, path FROM folders;").fetchall()
+            updates: list[tuple[int, int]] = []
+            for r in rows:
+                fid = int(r[0])
+                nk = os.path.normcase(os.path.normpath(str(r[1])))
+                if nk in norm_targets:
+                    updates.append((norm_targets[nk], fid))
+            if updates:
+                conn.executemany(
+                    "UPDATE folders SET picasa_imported_mtime = ? WHERE id = ?;",
+                    updates,
+                )
+                conn.commit()
+                updated = len(updates)
+        return updated
 
     def get_all_folders_with_policies(self) -> list[dict[str, Any]]:
         """Returns all folders (including excluded and private) for the Folder Manager Dialog."""
@@ -1122,14 +1186,14 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 res = cur.execute(
                     """
                     INSERT INTO media (
-                        folder_id, filename, ext, size, mtime, date_taken,
+                        folder_id, filename, ext, size, mtime, date_taken, added_at,
                         rating, flag, width, height, orientation,
                         lat, lon, location_name, location_country, location_state, location_city,
                         caption, camera_make, camera_model, lens_model, author, exposure_time,
                         f_number, focal_length, focal_length_35mm, iso, published,
                         is_video, duration_ms, video_codec, video_fps, metadata_dirty
                     ) VALUES (
-                        :folder_id, :filename, :ext, :size, :mtime, :date_taken,
+                        :folder_id, :filename, :ext, :size, :mtime, :date_taken, :added_at,
                         :rating, :flag, :width, :height, :orientation,
                         :lat, :lon, :location_name, :location_country, :location_state, :location_city,
                         :caption, :camera_make, :camera_model, :lens_model, :author, :exposure_time,
@@ -1139,6 +1203,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                     ON CONFLICT(folder_id, filename) DO UPDATE SET
                         size = excluded.size,
                         mtime = excluded.mtime,
+                        added_at = COALESCE(media.added_at, excluded.added_at),
                         date_taken = CASE
                             WHEN excluded.date_taken IS NOT NULL THEN excluded.date_taken
                             WHEN media.date_taken < 315532800 AND (media.is_video = 1 OR media.date_taken < -2000000000) THEN NULL
@@ -1187,6 +1252,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                         "size": r.get("size", 0),
                         "mtime": r.get("mtime", 0),
                         "date_taken": r.get("date_taken"),
+                        "added_at": int(r["added_at"]) if r.get("added_at") is not None else int(time.time()),
                         "rating": r.get("rating", 0),
                         "flag": r.get("flag", 0),
                         "width": r.get("width"),
@@ -1758,6 +1824,9 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         elif sort_mode == "media_type":
             sort_dir = "ASC" if is_sort_rev else "DESC"
             sort_expr = "m.is_video"
+        elif sort_mode in ("added_at", "date_added"):
+            sort_dir = "ASC" if is_sort_rev else "DESC"
+            sort_expr = "COALESCE(m.added_at, m.mtime, 0)"
         elif sort_mode in ("date_modified", "mtime"):
             sort_dir = "ASC" if is_sort_rev else "DESC"
             sort_expr = "COALESCE(m.mtime, 0)"

@@ -61,17 +61,15 @@ def _resolve_theme_tokens(parent: QWidget | None = None) -> ThemeTokens:
 
 
 def _fmt_ts(ts: int) -> str:
-    try:
-        return datetime.fromtimestamp(int(ts)).strftime("%Y-%m-%d %H:%M:%S")
-    except Exception:
-        return "-"
+    from src.utils.runtime_helpers import safe_fromtimestamp
+    dt = safe_fromtimestamp(int(ts))
+    return dt.strftime("%Y-%m-%d %H:%M:%S") if dt is not None else "-"
 
 
 def _fmt_short_ts(ts: int) -> str:
-    try:
-        return datetime.fromtimestamp(int(ts)).strftime("%b %d, %H:%M:%S")
-    except Exception:
-        return "-"
+    from src.utils.runtime_helpers import safe_fromtimestamp
+    dt = safe_fromtimestamp(int(ts))
+    return dt.strftime("%b %d, %H:%M:%S") if dt is not None else "-"
 
 
 class _SortableTableItem(QTableWidgetItem):

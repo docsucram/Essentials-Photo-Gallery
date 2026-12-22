@@ -242,10 +242,8 @@ def _ts_to_local_dt(raw_ts: int | float | None) -> datetime.datetime | None:
     sec = _normalize_ts_seconds(raw_ts)
     if sec is None:
         return None
-    try:
-        return datetime.datetime.fromtimestamp(sec)
-    except (OSError, OverflowError, ValueError):
-        return None
+    from src.utils.runtime_helpers import safe_fromtimestamp
+    return safe_fromtimestamp(sec)
 
 
 def _visibility_where_clauses(

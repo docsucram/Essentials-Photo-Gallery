@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from src.core.date_repair import parse_date_from_filename
-from src.utils.paths import is_cloud_only_file
+from src.utils.paths import is_cloud_only_file, is_cloud_only_stat
 from src.utils.wpd_mtp import (
     MtpDeviceSession,
     MtpDisconnectedError,
@@ -459,28 +459,56 @@ def _disambiguate_duplicate_labels(sources: list[ImportSourceInfo]) -> None:
                 src.label = f"{base_label} ({qual})"
 
 
-def _discover_cloud_upload_folders() -> list[ImportSourceInfo]:
-    """Detects OneDrive, Dropbox, Google Drive, iCloud Photos, and local Camera Roll folders if present."""
-    found: list[ImportSourceInfo] = []
-    seen: set[str] = set()
-    home = Path.home()
+_HIDDEN_OR_SYSTEM_CLOUD_DIRS: frozenset[str] = frozenset(
+    {
+        ".dropbox.cache",
+        ".tmp.drivedownload",
+        ".tmp.driveupload",
+        ".picasaoriginals",
+        ".originalfiles",
+        "$recycle.bin",
+        "system volume information",
+        ".git",
+        "__pycache__",
+        "desktop.ini",
+    }
+)
 
-    candidates: list[tuple[str, str, Path, Path | None]] = []
 
-    # 1. OneDrive (Camera Roll / Saved Pictures)
-    onedrive_roots: list[tuple[str, Path]] = []
+def list_cloud_subfolders(parent: Path) -> list[tuple[str, Path]]:
+    """Lists immediate non-hidden child folders via `os.scandir()` without hydrating files."""
+    items: list[tuple[str, Path]] = []
+    try:
+        with os.scandir(parent) as it:
+            for entry in it:
+                name = entry.name
+                low = name.lower()
+                if not name or name.startswith(".") or low in _HIDDEN_OR_SYSTEM_CLOUD_DIRS:
+                    continue
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                items.append((name, Path(entry.path)))
+    except OSError:
+        return []
+    items.sort(key=lambda pair: pair[0].casefold())
+    return items
+
+
+def _iter_onedrive_roots(home: Path) -> list[tuple[str, Path]]:
+    roots: list[tuple[str, Path]] = []
     for env_key in ("OneDriveCommercial", "OneDriveConsumer", "OneDrive"):
         base = os.environ.get(env_key)
         if base:
-            onedrive_roots.append((env_key, Path(base)))
-    onedrive_roots.append(("home", home / "OneDrive"))
-    for tag, od_root in onedrive_roots:
-        candidates.append(("OneDrive Camera Roll", f"cloud:onedrive:{tag}:camroll", od_root / "Pictures" / "Camera Roll", od_root))
-        candidates.append(("OneDrive Camera Roll", f"cloud:onedrive:{tag}:camroll_root", od_root / "Camera Roll", od_root))
-        candidates.append(("OneDrive Saved Pictures", f"cloud:onedrive:{tag}:saved", od_root / "Pictures" / "Saved Pictures", od_root))
+            roots.append((env_key, Path(base)))
+    roots.append(("home", home / "OneDrive"))
+    return roots
 
-    # 2. Dropbox (%APPDATA% & %LOCALAPPDATA% info.json + ~/Dropbox)
-    dropbox_roots: list[tuple[str, Path]] = []
+
+def _iter_dropbox_roots(home: Path) -> list[tuple[str, Path]]:
+    roots: list[tuple[str, Path]] = []
     for env_key in ("APPDATA", "LOCALAPPDATA"):
         base = os.environ.get(env_key)
         if not base:
@@ -492,45 +520,131 @@ def _discover_cloud_upload_folders() -> list[ImportSourceInfo]:
                 for acct_key in ("personal", "business"):
                     acct = data.get(acct_key)
                     if isinstance(acct, dict) and acct.get("path"):
-                        dropbox_roots.append((f"{env_key.lower()}_{acct_key}", Path(acct["path"])))
+                        roots.append((f"{env_key.lower()}_{acct_key}", Path(acct["path"])))
             except Exception:
                 pass
-    dropbox_roots.append(("home", home / "Dropbox"))
-    for tag, db_root in dropbox_roots:
-        candidates.append(("Dropbox Camera Uploads", f"cloud:dropbox:{tag}:uploads", db_root / "Camera Uploads", db_root))
-        candidates.append(("Dropbox Photos", f"cloud:dropbox:{tag}:photos", db_root / "Photos", db_root))
+    roots.append(("home", home / "Dropbox"))
+    return roots
 
-    # 3. Google Drive (mounted drive roots + ~/Google Drive + ~/My Drive)
-    gdrive_roots: list[tuple[str, Path]] = []
+
+def _iter_gdrive_roots(home: Path) -> list[tuple[str, Path]]:
+    roots: list[tuple[str, Path]] = []
     if sys.platform == "win32":
         try:
             bitmask = ctypes.windll.kernel32.GetLogicalDrives()
-            for idx in range(26):
+            for idx in range(3, 26):  # D: through Z:
                 if not (bitmask & (1 << idx)):
                     continue
                 letter = string.ascii_uppercase[idx]
                 my_drive = Path(f"{letter}:\\My Drive")
                 try:
                     if my_drive.is_dir():
-                        gdrive_roots.append((f"drive_{letter}", my_drive))
+                        roots.append((f"drive_{letter}", my_drive))
                 except OSError:
                     continue
         except Exception:
             pass
-    gdrive_roots.append(("home_gd", home / "Google Drive"))
-    gdrive_roots.append(("home_md", home / "My Drive"))
-    for tag, gd_root in gdrive_roots:
-        candidates.append(("Google Photos", f"cloud:gdrive:{tag}:gphotos", gd_root / "Google Photos", gd_root))
-        candidates.append(("Google Drive Camera Uploads", f"cloud:gdrive:{tag}:uploads", gd_root / "Camera Uploads", gd_root))
-        candidates.append(("Google Drive Photos", f"cloud:gdrive:{tag}:photos", gd_root / "Photos", gd_root))
+    gd_home_md = home / "Google Drive" / "My Drive"
     gd_home = home / "Google Drive"
-    if gd_home.is_dir() and _dir_has_media_or_subfolders(gd_home):
-        candidates.append(("Google Drive", "cloud:gdrive:home_root", gd_home, gd_home))
+    md_home = home / "My Drive"
+    try:
+        if gd_home_md.is_dir():
+            roots.append(("home_gd_md", gd_home_md))
+        elif gd_home.is_dir():
+            roots.append(("home_gd", gd_home))
+    except OSError:
+        pass
+    roots.append(("home_md", md_home))
+    return roots
+
+
+def _iter_icloud_roots(home: Path) -> list[tuple[str, Path]]:
+    return [("home", home / "Pictures" / "iCloud Photos")]
+
+
+def discover_cloud_roots() -> list[tuple[str, str, Path]]:
+    """
+    Returns deduplicated detected cloud provider roots as `(provider_key, display_name, root_path)`
+    for `"onedrive"`, `"dropbox"`, `"gdrive"`, and `"icloud"`.
+    """
+    home = Path.home()
+    found: list[tuple[str, str, Path]] = []
+    seen: set[str] = set()
+    groups: list[tuple[str, str, list[tuple[str, Path]]]] = [
+        ("onedrive", "OneDrive", _iter_onedrive_roots(home)),
+        ("dropbox", "Dropbox", _iter_dropbox_roots(home)),
+        ("gdrive", "Google Drive", _iter_gdrive_roots(home)),
+        ("icloud", "iCloud", _iter_icloud_roots(home)),
+    ]
+    for provider_key, display_name, candidates in groups:
+        for _tag, root_path in candidates:
+            try:
+                if not root_path.is_dir():
+                    continue
+                norm = _real_path_key(root_path)
+                if norm in seen:
+                    continue
+                seen.add(norm)
+                found.append((provider_key, display_name, root_path))
+            except OSError:
+                continue
+    return found
+
+
+def _discover_cloud_upload_folders() -> list[ImportSourceInfo]:
+    """Detects OneDrive, Dropbox, Google Drive, iCloud Photos, and local Camera Roll folders if present."""
+    found: list[ImportSourceInfo] = []
+    seen: set[str] = set()
+    home = Path.home()
+
+    candidates: list[tuple[str, str, Path, Path | None]] = []
+
+    # 1. OneDrive (Camera Roll / Saved Pictures)
+    for tag, od_root in _iter_onedrive_roots(home):
+        candidates.append(("OneDrive Camera Roll", f"cloud:onedrive:{tag}:camroll", od_root / "Pictures" / "Camera Roll", od_root))
+        candidates.append(("OneDrive Camera Roll", f"cloud:onedrive:{tag}:camroll_root", od_root / "Camera Roll", od_root))
+        candidates.append(("OneDrive Saved Pictures", f"cloud:onedrive:{tag}:saved", od_root / "Pictures" / "Saved Pictures", od_root))
+
+    # 2. Dropbox (%APPDATA% & %LOCALAPPDATA% info.json + ~/Dropbox)
+    seen_db_roots: set[str] = set()
+    for tag, db_root in _iter_dropbox_roots(home):
+        try:
+            if not db_root.is_dir():
+                continue
+            rnorm = _real_path_key(db_root)
+            if rnorm in seen_db_roots:
+                continue
+            seen_db_roots.add(rnorm)
+        except OSError:
+            continue
+        for child_name, child_path in list_cloud_subfolders(db_root):
+            low = child_name.lower()
+            if low.startswith("camera upload") or low in ("photos", "pictures"):
+                slug = re.sub(r"[^a-z0-9]+", "_", low).strip("_") or "folder"
+                candidates.append((f"Dropbox {child_name}", f"cloud:dropbox:{tag}:{slug}", child_path, db_root))
+
+    # 3. Google Drive (mounted drive roots D:-Z: + ~/Google Drive[/My Drive] + ~/My Drive)
+    seen_gd_roots: set[str] = set()
+    for tag, gd_root in _iter_gdrive_roots(home):
+        try:
+            if not gd_root.is_dir():
+                continue
+            rnorm = _real_path_key(gd_root)
+            if rnorm in seen_gd_roots:
+                continue
+            seen_gd_roots.add(rnorm)
+        except OSError:
+            continue
+        for child_name, child_path in list_cloud_subfolders(gd_root):
+            low = child_name.lower()
+            if low == "google photos" or low.startswith("camera upload") or low in ("photos", "pictures"):
+                slug = re.sub(r"[^a-z0-9]+", "_", low).strip("_") or "folder"
+                candidates.append((f"Google Drive {child_name}", f"cloud:gdrive:{tag}:{slug}", child_path, gd_root))
 
     # 4. iCloud Photos & local Camera Roll / Samsung Gallery
-    icloud_root = home / "Pictures" / "iCloud Photos"
-    candidates.append(("iCloud Photos", "cloud:icloud:photos", icloud_root / "Photos", icloud_root))
-    candidates.append(("iCloud Photos Downloads", "cloud:icloud:downloads", icloud_root / "Downloads", icloud_root))
+    for _tag, icloud_root in _iter_icloud_roots(home):
+        candidates.append(("iCloud Photos", "cloud:icloud:photos", icloud_root / "Photos", icloud_root))
+        candidates.append(("iCloud Photos Downloads", "cloud:icloud:downloads", icloud_root / "Downloads", icloud_root))
     candidates.append(("Samsung Gallery", "cloud:samsung:gallery", home / "Pictures" / "Samsung Gallery", home / "Pictures" / "Samsung Gallery"))
     candidates.append(("Camera Roll", "cloud:local:camroll", home / "Pictures" / "Camera Roll", home / "Pictures"))
 
@@ -734,11 +848,26 @@ def classify_duplicate_status(
 # Cloud-safe folder scanner & RAW+JPEG pairing
 # ---------------------------------------------------------------------------
 
+def is_cloud_streaming_path(path: Path | str) -> bool:
+    """
+    Returns True for virtual/streaming cloud paths (e.g. Google Drive for Desktop `My Drive`)
+    where opening files during directory scans triggers synchronous network downloads.
+    """
+    try:
+        parts = [p.lower() for p in Path(path).parts]
+    except Exception:
+        return False
+    if "my drive" in parts or "google drive" in parts:
+        return True
+    return False
+
+
 def scan_folder_candidates(
     source_dir: Path | str,
     dedup_index: Mapping[str, Any] | None = None,
     *,
     source_key: str | None = None,
+    skip_exif_reads: bool = False,
     cancel_check: Callable[[], bool] | None = None,
     progress_cb: Callable[[int], None] | None = None,
 ) -> list[ImportCandidate]:
@@ -746,11 +875,14 @@ def scan_folder_candidates(
     Scans `source_dir` recursively for supported photos & videos.
     Cloud-only placeholders are detected BEFORE any file open / EXIF read so
     OneDrive/Dropbox Files On-Demand items are never hydrated during scan.
+    Virtual streaming cloud folders (such as Google Drive `My Drive`) also skip
+    per-file EXIF opens so scanning does not trigger network downloads.
     """
     root = Path(source_dir)
     if not root.is_dir():
         return []
 
+    eff_skip_exif = bool(skip_exif_reads or is_cloud_streaming_path(root))
     eff_source_key = source_key or f"folder:{os.path.normcase(os.path.normpath(str(root)))}"
     results: list[ImportCandidate] = []
     scanned = 0
@@ -779,7 +911,7 @@ def scan_folder_candidates(
                 continue
 
             file_size = int(st.st_size)
-            cloud_only = is_cloud_only_file(fpath)
+            cloud_only = is_cloud_only_stat(st)
             is_video = ext in SUPPORTED_VIDEO_EXTS
             is_raw = ext in RAW_EXT_SET
 
@@ -788,7 +920,7 @@ def scan_folder_candidates(
             gps_lat: float | None = None
             gps_lon: float | None = None
 
-            if not cloud_only and not is_video:
+            if not eff_skip_exif and not cloud_only and not is_video:
                 exif_dt, camera_model, gps_lat, gps_lon = _read_local_exif_metadata(fpath)
                 dt = exif_dt
 

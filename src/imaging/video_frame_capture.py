@@ -49,12 +49,14 @@ def _build_exif_bytes(
         exif_ifd: dict[int, Any] = {}
         gps_ifd: dict[int, Any] = {}
 
-        if date_taken_ts is not None:
-            dt = datetime.datetime.fromtimestamp(int(date_taken_ts))
-            dt_bytes = dt.strftime("%Y:%m:%d %H:%M:%S").encode("ascii")
-            zeroth[piexif.ImageIFD.DateTime] = dt_bytes
-            exif_ifd[piexif.ExifIFD.DateTimeOriginal] = dt_bytes
-            exif_ifd[piexif.ExifIFD.DateTimeDigitized] = dt_bytes
+        if date_taken_ts is not None and date_taken_ts != 0:
+            from src.utils.runtime_helpers import safe_fromtimestamp
+            dt = safe_fromtimestamp(int(date_taken_ts))
+            if dt is not None:
+                dt_bytes = dt.strftime("%Y:%m:%d %H:%M:%S").encode("ascii")
+                zeroth[piexif.ImageIFD.DateTime] = dt_bytes
+                exif_ifd[piexif.ExifIFD.DateTimeOriginal] = dt_bytes
+                exif_ifd[piexif.ExifIFD.DateTimeDigitized] = dt_bytes
 
         if lat is not None and lon is not None:
             gps_ifd[piexif.GPSIFD.GPSLatitudeRef] = b"N" if float(lat) >= 0 else b"S"
@@ -68,15 +70,17 @@ def _build_exif_bytes(
         pass
 
     # Fallback: Pillow native Exif (DateTimeOriginal)
-    if date_taken_ts is not None:
+    if date_taken_ts is not None and date_taken_ts != 0:
         try:
-            dt = datetime.datetime.fromtimestamp(int(date_taken_ts))
-            dt_str = dt.strftime("%Y:%m:%d %H:%M:%S")
-            ex = Image.Exif()
-            ex[306] = dt_str    # DateTime
-            ex[36867] = dt_str  # DateTimeOriginal
-            ex[36868] = dt_str  # DateTimeDigitized
-            return ex.tobytes()
+            from src.utils.runtime_helpers import safe_fromtimestamp
+            dt = safe_fromtimestamp(int(date_taken_ts))
+            if dt is not None:
+                dt_str = dt.strftime("%Y:%m:%d %H:%M:%S")
+                ex = Image.Exif()
+                ex[306] = dt_str    # DateTime
+                ex[36867] = dt_str  # DateTimeOriginal
+                ex[36868] = dt_str  # DateTimeDigitized
+                return ex.tobytes()
         except Exception:
             pass
     return None

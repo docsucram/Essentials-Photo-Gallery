@@ -433,18 +433,4 @@ def navigate_to_catalog_folder(mw, folder_path: str) -> None:
 
     if mw.central_stack.currentWidget() != mw.grid_view:
         mw.show_grid_view()
-    mw.left_nav_dock.clear_all_filters(emit_signal=False)
-    mw._search_text = ""
-    if hasattr(mw, "scope_bar"):
-        mw.scope_bar.clear_search_input()
-    if hasattr(mw, "ribbon") and hasattr(mw.ribbon, "search_input") and mw.ribbon.search_input is not None:
-        mw.ribbon.search_input.clear()
-    mw._active_map_media_ids = None
-    mw._active_bbox = None
-    mw._active_map_location_label = None
-    mw._active_date_range = None
-    mw._active_similar_seed_id = None
-    mw._active_similar_order = None
-    mw._favourites_only = False
-    mw._stacks_only = False
     mw.left_nav_dock.select_folder(matched_id)

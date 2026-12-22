@@ -12,10 +12,12 @@ from datetime import datetime, timezone
 from typing import Any
 
 from src.core.query_parser import ParsedSearchQuery
+from src.utils.runtime_helpers import safe_fromtimestamp
 
 
 def _ts_to_ymd(ts: int) -> str:
-    return datetime.fromtimestamp(int(ts)).strftime("%Y-%m-%d")
+    dt = safe_fromtimestamp(int(ts), utc=True)
+    return dt.strftime("%Y-%m-%d") if dt is not None else ""
 
 
 def _fmt_mb(num_bytes: int) -> str:

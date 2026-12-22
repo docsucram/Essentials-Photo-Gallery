@@ -41,3 +41,10 @@
 - Keep `<details>` technical changelogs in `RELEASES.md` concise and state-based (net technical changes since the previous release, grouped by subsystem). Consolidate into existing subsystem bullets instead of appending "Pass 1/2/3" history, superseded intermediate steps, LOC/ratchet counts, boilerplate threading flags, or individual test/fixture names; refresh the release intro paragraph whenever headline features change.
 - Write concise, present-tense docstrings and comments describing what a module currently does using **Essentials Photo Gallery**; never reference `PhotoGallery64`, `SPEC.md`, `docs/reference_ui/`, or `"clone of / modeled on WLPG"`.
 
+## Release & CI/CD
+
+- Releases are built and published **automatically via GitHub Actions** — do NOT run or instruct the user to run `1_build_exe.bat`, `2_test_exe.bat`, `3_build_installer.bat`, or `gh release create` to cut a release.
+- **Windows Installer & GitHub Release:** Pushing a tag (`git tag vX.Y.Z && git push origin vX.Y.Z`) automatically triggers **`Build & Release Windows Installer`** (`.github/workflows/release.yml`), which builds `EssentialsPhotoGallery_Setup_x64.exe`, publishes the GitHub Release using the matching section of `RELEASES.md`, and attaches the installer (~11–12 min).
+- **Website:** Pushing to `main` automatically triggers **`Deploy Website to GitHub Pages`** (`.github/workflows/pages.yml`), rebuilding and deploying `site/` with the updated `RELEASES.md`.
+- Local `.bat` build scripts (`1_build_exe.bat`, `2_test_exe.bat`, `3_build_installer.bat`) are strictly for optional local debugging only.
+

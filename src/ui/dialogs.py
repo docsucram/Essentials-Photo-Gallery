@@ -787,13 +787,13 @@ class AppSettingsDialog(QDialog):
 
         # Import behaviour checkboxes (wired directly to live Import Workspace settings)
         self.chk_hide_imported = QCheckBox(
-            "Hide already imported files by default", imp_group
+            "Show only new items by default (hide already imported)", imp_group
         )
-        raw_hide = app_settings.value("import/hide_imported", True)
-        hide_default = raw_hide if isinstance(raw_hide, bool) else str(raw_hide).strip().lower() not in ("false", "0", "no")
+        raw_hide = app_settings.value("import/hide_imported", False)
+        hide_default = raw_hide if isinstance(raw_hide, bool) else str(raw_hide).strip().lower() in ("true", "1", "yes")
         self.chk_hide_imported.setChecked(hide_default)
         self.chk_hide_imported.setToolTip(
-            "Hides files on your source device or folder that are already in your catalog or import history."
+            "When unchecked (default), already-imported items remain visible, dimmed and unchecked with an 'In library' label."
         )
 
         self.chk_delete_after_import = QCheckBox(
@@ -854,20 +854,13 @@ class AppSettingsDialog(QDialog):
 
         picasa_btn_row = QHBoxLayout()
         picasa_btn_row.setSpacing(8)
-        self.btn_import_picasa = QPushButton("Import Picasa Metadata...", picasa_group)
-        self.btn_import_picasa.setMinimumWidth(175)
+        self.btn_import_picasa = QPushButton("Import from Google Picasa…", picasa_group)
+        self.btn_import_picasa.setMinimumWidth(210)
         self.btn_import_picasa.setToolTip(
-            "Brings in stars, captions, tags, people, and albums from Google Picasa folders so you don't lose past organization (reads .picasa.ini files)."
+            "Scan your library or a specific folder for Google Picasa metadata (.picasa.ini) and import stars, captions, tags, people, and albums."
         )
-        self.btn_import_picasa.clicked.connect(self.picasa_import_requested.emit)
+        self.btn_import_picasa.clicked.connect(self.picasa_folders_requested.emit)
         picasa_btn_row.addWidget(self.btn_import_picasa)
-        self.btn_view_picasa_folders = QPushButton("View Picasa Folders...", picasa_group)
-        self.btn_view_picasa_folders.setMinimumWidth(160)
-        self.btn_view_picasa_folders.setToolTip(
-            "Lists all library folders that contain Picasa metadata so you can check import status or import individual folders."
-        )
-        self.btn_view_picasa_folders.clicked.connect(self.picasa_folders_requested.emit)
-        picasa_btn_row.addWidget(self.btn_view_picasa_folders)
         picasa_btn_row.addStretch(1)
         picasa_lay.addLayout(picasa_btn_row)
         v_imp.addWidget(picasa_group)
@@ -1965,7 +1958,7 @@ class AppSettingsDialog(QDialog):
             g_idx = self.cmb_import_group_by.findData("date")
             self.cmb_import_group_by.setCurrentIndex(g_idx if g_idx >= 0 else 0)
         if hasattr(self, "chk_hide_imported"):
-            self.chk_hide_imported.setChecked(True)
+            self.chk_hide_imported.setChecked(False)
         if hasattr(self, "chk_delete_after_import"):
             self.chk_delete_after_import.setChecked(False)
         self._update_import_example()
@@ -4198,9 +4191,10 @@ class FirstRunSetupWizard(QDialog):
         self._lama_model_installed: bool = bool(lama_model_installed)
         self._step_index: int = 0
 
-        from PySide6.QtWidgets import QFileDialog, QListWidget, QRadioButton, QStackedWidget
+        from PySide6.QtWidgets import QFileDialog, QListWidget, QListWidgetItem, QRadioButton, QStackedWidget
 
         self._QFileDialog = QFileDialog
+        self._QListWidgetItem = QListWidgetItem
 
         vbox = QVBoxLayout(self)
         vbox.setContentsMargins(24, 20, 24, 18)
@@ -4233,14 +4227,16 @@ class FirstRunSetupWizard(QDialog):
         hdr.addLayout(hdr_col, 1)
         vbox.addLayout(hdr)
 
-        # Step pills row
+        # Step pills row (clickable buttons)
         step_row = QHBoxLayout()
         step_row.setSpacing(8)
-        self._step_pills: list[QLabel] = []
-        for label_txt in ("1. Appearance", "2. Library & Files", "3. Add-ons"):
-            pill = QLabel(label_txt, self)
-            pill.setAlignment(Qt.AlignCenter)
-            pill.setFixedHeight(26)
+        self._step_pills: list[QPushButton] = []
+        for idx, label_txt in enumerate(("1. Appearance", "2. Library & Files", "3. Add-ons")):
+            pill = QPushButton(label_txt, self)
+            pill.setCursor(Qt.PointingHandCursor)
+            pill.setFocusPolicy(Qt.NoFocus)
+            pill.setFixedHeight(28)
+            pill.clicked.connect(lambda _checked=False, step=idx: self._go_to_step(step))
             step_row.addWidget(pill, 1)
             self._step_pills.append(pill)
         vbox.addLayout(step_row)
@@ -4315,7 +4311,9 @@ class FirstRunSetupWizard(QDialog):
         self.list_folders.setMaximumHeight(110)
         for fp in (initial_folders or []):
             if fp:
-                self.list_folders.addItem(str(fp))
+                item = QListWidgetItem(str(fp))
+                item.setToolTip(str(fp))
+                self.list_folders.addItem(item)
         folder_row.addWidget(self.list_folders, 1)
 
         f_btns = QVBoxLayout()
@@ -4329,6 +4327,8 @@ class FirstRunSetupWizard(QDialog):
         f_btns.addStretch(1)
         folder_row.addLayout(f_btns)
         p2.addLayout(folder_row)
+        self.list_folders.currentRowChanged.connect(lambda _row: self._sync_remove_folder_btn())
+        self._sync_remove_folder_btn()
 
         lbl_p2_meta = QLabel("How should tags, ratings, and face names be saved?", page2)
         lbl_p2_meta.setObjectName("WizardSectionLabel")
@@ -4346,6 +4346,14 @@ class FirstRunSetupWizard(QDialog):
             self.rad_catalog_only.setChecked(True)
         p2.addWidget(self.rad_catalog_only)
         p2.addWidget(self.rad_write_files)
+
+        lbl_p2_note = QLabel(
+            "Your original folders are never moved or reorganized, and OneDrive cloud-only files are never downloaded.",
+            page2,
+        )
+        lbl_p2_note.setObjectName("WizardSub")
+        lbl_p2_note.setWordWrap(True)
+        p2.addWidget(lbl_p2_note)
         p2.addStretch(1)
         self.stack.addWidget(page2)
 
@@ -4401,51 +4409,56 @@ class FirstRunSetupWizard(QDialog):
             self.theme_preview_changed.emit(self._theme)
 
     def _apply_wizard_theme(self) -> None:
-        is_dark = is_dark_theme(self._theme)
-        bg = "#1B2028" if is_dark else "#FFFFFF"
-        fg = "#E2E8F0" if is_dark else "#0F172A"
-        sub = "#94A3B8" if is_dark else "#475569"
-        card_bg = "#232A35" if is_dark else "#F8FAFC"
-        border = "#334155" if is_dark else "#CBD5E1"
-        div_col = "#2D333B" if is_dark else "#E2E8F0"
+        tok = get_theme_tokens(self._theme)
         self.setStyleSheet(
             f"""
-            QDialog#FirstRunSetupWizard {{ background-color: {bg}; color: {fg}; }}
-            QLabel#WizardTitle {{ font-family: 'Segoe UI'; font-size: 13pt; font-weight: 700; color: {fg}; }}
-            QLabel#WizardSub {{ font-family: 'Segoe UI'; font-size: 9pt; color: {sub}; }}
-            QLabel#WizardSectionLabel {{ font-family: 'Segoe UI'; font-size: 9.5pt; font-weight: 600; color: {fg}; }}
-            QFrame#WizardDivider {{ background-color: {div_col}; border: none; }}
-            QCheckBox, QRadioButton {{ font-family: 'Segoe UI'; font-size: 9pt; color: {fg}; }}
-            QListWidget {{ background-color: {card_bg}; color: {fg}; border: 1px solid {border}; border-radius: 5px; padding: 4px; }}
-            QPushButton {{ font-family: 'Segoe UI'; font-size: 9pt; border-radius: 5px; padding: 6px 14px; background-color: {card_bg}; border: 1px solid {border}; color: {fg}; }}
-            QPushButton:hover {{ border-color: #3B82F6; }}
-            QPushButton#ThemeCardBtn {{ text-align: center; font-weight: 600; border-radius: 8px; padding: 14px; }}
-            QPushButton#ThemeCardBtn:checked {{ border: 2px solid #2563EB; background-color: {'#1E3A5F' if is_dark else '#EFF6FF'}; }}
-            QPushButton#WizardPrimaryBtn {{ background-color: #2563EB; border: 1px solid #1D4ED8; color: #FFFFFF; font-weight: 600; min-width: 84px; }}
-            QPushButton#WizardPrimaryBtn:hover {{ background-color: #1D4ED8; }}
+            QDialog#FirstRunSetupWizard {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }}
+            QLabel#WizardTitle {{ font-family: 'Segoe UI'; font-size: 13pt; font-weight: 700; color: {tok.text_primary}; }}
+            QLabel#WizardSub {{ font-family: 'Segoe UI'; font-size: 9pt; color: {tok.text_secondary}; }}
+            QLabel#WizardSectionLabel {{ font-family: 'Segoe UI'; font-size: 9.5pt; font-weight: 600; color: {tok.text_primary}; }}
+            QFrame#WizardDivider {{ background-color: {tok.border_subtle}; border: none; }}
+            QCheckBox, QRadioButton {{ font-family: 'Segoe UI'; font-size: 9pt; color: {tok.text_primary}; }}
+            QCheckBox:disabled {{ color: {tok.text_secondary}; }}
+            QListWidget {{ background-color: {tok.bg_card}; color: {tok.text_primary}; border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; padding: 4px; }}
+            QPushButton {{ font-family: 'Segoe UI'; font-size: 9pt; border-radius: {tok.radius_sm}px; padding: 6px 14px; background-color: {tok.bg_card}; border: 1px solid {tok.border_subtle}; color: {tok.text_primary}; }}
+            QPushButton:hover {{ border-color: {tok.accent}; }}
+            QPushButton:disabled {{ color: {tok.text_secondary}; border-color: {tok.border_subtle}; }}
+            QPushButton#ThemeCardBtn {{ text-align: center; font-weight: 600; border-radius: {tok.radius_md}px; padding: 14px; }}
+            QPushButton#ThemeCardBtn:checked {{ border: 2px solid {tok.accent}; background-color: {tok.selection_bg}; color: {tok.selection_text}; }}
+            QPushButton#WizardPrimaryBtn {{ background-color: {tok.accent}; border: 1px solid {tok.accent_hover}; color: {tok.text_on_accent}; font-weight: 600; min-width: 84px; }}
+            QPushButton#WizardPrimaryBtn:hover {{ background-color: {tok.accent_hover}; }}
             """
+            + scrollbar_qss(theme_name=tok.name)
         )
+        from src.ui.options_dialog import update_wizard_addons_theme
+
+        update_wizard_addons_theme(self, tok)
+        if self.isVisible():
+            _apply_dialog_dark_titlebar(self, tok.is_dark)
         self._update_step_pills()
 
     def _update_step_pills(self) -> None:
-        is_dark = is_dark_theme(self._theme)
+        tok = get_theme_tokens(self._theme)
         for idx, pill in enumerate(self._step_pills):
             if idx == self._step_index:
                 pill.setStyleSheet(
-                    "background-color: #2563EB; color: #FFFFFF; border-radius: 4px; "
-                    "font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: 600;"
+                    f"QPushButton {{ background-color: {tok.accent}; color: {tok.text_on_accent}; "
+                    f"border: 1px solid {tok.accent}; border-radius: {tok.radius_sm}px; padding: 2px 8px; "
+                    "font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: 600; }"
                 )
             elif idx < self._step_index:
                 pill.setStyleSheet(
-                    f"background-color: {'#1E3A5F' if is_dark else '#DBEAFE'}; "
-                    f"color: {'#93C5FD' if is_dark else '#1D4ED8'}; border-radius: 4px; "
-                    "font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: 600;"
+                    f"QPushButton {{ background-color: {tok.selection_bg}; color: {tok.selection_text}; "
+                    f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; padding: 2px 8px; "
+                    "font-family: 'Segoe UI'; font-size: 8.5pt; font-weight: 600; }"
+                    f"QPushButton:hover {{ border-color: {tok.accent}; }}"
                 )
             else:
                 pill.setStyleSheet(
-                    f"background-color: {'#232A35' if is_dark else '#F1F5F9'}; "
-                    f"color: {'#94A3B8' if is_dark else '#64748B'}; border-radius: 4px; "
-                    "font-family: 'Segoe UI'; font-size: 8.5pt;"
+                    f"QPushButton {{ background-color: {tok.bg_card}; color: {tok.text_secondary}; "
+                    f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; padding: 2px 8px; "
+                    "font-family: 'Segoe UI'; font-size: 8.5pt; }"
+                    f"QPushButton:hover {{ border-color: {tok.accent}; color: {tok.text_primary}; }}"
                 )
 
     def _update_step_ui(self) -> None:
@@ -4453,6 +4466,12 @@ class FirstRunSetupWizard(QDialog):
         self.btn_back.setVisible(self._step_index > 0)
         self.btn_next.setText("Finish" if self._step_index == 2 else "Next")
         self._update_step_pills()
+
+    def _go_to_step(self, step_index: int) -> None:
+        clamped = max(0, min(2, int(step_index)))
+        if clamped != self._step_index:
+            self._step_index = clamped
+            self._update_step_ui()
 
     def _go_back(self) -> None:
         if self._step_index > 0:
@@ -4466,6 +4485,9 @@ class FirstRunSetupWizard(QDialog):
         else:
             self.accept()
 
+    def _sync_remove_folder_btn(self) -> None:
+        self.btn_remove_folder.setEnabled(self.list_folders.currentRow() >= 0)
+
     def _on_add_folder(self) -> None:
         from src.utils.paths import get_user_pictures_dir
 
@@ -4476,12 +4498,16 @@ class FirstRunSetupWizard(QDialog):
         norm = str(Path(folder))
         existing = {self.list_folders.item(i).text().lower() for i in range(self.list_folders.count())}
         if norm.lower() not in existing:
-            self.list_folders.addItem(norm)
+            item = self._QListWidgetItem(norm)
+            item.setToolTip(norm)
+            self.list_folders.addItem(item)
+            self._sync_remove_folder_btn()
 
     def _on_remove_folder(self) -> None:
         row = self.list_folders.currentRow()
         if row >= 0:
             self.list_folders.takeItem(row)
+            self._sync_remove_folder_btn()
 
     def selected_theme(self) -> str:
         return self._theme
@@ -4499,6 +4525,7 @@ class FirstRunSetupWizard(QDialog):
         return (
             bool(self.chk_find_people.isChecked())
             and (not self._face_models_installed)
+            and bool(self.chk_download_face_models.isEnabled())
             and bool(self.chk_download_face_models.isChecked())
         )
 
@@ -4509,6 +4536,10 @@ class FirstRunSetupWizard(QDialog):
     def download_lama_model_requested(self) -> bool:
         chk = getattr(self, "chk_download_lama_model", None)
         return (not self._lama_model_installed) and bool(chk is not None and chk.isChecked())
+
+    def download_exiftool_requested(self) -> bool:
+        chk = getattr(self, "chk_download_exiftool", None)
+        return (not bool(getattr(self, "_exiftool_installed", False))) and bool(chk is not None and chk.isChecked())
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)

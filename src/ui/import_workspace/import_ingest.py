@@ -138,21 +138,23 @@ def ingest_imported_entries(
         recipe_sig = compute_file_sig(dest_path) if recipe_json else None
 
         with engine.write_lock:
+            import time as _time
             conn = engine.catalog_conn()
             cur = conn.execute(
                 """
                 INSERT INTO media (
-                    folder_id, filename, ext, size, mtime, date_taken,
+                    folder_id, filename, ext, size, mtime, date_taken, added_at,
                     rating, flag, width, height, orientation,
                     lat, lon, caption, camera_make, camera_model, author,
                     exposure_time, f_number, focal_length, iso,
                     is_video, duration_ms, metadata_dirty, is_missing,
                     recipe_json, recipe_file_sig
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                 ON CONFLICT(folder_id, filename) DO UPDATE SET
                     size = excluded.size,
                     mtime = excluded.mtime,
+                    added_at = COALESCE(media.added_at, excluded.added_at),
                     date_taken = COALESCE(excluded.date_taken, media.date_taken),
                     rating = CASE WHEN excluded.rating > 0 THEN excluded.rating ELSE media.rating END,
                     flag = excluded.flag,
@@ -171,6 +173,7 @@ def ingest_imported_entries(
                     int(st.st_size),
                     int(st.st_mtime),
                     date_taken,
+                    int(_time.time()),
                     rating,
                     db_flag,
                     meta.get("width"),

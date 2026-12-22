@@ -279,11 +279,10 @@ class PropertiesDialog(QDialog):
         dim_txt = f"{w} × {h}" if (w and h) else "-"
 
         dt_ts = d.get("date_taken") or d.get("mtime")
-        if dt_ts:
-            try:
-                dt_txt = datetime.fromtimestamp(int(dt_ts)).strftime("%Y-%m-%d %H:%M:%S")
-            except Exception:
-                dt_txt = "-"
+        if dt_ts is not None and dt_ts != 0:
+            from src.utils.runtime_helpers import safe_fromtimestamp
+            _dt = safe_fromtimestamp(int(dt_ts))
+            dt_txt = _dt.strftime("%Y-%m-%d %H:%M:%S") if _dt is not None else "-"
         else:
             dt_txt = "-"
 

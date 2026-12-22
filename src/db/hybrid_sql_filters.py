@@ -580,9 +580,15 @@ def compile_smart_date_rule(
     alias: str = "m",
     year_compiler: Any = None,
 ) -> tuple[str, list[Any]] | None:
-    """Compile Smart Album ``date_taken`` or ``date_modified`` rule into SQL."""
+    """Compile Smart Album ``date_taken``, ``date_added``, or ``date_modified`` rule into SQL."""
     is_modified = raw_field in ("date_modified", "mtime")
-    ts_expr = f"COALESCE({alias}.mtime, 0)" if is_modified else f"COALESCE({alias}.date_taken, {alias}.mtime, 0)"
+    is_added = raw_field in ("date_added", "added_at")
+    if is_added:
+        ts_expr = f"COALESCE({alias}.added_at, {alias}.mtime, 0)"
+    elif is_modified:
+        ts_expr = f"COALESCE({alias}.mtime, 0)"
+    else:
+        ts_expr = f"COALESCE({alias}.date_taken, {alias}.mtime, 0)"
     has_dt = f"({ts_expr} != 0)"
     d_expr = f"date({ts_expr}, 'unixepoch', 'localtime')"
 
@@ -606,7 +612,7 @@ def compile_smart_date_rule(
 
     if not val_str:
         return None
-    if not is_modified and year_compiler is not None and re.fullmatch(r"\d{4}", val_str):
+    if not is_modified and not is_added and year_compiler is not None and re.fullmatch(r"\d{4}", val_str):
         return year_compiler({"field": "year", "op": op, "value": int(val_str)}, alias=alias)
     if op in ("gte", ">=", "after"):
         return f"({has_dt} AND {d_expr} >= ?)", [val_str]

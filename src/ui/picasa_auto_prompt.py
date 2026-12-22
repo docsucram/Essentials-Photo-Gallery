@@ -334,7 +334,8 @@ class PicasaAutoPromptController(QObject):
                 return
             from src.ui.picasa_import_dialog import get_imported_picasa_folders
 
-            if norm in get_imported_picasa_folders():
+            repo_ref = getattr(self._win, "catalog_repo", None)
+            if norm in get_imported_picasa_folders(repo=repo_ref):
                 return
             self._inflight_roots.add(norm)
         except Exception:
@@ -517,7 +518,8 @@ class PicasaAutoPromptController(QObject):
         from src.ui.picasa_import_dialog import mark_picasa_folders_imported
 
         if imported_dirs:
-            mark_picasa_folders_imported(imported_dirs)
+            repo_ref = getattr(self._win, "catalog_repo", None)
+            mark_picasa_folders_imported(imported_dirs, repo=repo_ref)
         if int(stats.get("faces", 0) or 0) > 0 and hasattr(self._win, "_start_async_avatar_backfill"):
             self._win._start_async_avatar_backfill()
         if hasattr(self._win, "refresh_navigation_and_autocomplete"):
@@ -536,3 +538,167 @@ class PicasaAutoPromptController(QObject):
                     f"({stats['stars']} ♥, {stats['tags']} tags, {stats['faces']} faces, {stats['albums']} albums)",
                     6000,
                 )
+
+
+class PicasaLibraryBannerController(QObject):
+    """Lightweight stat-only post-startup check that shows a quiet banner when library folders have pending Picasa INI metadata."""
+
+    _check_done = Signal(int, object)  # pending_count, err
+
+    def __init__(self, win: Any) -> None:
+        super().__init__(win if isinstance(win, QObject) else None)
+        self._win = win
+        self._dismissed: bool = False
+        self._banner: QFrame | None = None
+        self._active_workers: set[QRunnable] = set()
+        self._check_done.connect(self._on_check_done, Qt.ConnectionType.QueuedConnection)
+
+    def schedule_check(self) -> None:
+        if self._dismissed or "PYTEST_CURRENT_TEST" in os.environ or getattr(self._win, "_is_shutting_down", False):
+            return
+        if get_picasa_auto_import_policy() != PICASA_POLICY_ASK:
+            return
+        self.start_check()
+
+    def start_check(self) -> None:
+        if self._dismissed or getattr(self._win, "_is_shutting_down", False):
+            return
+        engine = getattr(self._win, "engine", None)
+        fallback_repo = getattr(self._win, "catalog_repo", None)
+        if engine is None and fallback_repo is None:
+            return
+
+        def _stat_scan() -> int:
+            from src.core.picasa_importer import find_folder_picasa_ini
+            from src.db.repository import CatalogRepository
+            from src.utils.paths import is_cloud_only_file
+
+            repo = CatalogRepository(engine) if engine is not None else fallback_repo
+            pending = 0
+            try:
+                for f in repo.get_folders_with_picasa_state():
+                    if getattr(self._win, "_is_shutting_down", False):
+                        break
+                    fpath = Path(str(f["path"]))
+                    ini_p = find_folder_picasa_ini(fpath)
+                    if ini_p is None or is_cloud_only_file(ini_p):
+                        continue
+                    raw_prev = f.get("picasa_imported_mtime")
+                    if raw_prev is None:
+                        pending += 1
+                        continue
+                    try:
+                        prev_m = int(raw_prev)
+                        cur_m = int(ini_p.stat().st_mtime)
+                        if cur_m > prev_m:
+                            pending += 1
+                    except (OSError, TypeError, ValueError):
+                        continue
+                return pending
+            finally:
+                if engine is not None:
+                    engine.close_thread_connections()
+
+        w = _FnRunnable(_stat_scan, lambda _r, _e: None)
+
+        def _wrapped(res: Any, err: Any) -> None:
+            self._active_workers.discard(w)
+            try:
+                self._check_done.emit(int(res or 0) if err is None else 0, err)
+            except RuntimeError:
+                pass
+
+        w._done_sig = _wrapped
+        self._active_workers.add(w)
+        QThreadPool.globalInstance().start(w)
+
+    @Slot(int, object)
+    def _on_check_done(self, pending_count: int, err: Any) -> None:
+        if err or pending_count <= 0 or self._dismissed or getattr(self._win, "_is_shutting_down", False):
+            return
+        self.show_banner(pending_count)
+
+    def show_banner(self, pending_count: int) -> None:
+        from src.ui.theme_tokens import button_qss, get_theme_tokens
+
+        win = self._win
+        tok = get_theme_tokens(str(getattr(win, "current_theme", "wlpg_aero") or "wlpg_aero"))
+
+        if self._banner is None:
+            banner = QFrame(win if isinstance(win, QWidget) else None)
+            banner.setObjectName("PicasaDiscoveryBanner")
+            lay = QHBoxLayout(banner)
+            lay.setContentsMargins(14, 7, 10, 7)
+            lay.setSpacing(10)
+
+            lbl = QLabel("", banner)
+            lbl.setObjectName("PicasaDiscoveryBannerLabel")
+            lbl.setWordWrap(False)
+            lay.addWidget(lbl, 1)
+
+            btn_review = QPushButton("Review & Import…", banner)
+            btn_review.clicked.connect(self._on_review_clicked)
+            lay.addWidget(btn_review)
+
+            btn_dismiss = QPushButton("Dismiss", banner)
+            btn_dismiss.clicked.connect(self.dismiss)
+            lay.addWidget(btn_dismiss)
+
+            banner._lbl = lbl  # type: ignore[attr-defined]
+            banner._btn_review = btn_review  # type: ignore[attr-defined]
+            banner._btn_dismiss = btn_dismiss  # type: ignore[attr-defined]
+            self._banner = banner
+
+            # Mount as a quiet non-movable bar at the top of the Gallery window
+            self._toolbar: Any = None
+            if hasattr(win, "addToolBar") and isinstance(win, QWidget):
+                from PySide6.QtWidgets import QToolBar
+
+                if hasattr(win, "addToolBarBreak"):
+                    win.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+                tb = QToolBar("Picasa Discovery", win)
+                tb.setObjectName("PicasaDiscoveryToolBar")
+                tb.setMovable(False)
+                tb.setFloatable(False)
+                tb.setContentsMargins(0, 0, 0, 0)
+                tb.setStyleSheet("QToolBar#PicasaDiscoveryToolBar { border: none; spacing: 0; padding: 0; margin: 0; }")
+                tb.addWidget(banner)
+                win.addToolBar(Qt.ToolBarArea.TopToolBarArea, tb)
+                self._toolbar = tb
+            else:
+                grid_parent = getattr(win, "grid_view", None)
+                if grid_parent is not None and grid_parent.parentWidget() is not None:
+                    p_lay = grid_parent.parentWidget().layout()
+                    if p_lay is not None and hasattr(p_lay, "insertWidget"):
+                        try:
+                            if not type(p_lay).__name__.endswith("StackedLayout"):
+                                p_lay.insertWidget(0, banner)
+                        except Exception:
+                            pass
+
+        banner = self._banner
+        word = "folder" if pending_count == 1 else "folders"
+        banner._lbl.setText(f"Found Google Picasa metadata in {pending_count:,} library {word}")  # type: ignore[attr-defined]
+        banner.setStyleSheet(
+            f"QFrame#PicasaDiscoveryBanner {{ background-color: {tok.bg_card}; "
+            f"border-bottom: 1px solid {tok.border_subtle}; border-top: 1px solid {tok.border_subtle}; }}"
+            f"QLabel#PicasaDiscoveryBannerLabel {{ color: {tok.text_primary}; background: transparent; font-size: 9pt; }}"
+        )
+        banner._btn_review.setStyleSheet(button_qss("primary", theme_name=tok.name, compact=True))  # type: ignore[attr-defined]
+        banner._btn_dismiss.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))  # type: ignore[attr-defined]
+        banner.setVisible(True)
+        if getattr(self, "_toolbar", None) is not None:
+            self._toolbar.setVisible(True)
+
+    def _on_review_clicked(self) -> None:
+        self.dismiss()
+        if hasattr(self._win, "open_picasa_folders_dialog"):
+            self._win.open_picasa_folders_dialog()
+
+    def dismiss(self) -> None:
+        self._dismissed = True
+        if getattr(self, "_toolbar", None) is not None:
+            self._toolbar.setVisible(False)
+        if self._banner is not None:
+            self._banner.setVisible(False)
+

@@ -23,6 +23,7 @@ from PySide6.QtCore import (
     QAbstractListModel,
     QByteArray,
     QBuffer,
+    QEvent,
     QIODevice,
     QModelIndex,
     QObject,
@@ -58,6 +59,7 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
+    QToolTip,
     QWidget,
 )
 
@@ -281,11 +283,33 @@ def _group_check_state(group: ImportGroupData) -> Qt.CheckState:
 
 def _dup_badge_label(status: str) -> str:
     if status == "imported_before":
-        return "Imported"
+        return "Imported ✓"
     if status == "in_library_exact":
-        return "In library"
+        return "In library ✓"
     if status == "in_library_modified":
         return "In library · edited"
+    return ""
+
+
+def _dup_tooltip_text(cand: ImportCandidate) -> str:
+    if cand.dup_status == "imported_before":
+        return (
+            f"{cand.filename}\n\n"
+            "Already imported previously (matched in import history).\n"
+            "Unchecked by default — check the box manually to re-import."
+        )
+    if cand.dup_status == "in_library_exact":
+        return (
+            f"{cand.filename}\n\n"
+            "Already in your library (exact match).\n"
+            "Unchecked by default — check the box manually to re-import."
+        )
+    if cand.dup_status == "in_library_modified":
+        return (
+            f"{cand.filename}\n\n"
+            "Already in your library (tagged or edited since import).\n"
+            "Unchecked by default — check the box manually to re-import."
+        )
     return ""
 
 
@@ -395,7 +419,16 @@ class _ImportGridDelegate(QStyledItemDelegate):
 
         new_cnt = sum(1 for it in g.items if it.dup_status == "new")
         sel_cnt = sum(1 for it in g.items if it.selected)
-        sub_text = f"{new_cnt} new · {sel_cnt} selected" if new_cnt != len(g.items) else f"{len(g.items)} items · {sel_cnt} selected"
+        if g.items and new_cnt == 0:
+            sub_text = (
+                f"{len(g.items)} items · all imported · {sel_cnt} selected"
+                if sel_cnt > 0
+                else f"{len(g.items)} items · all imported"
+            )
+        elif new_cnt != len(g.items):
+            sub_text = f"{new_cnt} new · {sel_cnt} selected"
+        else:
+            sub_text = f"{len(g.items)} items · {sel_cnt} selected"
         sub_font = QFont(p.font())
         sub_font.setPointSize(9)
         sub_font.setBold(False)
@@ -454,7 +487,10 @@ class _ImportGridDelegate(QStyledItemDelegate):
         p.setClipPath(clip)
         p.fillRect(thumb_rect, QColor(tok.bg_input))
 
+        is_dimmed = cand.dup_status != "new" or cand.flag == -1
         pm = self._view.cached_pixmap(cand.item_id)
+        if is_dimmed:
+            p.setOpacity(0.48)
         if pm is not None and not pm.isNull():
             rot = int(cand.rotation_deg or 0) % 360
             if rot != 0:
@@ -467,11 +503,8 @@ class _ImportGridDelegate(QStyledItemDelegate):
             p.setPen(QColor(tok.text_secondary))
             ph = "▶ Video" if cand.is_video else ("☁ Cloud" if cand.is_cloud_only else cand.ext.lstrip(".").upper())
             p.drawText(thumb_rect, Qt.AlignmentFlag.AlignCenter, ph)
-
-        # Dim if duplicate or rejected
-        if cand.dup_status != "new" or cand.flag == -1:
-            dim = QColor(12, 16, 22, 145) if tok.is_dark else QColor(240, 244, 248, 145)
-            p.fillRect(thumb_rect, dim)
+        if is_dimmed:
+            p.setOpacity(1.0)
         p.restore()
 
         # Top-left checkbox
@@ -509,15 +542,20 @@ class _ImportGridDelegate(QStyledItemDelegate):
             bottom_x += w_star + 4
         dup_lbl = _dup_badge_label(cand.dup_status)
         if dup_lbl:
-            bg_col = QColor(196, 125, 20, 220) if cand.dup_status == "in_library_modified" else QColor(36, 44, 58, 220)
-            self._draw_pill(p, bottom_x, thumb_rect.bottom() - 22, dup_lbl, align_right=False, bg=bg_col, fg=QColor("#FFFFFF"))
+            if cand.dup_status == "in_library_modified":
+                bg_col = QColor(180, 106, 12, 238)
+                fg_col = QColor("#FFFFFF")
+            else:
+                bg_col = QColor(51, 65, 85, 240) if tok.is_dark else QColor(30, 41, 59, 230)
+                fg_col = QColor("#F8FAFC") if tok.is_dark else QColor("#FFFFFF")
+            self._draw_pill(p, bottom_x, thumb_rect.bottom() - 22, dup_lbl, align_right=False, bg=bg_col, fg=fg_col)
 
         # Filename & capture time footer
         fn_font = QFont(p.font())
         fn_font.setPointSize(8)
         fn_font.setBold(False)
         p.setFont(fn_font)
-        p.setPen(QColor(tok.text_primary))
+        p.setPen(QColor(tok.text_secondary if cand.dup_status != "new" else tok.text_primary))
         fm = QFontMetrics(fn_font)
         fn_elided = fm.elidedText(cand.filename, Qt.TextElideMode.ElideMiddle, footer_rect.width())
         p.drawText(QRect(footer_rect.left(), footer_rect.top(), footer_rect.width(), 15), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, fn_elided)
@@ -817,6 +855,18 @@ class ImportGridView(QListView):
             if trect.contains(pos):
                 return cand, trect
         return None
+
+    def viewportEvent(self, event) -> bool:
+        if event.type() == QEvent.Type.ToolTip:
+            hit = self._hit_tile_at(event.pos())
+            if hit is not None:
+                cand, trect = hit
+                tip = _dup_tooltip_text(cand)
+                if tip:
+                    QToolTip.showText(event.globalPos(), tip, self.viewport(), trect)
+                    return True
+            QToolTip.hideText()
+        return super().viewportEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.RightButton:

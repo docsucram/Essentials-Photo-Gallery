@@ -168,6 +168,13 @@ SMART_FIELD_SPECS: list[tuple[str, str, list[tuple[str, str]], str, Any]] = [
         "YYYY-MM-DD",
     ),
     (
+        "date_added",
+        "Date added",
+        _DATE_OPS,
+        "date",
+        "YYYY-MM-DD",
+    ),
+    (
         "date_modified",
         "Date modified",
         _DATE_OPS,
@@ -464,7 +471,7 @@ _FIELD_SPEC_MAP: dict[str, tuple[str, str, list[tuple[str, str]], str, Any]] = {
 
 _FIELD_CATEGORIES: list[tuple[str, tuple[str, ...]]] = [
     ("People & Organization", ("people", "face_count", "tag", "album", "folder")),
-    ("Dates & Places", ("date_taken", "date_modified", "year", "month", "time_of_day", "on_this_day", "place")),
+    ("Dates & Places", ("date_taken", "date_added", "date_modified", "year", "month", "time_of_day", "on_this_day", "place")),
     ("Ratings & Culling", ("rating", "flag", "favourite", "rejected")),
     ("Camera & EXIF", ("camera", "camera_make", "lens_model", "film_mode", "iso", "focal_length", "aperture")),
     ("File & Format", ("media_type", "screenshot_doc", "file_ext", "orientation", "file_size_mb", "megapixels")),
@@ -480,6 +487,7 @@ _FIELD_ALIASES: dict[str, str] = {
     "location": "place",
     "time_taken": "time_of_day",
     "date": "date_taken",
+    "added_at": "date_added",
     "mtime": "date_modified",
     "modified": "date_modified",
     "flagged": "flag",

@@ -5,7 +5,52 @@ from __future__ import annotations
 import collections
 import threading
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any
+
+EPOCH_UTC: datetime = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def safe_fromtimestamp(
+    ts: int | float | None,
+    *,
+    utc: bool = False,
+    allow_ms: bool = False,
+) -> datetime | None:
+    """Convert Unix epoch seconds (including negative pre-1970 values on Windows) to datetime.
+
+    Returns ``None`` when *ts* is ``None`` or ``0`` (preserving the unset sentinel).
+    """
+    if ts is None or ts == 0 or isinstance(ts, bool):
+        return None
+    try:
+        sec = float(ts)
+    except (TypeError, ValueError):
+        return None
+    if allow_ms and abs(sec) > 1e11:
+        sec /= 1000.0
+    if utc:
+        try:
+            return EPOCH_UTC + timedelta(seconds=sec)
+        except (OverflowError, OSError, ValueError):
+            return None
+    try:
+        return datetime.fromtimestamp(sec)
+    except (OSError, OverflowError, ValueError):
+        try:
+            return (EPOCH_UTC + timedelta(seconds=sec)).replace(tzinfo=None)
+        except (OverflowError, OSError, ValueError):
+            return None
+
+
+def safe_to_timestamp(dt: datetime) -> float:
+    """Convert a datetime (including pre-1970 dates on Windows) to Unix epoch seconds."""
+    try:
+        return dt.timestamp()
+    except (OSError, OverflowError, ValueError):
+        if dt.tzinfo is not None:
+            return (dt.astimezone(timezone.utc) - EPOCH_UTC).total_seconds()
+        return (dt.replace(tzinfo=timezone.utc) - EPOCH_UTC).total_seconds()
 
 
 @dataclass

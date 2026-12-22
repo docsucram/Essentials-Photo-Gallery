@@ -62,7 +62,13 @@ def build_import_tab(ribbon: Any, page_cls: type[QWidget], group_cls: type[QWidg
         grp_sel, "Select\nNone", "deselect_all", "imp_select_none", "Deselect all items"
     )
     ribbon.btn_imp_hide_imported = _add_large_btn(
-        grp_sel, "Hide\nImported", "hide_imported", "imp_toggle_hide_imported", "Hide items already in library or import history", checkable=True, checked=True
+        grp_sel,
+        "New\nOnly",
+        "hide_imported",
+        "imp_toggle_hide_imported",
+        "Show only new items (hide items already in your library or import history)",
+        checkable=True,
+        checked=False,
     )
 
     ribbon.btn_imp_raw_mode = ribbon._make_btn("RAW+JPEG", "photo_grouping", grp_sel, large=True)

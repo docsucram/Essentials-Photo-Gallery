@@ -57,6 +57,7 @@ _BUILTIN_SMART_DEFS: tuple[tuple[int, str, str, str], ...] = (
     (-1, "favourites", "Favourites", "COALESCE(m.is_favourite, 0) = 1"),
     (-2, "picked", "Picked", "COALESCE(m.flag, 0) = 1"),
     (-3, "rejected", "Rejected", "COALESCE(m.is_rejected, 0) = 1"),
+    (-4, "recently_added", "Recently Added", "COALESCE(m.added_at, m.mtime, 0) >= strftime('%s', 'now', '-30 days')"),
 )
 
 
@@ -106,6 +107,13 @@ def _make_title_glyph_pixmap(kind: str, size: int = 13) -> QPixmap:
         p.drawPolygon(banner)
         p.setPen(QPen(QColor("#EF4444"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         p.drawLine(QPointF(2.5 * s, 13.2 * s), QPointF(13.5 * s, 2.5 * s))
+    elif kind == "recently_added":
+        s = size / 16.0
+        p.setPen(QPen(QColor("#2563EB"), 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(8.0 * s, 8.0 * s), 5.6 * s, 5.6 * s)
+        p.drawLine(QPointF(8.0 * s, 4.6 * s), QPointF(8.0 * s, 8.2 * s))
+        p.drawLine(QPointF(8.0 * s, 8.2 * s), QPointF(10.8 * s, 9.6 * s))
 
     p.end()
     pm.setDevicePixelRatio(dpr)
@@ -259,11 +267,16 @@ class _AlbumsDataWorker(QRunnable):
             cnt_row = conn.execute(
                 f"SELECT COUNT(*) FROM media m JOIN folders f ON f.id = m.folder_id WHERE {base_where} AND ({pred});"
             ).fetchone()
+            order_col = (
+                "COALESCE(m.added_at, m.mtime, 0) DESC, m.id DESC"
+                if key == "recently_added"
+                else "m.date_taken DESC, m.id DESC"
+            )
             id_rows = conn.execute(
                 f"""
                 SELECT m.id FROM media m JOIN folders f ON f.id = m.folder_id
                 WHERE {base_where} AND ({pred})
-                ORDER BY m.date_taken DESC, m.id DESC LIMIT 20;
+                ORDER BY {order_col} LIMIT 20;
                 """
             ).fetchall()
             out.append(

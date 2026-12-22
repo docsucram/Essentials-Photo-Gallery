@@ -2048,7 +2048,7 @@ class EmptyStateWidget(QWidget):
         self.lbl_message.setStyleSheet(
             "color: #555555; font-family: 'Segoe UI', sans-serif; font-size: 9.5pt; border: none; background: transparent;"
         )
-        layout.addWidget(self.lbl_message, 0, Qt.AlignCenter)
+        layout.addWidget(self.lbl_message, 0)
         self.adjustSize()
         self.hide()
 
@@ -2840,7 +2840,13 @@ class ThumbnailGridView(QListView):
             sb_h = self.scope_bar.height() if (self.scope_bar and self.scope_bar.isVisible()) else 0
             max_w = max(1, vw - 16) if vw > 32 else vw
             ow = min(max(360, self.empty_state_overlay.sizeHint().width()), max_w)
-            oh = min(max(70, self.empty_state_overlay.sizeHint().height()), max(1, vh - sb_h))
+            lay = self.empty_state_overlay.layout()
+            hint_h = (
+                lay.totalHeightForWidth(ow)
+                if (lay is not None and lay.hasHeightForWidth())
+                else self.empty_state_overlay.sizeHint().height()
+            )
+            oh = min(max(84, hint_h + 12), max(1, vh - sb_h))
             x = max(0, (vw - ow) // 2)
             y = sb_h + max(0, (vh - sb_h - oh) // 2)
             self.empty_state_overlay.setGeometry(x, y, ow, oh)
@@ -4210,7 +4216,18 @@ class ThumbnailGridView(QListView):
             menu.addSeparator()
             self._append_album_menu_actions(menu, media_id, main_win)
             menu.addSeparator()
+            sel_mids_vid = self.selected_media_ids()
+            target_mids_vid = sel_mids_vid if (sel_mids_vid and media_id in sel_mids_vid) else [media_id]
+            scan_menu = menu.addMenu(make_wlpg_icon("text_search", 16), "Scan")
+            menu._ai_scan_menu = scan_menu
+            scan_menu.setFont(QFont("Segoe UI", 9))
+            act_reload_meta = scan_menu.addAction(make_wlpg_icon("refresh", 16), "Reload metadata from file")
+            if is_mw and hasattr(main_win, "reload_metadata_for_selection"):
+                act_reload_meta.triggered.connect(
+                    lambda checked=False, t_ids=list(target_mids_vid): main_win.reload_metadata_for_selection(t_ids)
+                )
 
+            menu.addSeparator()
             # 7. Properties
             act_prop = menu.addAction("Properties")
             act_prop.setShortcut("Alt+Enter")
@@ -4388,6 +4405,12 @@ class ThumbnailGridView(QListView):
             act_ocr = scan_menu.addAction(make_wlpg_icon("text_search", 16), "Scan for text (OCR)")
             if is_mw and hasattr(main_win, "scan_ocr_for_selection"):
                 act_ocr.triggered.connect(lambda checked=False, t_ids=list(target_mids): main_win.scan_ocr_for_selection(t_ids))
+
+            act_reload_meta = scan_menu.addAction(make_wlpg_icon("refresh", 16), "Reload metadata from file")
+            if is_mw and hasattr(main_win, "reload_metadata_for_selection"):
+                act_reload_meta.triggered.connect(
+                    lambda checked=False, t_ids=list(target_mids): main_win.reload_metadata_for_selection(t_ids)
+                )
 
             record = (
                 self.catalog_model.record_by_id(int(media_id))

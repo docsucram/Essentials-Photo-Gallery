@@ -83,7 +83,8 @@ def _parse_iso_timestamp(text: str) -> int | None:
         dt = datetime.fromisoformat(s)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return int(round(dt.timestamp()))
+        from src.utils.runtime_helpers import safe_to_timestamp
+        return int(round(safe_to_timestamp(dt)))
     except Exception:
         return None
 

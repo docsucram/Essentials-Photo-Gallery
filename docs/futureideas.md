@@ -2,14 +2,13 @@
 
 This document tracks **genuinely unbuilt future enhancements** for **Essentials Photo Gallery**, maintaining the classic Windows Live Photo Gallery (WLPG) ease-of-use, clean UI, and speed while expanding optional local AI, heritage migration, and enthusiast editing capabilities.
 
-> **Graduated Features:** Completed initiatives—including recent milestones **v0.39.0** (Gallery-mode Quick Adjustments & live hover previews, unified 15-look Curated Film Looks catalog, custom user edit presets, Single Person Masonry & Face Crops reliability, People Directory 4-theme polish, larger secondary-view zoom, QAT menu updates, and unified `EssentialsPhotoGallery` settings/AppData migration) and **v0.38.0** (photo-first Duplicate & Burst Finder overhaul with virtualized Side-by-Side and Grid views, redesigned Smart Album Builder with rolling relative dates & view defaults, collapsed-ribbon flyouts, consistent Date Taken filtering, and USB MTP/PTP camera import hardening)—are documented in [`RELEASES.md`](../RELEASES.md), [`docs/ARCHITECTURE.md`](ARCHITECTURE.md), and [`docs/editing_engine.md`](editing_engine.md).
+> **Graduated Features:** Completed initiatives—including recent milestones **v0.40.0–v0.42.0** (full-window Import Workspace with provider-grouped Cloud Drives, dimmed-by-default duplicates with `New Only` toggle, leaf-preserving destination path & comma-aware tag autocomplete; per-view scroll memory; Ignore JPEG Metadata duplicate matching; Reload Metadata from File; permanent `Date added` tracking & **Recently Added** card; unified Google Picasa importer with DB-backed tracking & quiet discovery banner; ribbon Light/Dark toggle & update pill; polished First-Run Setup Wizard; and the Astro GitHub Pages site), **v0.39.0** (Gallery-mode Quick Adjustments & live hover previews, unified 15-look Curated Film Looks catalog, custom user edit presets, and unified `EssentialsPhotoGallery` settings/AppData migration), and **v0.38.0** (photo-first Duplicate & Burst Finder overhaul, redesigned Smart Album Builder, collapsed-ribbon flyouts, and USB MTP/PTP import hardening)—are documented in [`RELEASES.md`](../RELEASES.md), [`docs/ARCHITECTURE.md`](ARCHITECTURE.md), and [`docs/editing_engine.md`](editing_engine.md).
 
 ---
 
 ## Near-Term Roadmap Candidates
 
-* **GitHub Pages Showcase & Technical Blog:** Publish a zero-build static site from `docs/` (`docs/index.html`, `docs/.nojekyll`, `docs/blog/`) at `https://docsucram.github.io/Essentials-Photo-Gallery/` while keeping `docs/` excluded from `photogallery.spec`.
-* **Relocate Root Folder / Drive Letter Remap:** One-click path remapping (`D:\Photos` → `E:\Photos`) in Folder Manager for drive upgrades, NAS moves, and portable USB drives.
+* **Relocate Root Folder / Drive Letter Remap:** On-demand Folder Manager action (`D:\Photos` → `E:\Photos`) extending existing startup missing-folder relinking (`relocate_folder_tree()`) for drive upgrades, NAS moves, and portable USB drives.
 * **Portable Edition (`.zip`):** `portable.flag` / `--portable` mode storing `settings.ini`, `db/`, `addons/`, and `logs/` next to the `.exe`, published alongside the Inno Setup installer on GitHub Releases.
 * **Free Open-Source Code Signing (`SignPath.io`):** Removes the Windows SmartScreen "Unknown publisher" warning and can shave seconds off Windows Defender cold-boot scanning on the installed `.exe`.
 * **Winget & Scoop Package Manifests:** Submit `EssentialsPhotoGallery` to `winget` (installer) and `scoop` (once the portable `.zip` exists) for one-command installs and updates.
@@ -19,7 +18,6 @@ This document tracks **genuinely unbuilt future enhancements** for **Essentials 
 
 ## Longer-Term / Unscheduled Ideas
 
-* **Rework Import:** Significant rework of the import workflow with all-image preview, duplicate detection, and a more modern Lightroom-style import layout.
 * **Year in Review Enhancements:** Additional slide templates, highlights curation, and Google Photos–inspired storytelling touches.
 * **Quick Batch Crop:** Synchronized cropping workflow across a large group of images.
 * **AI Upscaler (Optional ONNX Add-on):** Local upscaling tool similar in spirit to Upscayl, delivered as an optional downloadable add-on.
@@ -30,7 +28,7 @@ This document tracks **genuinely unbuilt future enhancements** for **Essentials 
 * **UI Localization (i18n):** `QTranslator` support for menus, ribbons, and dialogs (keeping UI strings decoupled from English `query_parser.py` phrases initially, with localized Smart Search dictionaries later).
 * **Linux Support & Cross-Platform CI:** Guard Windows-only modules (`win32_frame.py`, `win32_dir_watcher.py`, `wpd_mtp.py`, Known Folders, Registry `Open with`) and stand up `ubuntu-latest` GitHub Actions pytest CI + WSLg visual testing.
 * **"On This Day" Memories & Automatic Smart Album Examples *(Low Priority)*:** Optional showcase inside **Smart Albums** view without cluttering the main Thumbnail Grid.
-* **Ultra HDR (Gain Map JPEG) Preservation & Badge:** Detect ISO 21496-1 / Ultra HDR gain maps, show a subtle HDR badge, ensure XMP write-back preserves MPF offsets safely, and warn before SDR-flattening edits.
+* **Ultra HDR (Gain Map JPEG) Badge & Edit Warning:** MPF offset preservation during XMP write-back shipped in `v0.41.0`; remaining future work covers detecting ISO 21496-1 / Ultra HDR gain maps, showing a subtle HDR badge, and warning before SDR-flattening edits.
 * **Animated AVIF & APNG Playback:** Multi-frame playback in Single Image View via Pillow / `pillow-heif` frame iteration (low priority).
 * **Color Labels (`xmp:Label`):** Standard Lightroom/digiKam-compatible color labels alongside stars and Pick/Reject flags, if culling workflows ever call for them.
 

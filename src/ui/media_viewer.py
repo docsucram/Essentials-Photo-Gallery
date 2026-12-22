@@ -6575,11 +6575,10 @@ class SingleMediaViewer(QWidget):
             import datetime
             dt_val = rec.get("date_taken") or rec.get("mtime")
             label = ""
-            if isinstance(dt_val, (int, float)) and dt_val > 0:
-                try:
-                    label = datetime.datetime.fromtimestamp(float(dt_val)).strftime("%d %b %Y")
-                except Exception:
-                    label = ""
+            if isinstance(dt_val, (int, float)) and not isinstance(dt_val, bool) and dt_val != 0:
+                from src.utils.runtime_helpers import safe_fromtimestamp
+                _dt = safe_fromtimestamp(float(dt_val))
+                label = _dt.strftime("%d %b %Y") if _dt is not None else ""
             elif isinstance(dt_val, str) and dt_val.strip():
                 label = dt_val.strip()[:10]
             if not label and getattr(self, "current_file_path", None):
@@ -9923,6 +9922,15 @@ class SingleMediaViewer(QWidget):
         act_loc.triggered.connect(lambda: open_file_location_or_fallback(main_win, mid, self.current_file_path))
         add_go_to_folder_action(menu, main_win, mid, make_wlpg_icon)
 
+        scan_menu = menu.addMenu(make_wlpg_icon("text_search", 16), "Scan")
+        menu._ai_scan_menu = scan_menu
+        scan_menu.setFont(QFont("Segoe UI", 9))
+        act_reload_meta = scan_menu.addAction(make_wlpg_icon("refresh", 16), "Reload metadata from file")
+        if hasattr(main_win, "reload_metadata_for_selection") and mid is not None:
+            act_reload_meta.triggered.connect(
+                lambda checked=False, m=mid: main_win.reload_metadata_for_selection([m])
+            )
+
         menu.addSeparator()
 
         act_copy = menu.addAction(make_wlpg_icon("copy", 16), "Copy")
@@ -11062,6 +11070,12 @@ class SingleMediaViewer(QWidget):
             act_ocr = scan_menu.addAction(make_wlpg_icon("text_search", 16), ocr_label)
             if is_mw and hasattr(mw, "scan_ocr_for_selection") and mid is not None:
                 act_ocr.triggered.connect(lambda: mw.scan_ocr_for_selection([mid]))
+
+        act_reload_meta = scan_menu.addAction(make_wlpg_icon("refresh", 16), "Reload metadata from file")
+        if is_mw and hasattr(mw, "reload_metadata_for_selection") and mid is not None:
+            act_reload_meta.triggered.connect(
+                lambda checked=False, m=mid: mw.reload_metadata_for_selection([m])
+            )
 
         # Boxless tag quick-healing options in Scan submenu
         boxless_tags = [

@@ -2026,6 +2026,13 @@ def run_fresh_start_extra_cleanup(main_win: Any) -> None:
             pass
 
 
+def update_wizard_addons_theme(wizard: Any, tok: Any) -> None:
+    """Update Step 3 installed-status badge colors to match the active ThemeTokens."""
+    ok_col = "#4ADE80" if getattr(tok, "is_dark", False) else "#15803D"
+    for lbl in getattr(wizard, "_wizard_installed_labels", ()):
+        lbl.setStyleSheet(f"color: {ok_col}; font-size: 9pt;")
+
+
 def build_wizard_addons_page(
     wizard: QWidget,
     stack: QWidget,
@@ -2034,9 +2041,33 @@ def build_wizard_addons_page(
     face_installed: bool,
     semantic_installed: bool,
     lama_installed: bool,
+    exiftool_installed: bool | None = None,
+    insightface_installed: bool | None = None,
 ) -> QWidget:
-    """Build Step 3 (`3. Add-ons`) of FirstRunSetupWizard covering Face, Semantic Search, and LaMa."""
+    """Build Step 3 (`3. Add-ons`) of FirstRunSetupWizard covering Face, Semantic Search, LaMa, and ExifTool."""
     from PySide6.QtWidgets import QCheckBox
+
+    if exiftool_installed is None:
+        try:
+            from src.core.exiftool_service import resolve_exiftool_path
+
+            exiftool_installed = resolve_exiftool_path() is not None
+        except Exception:
+            exiftool_installed = False
+    if insightface_installed is None:
+        if face_installed:
+            insightface_installed = True
+        else:
+            try:
+                from src.core.face_engine import FaceEngine
+
+                insightface_installed = bool(FaceEngine.probe_status().get("insightface_installed", False))
+            except Exception:
+                insightface_installed = False
+
+    wizard._exiftool_installed = bool(exiftool_installed)
+    installed_labels: list[QLabel] = []
+    wizard._wizard_installed_labels = installed_labels
 
     page3 = QWidget(stack)
     p3 = QVBoxLayout(page3)
@@ -2058,16 +2089,35 @@ def build_wizard_addons_page(
         "Download Face Recognition models now (~281 MB) in the background", page3
     )
     wizard.chk_download_face_models.setStyleSheet("padding-left: 20px;")
-    wizard.chk_download_face_models.setChecked(bool(find_people_enabled) and not face_installed)
+    can_dl_face = (not face_installed) and bool(insightface_installed)
+    wizard.chk_download_face_models.setChecked(bool(find_people_enabled) and can_dl_face)
     wizard.chk_download_face_models.setVisible(not face_installed)
-    wizard.chk_download_face_models.setEnabled(wizard.chk_find_people.isChecked())
-    wizard.chk_find_people.toggled.connect(wizard.chk_download_face_models.setEnabled)
+    wizard.chk_download_face_models.setEnabled(wizard.chk_find_people.isChecked() and bool(insightface_installed))
+    if not face_installed and not insightface_installed:
+        wizard.chk_download_face_models.setToolTip(
+            "The insightface package is not installed in this environment, so face models cannot be downloaded."
+        )
+    wizard.chk_find_people.toggled.connect(
+        lambda checked: wizard.chk_download_face_models.setEnabled(
+            bool(checked) and bool(insightface_installed)
+        )
+    )
     p3.addWidget(wizard.chk_download_face_models)
+
+    if not face_installed and not insightface_installed:
+        lbl_face_missing = QLabel(
+            "Face recognition package (insightface) is not installed in this environment.",
+            page3,
+        )
+        lbl_face_missing.setObjectName("WizardSub")
+        lbl_face_missing.setStyleSheet("padding-left: 20px;")
+        lbl_face_missing.setWordWrap(True)
+        p3.addWidget(lbl_face_missing)
 
     if face_installed:
         lbl_face_ok = QLabel("✓ Face recognition models are already installed on this PC.", page3)
-        lbl_face_ok.setStyleSheet("color: #16A34A; font-size: 9pt; padding-left: 20px;")
         p3.addWidget(lbl_face_ok)
+        installed_labels.append(lbl_face_ok)
 
     # 2. Semantic Search & Subjects
     wizard.chk_download_semantic_models = QCheckBox(
@@ -2078,8 +2128,8 @@ def build_wizard_addons_page(
     p3.addWidget(wizard.chk_download_semantic_models)
     if semantic_installed:
         lbl_sem_ok = QLabel("✓ Semantic Search & Subjects models are already installed.", page3)
-        lbl_sem_ok.setStyleSheet("color: #16A34A; font-size: 9pt;")
         p3.addWidget(lbl_sem_ok)
+        installed_labels.append(lbl_sem_ok)
 
     # 3. AI Object Eraser & Expand (LaMa)
     wizard.chk_download_lama_model = QCheckBox(
@@ -2090,17 +2140,33 @@ def build_wizard_addons_page(
     p3.addWidget(wizard.chk_download_lama_model)
     if lama_installed:
         lbl_lama_ok = QLabel("✓ AI Object Eraser (LaMa) model is already installed.", page3)
-        lbl_lama_ok.setStyleSheet("color: #16A34A; font-size: 9pt;")
         p3.addWidget(lbl_lama_ok)
+        installed_labels.append(lbl_lama_ok)
+
+    # 4. ExifTool
+    wizard.chk_download_exiftool = QCheckBox(
+        "Download ExifTool (~8 MB) for enthusiast camera metadata and expanded write-back", page3
+    )
+    wizard.chk_download_exiftool.setToolTip(
+        "Adds lens details, film profiles, shutter count, video GPS, and broader in-file metadata write-back."
+    )
+    wizard.chk_download_exiftool.setChecked(False)
+    wizard.chk_download_exiftool.setVisible(not exiftool_installed)
+    p3.addWidget(wizard.chk_download_exiftool)
+    if exiftool_installed:
+        lbl_exif_ok = QLabel("✓ ExifTool is already installed.", page3)
+        p3.addWidget(lbl_exif_ok)
+        installed_labels.append(lbl_exif_ok)
 
     lbl_addons_note = QLabel(
-        "All models run offline and stay optional. You can also manage these add-ons and OCR engines anytime in Options -> Add-ons.",
+        "All add-ons run offline and stay optional. You can manage add-ons and OCR engines anytime in Options → Add-ons.",
         page3,
     )
     lbl_addons_note.setObjectName("WizardSub")
     lbl_addons_note.setWordWrap(True)
     p3.addWidget(lbl_addons_note)
     p3.addStretch(1)
+    update_wizard_addons_theme(wizard, _resolve_dialog_tokens(wizard))
     return page3
 
 

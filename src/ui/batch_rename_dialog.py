@@ -123,10 +123,9 @@ def build_batch_rename_plan(
         ext = Path(old_name).suffix  # includes leading dot
 
         ts = it.get("date_taken") or it.get("mtime") or 0
-        try:
-            date_str = datetime.datetime.fromtimestamp(int(ts)).strftime("%Y%m%d") if ts else "00000000"
-        except Exception:
-            date_str = "00000000"
+        from src.utils.runtime_helpers import safe_fromtimestamp
+        _dt = safe_fromtimestamp(int(ts)) if ts else None
+        date_str = _dt.strftime("%Y%m%d") if _dt is not None else "00000000"
         cam_str = _sanitize_token_value(str(it.get("camera_model") or "")) or "Camera"
         num_str = f"{start_num + idx:0{digits}d}"
 

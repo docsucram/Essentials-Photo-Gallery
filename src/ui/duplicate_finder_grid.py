@@ -137,10 +137,12 @@ def _group_bucket(grp: DuplicateGroup, group_by: str) -> tuple[Any, str]:
         b = str(grp.items[0].folder_path) if grp.items else ""
         return b, (b if b else "Unknown Folder")
     if group_by == "month":
-        ts = max(((it.date_taken if it.date_taken > 0 else it.mtime) for it in grp.items), default=0.0)
-        if ts > 0:
-            dt = datetime.datetime.fromtimestamp(ts)
-            return (dt.year, dt.month), dt.strftime("%B %Y")
+        ts = max(((it.date_taken if (it.date_taken is not None and it.date_taken != 0) else it.mtime) for it in grp.items), default=0.0)
+        if ts is not None and ts != 0:
+            from src.utils.runtime_helpers import safe_fromtimestamp
+            dt = safe_fromtimestamp(ts)
+            if dt is not None:
+                return (dt.year, dt.month), dt.strftime("%B %Y")
         return (0, 0), "Unknown Date"
     return None, ""
 
@@ -641,9 +643,12 @@ class _DupGridDelegate(QStyledItemDelegate):
             hl = is_best_res or is_best_sz or is_best_sh
             badge = "BEST" if is_best_res else ("SHARPEST" if is_best_sh else ("LARGEST" if is_best_sz else ""))
             parts = [f"{it.width}\u00d7{it.height}", it.formatted_size]
-            tv = it.date_taken if it.date_taken > 0 else it.mtime
-            if tv > 0:
-                parts.append(datetime.datetime.fromtimestamp(tv).strftime("%d %b %Y"))
+            tv = it.date_taken if (it.date_taken is not None and it.date_taken != 0) else it.mtime
+            if tv is not None and tv != 0:
+                from src.utils.runtime_helpers import safe_fromtimestamp
+                _dt = safe_fromtimestamp(tv)
+                if _dt is not None:
+                    parts.append(_dt.strftime("%d %b %Y"))
             sp_txt = " \u00b7 ".join(parts)
             sp_f = QFont("Segoe UI", 8.5, QFont.Weight.DemiBold if hl else QFont.Weight.Normal)
             bw = 0

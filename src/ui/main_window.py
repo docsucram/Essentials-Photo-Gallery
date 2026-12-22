@@ -682,6 +682,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         record_startup_timing("deferred_hydration_done")
         if self._defer_initial_load and "PYTEST_CURRENT_TEST" not in os.environ:
             QTimer.singleShot(600, self._init_folder_watcher_paths)
+            QTimer.singleShot(4000, self._schedule_picasa_library_banner_check)
         flush_startup_timings_log(
             theme=getattr(self, "current_theme", ""),
             icon_pack=getattr(self, "current_icon_theme", ""),
@@ -940,8 +941,17 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.pixmap_cache.pop(mid, None)
                 self._media_meta_lookup.pop(mid, None)
 
+        def _on_folder_scan_ocr_requested(folder_id: int) -> None:
+            from src.core.ocr_engine import has_configured_ocr_engine
+            from src.ui.dialogs import prompt_and_download_rapidocr_addon
+
+            if not has_configured_ocr_engine():
+                if not prompt_and_download_rapidocr_addon(self, engine=self.engine):
+                    return
+            self._start_ocr_worker(folder_id=folder_id)
+
         dlg.policies_changed.connect(_on_policies_changed)
-        dlg.scan_ocr_requested.connect(self._start_ocr_worker)
+        dlg.scan_ocr_requested.connect(_on_folder_scan_ocr_requested)
         dlg.open_ocr_options_requested.connect(_on_open_ocr_options)
         dlg.folder_add_requested.connect(_on_add_folder_from_manager)
         dlg.folder_removed.connect(_on_folder_removed_from_manager)
@@ -1323,6 +1333,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             or getattr(self, "semantic_engine", None) is None
             or not self.semantic_engine.is_available()
         ):
+            if force:
+                self.show_status_message(
+                    "Semantic Search add-on is not installed — install it in Options → Add-ons.",
+                    6000,
+                )
             return
         from src.utils.runtime_helpers import CancellationFlag
         from src.workers.semantic_worker import SemanticIndexWorker
@@ -1814,8 +1829,16 @@ class PhotoGalleryMainWindow(QMainWindow):
                 if not probe.get("insightface_installed"):
                     self.show_status_message(
                         "Face recognition backend (InsightFace) is not installed in this build.",
-                        5000,
+                        6000,
                     )
+                    if not getattr(self, "_warned_insightface_missing", False):
+                        self._warned_insightface_missing = True
+                        QMessageBox.information(
+                            self,
+                            "InsightFace Not Installed",
+                            "Automatic face detection requires InsightFace, which is not installed in this build.\n\n"
+                            "You can still tag people manually, or install InsightFace to enable automatic face detection and scanning.",
+                        )
                     return
             except Exception:
                 return
@@ -4676,6 +4699,17 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._picasa_auto_prompt_ctrl = ctrl
         ctrl.maybe_prompt(root_path, discovered_dirs=discovered_dirs)
 
+    def _schedule_picasa_library_banner_check(self) -> None:
+        if "PYTEST_CURRENT_TEST" in os.environ or getattr(self, "_is_shutting_down", False):
+            return
+        from src.ui.picasa_auto_prompt import PicasaLibraryBannerController
+
+        ctrl = getattr(self, "_picasa_library_banner_ctrl", None)
+        if ctrl is None:
+            ctrl = PicasaLibraryBannerController(self)
+            self._picasa_library_banner_ctrl = ctrl
+        ctrl.schedule_check()
+
     def open_picasa_import_dialog(self, initial_dir: str = "") -> None:
         from src.ui.picasa_import_dialog import PicasaImportDialog
 
@@ -6857,7 +6891,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         from src.ui.single_instance import route_external_instance_request
         return route_external_instance_request(self, file_path)
 
-    def show_grid_view(self) -> None:
+    def show_grid_view(self, *, preserve_view_tab: bool = False) -> None:
         if getattr(self, "_external_standalone_files", None):
             from src.ui.external_open_helper import exit_external_standalone_mode
 
@@ -6947,13 +6981,25 @@ class PhotoGalleryMainWindow(QMainWindow):
             from src.ui.batch_people_zoom_helpers import restore_gallery_zoom_slider; restore_gallery_zoom_slider(self)
         if bpv is not None:
             bpv.set_use_ribbon_mode(False)
+        keep_view_tab = bool(
+            preserve_view_tab
+            or (
+                hasattr(self, "ribbon")
+                and hasattr(self.ribbon, "tab_widget")
+                and hasattr(self.ribbon, "tab_view")
+                and self.ribbon.tab_widget.currentWidget() == self.ribbon.tab_view
+            )
+        )
         self.ribbon.set_active_mode("grid")
         self.right_tag_dock.set_view_mode("grid")
         self._update_status_counts()
         self._update_undo_redo_enabled()
         if hasattr(self, "_prev_ribbon_tab"):
             delattr(self, "_prev_ribbon_tab")
-        self.ribbon.tab_widget.setCurrentWidget(self.ribbon.tab_home)
+        if keep_view_tab and hasattr(self.ribbon, "tab_view"):
+            self.ribbon.tab_widget.setCurrentWidget(self.ribbon.tab_view)
+        else:
+            self.ribbon.tab_widget.setCurrentWidget(self.ribbon.tab_home)
         is_nav_vis = getattr(self, "_nav_dock_was_visible", True)
         self.left_nav_dock.setVisible(is_nav_vis)
         if is_nav_vis:
@@ -7643,6 +7689,10 @@ class PhotoGalleryMainWindow(QMainWindow):
     # -------------------------------------------------------------------------
     # Ribbon & Status Bar Actions (Rotate, Delete, Fix, Options, Face Rescan)
     # -------------------------------------------------------------------------
+    def reload_metadata_for_selection(self, media_ids: Sequence[int] | None = None) -> None:
+        from src.ui.main_window_commands import reload_metadata_for_selection as _reload_meta
+        _reload_meta(self, media_ids)
+
     def rescan_faces_for_selection(self, media_ids: Sequence[int] | None = None) -> None:
         """Rescans face detection for selected media files with high-speed targeted worker."""
         if media_ids is None:
@@ -7657,6 +7707,36 @@ class PhotoGalleryMainWindow(QMainWindow):
         mids = [int(m) for m in media_ids if m is not None]
         if not mids:
             return
+        try:
+            from src.core.face_engine import FaceEngine
+
+            probe = FaceEngine.probe_status()
+            if not probe.get("insightface_installed"):
+                self.show_status_message(
+                    "Face recognition backend (InsightFace) is not installed in this build.",
+                    6000,
+                )
+                QMessageBox.information(
+                    self,
+                    "InsightFace Not Installed",
+                    "Cannot rescan for faces because InsightFace is not installed in this build.\n\n"
+                    "You can still tag people manually, or install InsightFace to enable automatic face detection.",
+                )
+                return
+            if not probe.get("available"):
+                self.show_status_message(
+                    "Face recognition models are not downloaded yet. Open Options → Face Recognition to download them.",
+                    6000,
+                )
+                QMessageBox.information(
+                    self,
+                    "Face Models Not Downloaded",
+                    "Cannot rescan for faces because the InsightFace models have not been downloaded yet.\n\n"
+                    "Open Options → Face Recognition to download them.",
+                )
+                return
+        except Exception:
+            pass
         self._targeted_face_scan_active = True
         self.catalog_repo.reset_face_scan_for_media(mids)
         self.show_status_message(f"Rescanning {len(mids)} photo(s) for faces...", 0)
@@ -9759,17 +9839,27 @@ class PhotoGalleryMainWindow(QMainWindow):
                 if self.central_stack.currentWidget() == pdv:
                     pdv.reload_directory()
         if getattr(dlg, "rescan_ocr_requested", False):
-            queued = self.catalog_repo.reset_ocr_scan_flags()
-            self._media_meta_lookup.clear()
-            self.statusBar().showMessage(
-                f"Queued {queued:,} photo(s) for background OCR re-scan.", 5000
-            )
-            self._start_ocr_worker()
+            self._handle_rescan_ocr_request()
         if getattr(dlg, "fresh_start_requested", False):
             self.perform_fresh_start_reset()
             QTimer.singleShot(120, lambda: self.open_first_run_setup_wizard(force=True))
         elif getattr(dlg, "rerun_setup_requested", False):
             QTimer.singleShot(80, lambda: self.open_first_run_setup_wizard(force=True))
+
+    def _handle_rescan_ocr_request(self) -> None:
+        """Guard Options Re-scan All OCR so scan flags are only reset when an OCR engine is ready."""
+        from src.core.ocr_engine import has_configured_ocr_engine
+        from src.ui.dialogs import prompt_and_download_rapidocr_addon
+
+        if not has_configured_ocr_engine():
+            if not prompt_and_download_rapidocr_addon(self, engine=self.engine):
+                return
+        queued = self.catalog_repo.reset_ocr_scan_flags()
+        self._media_meta_lookup.clear()
+        self.statusBar().showMessage(
+            f"Queued {queued:,} photo(s) for background OCR re-scan.", 5000
+        )
+        self._start_ocr_worker()
 
     def _get_included_root_folder_paths(self) -> list[str]:
         """Returns top-level included watched folder paths from the catalog."""
@@ -9850,6 +9940,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.start_background_semantic_download(upgrading=False)
         if dlg.download_lama_model_requested() and hasattr(self, "start_background_addon_download"):
             self.start_background_addon_download("lama")
+        if dlg.download_exiftool_requested() and hasattr(self, "start_background_addon_download"):
+            self.start_background_addon_download("exiftool")
 
         # 4. Initial watched folders
         existing_lower = {p.lower() for p in existing_folders}
@@ -11016,13 +11108,21 @@ class PhotoGalleryMainWindow(QMainWindow):
         if getattr(self, "_active_create_workspace", None) is not None:
             if not self.close_create_workspace():
                 return
+        keep_view_tab = (
+            hasattr(self, "ribbon")
+            and hasattr(self.ribbon, "tab_widget")
+            and hasattr(self.ribbon, "tab_view")
+            and self.ribbon.tab_widget.currentWidget() == self.ribbon.tab_view
+        )
         self._prev_central_widget = None
         if hasattr(self, "_prev_ribbon_tab"):
             delattr(self, "_prev_ribbon_tab")
         if self._is_active_lazy_view("_batch_people_view"):
             self.close_batch_people_view()
+            if keep_view_tab and self.central_stack.currentWidget() == self.grid_view:
+                self.ribbon.tab_widget.setCurrentWidget(self.ribbon.tab_view)
         else:
-            self.show_grid_view()
+            self.show_grid_view(preserve_view_tab=keep_view_tab)
         if (
             self.central_stack.currentWidget() == self.grid_view
             and hasattr(self, "ribbon")
@@ -11253,16 +11353,20 @@ class PhotoGalleryMainWindow(QMainWindow):
     # Theme Application, Keyboard Shortcuts & Clean Shutdown
     # -------------------------------------------------------------------------
     def _on_update_pill_clicked(self) -> None:
-        info = getattr(self, "_pending_update_info", None)
+        info = getattr(self, "_available_update_info", None) or getattr(self, "_pending_update_info", None)
         if not info:
             return
         from src.ui.dialogs import UpdateAvailableDialog
 
         dlg = UpdateAvailableDialog(info, parent=self)
         dlg.exec()
-        if dlg.skipped_this_version and hasattr(self, "btn_update_pill"):
-            self.btn_update_pill.setVisible(False)
+        if dlg.skipped_this_version:
+            self._available_update_info = None
             self._pending_update_info = None
+            if hasattr(self, "btn_update_pill"):
+                self.btn_update_pill.setVisible(False)
+            if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_update_available"):
+                self.ribbon.set_update_available(None)
 
     def _schedule_startup_update_check(self) -> None:
         """Quietly checks GitHub Releases 5s after startup (once per 24h) and surfaces a non-modal pill if newer."""
@@ -11314,7 +11418,10 @@ class PhotoGalleryMainWindow(QMainWindow):
                 return
             if latest_ver == get_skipped_update_version():
                 return
+            self._available_update_info = info
             self._pending_update_info = info
+            if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_update_available"):
+                self.ribbon.set_update_available(latest_ver)
             if hasattr(self, "btn_update_pill"):
                 self.btn_update_pill.setText(f"✨ Update v{latest_ver} available")
                 self.btn_update_pill.setVisible(True)
@@ -11429,7 +11536,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.enqueue_visible_thumbnails(self.grid_view.visible_media_ids(buffer_rows=2))
         self.show_status_message("✓ Thumbnail cache cleared — rebuilding visible thumbnails at HiDPI quality...", 4000)
 
-    def apply_theme(self, theme_name: str) -> None:
+    def apply_theme(self, theme_name: str, *, preserve_icon_theme: bool = False) -> None:
         self.setUpdatesEnabled(False)
         try:
             from src.ui.theme_tokens import (
@@ -11452,8 +11559,9 @@ class PhotoGalleryMainWindow(QMainWindow):
                     f"QWidget#StartupLoadingPage {{ background-color: {load_bg}; }}"
                     f"QLabel#StartupLoadingLabel {{ color: {load_fg}; font-family: 'Segoe UI'; font-size: 14pt; background: transparent; }}"
                 )
-            icon_provider.set_icon_theme(tok.icon_theme)
-            self.current_icon_theme = tok.icon_theme
+            if not preserve_icon_theme:
+                icon_provider.set_icon_theme(tok.icon_theme)
+                self.current_icon_theme = tok.icon_theme
 
             qss_name = tok.base_qss_name or tok.name
             theme_file = get_themes_dir() / f"{qss_name}.qss"

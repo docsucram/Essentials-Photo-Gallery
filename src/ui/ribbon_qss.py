@@ -1456,6 +1456,31 @@ def build_corner_button_qss(is_dark: bool) -> tuple[str, str]:
     return qss, fg_hex
 
 
+def build_update_badge_qss(theme_name: str = "wlpg_aero") -> str:
+    """Subtle accent-tinted pill style for the ribbon corner update indicator."""
+    from src.ui.theme_tokens import get_theme_tokens
+
+    tok = get_theme_tokens(theme_name)
+    if tok.is_dark:
+        bg = "rgba(59, 130, 246, 46)"
+        fg = "#93C5FD"
+        bd = "rgba(96, 165, 250, 120)"
+        hbg = tok.accent
+        hfg = tok.text_on_accent
+    else:
+        bg = tok.selection_bg
+        fg = tok.accent_hover if tok.style_family == "modern" else "#0C4A6E"
+        bd = tok.nav_sel_accent_bar or tok.accent
+        hbg = tok.accent
+        hfg = tok.text_on_accent
+    return (
+        f"QPushButton {{ background: {bg}; color: {fg}; border: 1px solid {bd}; "
+        f"border-radius: 9px; padding: 0px 8px; font-family: 'Segoe UI'; "
+        f"font-size: 7.5pt; font-weight: 600; }} "
+        f"QPushButton:hover {{ background: {hbg}; color: {hfg}; border: 1px solid {hbg}; }}"
+    )
+
+
 def build_exit_immersive_qss(is_dark: bool, theme_mode: str = "wlpg_aero") -> str:
         if is_dark:
             return (
