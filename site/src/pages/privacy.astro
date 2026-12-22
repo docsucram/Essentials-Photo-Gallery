@@ -6,7 +6,7 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
 ---
 
 <BaseLayout
-  title="Privacy, Data Ownership & Uninstall — Essentials Photo Gallery"
+  title="Privacy, Data Ownership & Uninstall | Essentials Photo Gallery"
   description="How Essentials Photo Gallery stores its local catalog, protects OneDrive files, handles backups, and uninstalls cleanly."
   currentPath="/privacy/"
 >
@@ -61,9 +61,9 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
           Gallery stores its index and caches separately in your local Windows AppData folder:
         </p>
         <ul>
-          <li><code>%LOCALAPPDATA%\EssentialsPhotoGallery\db\catalog.db</code> — SQLite catalog storing folder paths, metadata, tags, albums, faces, and search indexes.</li>
-          <li><code>%LOCALAPPDATA%\EssentialsPhotoGallery\db\thumbnails.db</code> — cached WebP thumbnails so large galleries scroll smoothly.</li>
-          <li><code>%LOCALAPPDATA%\EssentialsPhotoGallery\db\Original Images\</code> — untouched original copies backed up automatically before image edits are saved.</li>
+          <li><code>%LOCALAPPDATA%\EssentialsPhotoGallery\db\catalog.db</code>: SQLite catalog storing folder paths, metadata, tags, albums, faces, and search indexes.</li>
+          <li><code>%LOCALAPPDATA%\EssentialsPhotoGallery\db\thumbnails.db</code>: cached WebP thumbnails so large galleries scroll smoothly.</li>
+          <li><code>%LOCALAPPDATA%\EssentialsPhotoGallery\db\Original Images\</code>: untouched original copies backed up automatically before image edits are saved.</li>
         </ul>
         <p>
           You can relocate the database directory (including <code>Original Images</code>) to another
@@ -95,7 +95,7 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
           If you opt into <strong>Write metadata to files</strong> (under <strong>File → Options → General</strong>), ratings,
           captions, nested keywords, GPS, capture dates, and confirmed MWG face regions embed
           losslessly in-file for JPEG, PNG, and WebP (plus HEIC/AVIF/JXL, TIFF, DNG, and MP4/MOV
-          when ExifTool is installed)—compatible with Windows Live Photo Gallery, Lightroom
+          when ExifTool is installed), compatible with Windows Live Photo Gallery, Lightroom
           Classic / Bridge, digiKam, XnView MP, ACDSee, and Windows File Explorer. Third-party
           Lightroom <code>crs:*</code> settings, darktable history, and distinct
           <code>dc:title</code> values are preserved untouched. Both <code>photo.xmp</code> and
@@ -106,8 +106,8 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
         </p>
         <p>
           Before saving any photo edit, Essentials Photo Gallery automatically copies the untouched
-          original into the centralized <strong>Original Images</strong> folder alongside your
-          database—keeping your photo folders clean for OneDrive or NAS sync while letting you
+          original into the centralised <strong>Original Images</strong> folder alongside your
+          database, keeping your photo folders clean for OneDrive or NAS sync while letting you
           <strong>Revert to original</strong> anytime. An opt-in per-folder <code>.OriginalFiles</code>
           mode is also available in <strong>Options → Save &amp; Originals</strong>. For details, see
           <a href={withBase('/blog/wlpg-metadata-safe-mode-and-backups/')}>Safe Mode, XMP Metadata &amp; Original Backups Explained</a>.

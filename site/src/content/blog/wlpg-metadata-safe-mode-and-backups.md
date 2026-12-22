@@ -37,16 +37,16 @@ When you enable **Write metadata to files** in **File → Options → General**,
 ### Expanded In-File Formats via Optional ExifTool (`HEIC`, `AVIF`, `JXL`, `TIFF`, `DNG`, `MP4`/`MOV`)
 
 - If you install the optional **ExifTool** add-on from **File → Options → Add-ons**, Essentials Photo Gallery uses it to embed the same standard metadata safely inside `HEIC`/`HEIF`, `AVIF`, `JPEG XL (.jxl)`, `TIFF`, `DNG`, and `MP4`/`MOV`/`M4V` videos.
-- Without ExifTool installed, these formats stay cleanly catalog-only—never cluttered with unexpected sidecar files.
+- Without ExifTool installed, these formats stay cleanly catalog-only and never get cluttered with unexpected sidecar files.
 - Older/simple containers (`BMP`, `GIF`, `AVI`, `MKV`, `WMV`) always stay catalog-only.
 
 ### Camera RAW `.xmp` Sidecars (Separate Opt-In)
 
 Proprietary Camera RAW files (`CR2`, `CR3`, `NEF`, `ARW`, `RAF`, `ORF`, `RW2`, `PEF`, `SRW`) are never modified directly. On scan, Essentials Photo Gallery reads both standard `photo.xmp` and `photo.ext.xmp` sidecars automatically.
 
-Writing `.xmp` sidecars beside RAW files requires turning on a separate checkbox—**Also create .xmp sidecar files for Camera RAW files**—in **File → Options → General** (off by default). When enabled:
+Writing `.xmp` sidecars beside RAW files requires turning on a separate checkbox (**Also create .xmp sidecar files for Camera RAW files**) in **File → Options → General** (off by default). When enabled:
 
-- If a sidecar already exists beside the RAW file (whether `DSCF1234.xmp` or `DSCF1234.RAF.xmp`), it is updated in place—never creating a second conflicting file.
+- If a sidecar already exists beside the RAW file (whether `DSCF1234.xmp` or `DSCF1234.RAF.xmp`), it is updated in place so you never get a second conflicting file.
 - Brand-new RAW sidecars default to standard `DSCF1234.xmp` for widest compatibility with Lightroom, Bridge, ACDSee, and XnView MP.
 
 ### Pulling External Edits Back In (`Reload metadata from file`)
@@ -65,13 +65,13 @@ If you edit tags, ratings, dates, or GPS coordinates in another tool like Lightr
 | **FastStone Image Viewer** | Shares standard EXIF dates, GPS, and descriptions cleanly; legacy IPTC-IIM-only keywords remain separate from modern XMP fields. |
 | **Google Picasa** | Read-only automatic import of `.picasa.ini` albums, stars, captions, and face boxes without altering `.picasa.ini`, while ignoring `.picasaoriginals` backup folders. |
 
-**What stays in `catalog.db`:** Static **Albums**, **Smart Albums**, **Pick** flags, **Favourites**, optional AI search/OCR indexes, and **re-editable adjustment sliders** stay in the local database rather than inside your photo files—matching how Lightroom, digiKam, and darktable handle catalog-only workflow state.
+**What stays in `catalog.db`:** Static **Albums**, **Smart Albums**, **Pick** flags, **Favourites**, optional AI search/OCR indexes, and **re-editable adjustment sliders** stay in the local database rather than inside your photo files, matching how Lightroom, digiKam, and darktable handle catalog-only workflow state.
 
 ## Automatic Original Backups (`Original Images`)
 
-When you save an edited photo—whether a crop, Fine Tune adjustment, perspective fix, Depth & Light edit, Spot Fix, Markup, or an in-place **Gallery Quick Adjustment / Film Look**—Essentials Photo Gallery copies the untouched original first before writing the saved result.
+When you save an edited photo (whether a crop, Fine Tune adjustment, perspective fix, Depth & Light edit, Spot Fix, Markup, or an in-place **Gallery Quick Adjustment / Film Look**), Essentials Photo Gallery copies the untouched original first before writing the saved result.
 
-By default, backups live in a single centralized folder alongside your database:
+By default, backups live in a single centralised folder alongside your database:
 
 `%LOCALAPPDATA%\EssentialsPhotoGallery\db\Original Images\`
 
@@ -80,11 +80,11 @@ Keeping backups in one central place means:
 - **No hidden clutter in your photo folders:** OneDrive, NAS shares, and synced picture folders stay clean.
 - **Moves with your database:** Relocating your database to another drive in **File → Options → Database** moves `Original Images` automatically.
 - **Survives Fresh Start:** Resetting your catalog leaves your original backups untouched.
-- **Revert anytime:** Click **Revert to original** in Single Image View—or directly from Gallery View—to restore the untouched file.
+- **Revert anytime:** Click **Revert to original** in Single Image View (or directly from Gallery View) to restore the untouched file.
 
 If you prefer keeping backups beside each folder on a portable drive, you can switch to **Per-folder `.OriginalFiles`** in **File → Options → Save & Originals** (which also includes a one-click **Consolidate .OriginalFiles into Central Folder…** tool if you have older per-folder backups).
 
-![File → Options → Save & Originals showing the centralized Original Images folder and consolidation controls](../../../../docs/images/blog/options-save-and-originals.png)
+![File → Options → Save & Originals showing the centralised Original Images folder and consolidation controls](../../../../docs/images/blog/options-save-and-originals.png)
 
 ## Re-Editable Photo Edits (Without Repeat JPEG Loss)
 
@@ -93,4 +93,4 @@ When you save parametric edits (**Fine Tune**, **Crop**, **Perspective**, **Dept
 - **Fast everyday viewing:** Browsing in Gallery, Quick Preview, or Windows Explorer shows your saved photo immediately with zero live re-rendering lag.
 - **Clean re-editing:** Reopening that photo and entering edit mode reloads the untouched original from `Original Images` and restores your saved sliders and crop frame, avoiding repeat JPEG recompression.
 - **Pixel edits & external editors stay safe:** If you added **Markup** or **Spot Fix** retouching, those pixel edits are preserved safely (with **Revert to original** still available). If another program edits the file on disk outside Essentials Photo Gallery, the app detects the change so your external edits are never overwritten.
-- **Reuse looks across sessions:** Press **`Ctrl+Shift+C`** on an edited photo to copy its saved adjustments and **`Ctrl+Shift+V`** to paste them onto other photos—or save your favourite look as a reusable **Custom Edit Preset**.
+- **Reuse looks across sessions:** Press **`Ctrl+Shift+C`** on an edited photo to copy its saved adjustments and **`Ctrl+Shift+V`** to paste them onto other photos, or save your favourite look as a reusable **Custom Edit Preset**.
