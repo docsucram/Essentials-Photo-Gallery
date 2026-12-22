@@ -7,7 +7,7 @@ const blog = defineCollection({
   schema: z.object({
     title: z.string(),
     description: z.string(),
-    category: z.enum(['Guide', 'Explainer', 'Migration', 'Comparison']),
+    category: z.enum(['Story', 'Guide', 'Explainer', 'Migration', 'Comparison']),
     order: z.number().int(),
     published: z.boolean().default(true),
     draft: z.boolean().default(false),
