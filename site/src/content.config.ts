@@ -11,6 +11,7 @@ const blog = defineCollection({
     order: z.number().int(),
     published: z.boolean().default(true),
     draft: z.boolean().default(false),
+    ogImage: z.string().optional(),
   }),
 });
 

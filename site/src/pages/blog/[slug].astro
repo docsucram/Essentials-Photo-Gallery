@@ -35,6 +35,8 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
   title={`${post.data.title} | Essentials Photo Gallery`}
   description={post.data.description}
   currentPath="/blog/"
+  ogType="article"
+  ogImage={post.data.ogImage}
 >
   <div class="container article-layout">
     <div>
@@ -55,7 +57,7 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
         <Content />
 
         <div class="article-footer-callout">
-          Essentials Photo Gallery is free, open-source, and runs locally on Windows 10 &amp; 11.
+          Essentials Photo Gallery is free, open-source, and runs locally on Windows 10 &amp; 11.{' '}
           <a href={DOWNLOAD_URL}>Download from GitHub Releases</a>.
         </div>
       </article>

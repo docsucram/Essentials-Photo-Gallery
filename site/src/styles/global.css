@@ -351,6 +351,24 @@ hr {
   margin: 0;
 }
 
+.formats-strip {
+  margin-top: 1rem;
+  padding: 0.6rem 1rem;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  font-size: 0.84rem;
+  color: var(--ink-secondary);
+  text-align: center;
+}
+
+.formats-strip a {
+  color: var(--ink-secondary);
+}
+
+.formats-strip a:hover {
+  color: var(--accent);
+}
+
 /* Screenshots & Lightbox trigger */
 .screenshot-frame {
   border: 1px solid var(--border);
@@ -1095,5 +1113,10 @@ dialog.lightbox-dialog::backdrop {
 
   .nav-links {
     gap: 0.85rem;
+  }
+
+  .prose table {
+    display: block;
+    overflow-x: auto;
   }
 }

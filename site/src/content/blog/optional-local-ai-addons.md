@@ -5,6 +5,7 @@ category: "Guide"
 order: 4
 published: true
 draft: false
+ogImage: "images/blog/options-addons-tab.png"
 ---
 
 Not everyone wants gigabytes of AI models bundled into a photo gallery. Essentials Photo Gallery installs lean by default: folder browsing, Visual Timeline, Albums & Smart Albums, World Map, Quick Preview, Compare Mode, the Import Workspace, Duplicate Finder, Gallery Quick Adjustments & Film Looks, non-destructive editing, and Create Studio all work without downloading any extra add-ons.
@@ -24,7 +25,7 @@ If you want local face recognition, visual search, text-in-photo OCR, AI object 
 ### 2. Visual Semantic Search (Apple MobileCLIP2)
 
 - **Best for:** Finding untagged photos by describing what is in them, like `sunset over mountains`, `birthday cake`, or `golden retriever on beach`.
-- **What it unlocks:** Visual matching inside the **Smart Search** bar, smarter **Find Similar Photos** results, and **Subjects** filtering across 70 built-in categories plus custom topics (available via **Find → Subjects**, or shown in the Navigation Pane by enabling **Subjects** in **File → Options → General**).
+- **What it unlocks:** Visual matching inside the **Smart Search** bar, smarter **Find Similar Photos** results, and **Subjects** filtering across 100 built-in categories plus custom topics (available via **Find → Subjects**, or shown in the Navigation Pane by enabling **Subjects** in **File → Options → General**).
 
 ### 3. AI Object Eraser (LaMa)
 

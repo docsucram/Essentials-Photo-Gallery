@@ -5,6 +5,7 @@ category: "Migration"
 order: 1
 published: true
 draft: false
+ogImage: "images/blog/migration-picasa-import.png"
 ---
 
 Switching photo managers when you have years of family photos is stressful, mostly because nobody wants an app reorganising folders, duplicating gigabytes of files, or throwing away old tags and face names.

@@ -67,7 +67,7 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
         </ul>
         <p>
           You can relocate the database directory (including <code>Original Images</code>) to another
-          drive or enable scheduled automatic database backups in <strong>Options → Database</strong>.
+          drive or enable scheduled automatic database backups in <strong>File → Options → Database</strong>.
         </p>
 
         <h2>Zero Telemetry &amp; Optional Update Check</h2>
@@ -79,7 +79,7 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
           The only optional network requests are:
         </p>
         <ul>
-          <li><strong>GitHub Releases update check:</strong> checks the public GitHub Releases API to notify you when a newer version is available. This can be turned off in <strong>Options → General</strong>.</li>
+          <li><strong>GitHub Releases update check:</strong> checks the public GitHub Releases API to notify you when a newer version is available. This can be turned off in <strong>File → Options → General</strong>.</li>
           <li><strong>Optional Add-on downloads:</strong> if you choose to install Face Recognition, Visual Semantic Search, AI Object Eraser, RapidOCR, or ExifTool in <strong>File → Options → Add-ons</strong>, the app downloads those models once to your local machine and runs them offline afterward.</li>
           <li><strong>World Map tiles:</strong> when you open the interactive World Map, map tiles are loaded and cached locally for offline reuse.</li>
           <li><strong>Online geotag search &amp; Refine Location (Online):</strong> queries Komoot Photon / OpenStreetMap Nominatim only when you search for a place or click Refine Location, caching results locally.</li>
@@ -101,15 +101,16 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
           <code>dc:title</code> values are preserved untouched. Both <code>photo.xmp</code> and
           <code>photo.ext.xmp</code> sidecars are read on scan; opt-in Camera RAW sidecars update
           existing sidecars in place and default new sidecars to standard <code>photo.xmp</code>.
-          Static Albums, Smart Albums, Pick/Reject flags, AI search indexes, and re-editable edit
-          sliders remain in the local catalog database.
+          Static Albums, Smart Albums, Pick flags, Favourites, AI search indexes, and re-editable
+          edit sliders remain in the local catalog database (<strong>Rejected</strong>, written as
+          <code>xmp:Rating = -1</code>, optionally syncs when write-back is enabled).
         </p>
         <p>
           Before saving any photo edit, Essentials Photo Gallery automatically copies the untouched
           original into the centralised <strong>Original Images</strong> folder alongside your
           database, keeping your photo folders clean for OneDrive or NAS sync while letting you
           <strong>Revert to original</strong> anytime. An opt-in per-folder <code>.OriginalFiles</code>
-          mode is also available in <strong>Options → Save &amp; Originals</strong>. For details, see
+          mode is also available in <strong>File → Options → Save &amp; Originals</strong>. For details, see
           <a href={withBase('/blog/wlpg-metadata-safe-mode-and-backups/')}>Safe Mode, XMP Metadata &amp; Original Backups Explained</a>.
         </p>
 

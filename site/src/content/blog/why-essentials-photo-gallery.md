@@ -5,6 +5,7 @@ category: "Story"
 order: 0
 published: true
 draft: false
+ogImage: "images/gallery_light_mosaic.jpg"
 ---
 
 **Essentials Photo Gallery** is a free, open-source, 64-bit local photo manager for Windows. I built it to bridge the gap left by classics like **Windows Live Photo Gallery (WLPG)** and **Google Picasa**, bringing that straightforward, folder-first workflow up to date for modern libraries and modern hardware.

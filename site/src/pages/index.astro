@@ -5,9 +5,9 @@ import { withBase } from '../utils/paths';
 import { getLatestRelease } from '../utils/releases';
 
 const latestRelease = getLatestRelease();
-const posts = (await getCollection('blog', ({ data }) => data.published && !data.draft))
-  .sort((a, b) => a.data.order - b.data.order)
-  .slice(0, 4);
+const allPosts = (await getCollection('blog', ({ data }) => data.published && !data.draft))
+  .sort((a, b) => a.data.order - b.data.order);
+const posts = allPosts.slice(0, 4);
 
 const REPO_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery';
 const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
@@ -28,8 +28,9 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
         <p class="hero-lead">
           Essentials Photo Gallery is a free, open-source, 64-bit desktop photo manager for people
           who keep their photos in ordinary folders on their own PC. Inspired by Microsoft's classic
-          Windows Live Photo Gallery, it brings that familiar folder-first workflow to Windows 10
-          and 11 with modern format support, optional offline AI, and re-editable adjustments.
+          Windows Live Photo Gallery and Google Picasa, it brings that familiar folder-first
+          workflow to Windows 10 and 11 with modern format support, optional offline AI, and
+          re-editable adjustments.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href={DOWNLOAD_URL}>
@@ -40,7 +41,8 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
           </a>
         </div>
         <p class="hero-specs">
-          Windows 10 &amp; 11 (64-bit) · Free &amp; GPLv3 · Uses your existing folders · No cloud required
+          Windows 10 &amp; 11 (64-bit) · Free &amp; GPLv3 · Uses your existing folders · No cloud required ·{' '}
+          <a href={withBase('/blog/why-essentials-photo-gallery/')}>Why I built this →</a>
         </p>
       </div>
 
@@ -75,6 +77,12 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
           <p>Reads &amp; writes standard EXIF/XMP/MWG metadata for WLPG, Lightroom, digiKam, XnView MP, ACDSee, and Explorer, plus Picasa import.</p>
         </div>
       </div>
+
+      <p class="formats-strip">
+        <a href={withBase('/features/#supported-formats')}>
+          Supports JPEG · PNG · WebP · HEIC · AVIF · JPEG XL · Camera RAW (CR2/CR3/NEF/ARW/RAF/DNG &amp; more) · Live &amp; Motion Photos · Video
+        </a>
+      </p>
     </div>
   </section>
 
@@ -117,7 +125,7 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
             <ul class="highlight-points">
               <li>Supports queries like <code>monkey or butterfly in thailand &lt;2010</code>, <code>best shots 2025</code>, <code>Fujifilm X-S20</code>, or <code>Alex NOT Ava</code>.</li>
               <li>Filter by date with the consolidated <strong>Find → Date taken</strong> calendar density heatmap and save any search as a live Smart Album.</li>
-              <li>Optional on-device add-ons add Visual Semantic Search, Face Recognition, and Text-in-Photo OCR, all running offline.</li>
+              <li>Optional on-device add-ons add Visual Semantic Search (with <strong>100 built-in AI Subjects</strong>), Face Recognition, and Text-in-Photo OCR, all running offline.</li>
             </ul>
           </div>
           <div class="highlight-media">
@@ -169,7 +177,8 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
             <ul class="highlight-points">
               <li>Offline gazetteer with 275,000+ places and 48,000+ landmarks, plus GPX and phone-shot geotag matching.</li>
               <li>Borderless Spacebar Quick Preview, <code>Z</code>/<code>X</code>/<code>F</code> Pick/Reject/Favourite shortcuts, and camera autofocus-point overlay (<code>A</code>).</li>
-              <li>Built-in <strong>Duplicate &amp; Burst Finder</strong> (All-in-One Feed, Face-to-Face comparison, and Ignore JPEG metadata matching), Find Similar Photos, and Docs &amp; Screenshots filtering.</li>
+              <li>Built-in <strong>Duplicate &amp; Burst Finder</strong> (<em>Side-by-Side</em> and <em>Grid</em> views, plus <em>Ignore JPEG metadata</em> matching), Find Similar Photos, and Docs &amp; Screenshots filtering.</li>
+              <li><strong>Import Workspace &amp; Cloud Drives:</strong> import from USB cameras, SD cards, phones, and OneDrive/Dropbox/Google Drive with RAW+JPEG pairing and pre-import Quick Preview.</li>
             </ul>
           </div>
           <div class="highlight-media">
@@ -224,7 +233,7 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
               />
             </div>
             <figcaption>
-              <strong>Multi-Photo Compare Light Table:</strong> Compare 2 to 4 shots side by side with synchronized pan, zoom, and wipe slider.
+              <strong>Multi-Photo Compare Light Table:</strong> Compare 2 to 4 shots side by side with synchronised pan, zoom, and wipe slider.
             </figcaption>
           </figure>
           <figure class="showcase-figure">
@@ -240,6 +249,32 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
               <strong>Visual Timeline View:</strong> Browse your archive by decade, year, and month with clickable 365-day activity heatmaps.
             </figcaption>
           </figure>
+          <figure class="showcase-figure">
+            <div class="screenshot-frame">
+              <img
+                src={withBase('images/duplicate_finder.jpg')}
+                alt="Find Duplicates & Bursts in Light Aero theme with Side-by-Side comparison, filter tabs, and Ribbon controls"
+                loading="lazy"
+                data-lightbox="true"
+              />
+            </div>
+            <figcaption>
+              <strong>Duplicate &amp; Burst Finder:</strong> Review exact copies, visual matches, and burst sequences in <em>Side-by-Side</em> or <em>Grid</em> view with <em>Ignore JPEG metadata</em> matching.
+            </figcaption>
+          </figure>
+          <figure class="showcase-figure">
+            <div class="screenshot-frame">
+              <img
+                src={withBase('images/import_workspace.jpg')}
+                alt="Import Workspace in Dark Modern theme showing cameras, removable drives, OneDrive, Dropbox, Google Drive, and live destination preview"
+                loading="lazy"
+                data-lightbox="true"
+              />
+            </div>
+            <figcaption>
+              <strong>Import Workspace:</strong> Bring in photos from cameras, SD cards, and cloud drives with RAW+JPEG pairing, Quick Preview, and live destination folder preview.
+            </figcaption>
+          </figure>
         </div>
       </div>
     </div>
@@ -249,11 +284,11 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
     <div class="container">
       <div class="section-header">
         <h2>Latest from the Blog</h2>
-        <a href={withBase('/blog/')}>All guides &amp; explainers →</a>
+        <a href={withBase('/blog/')}>All {allPosts.length} articles →</a>
       </div>
       <p class="section-subtitle">
-        Practical guides on migrating from WLPG or Picasa, how Safe Mode and XMP metadata work,
-        searching your archive, and choosing optional local AI add-ons.
+        The founder story and practical guides on migrating from WLPG or Picasa, Safe Mode and XMP
+        metadata, Smart Search, Quick Preview culling, and optional local AI add-ons.
       </p>
       <div class="card-grid-2">
         {posts.map((post) => (

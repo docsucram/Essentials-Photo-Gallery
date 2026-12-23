@@ -5,6 +5,7 @@ category: "Explainer"
 order: 2
 published: true
 draft: false
+ogImage: "images/blog/options-save-and-originals.png"
 ---
 
 Before trusting any photo manager with a decades-old archive, it helps to know two things: *when does it actually modify files on disk?* and *how easy is it to undo changes or move to another app later?*

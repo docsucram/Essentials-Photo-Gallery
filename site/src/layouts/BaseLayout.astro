@@ -6,12 +6,16 @@ interface Props {
   title: string;
   description?: string;
   currentPath?: string;
+  ogImage?: string;
+  ogType?: 'website' | 'article';
 }
 
 const {
   title,
   description = 'A fast, 100% local photo manager and editor for Windows 10 & 11, inspired by Windows Live Photo Gallery.',
   currentPath = '/',
+  ogImage = 'images/gallery_dark_masonry.jpg',
+  ogType = 'website',
 } = Astro.props;
 
 const REPO_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery';
@@ -21,7 +25,7 @@ const ISSUES_URL = `${REPO_URL}/issues`;
 
 const siteBase = Astro.site ?? new URL('https://docsucram.github.io');
 const canonicalUrl = new URL(Astro.url.pathname, siteBase).href;
-const ogImageUrl = new URL(withBase('images/gallery_dark_masonry.jpg'), siteBase).href;
+const ogImageUrl = new URL(withBase(ogImage), siteBase).href;
 
 const navItems = [
   { label: 'Features', href: '/features/' },
@@ -46,7 +50,7 @@ function isCurrent(href: string): boolean {
     <title>{title}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonicalUrl} />
-    <meta property="og:type" content="website" />
+    <meta property="og:type" content={ogType} />
     <meta property="og:site_name" content="Essentials Photo Gallery" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
@@ -99,7 +103,7 @@ function isCurrent(href: string): boolean {
       <div class="container footer-inner">
         <div class="footer-links">
           <a href={REPO_URL} target="_blank" rel="noopener noreferrer">GitHub</a>
-          <a href={DOWNLOAD_URL} target="_blank" rel="noopener noreferrer">Releases</a>
+          <a href={withBase('/releases/')}>Releases</a>
           <a href={ISSUES_URL} target="_blank" rel="noopener noreferrer">Issues</a>
           <a href={LICENSE_URL} target="_blank" rel="noopener noreferrer">GPLv3 License</a>
         </div>
