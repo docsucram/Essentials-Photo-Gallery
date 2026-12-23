@@ -85,7 +85,7 @@ Keeping backups in one central place means:
 
 If you prefer keeping backups beside each folder on a portable drive, you can switch to **Per-folder `.OriginalFiles`** in **File → Options → Save & Originals** (which also includes a one-click **Consolidate .OriginalFiles into Central Folder…** tool if you have older per-folder backups).
 
-![File → Options → Save & Originals showing the centralised Original Images folder and consolidation controls](../../../../docs/images/blog/options-save-and-originals.png)
+![Save & Originals settings](../../../../docs/images/blog/options-save-and-originals.png)
 
 ## Re-Editable Photo Edits (Without Repeat JPEG Loss)
 

@@ -23,7 +23,7 @@ Essentials Photo Gallery never copies your photos into a hidden library package 
 
 If you want to test the waters first, add just one or two folders during the **First-Run Setup Wizard** (or click **Home → Add folder**). You can add the rest of your `Pictures` folder or external archive drives whenever you are ready.
 
-![Home ribbon showing the Add folder button with the Add a folder to the gallery tooltip](../../../../docs/images/blog/migration-add-folder.png)
+![Add folder button on the Home ribbon](../../../../docs/images/blog/migration-add-folder.png)
 
 ## What Carries Over from Windows Live Photo Gallery
 
@@ -46,7 +46,7 @@ When Essentials Photo Gallery scans a folder containing Picasa metadata, it show
 - **Face boxes & people:** Picasa face rectangles are matched to names from `contacts.xml` (with a **Locate contacts.xml…** button if your contacts file lives on an old backup drive) so you do not have to re-tag family folders from scratch.
 - **Clean archive handling:** Your `.picasa.ini` files are only read, never edited or deleted, and hidden `.picasaoriginals` backup folders are automatically ignored on scan so old pre-edit copies do not show up as duplicates.
 
-![Unified Import from Google Picasa dialog showing discovered folders, summary counts, and import options](../../../../docs/images/blog/migration-picasa-import.png)
+![Import from Google Picasa](../../../../docs/images/blog/migration-picasa-import.png)
 
 ## Coming from Lightroom, digiKam, XnView MP, ACDSee, or darktable
 

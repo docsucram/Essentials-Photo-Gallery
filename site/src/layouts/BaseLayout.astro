@@ -135,7 +135,7 @@ function isCurrent(href: string): boolean {
           if (target.dataset.lightbox !== 'true' && !target.closest('.prose')) return;
           dialogImg.src = target.currentSrc || target.src;
           dialogImg.alt = target.alt || '';
-          dialogCaption.textContent = target.alt || '';
+          dialogCaption.textContent = target.dataset.caption || target.alt || '';
           dialog.showModal();
         });
 

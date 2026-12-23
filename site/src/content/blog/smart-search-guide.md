@@ -19,7 +19,7 @@ The search bar stays out of your way until you need it. To open it directly abov
 
 If you like keeping the search bar visible while you browse, click the **Pin** button near the right edge of the bar.
 
-![Search bar above the Gallery showing the Smart toggle, parsed filter pills, and Save as Smart Album button](../../../../docs/images/blog/search-bar-smart-pills.png)
+![Smart Search bar & filter pills](../../../../docs/images/blog/search-bar-smart-pills.png)
 
 ## Searching in Plain English
 
@@ -51,7 +51,7 @@ When you remember *roughly* when a photo was taken, click **Date taken** on the 
 - **Months:** Compact year-grouped month grids (empty years hidden), plus an **Any year** strip across the top. Click **Jul** there to see every July across your entire archive.
 - **Years & Visual Timeline:** Pick any year directly, or click **Open Visual Timeline…** (or click **Date taken** in the Navigation Pane) to browse visually by decade, year, and month with a clickable 365-day activity heatmap.
 
-![Find → Date taken popover with quick date presets and shaded calendar density heatmap](../../../../docs/images/blog/date-taken-heatmap-popover.png)
+![Date taken calendar heatmap](../../../../docs/images/blog/date-taken-heatmap-popover.png)
 
 ## Save Useful Searches as Smart Albums
 

@@ -14,7 +14,7 @@ Like a lot of people who have accumulated photos over twenty or thirty years, I 
 
 Both WLPG and Picasa have been discontinued for a long time, and keeping them limping along gets harder every year. WLPG is still a 32-bit application; once a catalog grows large, it regularly hits memory limits and crashes. Picasa has been frozen for a decade and struggles with modern camera RAWs, phone formats like HEIC and AVIF, and high-DPI displays.
 
-![Essentials Photo Gallery main window in Light Aero theme with familiar Ribbon, Navigation Pane, Mosaic gallery layout, and Information Pane](../../../../docs/images/gallery_light_mosaic.jpg)
+![Main Gallery — Light Aero](../../../../docs/images/gallery_light_mosaic.jpg)
 
 ## The Gap in Local Photo Software
 
@@ -58,7 +58,7 @@ Making search truly usable was one of the biggest goals of the project. You shou
 
 Instead of forcing you to memorise cryptic query syntax, Smart Search lets you type in plain English (like `monkey or butterfly in thailand <2010`, `Alex NOT Ava`, `Fujifilm X-S20`, or `best shots 2025`) and shows clickable filter chips underneath so you can see exactly how your search was interpreted and tweak any part with a click. Pair that with the calendar density heatmap under **Find → Date taken** and one-click **Smart Albums**, and a huge archive starts feeling small again.
 
-![Offline visual semantic search running locally in Essentials Photo Gallery](../../../../docs/images/semantic_v2.jpg)
+![Visual Semantic Search](../../../../docs/images/semantic_v2.jpg)
 
 ## 15 Years of Progress, Running Completely Offline
 

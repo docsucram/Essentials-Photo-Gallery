@@ -33,7 +33,7 @@ Once you are sorting more than a handful of photos, keyboard shortcuts are much 
 
 Every one of these shortcuts also works on **multiple selected photos at once**. In the Gallery, select several photos by ticking the checkbox in the top-left corner of each thumbnail, holding **`Ctrl` + click** to pick individual shots, or using **`Shift` + click** to select a range. Then press a single key to rate or flag the whole batch.
 
-![Selecting multiple photos in the Gallery using checkboxes and star ratings](../../../../docs/images/blog/gallery-multiselect-ratings.jpg)
+![Multi-select & star ratings](../../../../docs/images/blog/gallery-multiselect-ratings.jpg)
 
 ## Reviewing Full Screen with Quick Preview
 
@@ -44,7 +44,7 @@ Thumbnails are fine for obvious rejects, but it is hard to judge focus or expres
 3. **Rate or flag and move on:** Press **`0–5`**, **`Z`**, **`X`**, or **`F`**, and use the **`←` / `→`** arrow keys to step through the folder.
 4. **Need a closer look?** Press **`Enter`** to jump straight into Single Image View (where you can zoom to `1:1` or edit), or press **`Spacebar` / `Esc`** (or click outside the photo) to close Quick Preview.
 
-![Fullscreen Quick Preview showing the top filename and star rating bar and bottom keyboard shortcut strip](../../../../docs/images/blog/quick-preview-fullscreen.jpg)
+![Fullscreen Quick Preview](../../../../docs/images/blog/quick-preview-fullscreen.jpg)
 
 When deciding between nearly identical burst shots, select them in the Gallery and press **`C`** for **Compare Mode**. It uses the same **`Z`**, **`X`**, and **`F`** shortcuts alongside **`Space`** solo-view and **`A`** autofocus brackets.
 

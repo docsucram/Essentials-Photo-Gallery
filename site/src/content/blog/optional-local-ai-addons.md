@@ -12,7 +12,7 @@ Not everyone wants gigabytes of AI models bundled into a photo gallery. Essentia
 
 If you want local face recognition, visual search, text-in-photo OCR, AI object removal, or expanded camera metadata, you can pick only the add-ons you want in **File → Options → Add-ons**. Each one downloads once to your PC and runs **100% offline**, so your photos never leave your machine.
 
-![File → Options → Add-ons showing optional local downloads for AI and ExifTool](../../../../docs/images/blog/options-addons-tab.png)
+![Optional Add-ons](../../../../docs/images/blog/options-addons-tab.png)
 
 ## What Each Optional Add-on Unlocks
 
@@ -56,7 +56,7 @@ You never have to run face detection, OCR, or visual AI across your entire drive
 - **Per-folder toggles:** Switch **Faces**, **OCR**, **AI** (Semantic Search), and **Private** on or off independently for each folder. Toggling a parent folder cascades cleanly to existing subfolders, and newly created subfolders inherit their parent's settings automatically.
 - **OneDrive safety:** Cloud-only OneDrive placeholder files are always skipped by local AI indexers so they never trigger unwanted downloads.
 
-![Folder Manager showing scan policies and per-folder Faces, OCR, AI, and Private toggles](../../../../docs/images/blog/folder-manager-toggles.png)
+![Folder Manager](../../../../docs/images/blog/folder-manager-toggles.png)
 
 ## Removing Add-ons Anytime
 
