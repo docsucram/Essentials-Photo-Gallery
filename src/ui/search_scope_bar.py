@@ -439,6 +439,7 @@ class SearchScopeBar(QFrame):
     media_type_clear_requested = Signal()
     orientation_clear_requested = Signal()
     edited_clear_requested = Signal()
+    maintenance_clear_requested = Signal()
     untagged_clear_requested = Signal()
     exclude_tag_remove_requested = Signal(int)
     camera_clear_requested = Signal()
@@ -1311,6 +1312,15 @@ class SearchScopeBar(QFrame):
         elif edited_flt == 0:
             chip = FilterChip("Not edited", self.chips_widget, dark_mode=self._dark_mode)
             chip.remove_clicked.connect(self.edited_clear_requested.emit)
+            self.chips_layout.addWidget(chip)
+
+        maint_key = filter_state.get("maintenance_filter")
+        if maint_key:
+            from src.db.library_maintenance_ops import get_maintenance_album_spec
+            m_spec = get_maintenance_album_spec(str(maint_key))
+            m_label = f"Maintenance: {m_spec['name']}" if m_spec else f"Maintenance: {maint_key}"
+            chip = FilterChip(m_label, self.chips_widget, dark_mode=self._dark_mode)
+            chip.remove_clicked.connect(self.maintenance_clear_requested.emit)
             self.chips_layout.addWidget(chip)
 
         # 5. Active Month / Date Chip: "Date: Today", "Date: 15 November 2026", "Date: October 2022"

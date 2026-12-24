@@ -178,6 +178,17 @@ def video_transport_qss(tok: ThemeTokens) -> tuple[str, str]:
             background: {btn_hover_bg};
             border: 1px solid {btn_hover_border};
         }}
+        QPushButton#VideoFilmstripBtn {{
+            padding: 0px;
+        }}
+        QPushButton#VideoFilmstripBtn:checked {{
+            background: {tok.selection_bg};
+            border: 1px solid {tok.accent};
+        }}
+        QPushButton#VideoFilmstripBtn:checked:hover {{
+            background: {btn_hover_bg};
+            border: 1px solid {tok.accent_hover};
+        }}
         QLabel {{
             color: {tok.text_primary};
             font-family: 'Segoe UI';

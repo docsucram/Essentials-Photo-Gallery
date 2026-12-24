@@ -239,10 +239,10 @@ class _DupGridModel(QAbstractListModel):
         self._viewport_width = max(260, int(viewport_width))
         self._rebuild_rows()
 
-    def relayout(self, viewport_width: int, card_width: int) -> None:
+    def relayout(self, viewport_width: int, card_width: int, *, force: bool = False) -> None:
         vw = max(260, int(viewport_width))
         cw = max(140, int(card_width))
-        if vw == self._viewport_width and cw == self._card_width:
+        if not force and vw == self._viewport_width and cw == self._card_width:
             return
         self._viewport_width = vw
         self._card_width = cw
@@ -468,7 +468,8 @@ class _DupGridDelegate(QStyledItemDelegate):
             hy = cr.top() + _CLUSTER_PAD
             mt = g.match_type
             pill_txt = (
-                "\u25cf Exact" if mt == "exact"
+                ("\u25cf Exact (meta diff)" if getattr(g, "metadata_ignored", False) else "\u25cf Exact")
+                if mt == "exact"
                 else f"\u25cf Burst {g.time_span_sec}s" if mt == "burst"
                 else f"\u25cf Similar {int(g.similarity * 100)}%" if mt == "similar"
                 else f"\u25cf Visual {int(g.similarity * 100)}%"
@@ -778,6 +779,11 @@ class DuplicateGridView(QListView):
         self._enqueued_mids.clear()
         self._thumb_pool.clear()
 
+    def closeEvent(self, event: Any) -> None:
+        self.cancel_pending_decodes()
+        self._thumb_pool.waitForDone(500)
+        super().closeEvent(event)
+
     def _on_scrolled(self, _value: int) -> None:
         self._schedule_viewport_thumbs()
 
@@ -983,7 +989,13 @@ class DuplicateGridView(QListView):
             act = details_sub.addAction(label)
             act.setCheckable(True)
             act.setChecked(prefs.get(key, True))
-            act.triggered.connect(lambda chk, k=key: (_set_card_detail_pref(k, chk), self._model.relayout(max(260, self.viewport().width()), self._card_width)))
+            act.triggered.connect(
+                lambda chk, k=key: (
+                    _set_card_detail_pref(k, chk),
+                    self._model.relayout(max(260, self.viewport().width()), self._card_width, force=True),
+                    self.viewport().update(),
+                )
+            )
 
         menu.addSeparator()
         act_del = menu.addAction("Move File to Recycle Bin")

@@ -596,6 +596,10 @@ def should_bypass_hide_docs(
     if mt in ("docs_screenshots", "documents", "screenshots"):
         return True
 
+    maint = str(getattr(spec, "maintenance_filter", "") or "").strip().lower()
+    if maint in ("offline_missing", "missing_date"):
+        return True
+
     if parsed_query is not None:
         pmt = str(getattr(parsed_query, "media_type", "") or "").strip().lower()
         if pmt in ("docs_screenshots", "documents", "screenshots"):

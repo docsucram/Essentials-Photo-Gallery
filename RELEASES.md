@@ -4,6 +4,79 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.44.0
+
+**Essentials Photo Gallery 0.44.0** adds on-demand **Relink / Locate Folder** with offline indicators and filename-match checks in **Folder Manager**, refreshes the **Export** dialog with reusable one-click presets and an **Export ▸** context submenu, introduces **Library Maintenance** Smart Albums (synced between **Albums** and the left sidebar), makes toggling the video filmstrip easier alongside scroll arrow fixes, polishes the **Choose Folder or Album** picker in **Find Duplicates & Bursts**, and resolves several reliability issues across duplicate scanning, sorting, and cleanup.
+
+### What's New
+
+- **Relink / Locate Folder in Folder Manager:** Added an adaptive **Relink Folder…** / **Locate Folder…** action (with offline folder indicators and an inline amber banner) to update saved catalog paths when a folder moves or changes drive letter—without touching files on disk. Includes a lightweight filename-match check that warns before relinking to a folder where expected photos are missing, and clears offline status while preserving tags, ratings, faces, albums, and cached thumbnails.
+- **Revamped Export Dialog & Presets:** Renamed **Export / Resize** to **Export** (or **Export Photos** for multiple selections), added a top **Preset:** bar with four built-in options (**Original Size (No Resize)**, **Web & Sharing (1920 px JPEG, No GPS)**, **Email & Messaging (1024 px JPEG, No GPS)**, and **Full-Res JPEG (92%)**) plus **Save…** / **Delete** for custom presets, quick-pick `1024 px` / `1920 px` / `3840 px` size pills, and a top **Resize photo** toggle.
+- **One-Click Export Submenu:** Photo right-click menus in **Grid View** and **Single Image View** now include an **Export ▸** submenu with **Export…** and every built-in and saved preset to export photos directly after picking a destination folder.
+- **Library Maintenance Smart Albums:** Added a **Library Maintenance** section inside **Albums** with six read-only built-in views (**Ungeotagged Photos**, **Missing Capture Date**, **Unrated**, **Untagged**, **Untagged People**, and **Offline / Missing Files**) plus a collapsible **Library Maintenance** group (with colourful broom and per-item maintenance icons, placed above **Favourites**) under **Smart Albums** in the left sidebar. Both views share per-item visibility toggles (including **Show Unflagged**, **Show all**, and **Hide all**) via right-click menus—including hiding any individual pre-made Smart Album from the sidebar and a blank-space context menu inside **Albums**.
+
+### Improvements & Fixes
+
+- **Export Theme & Control Polish:** Styled radio button indicators clearly across all four themes, replaced the **Percentage** input with a clean numeric field matching the other size inputs, replaced invalid disabled button opacity styling with proper themed colors, and migrated any previously saved custom resize presets automatically.
+- **Places Single-Click Behavior:** Single-clicking the **Places** heading in the left navigation bar now opens the visual **Places** browser without expanding its sidebar tree; click the chevron or double-click to expand.
+- **Filmstrip Scroll Arrows & Video Toggle:** Fixed the left and right scroll arrows staying hidden after opening or reopening the bottom filmstrip, and matched their click scroll distance to the current thumbnail size when resizing the filmstrip height. Added a Filmstrip toggle button to the video player bar, a **Show filmstrip** option to the video right-click menu, a **Hide filmstrip** / **Reset filmstrip height** right-click menu on the filmstrip itself, and `Ctrl+Shift+F` labels across tooltips and the Keyboard Shortcuts dialog.
+- **Scope Picker Dialog Polish:** Restored crisp expand/collapse arrows, added folder and album icons (with a lock prefix for private folders), made section headers bold and non-selectable, nested subfolders reliably, and displayed real item counts for **Albums** and **Smart Albums**.
+- **Duplicate Finder Scope & Pre-1970 Accuracy:** Excluded locked private folders and missing items consistently across duplicate scans, fixed folder matching when folder names contain underscores (`_`), included pre-1970 photos in burst detection and date sorting, and counted tags and named people when applying **Keep Most Metadata**.
+- **Folder Manager Polish & Fixes:** Styled **Folder Manager** and its OCR and Private Lock sub-dialogs across all four themes (including dark titlebars, radio indicators, headers, and text inputs), fixed the OCR tree-column click to prompt when no OCR engine is configured, defaulted unset OCR flags to off, kept **Remove** and **Relink / Locate** button states synced with selection changes, and fixed folder relinking when names contain underscores (`_`).
+- **Grid, Focus Stage & Cleanup Reliability:** Immediately updated card heights when toggling **Show Card Details**, labeled exact matches with differing metadata as **Exact (meta diff)**, refreshed **Focus** view immediately when changing keep rules, matched cleanup confirmation titlebars to dark themes, moved matching `.xmp` sidecars when backing up duplicates, stayed in Duplicate Finder when more groups remain, and avoided reporting success or reclaimed space when moving files fails.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Folder Relink & Folder Manager (`src/db/folder_tree_ops.py`, `src/db/repository.py`, `src/ui/folder_manager_dialog.py`, `src/ui/main_window.py`):**
+  - Hardened `relocate_folder_tree_paths()` with target existence/self/descendant/collision validation, escaped SQL `LIKE ... ESCAPE '\'` descendant matching via `_escape_like_term`, and atomic `volume_offline = 0` resets across the relocated subtree.
+  - Added `check_relocate_target_matches()` using cached `os.scandir` / `os.path.exists` metadata-only checks (no file reads or cloud hydration), exposed via `CatalogRepository`.
+  - Added `COALESCE(f.volume_offline, 0) AS volume_offline` to `get_all_folders_with_policies()`.
+  - Added `_is_folder_offline()` (skipping synchronous UNC stats), `(Offline)` tree labels with amber foreground/tooltips, right-pane `offline_banner`, adaptive `btn_relocate_folder` (`Locate Folder…` / `Relink Folder…`), `folder_relocated` signal, and filename-match confirmation/warning dialogs.
+  - Defaulted unset `scan_ocr` checkboxes to `0`, guarded column-2 OCR toggles with `_ensure_ocr_ready_prompt()`, removed unused `QStandardPaths`, and fixed `_FEATURE_ICON_CACHE` typing.
+  - Accepted `theme_name` on `FolderManagerDialog`, applied full 4-theme `ThemeTokens` QSS (including `QRadioButton::indicator`, `QHeaderView::section`, `QLineEdit`, `QScrollArea`, `scrollbar_qss`, and `offline_banner`), called `apply_windows_dark_titlebar()` in `showEvent()` and both OCR/Private Lock sub-dialogs, and wired `open_folder_manager()` to pass `theme_name` and handle `folder_relocated`.
+- **Export Preset Store & Dialog (`src/core/export_presets.py`, `src/ui/export_dialog.py`, `src/ui/dialogs.py`):**
+  - Added Qt-free/cv2-free `src/core/export_presets.py` defining immutable `ExportPreset`, 4 `BUILTIN_EXPORT_PRESETS` (`original`, `web_sharing`, `email`, `full_res_jpeg`), atomic `export_presets.json` persistence, and one-time `migrate_legacy_qsettings_presets()` migration from `QSettings("resize/custom_presets")`.
+  - Extracted `compute_resize_target`, `_estimate_resized_file_bytes`, `_resolve_output_format_and_ext`, `_resolve_export_filename_stem`, `_process_single_resize`, `_ResizeWorker`, and `ResizePhotoDialog` (aliased as `ExportDialog`) into `src/ui/export_dialog.py` and re-exported them from `src/ui/dialogs.py`.
+  - Added a top `Preset:` bar (`cmb_preset`, `btn_save_preset`, `btn_delete_preset`), `chk_resize_enabled` toggle, quick-pick long-edge pills (`1024 px` / `1920 px` / `3840 px`), `_PercentLineEdit(QLineEdit)` + `"%"` label, explicit `QRadioButton::indicator` QSS across all 4 `ThemeTokens` themes, themed `:disabled` button colors on `btn_resize`, and `populate_export_menu()` / `run_quick_export_preset()` (wiring `worker.finished.connect(worker.deleteLater)`).
+- **Export UI Entry Points (`src/ui/ribbon_toolbar.py`, `src/ui/grid_view.py`, `src/ui/media_viewer.py`, `src/ui/main_window.py`):**
+  - Renamed `"Export / Resize..."` labels to `"Export..."` across the File menu, Edit tab, Save as copy menu, and Edit Properties menu.
+  - Replaced single `"Export / Resize..."` context menu actions in Grid View and Single Image View with `Export ▸` submenus wired to `run_export_preset()`.
+- **Bottom Filmstrip Dock (`src/ui/bottom_filmstrip_dock.py`):**
+  - Restored `btn_scroll_left` and `btn_scroll_right` visibility inside `_position_scroll_buttons()` when `not _animating_visibility` and `stack.currentIndex() == 0`, and invoked `_position_scroll_buttons()` from `showEvent()` so reopening after `animate_visible(False)` re-aligns and shows both arrows.
+  - Updated `_scroll_filmstrip()` to use `self.filmstrip_delegate.ITEM_W` instead of the class-level `_FilmstripItemDelegate.ITEM_W`.
+  - Removed the unused `QPushButton#FilmstripScrollBtn` stylesheet rules from `apply_theme_mode()`.
+  - Added a `ThemeTokens`-styled right-click menu (`menu_stylesheet(theme_name=...)`) on `filmstrip_view` and `page_filmstrip` in Filmstrip mode with **Hide filmstrip (`Ctrl+Shift+F`)** and **Reset filmstrip height**.
+- **Video Filmstrip Toggle & Shortcuts (`src/ui/media_viewer.py`, `src/ui/media_viewer_theme.py`, `src/ui/ribbon_toolbar.py`, `src/ui/shortcuts_dialog.py`, `src/ui/main_window_wiring.py`):**
+  - Added checkable `btn_video_filmstrip` (`VideoFilmstripBtn`) to `video_transport` with active `:checked` styling across all 4 themes in `video_transport_qss()`, synced its state and `(Ctrl+Shift+F)` tooltip inside `_update_filmstrip_toggle()`, and added a checkable **Show filmstrip (`Ctrl+Shift+F`)** action to `_show_video_context_menu()`.
+  - Set `Qt.ShortcutContext.WindowShortcut` explicitly on `mw.sc_filmstrip`, updated filmstrip tooltips to include `(Ctrl+Shift+F)`, and listed `Ctrl+Shift+F` under **Single Image Viewer & Zoom** in `SHORTCUT_CATALOG`.
+- **Duplicate Finder Scope Picker (`src/ui/duplicate_finder_widgets.py`):**
+  - Added `_ScopePickerTree(QTreeWidget)` overriding `drawBranches()` using `draw_chevron()` so `left_nav_qss()` does not hide expand/collapse arrows.
+  - Styled section headers (`Library Folders`, `Albums`, `Smart Albums`) with bold fonts, `16×16` icons, click-to-toggle expansion, and no `ItemIsSelectable` flag; added folder/album/smart-album icons, lock prefixes for private folders, two-pass `parent_id` + normalized-path nesting, and `item_count` lookup fallback.
+- **Duplicate Finder Engine & Dialog (`src/core/duplicate_finder.py`, `src/ui/duplicate_finder_dialog.py`):**
+  - Enforced `_private_folder_clause("f")` and `COALESCE(m.is_missing, 0) = 0` in `_fetch_all_catalog_records()`, `_fetch_folder_records()`, and `_fetch_album_records()`, and escaped LIKE wildcards with `_escape_like_term` + `ESCAPE '\'` in `_fetch_folder_records()`.
+  - Changed `date_taken > 0` checks to `date_taken != 0` in `_find_burst_sequences()`, `auto_recommend_rules("oldest_date")`, and `_sort_visible_groups()`.
+  - Added `_hydrate_tag_people_metadata()` to lazily query `media_tags` and `media_people (state = 1)` for `most_metadata` scoring.
+  - Refreshed `focus_stage` on `_on_rule_changed()`, applied `apply_windows_dark_titlebar()` in `_confirm_cleanup_dialog()`, computed reclaimed/moved bytes strictly from succeeded items, skipped success UI/signal when all deletes fail, moved matching `.xmp` sidecars during backup moves, and stayed in Duplicate Finder when remaining groups exist.
+- **Duplicate Finder Grid & Focus Stage (`src/ui/duplicate_finder_grid.py`, `src/ui/duplicate_finder_focus.py`):**
+  - Added `force: bool = False` to `_DupGridModel.relayout()` and passed `force=True` from **Show Card Details** toggles; rendered `Exact (meta diff)` when `metadata_ignored` is set; added `DuplicateGridView.closeEvent()` canceling pending decodes and waiting on `_thumb_pool`; removed invalid `opacity: 0.5;` from `ghost_css`.
+- **Library Maintenance Built-In Smart Albums (`src/db/library_maintenance_ops.py`, `src/db/repository.py`, `src/ui/albums_view.py`, `src/ui/left_nav_dock.py`, `src/ui/search_scope_bar.py`, `src/ui/main_window_albums.py`, `src/ui/main_window_wiring.py`, `src/ui/secondary_view_factory.py`, `src/core/screenshot_detector.py`, `src/ui/main_window.py`):**
+  - Added Qt-free/cv2-free `src/db/library_maintenance_ops.py` defining `MAINTENANCE_SMART_ALBUMS`, batched `get_library_maintenance_summaries()`, and `build_maintenance_filter_clause()` (relaxing `is_missing = 0` only for `offline_missing`).
+  - Added `maintenance_filter` to `FilterQuerySpec` and `CatalogRepository.query_media_records()`, and exposed `CatalogRepository.get_library_maintenance_summaries()`.
+  - Added the **Library Maintenance** section to `AlbumsView` with async loading in `_AlbumsDataWorker`, vector title glyphs, search/section-filter/zoom/theme integration, read-only context menus (plus **Open Folder Manager…** on **Offline / Missing Files**), and disk-backfill skipping for `offline_missing`.
+  - Added `src/ui/smart_album_visibility.py` centralizing `QSettings` visibility prefs (`smart_show_*` and `smart_show_maint_<key>`), colourful `2×` DPR broom and per-item maintenance icons, and the `Library Maintenance ▸` checkable submenu builder (**Show all** / **Hide all**).
+  - Synced built-in Smart Albums (including `Unflagged`) and **Library Maintenance** visibility across `LeftNavigationDock` (collapsible `smart_maint_group` with broom glyph above `Favourites`, per-item **Hide** context menu actions on all built-in Smart Albums, remembering expand state) and `AlbumsView` (themed blank-space context menu via `menu_stylesheet()`, accurate `Smart Albums (N)` count badge, hiding empty sections), wired bidirectionally via `builtin_smart_albums_changed`.
+  - Removed auto-expand on single-click of `section_places` in `LeftNavigationDock` so it matches `section_cameras` / `section_subjects`.
+  - Wired `maintenance_filter` through `LeftNavigationDock`, `SearchScopeBar` removable chips, `activate_builtin_smart_album()`, and `should_bypass_hide_docs()`.
+- **Main Window Modularization (`src/ui/main_window.py`, `src/ui/main_window_people.py`, `src/ui/main_window_stacks.py`):**
+  - Extracted People, face detection, face crop, and batch-people handlers into `src/ui/main_window_people.py` (with lazy function-local helper imports) and Photo Stack, thumbnail badge, and Quick Preview handlers into `src/ui/main_window_stacks.py`, keeping thin delegating wrappers on `PhotoGalleryMainWindow`.
+- **Single Media Viewer Modularization (`src/ui/media_viewer.py`, `src/ui/viewer_markup_controller.py`, `src/ui/viewer_face_tagging.py`):**
+  - Extracted markup, magnifier callout, sticker/stamp, selection/rotation handle, and inline text editor handlers into `src/ui/viewer_markup_controller.py`, and face-overlay widgets/popups and face-tagging/adjustment handlers into `src/ui/viewer_face_tagging.py`, keeping thin delegating wrappers and class re-exports on `src/ui/media_viewer.py`.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.43.0
 
 **Essentials Photo Gallery 0.43.0** introduces visual **Places**, **Cameras**, and **Subjects** cover-card browsers and expands the built-in semantic subject catalog to 100 concepts, while making the **Home** tab **People** button open **People** view directly, refreshing the **Adjust Photo Location** dialog, improving offline city search ranking, and fixing reliability and pre-1970 timestamp issues.

@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QToolButton,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -36,7 +38,7 @@ from PySide6.QtWidgets import (
 from src.core.duplicate_finder import DuplicateGroup, DuplicateMediaItem
 from src.db.repository import ThumbnailRepository
 from src.ui.icon_provider import make_wlpg_icon
-from src.ui.theme_tokens import ThemeTokens, get_theme_tokens, menu_stylesheet
+from src.ui.theme_tokens import ThemeTokens, draw_chevron, get_theme_tokens, menu_stylesheet
 from src.utils.paths import is_cloud_only_stat
 
 
@@ -1009,6 +1011,30 @@ class _WLPGSectionHeader(QFrame):
         super().mousePressEvent(event)
 
 
+class _ScopePickerTree(QTreeWidget):
+    """Tree widget that paints crisp vector disclosure chevrons under left_nav_qss."""
+
+    def __init__(self, *, is_dark: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._is_dark = bool(is_dark)
+
+    def drawBranches(self, painter: QPainter, rect: QRect, index: Any) -> None:
+        model = self.model()
+        if not index.isValid() or model is None or not model.hasChildren(index):
+            return
+        indent = max(12, self.indentation())
+        chev_rect = QRect(rect.right() - indent + 1, rect.top(), indent, rect.height())
+        col = "#94A3B8" if self._is_dark else "#64748B"
+        draw_chevron(
+            painter,
+            chev_rect,
+            expanded=self.isExpanded(index),
+            color=col,
+            size=7.0,
+            stroke=1.4,
+        )
+
+
 class _ScanScopePickerDialog(QDialog):
     """Searchable folder/album/smart-album picker dialog for Find Duplicates & Bursts."""
 
@@ -1020,7 +1046,7 @@ class _ScanScopePickerDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        from PySide6.QtWidgets import QLineEdit, QTreeWidget, QTreeWidgetItem
+        from PySide6.QtWidgets import QLineEdit
         from src.ui.theme_tokens import dialog_base_qss, left_nav_qss, scrollbar_qss
         from src.ui.win32_frame import apply_windows_dark_titlebar
 
@@ -1047,12 +1073,14 @@ class _ScanScopePickerDialog(QDialog):
         self.txt_search.textChanged.connect(self._filter_tree)
         lay.addWidget(self.txt_search)
 
-        self.tree = QTreeWidget(self)
+        self.tree = _ScopePickerTree(is_dark=tok.is_dark, parent=self)
         self.tree.setObjectName("LeftNavTree")
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(16)
+        self.tree.setIconSize(QSize(16, 16))
         self.tree.setStyleSheet(left_nav_qss(tok) + sb_css)
         self.tree.currentItemChanged.connect(self._on_current_changed)
+        self.tree.itemClicked.connect(self._on_item_clicked)
         self.tree.itemDoubleClicked.connect(self._on_double_clicked)
         lay.addWidget(self.tree, 1)
 
@@ -1091,49 +1119,100 @@ class _ScanScopePickerDialog(QDialog):
 
     def _populate(self, catalog_repo: Any, QTreeWidgetItem: Any) -> None:
         self.tree.clear()
-        folders_root = QTreeWidgetItem(self.tree, ["Library Folders"])
-        folders_root.setExpanded(True)
+        section_font = QFont(self.tree.font())
+        section_font.setBold(True)
+
+        def _make_section(label: str, icon_name: str) -> Any:
+            item = QTreeWidgetItem(self.tree, [label])
+            item.setFont(0, section_font)
+            item.setIcon(0, make_wlpg_icon(icon_name, 16))
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+            item.setExpanded(True)
+            return item
+
+        def _folder_icon_name(name: str, fpath: str) -> str:
+            low = (name or Path(fpath).name or "").strip().lower()
+            if low in ("pictures", "my pictures", "photos"):
+                return "pictures_library"
+            if low in ("videos", "my videos", "movies"):
+                return "videos_library"
+            return "folder"
+
+        folders_root = _make_section("Library Folders", "all_media")
         if catalog_repo and hasattr(catalog_repo, "get_folders"):
             try:
-                folders = catalog_repo.get_folders() or []
+                folders = list(catalog_repo.get_folders() or [])
             except Exception:
                 folders = []
-            by_norm: dict[str, Any] = {}
-            for f in sorted(folders, key=lambda r: str(r.get("path") or "").lower()):
+            sorted_folders = sorted(folders, key=lambda r: str(r.get("path") or "").lower())
+            nodes_by_id: dict[int, Any] = {}
+            nodes_by_norm: dict[str, Any] = {}
+            entries: list[tuple[dict[str, Any], Any, str]] = []
+
+            # Pass 1: create all folder nodes and index by id and normalized path.
+            for f in sorted_folders:
                 fpath = str(f.get("path") or "")
                 if not fpath:
                     continue
                 fname = str(f.get("name") or Path(fpath).name or fpath)
-                parent_path = str(Path(fpath).parent)
-                parent_node = by_norm.get(os.path.normcase(parent_path)) or folders_root
-                node = QTreeWidgetItem(parent_node, [fname])
+                is_private = bool(f.get("is_private"))
+                label = f"\U0001f512 {fname}" if is_private else fname
+                node = QTreeWidgetItem([label])
+                node.setIcon(0, make_wlpg_icon(_folder_icon_name(fname, fpath), 16))
                 node.setData(0, Qt.UserRole, {"type": "folder", "path": fpath, "name": fname})
                 node.setToolTip(0, fpath)
                 node.setExpanded(False)
-                by_norm[os.path.normcase(fpath)] = node
+                norm = os.path.normcase(fpath.rstrip("\\/"))
+                nodes_by_norm[norm] = node
+                fid = f.get("id")
+                if fid is not None:
+                    try:
+                        nodes_by_id[int(fid)] = node
+                    except (TypeError, ValueError):
+                        pass
+                entries.append((f, node, norm))
 
-        albums_root = QTreeWidgetItem(self.tree, ["Albums"])
-        albums_root.setExpanded(True)
+            # Pass 2: attach each folder node using parent_id first, then normalized parent path.
+            for f, node, norm in entries:
+                fpath = str(f.get("path") or "")
+                parent_node = None
+                pid = f.get("parent_id")
+                if pid is not None:
+                    try:
+                        parent_node = nodes_by_id.get(int(pid))
+                    except (TypeError, ValueError):
+                        parent_node = None
+                if parent_node is None:
+                    parent_path = str(Path(fpath).parent)
+                    pnorm = os.path.normcase(parent_path.rstrip("\\/"))
+                    if pnorm and pnorm != norm:
+                        parent_node = nodes_by_norm.get(pnorm)
+                if parent_node is None or parent_node is node:
+                    parent_node = folders_root
+                parent_node.addChild(node)
+
+        albums_root = _make_section("Albums", "pictures_library")
         if catalog_repo and hasattr(catalog_repo, "get_albums_with_counts"):
             try:
                 for alb in catalog_repo.get_albums_with_counts() or []:
                     aid = int(alb["id"])
                     aname = str(alb.get("name") or f"Album {aid}")
-                    cnt = int(alb.get("media_count") or alb.get("count") or 0)
+                    cnt = int(alb.get("item_count") or alb.get("media_count") or alb.get("count") or 0)
                     node = QTreeWidgetItem(albums_root, [f"{aname} ({cnt})"])
+                    node.setIcon(0, make_wlpg_icon("pictures_library", 16))
                     node.setData(0, Qt.UserRole, {"type": "album", "album_id": aid, "name": aname})
             except Exception:
                 pass
 
-        smart_root = QTreeWidgetItem(self.tree, ["Smart Albums"])
-        smart_root.setExpanded(True)
+        smart_root = _make_section("Smart Albums", "star_filled")
         if catalog_repo and hasattr(catalog_repo, "get_smart_albums_with_counts"):
             try:
                 for sa in catalog_repo.get_smart_albums_with_counts() or []:
                     sid = int(sa["id"])
                     sname = str(sa.get("name") or f"Smart Album {sid}")
-                    cnt = int(sa.get("media_count") or sa.get("count") or 0)
+                    cnt = int(sa.get("item_count") or sa.get("media_count") or sa.get("count") or 0)
                     node = QTreeWidgetItem(smart_root, [f"{sname} ({cnt})"])
+                    node.setIcon(0, make_wlpg_icon("star_filled", 16))
                     node.setData(0, Qt.UserRole, {"type": "smart_album", "smart_album_id": sid, "name": sname})
             except Exception:
                 pass
@@ -1157,6 +1236,10 @@ class _ScanScopePickerDialog(QDialog):
 
         for i in range(self.tree.topLevelItemCount()):
             _walk(self.tree.topLevelItem(i), 0)
+
+    def _on_item_clicked(self, item: Any, _col: int = 0) -> None:
+        if item is not None and not isinstance(item.data(0, Qt.UserRole), dict) and item.childCount() > 0:
+            item.setExpanded(not item.isExpanded())
 
     def _on_current_changed(self, current: Any, _prev: Any = None) -> None:
         data = current.data(0, Qt.UserRole) if current is not None else None

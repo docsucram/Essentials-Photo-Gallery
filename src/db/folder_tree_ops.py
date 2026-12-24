@@ -164,44 +164,193 @@ def lookup_inherited_folder_policy(
     return (mode, int(row[1]), int(row[2]), int(row[3]), int(row[4]))
 
 
-def relocate_folder_tree_paths(engine: Any, folder_id: int, new_root_path: str) -> int:
+def relocate_folder_tree_paths(
+    engine: Any,
+    folder_id: int,
+    new_root_path: str,
+    *,
+    require_exists: bool = True,
+) -> int:
     """
     Updates a root folder and all its descendant subfolders to a new disk path,
-    preserving all media IDs, tags, faces, albums, and thumbnails.
+    preserving all media IDs, tags, faces, albums, and thumbnails, and clearing
+    ``volume_offline = 0`` across the relocated subtree.
     Returns the number of folder rows updated.
     """
-    norm_new = os.path.normpath(str(new_root_path))
-    new_name = os.path.basename(norm_new) or norm_new
+    from pathlib import Path
+    from src.db.hybrid_sql_filters import _escape_like_term
+
+    raw_new = str(new_root_path or "").strip()
+    if not raw_new:
+        raise ValueError("Target folder path cannot be empty.")
+    norm_new = os.path.normpath(raw_new)
+    if require_exists and not os.path.isdir(norm_new):
+        raise ValueError(f"Target folder does not exist or is not a directory: {norm_new}")
+
+    new_norm_cmp = normalize_folder_path(norm_new)
+    new_name = Path(norm_new).name or norm_new
+
     with engine.write_lock:
         conn = engine.catalog_conn()
-        row = conn.execute("SELECT id, path FROM folders WHERE id = ?;", (folder_id,)).fetchone()
+        row = conn.execute("SELECT id, path FROM folders WHERE id = ?;", (int(folder_id),)).fetchone()
         if row is None:
             return 0
         old_root = os.path.normpath(str(row["path"]))
-        old_prefix_slash = (old_root.rstrip("/\\") + "/").lower()
-        old_prefix_bslash = (old_root.rstrip("/\\") + "\\").lower()
+        old_norm_cmp = normalize_folder_path(old_root)
 
-        all_folders = conn.execute("SELECT id, path FROM folders;").fetchall()
-        updates: list[tuple[str, str, int]] = []
-        for f in all_folders:
+        if new_norm_cmp == old_norm_cmp:
+            raise ValueError("The selected folder is already at that location.")
+
+        old_prefix_cmp = old_norm_cmp if old_norm_cmp.endswith("/") else f"{old_norm_cmp}/"
+        if new_norm_cmp.startswith(old_prefix_cmp):
+            raise ValueError("Cannot relink a folder into one of its own subfolders.")
+
+        # Match descendants strictly with escaped SQL LIKE wildcards (%, _, \)
+        escaped_prefix = _escape_like_term(old_prefix_cmp) + "%"
+        desc_rows = conn.execute(
+            """
+            SELECT id, path FROM folders
+            WHERE id != ?
+              AND LOWER(REPLACE(path, '\\', '/')) LIKE ? ESCAPE '\\';
+            """,
+            (int(folder_id), escaped_prefix),
+        ).fetchall()
+
+        # Check for collision with any unrelated existing folder row
+        all_rows = conn.execute("SELECT id, path FROM folders;").fetchall()
+        for f in all_rows:
             fid = int(f["id"])
-            f_path = str(f["path"])
-            if fid == folder_id:
-                updates.append((norm_new, new_name, fid))
+            if fid == int(folder_id):
                 continue
-            f_lower = os.path.normpath(f_path).lower()
-            if f_lower.startswith(old_prefix_slash) or f_lower.startswith(old_prefix_bslash):
-                rel = os.path.normpath(f_path)[len(old_root.rstrip("/\\")) + 1:]
-                updated_path = os.path.normpath(os.path.join(norm_new, rel))
-                updates.append((updated_path, os.path.basename(updated_path) or updated_path, fid))
+            if normalize_folder_path(f["path"]) == new_norm_cmp:
+                raise ValueError(
+                    f"Another cataloged folder already uses that path: {f['path']}"
+                )
+
+        old_root_trimmed = old_root.rstrip("/\\")
+        updates: list[tuple[str, str, int]] = [(norm_new, new_name, int(folder_id))]
+        seen_ids: set[int] = {int(folder_id)}
+        for f in desc_rows:
+            fid = int(f["id"])
+            if fid in seen_ids:
+                continue
+            f_path = os.path.normpath(str(f["path"]))
+            f_norm_cmp = normalize_folder_path(f_path)
+            if not f_norm_cmp.startswith(old_prefix_cmp):
+                continue
+            rel = f_path[len(old_root_trimmed) + 1 :]
+            updated_path = os.path.normpath(os.path.join(norm_new, rel))
+            updates.append((updated_path, Path(updated_path).name or updated_path, fid))
+            seen_ids.add(fid)
 
         if updates:
             conn.executemany(
-                "UPDATE folders SET path = ?, name = ? WHERE id = ?;",
+                "UPDATE folders SET path = ?, name = ?, volume_offline = 0 WHERE id = ?;",
                 updates,
             )
             conn.commit()
         return len(updates)
+
+
+def check_relocate_target_matches(
+    engine: Any,
+    folder_id: int,
+    new_root_path: str,
+    sample_limit: int = 50,
+) -> tuple[int, int, int]:
+    """Check how many cataloged non-missing media files exist under ``new_root_path``.
+
+    Uses lightweight ``os.scandir`` / ``os.path.exists`` metadata checks only (never opens
+    file contents or triggers OneDrive cloud placeholder hydration).
+    Returns ``(matched_count, sampled_count, total_item_count)``.
+    """
+    raw_new = str(new_root_path or "").strip()
+    if not raw_new:
+        return (0, 0, 0)
+    norm_new = os.path.normpath(raw_new)
+
+    conn = engine.catalog_conn()
+    root_row = conn.execute("SELECT id, path FROM folders WHERE id = ?;", (int(folder_id),)).fetchone()
+    if root_row is None:
+        return (0, 0, 0)
+
+    old_root = os.path.normpath(str(root_row["path"]))
+    old_root_trimmed = old_root.rstrip("/\\")
+    old_norm_cmp = normalize_folder_path(old_root)
+    old_prefix_cmp = old_norm_cmp if old_norm_cmp.endswith("/") else f"{old_norm_cmp}/"
+
+    all_folders = [
+        {"id": int(r["id"]), "parent_id": r["parent_id"], "path": str(r["path"])}
+        for r in conn.execute("SELECT id, parent_id, path FROM folders;").fetchall()
+    ]
+    subtree_ids = collect_descendant_folder_ids(all_folders, [int(folder_id)], include_base=True)
+    if not subtree_ids:
+        return (0, 0, 0)
+
+    total_items = 0
+    for i in range(0, len(subtree_ids), 900):
+        chunk = subtree_ids[i : i + 900]
+        ph = ",".join("?" for _ in chunk)
+        cnt_row = conn.execute(
+            f"SELECT COUNT(*) FROM media WHERE COALESCE(is_missing, 0) = 0 AND folder_id IN ({ph});",
+            chunk,
+        ).fetchone()
+        total_items += int(cnt_row[0]) if cnt_row else 0
+
+    if total_items == 0:
+        return (0, 0, 0)
+
+    limit = max(1, int(sample_limit))
+    sample_rows: list[Any] = []
+    for i in range(0, len(subtree_ids), 900):
+        remaining = limit - len(sample_rows)
+        if remaining <= 0:
+            break
+        chunk = subtree_ids[i : i + 900]
+        ph = ",".join("?" for _ in chunk)
+        sample_rows.extend(
+            conn.execute(
+                f"""
+                SELECT f.path AS folder_path, m.filename
+                FROM media m
+                JOIN folders f ON f.id = m.folder_id
+                WHERE COALESCE(m.is_missing, 0) = 0 AND m.folder_id IN ({ph})
+                LIMIT ?;
+                """,
+                [*chunk, remaining],
+            ).fetchall()
+        )
+
+    dir_cache: dict[str, set[str] | None] = {}
+    matched = 0
+    for r in sample_rows:
+        fname = str(r["filename"] or "")
+        if not fname:
+            continue
+        f_path = os.path.normpath(str(r["folder_path"] or ""))
+        f_norm_cmp = normalize_folder_path(f_path)
+        if f_norm_cmp == old_norm_cmp:
+            rel_dir = ""
+        elif f_norm_cmp.startswith(old_prefix_cmp):
+            rel_dir = f_path[len(old_root_trimmed) + 1 :]
+        else:
+            rel_dir = ""
+        target_dir = os.path.normpath(os.path.join(norm_new, rel_dir)) if rel_dir else norm_new
+        entries = dir_cache.get(target_dir)
+        if target_dir not in dir_cache:
+            try:
+                with os.scandir(target_dir) as it:
+                    entries = {entry.name.lower() for entry in it}
+            except OSError:
+                entries = None
+            dir_cache[target_dir] = entries
+        if entries is not None:
+            if fname.lower() in entries:
+                matched += 1
+        elif os.path.exists(os.path.join(target_dir, fname)):
+            matched += 1
+
+    return (matched, len(sample_rows), total_items)
 
 
 def move_folder_tree_paths(

@@ -1117,6 +1117,7 @@ class LeftNavigationDock(QDockWidget):
         self._flag_filter: int | None = None
         self._edited_only: bool = False
         self._edited_filter: int | None = None
+        self._maintenance_filter: str | None = None
         self._media_type: str = "all"
         self._orientation_filter: Literal["all", "landscape", "portrait"] = "all"
         self._iso_bucket: str | None = None
@@ -1162,6 +1163,9 @@ class LeftNavigationDock(QDockWidget):
         self._show_smart_rejected: bool = True
         self._show_smart_unflagged: bool = False
         self._show_smart_recently_added: bool = True
+        from src.ui.smart_album_visibility import load_builtin_smart_visibility_prefs as _load_sv
+        self._show_smart_maint: dict[str, bool] = dict(_load_sv()["maintenance"])
+        self._maint_group_item: QTreeWidgetItem | None = None
         self._default_section_order: tuple[str, ...] = (
             "all_media",
             "section_albums",
@@ -1835,12 +1839,16 @@ class LeftNavigationDock(QDockWidget):
         ntype = item.data(0, _NODE_TYPE_ROLE)
         if ntype in ("all_media", "folder") and hasattr(self, "_expand_save_timer"):
             self._expand_save_timer.start()
+        elif ntype == "smart_maint_group":
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/nav_maint_expanded", False)
 
     @Slot(QTreeWidgetItem)
     def _on_tree_item_expanded(self, item: QTreeWidgetItem) -> None:
         if item is None:
             return
         ntype = item.data(0, _NODE_TYPE_ROLE)
+        if ntype == "smart_maint_group" and not self._updating_tree:
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/nav_maint_expanded", True)
         _section_map = {
             "section_dates": "dates",
             "section_people": "people",
@@ -2509,6 +2517,46 @@ class LeftNavigationDock(QDockWidget):
         unflagged_cnt = int(counts.get("unflagged", 0))
         recent_cnt = int(counts.get("recently_added", 0))
 
+        # Collapsible Library Maintenance child group above Favourites (hidden if all 6 toggles are off)
+        maint_prefs = dict(getattr(self, "_show_smart_maint", {}) or {})
+        from src.db.library_maintenance_ops import MAINTENANCE_SMART_ALBUMS as _MAINT_DEFS
+        from src.ui.smart_album_visibility import make_maintenance_icon as _make_maint_icon
+        enabled_maint = [m for m in _MAINT_DEFS if maint_prefs.get(m["key"], True)]
+        self._maint_group_item = None
+        if enabled_maint:
+            prev_exp = None
+            if hasattr(self, "tree"):
+                for ci in range(self.root_smart_albums.childCount()):
+                    ch = self.root_smart_albums.child(ci)
+                    if ch.data(0, _NODE_TYPE_ROLE) == "smart_maint_group":
+                        prev_exp = ch.isExpanded()
+                        break
+            if prev_exp is None:
+                raw_exp = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/nav_maint_expanded", False)
+                prev_exp = str(raw_exp).strip().lower() in ("true", "1", "yes") if not isinstance(raw_exp, bool) else raw_exp
+            maint_group = QTreeWidgetItem(["Library Maintenance"])
+            maint_group.setData(0, _NODE_TYPE_ROLE, "smart_maint_group")
+            maint_group.setData(0, _NODE_PAYLOAD_ROLE, "maintenance_group")
+            tok = get_theme_tokens(getattr(self, "_current_theme_mode", "wlpg_aero"))
+            maint_group.setIcon(0, _make_maint_icon("broom", 16, color_hex=tok.text_secondary))
+            try:
+                m_summaries = {s["key"]: int(s.get("item_count", 0)) for s in repo.get_library_maintenance_summaries()}
+            except Exception:
+                m_summaries = {}
+            for mdef in enabled_maint:
+                mkey = mdef["key"]
+                mcnt = m_summaries.get(mkey, 0)
+                m_item = QTreeWidgetItem([f"{mdef['name']} ({mcnt})"])
+                m_item.setData(0, _NODE_TYPE_ROLE, "smart_maintenance")
+                m_item.setData(0, _NODE_PAYLOAD_ROLE, mkey)
+                m_item.setIcon(0, _make_maint_icon(mkey, 16, color_hex=tok.text_secondary))
+                if mdef.get("description"):
+                    m_item.setToolTip(0, mdef["description"])
+                maint_group.addChild(m_item)
+            self.root_smart_albums.addChild(maint_group)
+            maint_group.setExpanded(bool(prev_exp))
+            self._maint_group_item = maint_group
+
         if getattr(self, "_show_smart_favourites", True):
             fav_item = QTreeWidgetItem([f"Favourites ({fav_cnt})"])
             fav_item.setData(0, _NODE_TYPE_ROLE, "favourites")
@@ -2678,6 +2726,7 @@ class LeftNavigationDock(QDockWidget):
         rejected: bool | None = None,
         unflagged: bool | None = None,
         recently_added: bool | None = None,
+        maintenance: dict[str, bool] | None = None,
         emit_signal: bool = True,
     ) -> None:
         if favourites is not None:
@@ -2690,6 +2739,11 @@ class LeftNavigationDock(QDockWidget):
             self._show_smart_unflagged = bool(unflagged)
         if recently_added is not None:
             self._show_smart_recently_added = bool(recently_added)
+        if maintenance is not None:
+            cur_m = dict(getattr(self, "_show_smart_maint", {}) or {})
+            for k, v in maintenance.items():
+                cur_m[str(k)] = bool(v)
+            self._show_smart_maint = cur_m
         if getattr(self, "_repo", None) is not None:
             self.refresh_albums_only(self._repo)
         if emit_signal:
@@ -3120,6 +3174,11 @@ class LeftNavigationDock(QDockWidget):
             elif ntype == "smart_recently_added":
                 self.builtin_smart_album_requested.emit("recently_added")
                 return
+            elif ntype == "smart_maintenance" and payload:
+                self.builtin_smart_album_requested.emit(f"maintenance:{payload}")
+                return
+            elif ntype == "smart_maint_group":
+                return
             elif ntype == "all_media":
                 self.favourite_filter_requested.emit(False)
                 self.flag_filter_requested.emit(None)
@@ -3455,9 +3514,11 @@ class LeftNavigationDock(QDockWidget):
                 item.setExpanded(not item.isExpanded())
             return
         if ntype == "section_places":
-            if item.childCount() > 0:
-                item.setExpanded(True)
             self.places_root_clicked.emit()
+            return
+        if ntype == "smart_maint_group":
+            item.setExpanded(not item.isExpanded())
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/nav_maint_expanded", item.isExpanded())
             return
         if ntype == "section_cameras":
             self.cameras_root_clicked.emit()
@@ -3953,6 +4014,44 @@ class LeftNavigationDock(QDockWidget):
                 lambda checked: self.set_builtin_smart_albums_visibility(recently_added=checked)
             )
             menu.addAction(act_show_recent)
+
+            from src.db.library_maintenance_ops import MAINTENANCE_KEYS as _M_KEYS
+            from src.ui.smart_album_visibility import populate_maintenance_visibility_submenu as _pop_m_sub
+            _pop_m_sub(
+                menu,
+                dict(getattr(self, "_show_smart_maint", {}) or {}),
+                lambda k, checked: self.set_builtin_smart_albums_visibility(maintenance={k: checked}),
+                lambda val: self.set_builtin_smart_albums_visibility(maintenance={k: val for k in _M_KEYS}),
+                menu_style=menu.styleSheet(),
+            )
+        elif ntype == "favourites":
+            act_hide = QAction("Hide Favourites", menu)
+            act_hide.triggered.connect(lambda _c=False: self.set_builtin_smart_albums_visibility(favourites=False))
+            menu.addAction(act_hide)
+        elif ntype == "smart_flag":
+            flag_map = {1: ("Picked", "picked"), -1: ("Rejected", "rejected"), 0: ("Unflagged", "unflagged")}
+            if payload in flag_map:
+                lbl, kw = flag_map[payload]
+                act_hide = QAction(f"Hide {lbl}", menu)
+                act_hide.triggered.connect(lambda _c=False, k=kw: self.set_builtin_smart_albums_visibility(**{k: False}))
+                menu.addAction(act_hide)
+        elif ntype == "smart_recently_added":
+            act_hide = QAction("Hide Recently Added", menu)
+            act_hide.triggered.connect(lambda _c=False: self.set_builtin_smart_albums_visibility(recently_added=False))
+            menu.addAction(act_hide)
+        elif ntype == "smart_maintenance" and payload:
+            mkey = str(payload)
+            from src.db.library_maintenance_ops import get_maintenance_album_spec as _get_mspec
+            mspec = _get_mspec(mkey)
+            mlbl = mspec["name"] if mspec else mkey
+            act_hide = QAction(f"Hide {mlbl}", menu)
+            act_hide.triggered.connect(lambda _c=False, k=mkey: self.set_builtin_smart_albums_visibility(maintenance={k: False}))
+            menu.addAction(act_hide)
+        elif ntype == "smart_maint_group":
+            from src.db.library_maintenance_ops import MAINTENANCE_KEYS as _M_KEYS
+            act_hide = QAction("Hide Library Maintenance", menu)
+            act_hide.triggered.connect(lambda _c=False: self.set_builtin_smart_albums_visibility(maintenance={k: False for k in _M_KEYS}))
+            menu.addAction(act_hide)
         elif ntype in ("section_subjects", "subject_category", "subject_item"):
             from src.core.subject_catalog import load_subjects_grouped
 
@@ -4967,6 +5066,18 @@ class LeftNavigationDock(QDockWidget):
         self._update_summary_label()
         self.filter_changed.emit()
 
+    def set_maintenance_filter(self, key: str | None) -> None:
+        from src.db.library_maintenance_ops import normalize_maintenance_key
+        self._maintenance_filter = normalize_maintenance_key(key)
+        self._update_summary_label()
+        self.filter_changed.emit()
+
+    def clear_maintenance_filter(self) -> None:
+        if self._maintenance_filter is not None:
+            self._maintenance_filter = None
+            self._update_summary_label()
+            self.filter_changed.emit()
+
     def set_media_type(self, media_type: str | None) -> None:
         self._media_type = media_type or "all"
         self._update_summary_label()
@@ -5082,6 +5193,7 @@ class LeftNavigationDock(QDockWidget):
         self._flag_filter = None
         self._edited_only = False
         self._edited_filter = None
+        self._maintenance_filter = None
         self._media_type = "all"
         self._orientation_filter = "all"
         self._iso_bucket = None
@@ -5335,6 +5447,11 @@ class LeftNavigationDock(QDockWidget):
             parts.append("Landscape only")
         elif getattr(self, "_orientation_filter", "all") == "portrait":
             parts.append("Portrait only")
+        if getattr(self, "_maintenance_filter", None):
+            from src.db.library_maintenance_ops import get_maintenance_album_spec
+            m_spec = get_maintenance_album_spec(self._maintenance_filter)
+            m_name = m_spec["name"] if m_spec else str(self._maintenance_filter)
+            parts.append(f"Library Maintenance: {m_name}")
         return " | ".join(parts) if parts else "All photos and videos"
 
     def _update_summary_label(self) -> None:
@@ -5368,6 +5485,7 @@ class LeftNavigationDock(QDockWidget):
             "flag_filter": getattr(self, "_flag_filter", None),
             "edited_only": self._edited_only,
             "edited_filter": getattr(self, "_edited_filter", (1 if self._edited_only else None)),
+            "maintenance_filter": getattr(self, "_maintenance_filter", None),
             "media_type": self._media_type,
             "orientation_filter": getattr(self, "_orientation_filter", "all"),
             "iso_bucket": getattr(self, "_iso_bucket", None),
@@ -5430,6 +5548,7 @@ class LeftNavigationDock(QDockWidget):
         self._flagged_only = bool(state.get("flagged_only", False)) or (self._flag_filter == 1)
         self._edited_filter = state.get("edited_filter", (1 if state.get("edited_only", False) else None))
         self._edited_only = (self._edited_filter == 1)
+        self._maintenance_filter = state.get("maintenance_filter")
         self._media_type = state.get("media_type", "all")
         self._orientation_filter = state.get("orientation_filter", "all")
         self._iso_bucket = state.get("iso_bucket")
@@ -5521,6 +5640,7 @@ class LeftNavigationDock(QDockWidget):
             flag_filter=getattr(self, "_flag_filter", (1 if self._flagged_only else None)),
             edited_only=self._edited_only,
             edited_filter=getattr(self, "_edited_filter", (1 if self._edited_only else None)),
+            maintenance_filter=getattr(self, "_maintenance_filter", None),
             media_type=self._media_type,
             orientation_filter=getattr(self, "_orientation_filter", "all"),
             search_text=search_text,

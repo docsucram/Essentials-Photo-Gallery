@@ -700,7 +700,7 @@ class RibbonToolbar(QWidget):
         self.act_show_private_folders.triggered.connect(lambda: self.action_triggered.emit("toggle_private_folders"))
         file_menu.addAction(self.act_show_private_folders)
         file_menu.addSeparator()
-        self.act_file_export = _add_file_act("resize", "Export / Resize...", "resize_photo")
+        self.act_file_export = _add_file_act("resize", "Export...", "resize_photo")
         _add_file_act("print", "Print...\tCtrl+P", "print")
         file_menu.addSeparator()
         _add_file_act("options", "Options...", "open_settings")
@@ -1104,7 +1104,7 @@ class RibbonToolbar(QWidget):
         - Bottom button: 'Save as\\ncopy ▾' text -> opens menu:
             - Quick Save in Original Location
             - Choose Location...
-            - Export / Resize...
+            - Export...
             - Options...
         """
         container = QWidget(parent)
@@ -1142,7 +1142,7 @@ class RibbonToolbar(QWidget):
         act_choose = menu.addAction(make_wlpg_icon("folder_open", 16), "Choose Location...")
         act_choose.triggered.connect(lambda: self.action_triggered.emit("save_as_copy_choose_location"))
 
-        act_resized = menu.addAction(make_wlpg_icon("resize", 16), "Export / Resize...")
+        act_resized = menu.addAction(make_wlpg_icon("resize", 16), "Export...")
         act_resized.triggered.connect(lambda: self.action_triggered.emit("save_as_resized_copy"))
 
         menu.addSeparator()
@@ -3541,8 +3541,8 @@ class RibbonToolbar(QWidget):
         self.btn_edit_rename.setToolTip("Rename file (F2)")
         self.btn_edit_rename.clicked.connect(lambda: self.action_triggered.emit("rename_file"))
 
-        self.btn_edit_resize = self._make_btn("Export / Resize...", "resize", self.grp_edit_properties)
-        self.btn_edit_resize.setToolTip("Export / Resize...")
+        self.btn_edit_resize = self._make_btn("Export...", "resize", self.grp_edit_properties)
+        self.btn_edit_resize.setToolTip("Export...")
         self.btn_edit_resize.clicked.connect(lambda: self.action_triggered.emit("resize_photo"))
 
         self.btn_edit_time = self._make_btn("Adjust time", "calendar", self.grp_edit_properties)
@@ -3591,7 +3591,7 @@ class RibbonToolbar(QWidget):
         self.btn_edit_prop_drop.setPopupMode(QToolButton.InstantPopup)
         prop_menu = QMenu(self.btn_edit_prop_drop)
         prop_menu.addAction("Adjust date and time...", lambda: self.action_triggered.emit("change_time_taken"))
-        prop_menu.addAction("Export / Resize...", lambda: self.action_triggered.emit("resize_photo"))
+        prop_menu.addAction("Export...", lambda: self.action_triggered.emit("resize_photo"))
         prop_menu.addAction("Rename photo...", lambda: self.action_triggered.emit("rename_file"))
         self.btn_edit_prop_drop.setMenu(prop_menu)
 
@@ -4645,7 +4645,7 @@ class RibbonToolbar(QWidget):
         grp_panes.content_layout.addWidget(self.btn_toggle_tag_pane)
 
         self.btn_toggle_filmstrip = self._make_btn("Filmstrip\npane", "filmstrip", grp_panes, large=True, checkable=True)
-        self.btn_toggle_filmstrip.setToolTip("Show / hide bottom Filmstrip in Single Image View")
+        self.btn_toggle_filmstrip.setToolTip("Show / hide bottom Filmstrip in Single Image View (Ctrl+Shift+F)")
         self.btn_toggle_filmstrip.setVisible(False)
         self.btn_toggle_filmstrip.clicked.connect(lambda: self.action_triggered.emit("toggle_filmstrip_pane"))
         grp_panes.content_layout.addWidget(self.btn_toggle_filmstrip)

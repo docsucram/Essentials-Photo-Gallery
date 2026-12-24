@@ -326,6 +326,13 @@ def ensure_albums_view(mw: Any) -> Any:
     v.set_smart_album_cover_requested.connect(mw._on_set_smart_album_cover_requested)
     v.rename_smart_album_requested.connect(mw._on_rename_smart_album_requested)
     v.delete_smart_album_requested.connect(mw._on_delete_smart_album_requested)
+    v.open_folder_manager_requested.connect(mw.open_folder_manager)
+    if hasattr(v, "builtin_smart_albums_changed"):
+        v.builtin_smart_albums_changed.connect(
+            lambda: mw._on_albums_view_builtin_smart_albums_changed()
+            if hasattr(mw, "_on_albums_view_builtin_smart_albums_changed")
+            else None
+        )
     mw.central_stack.addWidget(v)
     mw._albums_view = v
     _sync_view_theme(mw, v)

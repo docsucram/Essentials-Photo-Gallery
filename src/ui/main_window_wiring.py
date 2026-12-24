@@ -470,6 +470,9 @@ def connect_signals(mw: Any) -> None:
     mw.scope_bar.edited_clear_requested.connect(
         lambda: mw.left_nav_dock.set_edited_filter(None)
     )
+    mw.scope_bar.maintenance_clear_requested.connect(
+        mw.left_nav_dock.clear_maintenance_filter
+    )
     mw.scope_bar.untagged_clear_requested.connect(
         lambda: mw.left_nav_dock.set_untagged_only(False)
     )
@@ -680,6 +683,7 @@ def connect_signals(mw: Any) -> None:
     mw.sc_save_copy.activated.connect(lambda: mw.dispatch_ribbon_action("save_as_copy"))
 
     mw.sc_filmstrip = QShortcut(QKeySequence("Ctrl+Shift+F"), mw)
+    mw.sc_filmstrip.setContext(Qt.ShortcutContext.WindowShortcut)
     mw.sc_filmstrip.activated.connect(
         lambda: mw.dispatch_ribbon_action("toggle_filmstrip_pane")
         if mw._is_active_lazy_view("_media_viewer")

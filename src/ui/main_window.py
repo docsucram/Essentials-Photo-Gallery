@@ -127,6 +127,8 @@ from src.ui.person_header_bar import PersonHeaderBar, wire_person_header_signals
 from src.ui.ribbon_toolbar import RibbonToolbar, make_wlpg_icon
 from src.ui import main_window_map_controller as _mw_map
 from src.ui import main_window_wiring as _mw_wiring
+from src.ui import main_window_people as _mw_people
+from src.ui import main_window_stacks as _mw_stacks
 from src.ui.theme_tokens import is_dark_theme as _is_dark_theme
 from src.ui.right_tag_dock import TagAndCaptionDock
 from src.ui.search_scope_bar import SearchScopeBar
@@ -908,10 +910,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         from src.ui.folder_manager_dialog import FolderManagerDialog
 
         dlg = FolderManagerDialog(
-            self.repo,
-            self,
-            initial_folder_id=folder_id,
-            is_dark=_is_dark_theme(self.current_theme),
+            self.repo, self, initial_folder_id=folder_id,
+            is_dark=_is_dark_theme(self.current_theme), theme_name=self.current_theme,
         )
 
         policies_dirty = False
@@ -950,11 +950,20 @@ class PhotoGalleryMainWindow(QMainWindow):
                     return
             self._start_ocr_worker(folder_id=folder_id)
 
+        def _on_folder_relocated(_fid: int, old_path: str, _new_path: str) -> None:
+            nonlocal policies_dirty
+            if getattr(self, "folder_watcher", None) is not None and old_path:
+                self.folder_watcher.release_watched_subtree(old_path)
+            self._media_meta_lookup.clear()
+            getattr(self, "_folder_path_cache", {}).clear()
+            policies_dirty = True
+
         dlg.policies_changed.connect(_on_policies_changed)
         dlg.scan_ocr_requested.connect(_on_folder_scan_ocr_requested)
         dlg.open_ocr_options_requested.connect(_on_open_ocr_options)
         dlg.folder_add_requested.connect(_on_add_folder_from_manager)
         dlg.folder_removed.connect(_on_folder_removed_from_manager)
+        dlg.folder_relocated.connect(_on_folder_relocated)
         dlg.exec()
         if policies_dirty:
             _apply_policies_changed()
@@ -1791,198 +1800,33 @@ class PhotoGalleryMainWindow(QMainWindow):
     # Background Face Detection & Recognition
     # -------------------------------------------------------------------------
     def _are_face_models_installed(self) -> bool:
-        """Returns True when InsightFace and its ONNX model files are already cached locally."""
-        try:
-            from src.core.face_engine import FaceEngine
-
-            return bool(FaceEngine.probe_status().get("available", False))
-        except Exception:
-            return False
+        return _mw_people._are_face_models_installed(self)
 
     def _maybe_start_startup_face_scan(self) -> None:
-        """Starts background face scanning shortly after startup only when models are already installed."""
-        if self._is_shutting_down or getattr(self, "_workers_paused", False):
-            return
-        if not getattr(self, "find_people_enabled", True):
-            return
-        if "PYTEST_CURRENT_TEST" in os.environ:
-            return
-        if self._are_face_models_installed():
-            self.start_face_detection()
+        return _mw_people._maybe_start_startup_face_scan(self)
 
     def start_face_detection(
         self, force_rescan: bool = False, prompt_if_missing: bool = False
     ) -> None:
-        """Launches background FaceDetectionWorker on self.face_pool if not already running."""
-        if self._is_shutting_down:
-            return
-        if self._face_worker is not None:
-            return
-        allow_download = False
-        if not self._are_face_models_installed():
-            if not prompt_if_missing:
-                return
-            try:
-                from src.core.face_engine import FaceEngine
-
-                probe = FaceEngine.probe_status()
-                if not probe.get("insightface_installed"):
-                    self.show_status_message(
-                        "Face recognition backend (InsightFace) is not installed in this build.",
-                        6000,
-                    )
-                    if not getattr(self, "_warned_insightface_missing", False):
-                        self._warned_insightface_missing = True
-                        QMessageBox.information(
-                            self,
-                            "InsightFace Not Installed",
-                            "Automatic face detection requires InsightFace, which is not installed in this build.\n\n"
-                            "You can still tag people manually, or install InsightFace to enable automatic face detection and scanning.",
-                        )
-                    return
-            except Exception:
-                return
-            reply = QMessageBox.question(
-                self,
-                "Download Face Recognition Models",
-                "AI face recognition models (~280 MB) are not downloaded yet.\n\n"
-                "Download them now to scan and group people?",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.Yes,
-            )
-            if reply != QMessageBox.Yes:
-                return
-            allow_download = True
-        self._face_cancel.clear()
-        cpu_count = os.cpu_count() or 4
-        batch_size = 25 if cpu_count <= 4 else 50
-        throttle_ms = 65 if cpu_count <= 4 else 25
-        from src.workers.face_worker import FaceDetectionWorker
-
-        worker = FaceDetectionWorker(
-            engine=self.engine,
-            cancel_flag=self._face_cancel,
-            batch_size=batch_size,
-            throttle_ms=throttle_ms,
-            force_rescan=force_rescan,
-            allow_model_download=allow_download,
-        )
-        worker.signals.status_message.connect(self.on_face_status_message)
-        worker.signals.batch_progressed.connect(self.on_face_batch_progressed)
-        worker.signals.suggestions_updated.connect(self.on_face_suggestions_updated)
-        worker.signals.worker_finished.connect(self.on_face_worker_finished)
-        self._face_worker = worker
-        self._face_phase = "init"
-        self._face_status_text = "Faces: Starting face scan..."
-        self._update_worker_monitor()
-        self._retain_pool_worker(worker)
-        worker.signals.worker_finished.connect(
-            lambda *_args, w=worker: self._release_pool_worker(w)
-        )
-        self.face_pool.start(worker)
+        return _mw_people.start_face_detection(self, force_rescan, prompt_if_missing)
 
     def stop_face_detection(self) -> None:
-        """Requests cancellation of background FaceDetectionWorker."""
-        self._face_cancel.set()
+        return _mw_people.stop_face_detection(self)
 
     def on_face_status_message(self, message: str) -> None:
-        """Updates status text when FaceDetectionWorker transitions between stages."""
-        if self._face_worker is not None:
-            clean_msg = message
-            if "Downloading" in message:
-                self._face_phase = "download"
-                clean_msg = message
-                self.show_status_message(message, 6000)
-            elif "Loading" in message:
-                self._face_phase = "load"
-                clean_msg = message
-                self.show_status_message(message, 3500)
-            elif "Stage 1" in message:
-                self._face_phase = "verify"
-                clean_msg = "Verifying face tags (1/2)..."
-            elif "Stage 2" in message or "Scanning" in message:
-                self._face_phase = "scan"
-                clean_msg = "Finding people (2/2)..."
-            elif "Stage 3:" in message:
-                self._face_phase = "match"
-                clean_msg = "Computing face clusters..."
-            elif "Stage 4:" in message:
-                self._face_phase = "match"
-                clean_msg = "Grouping face suggestions..."
-            self._face_status_text = f"Faces: {clean_msg}"
-            self._update_worker_monitor()
+        return _mw_people.on_face_status_message(self, message)
 
     def on_face_batch_progressed(self, current: int, total: int) -> None:
-        """Updates status bar and BatchPeopleView when face scanning makes progress."""
-        phase = getattr(self, "_face_phase", "scan")
-        phase_label = "Verifying face tags (1/2)" if phase == "verify" else "Finding people (2/2)"
-        if total > 0 and current <= total:
-            pct = int((current / total) * 100)
-            self._face_status_text = f"Faces: {phase_label}: {current:,}/{total:,} ({pct}%)"
-        elif total > 0:
-            self._face_status_text = f"Faces: {phase_label}: {current:,}/{total:,}"
-        elif self._face_worker is not None:
-            self._face_status_text = f"Faces: {phase_label}..."
-        else:
-            self._face_status_text = "Faces: Idle"
-        if getattr(self, "_batch_people_view", None) is not None:
-            self._batch_people_view.set_scan_progress(current, total)
-        self._update_worker_monitor()
+        return _mw_people.on_face_batch_progressed(self, current, total)
 
     def on_face_suggestions_updated(self) -> None:
-        """Debounced refresh of People tree, carousel, and BatchPeopleView when new face suggestions arrive."""
-        timer = getattr(self, "_face_suggestions_debounce_timer", None)
-        if timer is None:
-            timer = QTimer(self)
-            timer.setSingleShot(True)
-            timer.timeout.connect(self._flush_face_suggestions_updated)
-            self._face_suggestions_debounce_timer = timer
-        timer.start(600)
+        return _mw_people.on_face_suggestions_updated(self)
 
     def _flush_face_suggestions_updated(self) -> None:
-        if getattr(self, "_is_shutting_down", False):
-            return
-        if hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden():
-            self._mark_nav_dirty({"people"})
-        elif (
-            getattr(self, "_face_worker", None) is not None
-            and "PYTEST_CURRENT_TEST" not in os.environ
-        ):
-            # Defer full synchronous People tree rebuild while background face scan is active;
-            # on_face_worker_finished() will perform a single clean refresh once done.
-            self._mark_nav_dirty({"people"})
-        elif hasattr(self.left_nav_dock, "refresh_people_only"):
-            import time
-            self._last_face_nav_refresh_ts = time.monotonic()
-            people = self.left_nav_dock.refresh_people_only(self.catalog_repo)
-            self.ribbon.populate_face_carousel(people)
-        else:
-            import time
-            self._last_face_nav_refresh_ts = time.monotonic()
-            self.refresh_navigation_and_autocomplete({"people", "albums"})
-        bpv = getattr(self, "_batch_people_view", None)
-        if bpv is not None and self.central_stack.currentWidget() == bpv:
-            bpv.refresh_suggestions(debounce=True)
+        return _mw_people._flush_face_suggestions_updated(self)
 
     def on_face_worker_finished(self, total_faces: int) -> None:
-        """Cleans up active worker reference and updates status bar and BatchPeopleView."""
-        self._face_worker = None
-        self._face_phase = "idle"
-        self._face_status_text = "Faces: Idle"
-        self._update_worker_monitor()
-        bpv = getattr(self, "_batch_people_view", None)
-        if bpv is not None:
-            bpv.set_scan_progress(0, 0)
-            if self.central_stack.currentWidget() == bpv:
-                bpv.refresh_suggestions(debounce=True)
-        dirty_sections = getattr(self, "_nav_dirty_sections", None)
-        people_dirty = bool(dirty_sections and "people" in dirty_sections)
-        if total_faces > 0 or people_dirty:
-            if dirty_sections is not None:
-                dirty_sections.discard("people")
-            if total_faces > 0:
-                self.statusBar().showMessage(f"✓ Face scan complete: {total_faces:,} face(s) found", 4000)
-            self.refresh_people_navigation_and_autocomplete()
+        return _mw_people.on_face_worker_finished(self, total_faces)
 
     # -------------------------------------------------------------------------
     # Sub-10ms Query Execution & Viewport Thumbnail Prefetching
@@ -2165,7 +2009,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             or state.get("flagged_only")
             or state.get("flag_filter") is not None
             or state.get("edited_only")
-            or state.get("edited_filter") is not None
+            or state.get("edited_filter") is not None or bool(state.get("maintenance_filter"))
             or getattr(self, "_favourites_only", False)
             or getattr(self, "_stacks_only", False)
             or has_media_filter
@@ -2432,7 +2276,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             or state.get("flagged_only")
             or state.get("flag_filter") is not None
             or state.get("edited_only")
-            or state.get("edited_filter") is not None
+            or state.get("edited_filter") is not None or bool(state.get("maintenance_filter"))
             or bool(state.get("dates"))
             or state.get("date_year") is not None
             or state.get("date_month") is not None
@@ -2926,23 +2770,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.grid_view.scrollToTop()
 
     def _restore_docks_after_batch_people(self) -> None:
-        """Restores left navigation and right tag docks when leaving BatchPeopleView."""
-        if getattr(self, "_batch_people_view", None) is not None:
-            self.batch_people_view.set_use_ribbon_mode(False)
-        if hasattr(self, "_prev_ribbon_tab"):
-            delattr(self, "_prev_ribbon_tab")
-        is_nav_vis = getattr(self, "_nav_dock_was_visible", True)
-        self.left_nav_dock.setVisible(is_nav_vis)
-        if is_nav_vis:
-            self.left_nav_dock.show()
-            self.left_nav_dock.setMinimumWidth(190)
-            self.resizeDocks([self.left_nav_dock], [230], Qt.Horizontal)
-            self._flush_nav_dirty_if_needed()
-        if hasattr(self, "ribbon") and hasattr(self.ribbon, "btn_toggle_nav_pane"):
-            self.ribbon.btn_toggle_nav_pane.setChecked(is_nav_vis)
-        self.right_tag_dock.show()
-        self.right_tag_dock.setVisible(True)
-        self.right_tag_dock.set_view_mode("grid")
+        return _mw_people._restore_docks_after_batch_people(self)
 
     def copy_edit_adjustments(self) -> bool:
         """Copies the current photo's non-destructive PhotoAdjustmentRecipe to the session clipboard."""
@@ -3102,22 +2930,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             )
 
     def open_people_directory_view(self) -> None:
-        """Opens Immich / Google Photos inspired People Directory grid."""
-        from src.ui.main_window_nav_helpers import clear_filters_for_people_directory
-
-        self._restore_docks_after_batch_people()
-        clear_filters_for_people_directory(self)
-        self.grid_view.set_person_header(None)
-        self.card_delegate.set_face_crop_person_id(None)
-        pdv = self.people_directory_view
-        self.central_stack.setCurrentWidget(pdv)
-        self.ribbon.set_active_mode("people")
-        from src.ui.batch_people_zoom_helpers import enter_people_directory_zoom; enter_people_directory_zoom(self)
-        pdv.refresh_directory()
-        self.scope_bar.set_scope_label("People directory")
-        self.ribbon.set_scope_label("People")
-        self._update_status_counts()
-        self._push_nav_state({"view": "people_directory"})
+        return _mw_people.open_people_directory_view(self)
 
     def open_albums_view(self, section: str = "all") -> None:
         """Opens the visual Albums & Smart Albums directory view (all, my, or smart)."""
@@ -3297,210 +3110,38 @@ class PhotoGalleryMainWindow(QMainWindow):
             pass
 
     def _on_directory_person_selected(self, person_id: int) -> None:
-        """Navigates from People Directory into a single person's photo timeline."""
-        self._active_map_media_ids = None
-        if hasattr(self, "left_nav_dock"):
-            self.left_nav_dock.select_person(person_id)
+        return _mw_people._on_directory_person_selected(self, person_id)
 
     def _on_directory_unnamed_selected(self, face_ids: list[int], thumb_blob: bytes | None) -> None:
-        """Navigates from People Directory to view photos containing this unnamed person."""
-        if not face_ids:
-            return
-
-        # Clear any prior person/folder/tag/rating/search filters so the unnamed person's photos are not filtered out
-        if hasattr(self, "left_nav_dock") and self.left_nav_dock is not None:
-            self.left_nav_dock.clear_all_filters(emit_signal=False)
-        self._search_text = ""
-        self._active_bbox = None
-        if hasattr(self, "scope_bar"):
-            self.scope_bar.clear_search_input()
-        if hasattr(self, "_hybrid_search"):
-            self._hybrid_search.reset()
-
-        conn = self.engine.catalog_conn()
-        placeholders = ",".join("?" for _ in face_ids)
-        rows = conn.execute(
-            f"SELECT DISTINCT media_id FROM media_people WHERE id IN ({placeholders});",
-            face_ids,
-        ).fetchall()
-        mids = [r[0] for r in rows]
-
-        self._active_map_media_ids = set(mids)
-        self._active_map_location_label = None
-        self._active_special_people_filter = "unnamed_person"
-        self._active_special_people_label = "Unnamed person"
-        self.central_stack.setCurrentWidget(self.grid_view)
-        self.ribbon.set_active_mode("grid")
-        self.person_header_bar.load_unnamed_person(face_ids, thumb_blob, photo_count=len(mids))
-        self.grid_view.person_header_bar.show()
-        self.grid_view._update_top_bars_geometry()
-        self._update_scope_bar_visibility()
-        self.rebuild_and_run_query()
-        self.scope_bar.set_scope_label("People to Name")
-        self.ribbon.set_scope_label("People")
-        self._push_nav_state({
-            "view": "unnamed_person",
-            "face_ids": list(face_ids),
-            "thumb_blob": thumb_blob,
-            "media_ids": mids,
-        })
+        return _mw_people._on_directory_unnamed_selected(self, face_ids, thumb_blob)
 
     def _on_unnamed_person_named(self, name: str, face_ids: list[int]) -> None:
-        """Assigns a name to an unnamed person group directly from the Person Header Bar."""
-        self.people_directory_view._on_name_cluster(name, face_ids)
-        conn = self.engine.catalog_conn()
-        p = conn.execute("SELECT id FROM people WHERE name = ? COLLATE NOCASE;", (name.strip(),)).fetchone()
-        if p:
-            self._active_map_media_ids = None
-            self.left_nav_dock.select_person(int(p[0]))
+        return _mw_people._on_unnamed_person_named(self, name, face_ids)
 
     def _prefetch_visible_thumbnails(self) -> None: self.enqueue_visible_thumbnails(self.grid_view.visible_media_ids(buffer_rows=4))
 
     def _on_person_view_mode_changed(self, mode: str) -> None:
-        """Toggles between full photos and face crops in the grid view."""
-        self._face_crop_cancel.set()
-        self.card_delegate._scaled_pixmap_cache.clear()
-        if mode == "crops":
-            selected_pids = self.left_nav_dock.current_filter_state().get("person_ids", ())
-            pid = selected_pids[0] if selected_pids else None
-            self.card_delegate.set_face_crop_person_id(pid)
-            if pid is not None:
-                self._face_crop_cancel = CancellationFlag()
-                signals = _FaceCropPreloadSignals(self)
-                signals.crop_ready.connect(self._on_face_crop_ready)
-                signals.progress.connect(self._on_face_crop_progress)
-                signals.finished.connect(self._on_face_crop_finished)
-                worker = _FaceCropPreloadWorker(self.engine, pid, signals, self._face_crop_cancel)
-                self._retain_pool_worker(worker, signals)
-                signals.finished.connect(
-                    lambda *_args, w=worker, s=signals: self._release_pool_worker(w, s)
-                )
-                self.thumbnail_pool.start(worker)
-        else:
-            self._face_crop_status_text = ""
-            self.card_delegate.set_face_crop_person_id(None)
-            self._update_worker_monitor()
-        self.grid_view._sync_metrics_and_scrollbar()
-        self._prefetch_visible_thumbnails()
+        return _mw_people._on_person_view_mode_changed(self, mode)
 
     def _on_face_crop_ready(self, media_id: int, person_id: int, webp_blob: bytes) -> None:
-        """Stores preloaded face crop pixmap into delegate cache and refreshes view."""
-        if webp_blob and getattr(self.card_delegate, "face_crop_person_id", None) == person_id:
-            pm = QPixmap()
-            if pm.loadFromData(webp_blob):
-                self.card_delegate._face_crop_cache[(media_id, person_id)] = pm
-                self.grid_view.viewport().update()
+        return _mw_people._on_face_crop_ready(self, media_id, person_id, webp_blob)
 
     def _on_face_crop_progress(self, current: int, total: int) -> None:
-        """Updates worker monitor status while face crops are generating."""
-        if total > 0 and current <= total:
-            self._face_crop_status_text = f"Generating face crops: {current}/{total}"
-        else:
-            self._face_crop_status_text = ""
-        self._update_worker_monitor()
+        return _mw_people._on_face_crop_progress(self, current, total)
 
     def _on_face_crop_finished(self) -> None:
-        """Clears face crop status text when preload worker completes."""
-        self._face_crop_status_text = ""
-        self._update_worker_monitor()
-        self.grid_view.viewport().update()
+        return _mw_people._on_face_crop_finished(self)
 
     def invalidate_face_crop_ui(
         self, media_id: int | None = None, person_ids: Sequence[int] = ()
     ) -> None:
-        """
-        Invalidates in-memory face crop caches, refreshes active person header avatar/counts,
-        and marks grid view dirty when face regions are modified in Single Image View or Grid View.
-        """
-        if self.central_stack.currentWidget() == getattr(self, "_media_viewer", None):
-            self._viewer_faces_dirty = True
-
-        if hasattr(self, "card_delegate"):
-            if media_id is not None:
-                self.card_delegate.invalidate_face_crops(media_id=int(media_id))
-            for pid in person_ids:
-                if pid and int(pid) > 0:
-                    self.card_delegate.invalidate_face_crops(person_id=int(pid))
-            if media_id is None and not person_ids:
-                self.card_delegate.invalidate_face_crops()
-
-        if hasattr(self, "person_header_bar") and self.person_header_bar.isVisible():
-            cur_pid = getattr(self.person_header_bar, "current_person_id", None)
-            if cur_pid is not None and int(cur_pid) > 0:
-                if not person_ids or int(cur_pid) in {int(p) for p in person_ids if p}:
-                    self.person_header_bar.load_person(int(cur_pid), preserve_view_mode=True)
-
-        active_crop_pid = getattr(self.card_delegate, "face_crop_person_id", None)
-        if active_crop_pid is not None and self.central_stack.currentWidget() == self.grid_view:
-            self._face_crop_cancel.set()
-            self._face_crop_cancel = CancellationFlag()
-            signals = _FaceCropPreloadSignals(self)
-            signals.crop_ready.connect(self._on_face_crop_ready)
-            signals.progress.connect(self._on_face_crop_progress)
-            signals.finished.connect(self._on_face_crop_finished)
-            worker = _FaceCropPreloadWorker(
-                self.engine, int(active_crop_pid), signals, self._face_crop_cancel
-            )
-            self._retain_pool_worker(worker, signals)
-            signals.finished.connect(
-                lambda *_args, w=worker, s=signals: self._release_pool_worker(w, s)
-            )
-            self.thumbnail_pool.start(worker)
-        if hasattr(self, "grid_view"):
-            self.grid_view.viewport().update()
+        return _mw_people.invalidate_face_crop_ui(self, media_id, person_ids)
 
     def _on_people_special_filter(self, filter_kind: str) -> None:
-        """Filters catalog media by WLPG special people criteria: all_people, detected_untagged, untagged."""
-        conn = self.engine.catalog_conn()
-        if filter_kind == "all_people":
-            rows = conn.execute(
-                "SELECT DISTINCT media_id FROM media_people WHERE state IN (0, 1);"
-            ).fetchall()
-            label = "All tagged or detected"
-        elif filter_kind == "detected_untagged":
-            rows = conn.execute(
-                "SELECT DISTINCT media_id FROM media_people WHERE state = 0;"
-            ).fetchall()
-            label = "All detected but not tagged"
-        elif filter_kind == "untagged":
-            rows = conn.execute(
-                "SELECT id FROM media WHERE id NOT IN (SELECT DISTINCT media_id FROM media_people WHERE state IN (0, 1));"
-            ).fetchall()
-            label = "Not tagged or detected"
-        else:
-            return
-
-        mids = {int(r[0]) for r in rows}
-        self._active_special_people_filter = filter_kind
-        self._active_special_people_label = label
-        self._active_map_media_ids = mids
-        if self.central_stack.currentWidget() != self.grid_view:
-            self.central_stack.setCurrentWidget(self.grid_view)
-            self.ribbon.set_active_mode("grid")
-        self.grid_view.set_person_header(None)
-        self.card_delegate.set_face_crop_person_id(None)
-        folder_name = self.left_nav_dock.selected_folder_name()
-        self.scope_bar.set_scope_label(f"Folder: {folder_name}" if folder_name else None)
-        self.ribbon.set_scope_label(label)
-        self._update_scope_bar_visibility()
-        self._push_nav_state({
-            "view": "grid_special_people",
-            "special_filter": filter_kind,
-            "media_ids": list(mids),
-        })
-        self.rebuild_and_run_query()
+        return _mw_people._on_people_special_filter(self, filter_kind)
 
     def _on_clear_special_people_filter(self) -> None:
-        """Removes the special people filter chip and restores the normal folder/global view."""
-        self._active_special_people_filter = None
-        self._active_special_people_label = None
-        self._active_map_media_ids = None
-        self.grid_view.set_person_header(None)
-        folder_name = self.left_nav_dock.selected_folder_name()
-        self.scope_bar.set_scope_label(f"Folder: {folder_name}" if folder_name else None)
-        self.ribbon.set_scope_label(folder_name or "All photos and videos")
-        self._update_scope_bar_visibility()
-        self.rebuild_and_run_query()
+        return _mw_people._on_clear_special_people_filter(self)
 
     def _on_date_filter_selected(
         self, y: int | None, m: int | None, d: int | None, *, label: str | None = None
@@ -4152,14 +3793,7 @@ class PhotoGalleryMainWindow(QMainWindow):
     def _on_face_crop_batch_ready(
         self, token: int, person_id: int, decoded_items: list[tuple[int, QImage]]
     ) -> None:
-        if self._is_shutting_down or token != self._face_crop_token:
-            return
-        if not hasattr(self, "card_delegate") or self.card_delegate.face_crop_person_id != person_id:
-            return
-        for mid, qimg in decoded_items:
-            if not qimg.isNull():
-                self.card_delegate._face_crop_cache[(int(mid), int(person_id))] = QPixmap.fromImage(qimg)
-                self.catalog_model.notify_pixmap_ready(int(mid))
+        return _mw_people._on_face_crop_batch_ready(self, token, person_id, decoded_items)
 
     @Slot(int, list, list)
     def _on_thumb_cache_batch_ready(
@@ -4700,12 +4334,36 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.left_nav_dock.set_flag_filter(flag_val)
 
     def _save_builtin_smart_albums_prefs(self) -> None:
-        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-        settings.setValue("smart_show_favourites", getattr(self.left_nav_dock, "_show_smart_favourites", True))
-        settings.setValue("smart_show_picked", getattr(self.left_nav_dock, "_show_smart_picked", True))
-        settings.setValue("smart_show_rejected", getattr(self.left_nav_dock, "_show_smart_rejected", True))
-        settings.setValue("smart_show_unflagged", getattr(self.left_nav_dock, "_show_smart_unflagged", False))
-        settings.setValue("smart_show_recently_added", getattr(self.left_nav_dock, "_show_smart_recently_added", True))
+        from src.ui.smart_album_visibility import save_builtin_smart_visibility_prefs
+
+        save_builtin_smart_visibility_prefs(
+            builtins={
+                "favourites": getattr(self.left_nav_dock, "_show_smart_favourites", True),
+                "picked": getattr(self.left_nav_dock, "_show_smart_picked", True),
+                "rejected": getattr(self.left_nav_dock, "_show_smart_rejected", True),
+                "unflagged": getattr(self.left_nav_dock, "_show_smart_unflagged", False),
+                "recently_added": getattr(self.left_nav_dock, "_show_smart_recently_added", True),
+            },
+            maintenance=dict(getattr(self.left_nav_dock, "_show_smart_maint", {}) or {}),
+        )
+        av = getattr(self, "_albums_view", None)
+        if av is not None and hasattr(av, "_rebuild_grids"):
+            av._rebuild_grids()
+
+    def _on_albums_view_builtin_smart_albums_changed(self) -> None:
+        from src.ui.smart_album_visibility import load_builtin_smart_visibility_prefs
+
+        prefs = load_builtin_smart_visibility_prefs()
+        b = prefs["builtins"]
+        self.left_nav_dock.set_builtin_smart_albums_visibility(
+            favourites=b["favourites"],
+            picked=b["picked"],
+            rejected=b["rejected"],
+            unflagged=b["unflagged"],
+            recently_added=b["recently_added"],
+            maintenance=prefs["maintenance"],
+            emit_signal=False,
+        )
 
     def select_all_rejected(self) -> list[int]:
         rejected = self.catalog_repo.get_rejected_media_ids()
@@ -4794,353 +4452,55 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.grid_view.advance_selection(1)
 
     def show_quick_preview(self, media_id: int | None = None) -> None:
-        """Open or update the Spacebar Quick Preview dialog for the selected media item."""
-        if media_id is None:
-            target_ids = self.get_active_target_ids()
-            if not target_ids:
-                return
-            media_id = int(target_ids[-1])
-        try:
-            detail = self.catalog_repo.get_media_detail(int(media_id))
-        except Exception:
-            detail = None
-        if not detail:
-            return
-        folder_p = Path(str(detail.get("folder_path") or ""))
-        filename = str(detail.get("filename") or "")
-        file_path = folder_p / filename
-        rating = int(detail.get("rating") or 0)
-        flag = -1 if int(detail.get("is_rejected") or 0) else int(detail.get("flag") or 0)
-        is_fav = bool(detail.get("is_favourite") or 0)
-
-        is_vid = bool(detail.get("is_video") or 0)
-        raw_dur = detail.get("duration")
-        if raw_dur is None:
-            raw_dur = detail.get("duration_sec")
-        if raw_dur is None and detail.get("duration_ms"):
-            raw_dur = float(detail["duration_ms"]) / 1000.0
-        duration_sec = float(raw_dur) if raw_dur is not None and float(raw_dur) > 0 else None
-        fallback_pixmap = self.pixmap_cache.get(int(media_id)) if hasattr(self, "pixmap_cache") else None
-        if (fallback_pixmap is None or fallback_pixmap.isNull()) and hasattr(self, "thumb_repo") and self.thumb_repo is not None:
-            try:
-                fallback_pixmap = self.thumb_repo.load_thumbnail_pixmap(int(media_id))
-            except Exception:
-                fallback_pixmap = None
-
-        dlg = getattr(self, "_quick_preview_dialog", None)
-        if dlg is None:
-            from src.ui.quick_preview_dialog import QuickPreviewDialog
-
-            dlg = QuickPreviewDialog(parent=self)
-            dlg.open_full_requested.connect(self._on_quick_preview_open_full)
-            dlg.rate_requested.connect(self._on_quick_preview_rate)
-            dlg.flag_set_requested.connect(self._on_quick_preview_flag_set)
-            dlg.favourite_requested.connect(self._on_quick_preview_favourite)
-            dlg.navigate_requested.connect(self._on_quick_preview_navigate)
-            self._quick_preview_dialog = dlg
-
-        dlg.show_media(
-            int(media_id),
-            file_path,
-            filename,
-            rating=rating,
-            flag=flag,
-            fallback_pixmap=fallback_pixmap,
-            is_favourite=is_fav,
-            is_video=is_vid,
-            duration_sec=float(duration_sec) if duration_sec is not None else None,
-        )
-        if not dlg.isVisible():
-            dlg.show()
-        dlg.raise_()
-        dlg.activateWindow()
-        dlg.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+        return _mw_stacks.show_quick_preview(self, media_id)
 
     def _on_quick_preview_open_full(self, media_id: int) -> None:
-        dlg = getattr(self, "_quick_preview_dialog", None)
-        if dlg is not None and dlg.isVisible():
-            dlg.close()
-        self.open_single_viewer(int(media_id))
+        return _mw_stacks._on_quick_preview_open_full(self, media_id)
 
     def _on_quick_preview_rate(self, media_id: int, rating: int) -> None:
-        cmd = _RatingUndoCommand(self, [int(media_id)], int(rating))
-        self.undo_stack.push(cmd)
+        return _mw_stacks._on_quick_preview_rate(self, media_id, rating)
 
     def _on_quick_preview_flag(self, media_id: int) -> None:
-        detail = self.catalog_repo.get_media_detail(int(media_id))
-        cur_flag = int(detail.get("flag") or 0) if detail else 0
-        new_flag = 0 if cur_flag else 1
-        self._on_quick_preview_flag_set(media_id, new_flag)
+        return _mw_stacks._on_quick_preview_flag(self, media_id)
 
     def _on_quick_preview_flag_set(self, media_id: int, new_flag: int) -> None:
-        cmd = _FlagUndoCommand(self, [int(media_id)], int(new_flag))
-        self.undo_stack.push(cmd)
-        if hasattr(self, "left_nav_dock") and hasattr(self, "catalog_repo"):
-            try:
-                self.left_nav_dock.refresh_albums_only(self.catalog_repo)
-            except Exception:
-                pass
-        if hasattr(self, "right_tag_dock") and self.right_tag_dock is not None:
-            try:
-                self.right_tag_dock._update_flag_button(int(new_flag))
-            except Exception:
-                pass
+        return _mw_stacks._on_quick_preview_flag_set(self, media_id, new_flag)
 
     def _on_quick_preview_favourite(self, media_id: int) -> None:
-        fav_map = self.catalog_repo.get_field_map_for_ids([int(media_id)], "is_favourite")
-        cur_fav = bool(fav_map.get(int(media_id), 0))
-        self.apply_favourite_to_selection(not cur_fav, target_ids=[int(media_id)])
+        return _mw_stacks._on_quick_preview_favourite(self, media_id)
 
     def _on_quick_preview_navigate(self, delta: int) -> None:
-        if hasattr(self.grid_view, "advance_selection") and self.grid_view.advance_selection(delta):
-            sel_ids = self.grid_view.selected_media_ids()
-            if sel_ids:
-                self.show_quick_preview(int(sel_ids[-1]))
+        return _mw_stacks._on_quick_preview_navigate(self, delta)
 
     # -------------------------------------------------------------------------
     # Image Stacking & RAW+JPEG Pairs
     # -------------------------------------------------------------------------
     def toggle_stack_expanded(self, head_id: int) -> None:
-        members = self.catalog_repo.get_stack_member_ids(int(head_id))
-        hid = int(members[0]) if len(members) > 1 else int(head_id)
-        if hid in self._expanded_stack_ids:
-            self._expanded_stack_ids.discard(hid)
-        else:
-            self._expanded_stack_ids.add(hid)
-        self.rebuild_and_run_query()
+        return _mw_stacks.toggle_stack_expanded(self, head_id)
 
     def toggle_selected_stack_expanded(self) -> None:
-        target_ids = list(self.get_active_target_ids())
-        if not target_ids:
-            return
-        members = self.catalog_repo.get_stack_member_ids(int(target_ids[0]))
-        if len(members) > 1:
-            self.toggle_stack_expanded(members[0])
+        return _mw_stacks.toggle_selected_stack_expanded(self)
 
     def expand_all_stacks(self) -> None:
-        records = getattr(self.catalog_model, "_records", []) or []
-        heads = [
-            int(r.id)
-            for r in records
-            if int(getattr(r, "stack_count", 1) or 1) > 1
-        ]
-        if not heads:
-            self.show_status_message("No photo groups in current view.", 2500)
-            return
-        for hid in heads:
-            members = self.catalog_repo.get_stack_member_ids(hid)
-            if len(members) > 1:
-                self._expanded_stack_ids.add(int(members[0]))
-        self.rebuild_and_run_query()
-        self.show_status_message("✓ Expanded all photo groups in view", 2500)
+        return _mw_stacks.expand_all_stacks(self)
 
     def collapse_all_stacks(self) -> None:
-        if not self._expanded_stack_ids:
-            return
-        self._expanded_stack_ids.clear()
-        self.rebuild_and_run_query()
-        self.show_status_message("✓ Collapsed all photo groups", 2500)
+        return _mw_stacks.collapse_all_stacks(self)
 
     def set_auto_group_bursts(self, enabled: bool) -> None:
-        self.auto_group_bursts = bool(enabled)
-        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-        settings.setValue("auto_group_bursts", self.auto_group_bursts)
-        settings.setValue("photo_stacks_last_bursts", self.auto_group_bursts)
-        settings.setValue("photo_stacks_last_raw_jpeg", bool(self.auto_group_raw_jpeg))
-        if not self.auto_group_bursts and not self.auto_group_raw_jpeg and getattr(self, "_stacks_only", False):
-            self._stacks_only = False
-            self._update_scope_bar_visibility()
-        if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_photo_grouping_state"):
-            self.ribbon.set_photo_grouping_state(
-                auto_bursts=self.auto_group_bursts,
-                auto_raw_jpeg=self.auto_group_raw_jpeg,
-                stacks_only=getattr(self, "_stacks_only", False),
-            )
-        if self.auto_group_bursts:
-            count = self.catalog_repo.auto_stack_bursts(
-                folder_ids=None,
-                max_gap_sec=2.0,
-                thumb_repo=self.thumb_repo,
-            )
-            self._expanded_stack_ids.clear()
-            self.rebuild_and_run_query()
-            self.show_status_message(f"✓ Auto-group bursts enabled ({count} group(s))", 3500)
-        else:
-            removed = self.catalog_repo.unstack_by_source("burst")
-            self._expanded_stack_ids.clear()
-            self.rebuild_and_run_query()
-            self.show_status_message(f"✓ Auto-group bursts disabled ({removed} photo(s) ungrouped)", 3500)
+        return _mw_stacks.set_auto_group_bursts(self, enabled)
 
     def set_auto_group_raw_jpeg(self, enabled: bool) -> None:
-        self.auto_group_raw_jpeg = bool(enabled)
-        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-        settings.setValue("auto_group_raw_jpeg", self.auto_group_raw_jpeg)
-        settings.setValue("photo_stacks_last_bursts", bool(self.auto_group_bursts))
-        settings.setValue("photo_stacks_last_raw_jpeg", self.auto_group_raw_jpeg)
-        if not self.auto_group_bursts and not self.auto_group_raw_jpeg and getattr(self, "_stacks_only", False):
-            self._stacks_only = False
-            self._update_scope_bar_visibility()
-        if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_photo_grouping_state"):
-            self.ribbon.set_photo_grouping_state(
-                auto_bursts=self.auto_group_bursts,
-                auto_raw_jpeg=self.auto_group_raw_jpeg,
-                stacks_only=getattr(self, "_stacks_only", False),
-            )
-        if self.auto_group_raw_jpeg:
-            count = self.catalog_repo.auto_stack_raw_jpeg_pairs(folder_ids=None)
-            self._expanded_stack_ids.clear()
-            self.rebuild_and_run_query()
-            self.show_status_message(f"✓ Auto-group RAW + JPEG enabled ({count} pair(s))", 3500)
-        else:
-            removed = self.catalog_repo.unstack_by_source("raw_jpeg")
-            self._expanded_stack_ids.clear()
-            self.rebuild_and_run_query()
-            self.show_status_message(f"✓ Auto-group RAW + JPEG disabled ({removed} photo(s) ungrouped)", 3500)
+        return _mw_stacks.set_auto_group_raw_jpeg(self, enabled)
 
     def toggle_photo_stacks_master(self) -> None:
-        """
-        Master toggle for the Home -> Photo stacks button:
-        - When currently ON (bursts or RAW+JPEG enabled): remembers which options were on,
-          turns both off, clears View-stacks-only filter if active, and ungroups auto-stacks.
-        - When currently OFF: restores whichever options were last enabled (or turns both ON
-          if both were previously turned off), collapses all stacks, and refreshes once.
-        """
-        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-        currently_on = bool(self.auto_group_bursts or self.auto_group_raw_jpeg)
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            if currently_on:
-                settings.setValue("photo_stacks_last_bursts", bool(self.auto_group_bursts))
-                settings.setValue("photo_stacks_last_raw_jpeg", bool(self.auto_group_raw_jpeg))
-                self.auto_group_bursts = False
-                self.auto_group_raw_jpeg = False
-                settings.setValue("auto_group_bursts", False)
-                settings.setValue("auto_group_raw_jpeg", False)
-
-                removed = int(self.catalog_repo.unstack_by_source("burst") or 0)
-                removed += int(self.catalog_repo.unstack_by_source("raw_jpeg") or 0)
-                self._expanded_stack_ids.clear()
-                if getattr(self, "_stacks_only", False):
-                    self._stacks_only = False
-                    self._update_scope_bar_visibility()
-
-                if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_photo_grouping_state"):
-                    self.ribbon.set_photo_grouping_state(
-                        auto_bursts=False,
-                        auto_raw_jpeg=False,
-                        stacks_only=getattr(self, "_stacks_only", False),
-                    )
-                self.rebuild_and_run_query()
-                msg = (
-                    f"✓ Photo stacks disabled ({removed} photo(s) ungrouped)"
-                    if removed > 0
-                    else "✓ Photo stacks disabled"
-                )
-                self.show_status_message(msg, 3200)
-            else:
-                want_bursts = settings.value("photo_stacks_last_bursts", True, type=bool)
-                want_raw = settings.value("photo_stacks_last_raw_jpeg", True, type=bool)
-                if not want_bursts and not want_raw:
-                    want_bursts = True
-                    want_raw = True
-
-                self.auto_group_bursts = bool(want_bursts)
-                self.auto_group_raw_jpeg = bool(want_raw)
-                settings.setValue("auto_group_bursts", self.auto_group_bursts)
-                settings.setValue("auto_group_raw_jpeg", self.auto_group_raw_jpeg)
-
-                total_stacks = 0
-                if self.auto_group_raw_jpeg:
-                    total_stacks += int(self.catalog_repo.auto_stack_raw_jpeg_pairs(folder_ids=None) or 0)
-                if self.auto_group_bursts:
-                    total_stacks += int(
-                        self.catalog_repo.auto_stack_bursts(
-                            folder_ids=None,
-                            max_gap_sec=2.0,
-                            thumb_repo=self.thumb_repo,
-                        )
-                        or 0
-                    )
-
-                self._expanded_stack_ids.clear()
-                if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_photo_grouping_state"):
-                    self.ribbon.set_photo_grouping_state(
-                        auto_bursts=self.auto_group_bursts,
-                        auto_raw_jpeg=self.auto_group_raw_jpeg,
-                        stacks_only=getattr(self, "_stacks_only", False),
-                    )
-                self.rebuild_and_run_query()
-                self.show_status_message(f"✓ Photo stacks enabled ({total_stacks} stack(s))", 3200)
-        finally:
-            QApplication.restoreOverrideCursor()
+        return _mw_stacks.toggle_photo_stacks_master(self)
 
     def set_stacks_only_filter(self, enabled: bool) -> None:
-        """Filter the current gallery view to show only stacked photos (bursts & RAW+JPEG stacks)."""
-        self._stacks_only = bool(enabled)
-        if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_photo_grouping_state"):
-            self.ribbon.set_photo_grouping_state(
-                auto_bursts=self.auto_group_bursts,
-                auto_raw_jpeg=self.auto_group_raw_jpeg,
-                stacks_only=self._stacks_only,
-            )
-        if self._stacks_only and self.central_stack.currentWidget() != self.grid_view:
-            self.show_grid_view()
-        self._update_scope_bar_visibility()
-        recs = self.rebuild_and_run_query()
-        if self._stacks_only:
-            if recs:
-                self.show_status_message(f"Showing photo stacks only ({len(recs):,} item(s))", 2500)
-            else:
-                self.show_status_message("No photo stacks in current view", 2500)
-        else:
-            self.show_status_message("Cleared photo stacks filter", 2000)
+        return _mw_stacks.set_stacks_only_filter(self, enabled)
 
     def toggle_all_badges(self) -> None:
-        any_on = bool(
-            self._badge_show_flags
-            or self._badge_show_favourites
-            or self._badge_show_groups
-            or self._badge_show_motion
-            or self._badge_show_geotagged
-            or self._badge_show_desc_tags
-            or self._badge_show_people_tags
-        )
-        if any_on:
-            self._saved_badge_prefs = (
-                bool(self._badge_show_flags),
-                bool(self._badge_show_favourites),
-                bool(self._badge_show_groups),
-                bool(self._badge_show_motion),
-                bool(self._badge_show_geotagged),
-                bool(self._badge_show_desc_tags),
-                bool(self._badge_show_people_tags),
-            )
-            self.set_badge_visibility(
-                flags=False,
-                favourites=False,
-                groups=False,
-                motion=False,
-                geotagged=False,
-                desc_tags=False,
-                people_tags=False,
-            )
-            self.show_status_message("Thumbnail badges hidden", 2000)
-        else:
-            saved = getattr(self, "_saved_badge_prefs", (True, True, True, True, False, False, False))
-            if len(saved) < 7:
-                saved = tuple(saved) + (False,) * (7 - len(saved))
-            if not any(saved):
-                saved = (True, True, True, True, False, False, False)
-            self.set_badge_visibility(
-                flags=saved[0],
-                favourites=saved[1],
-                groups=saved[2],
-                motion=saved[3],
-                geotagged=saved[4],
-                desc_tags=saved[5],
-                people_tags=saved[6],
-            )
-            self.show_status_message("Thumbnail badges shown", 2000)
+        return _mw_stacks.toggle_all_badges(self)
 
     def set_badge_visibility(
         self,
@@ -5154,264 +4514,21 @@ class PhotoGalleryMainWindow(QMainWindow):
         people_tags: bool | None = None,
         save: bool = True,
     ) -> None:
-        need_geo = False
-        need_desc = False
-        need_people = False
-        if flags is not None:
-            self._badge_show_flags = bool(flags)
-        if favourites is not None:
-            self._badge_show_favourites = bool(favourites)
-        if groups is not None:
-            self._badge_show_groups = bool(groups)
-        if motion is not None:
-            self._badge_show_motion = bool(motion)
-        if geotagged is not None:
-            need_geo = bool(geotagged) and not self._badge_show_geotagged
-            self._badge_show_geotagged = bool(geotagged)
-        if desc_tags is not None:
-            need_desc = bool(desc_tags) and not self._badge_show_desc_tags
-            self._badge_show_desc_tags = bool(desc_tags)
-        if people_tags is not None:
-            need_people = bool(people_tags) and not self._badge_show_people_tags
-            self._badge_show_people_tags = bool(people_tags)
-        if hasattr(self, "catalog_repo") and self.catalog_repo is not None:
-            self.catalog_repo.include_geotag_badge = self._badge_show_geotagged
-            self.catalog_repo.include_desc_tag_badge = self._badge_show_desc_tags
-            self.catalog_repo.include_people_tag_badge = self._badge_show_people_tags
-            if (need_geo or need_desc or need_people) and hasattr(self, "catalog_model"):
-                recs = getattr(self.catalog_model, "_records", None)
-                if recs:
-                    self.catalog_repo.annotate_tag_badges(
-                        recs,
-                        geotagged=need_geo,
-                        desc_tagged=need_desc,
-                        people_tagged=need_people,
-                    )
-        if hasattr(self, "card_delegate") and self.card_delegate is not None:
-            self.card_delegate.show_flag_badges = self._badge_show_flags
-            self.card_delegate.show_favourite_badges = self._badge_show_favourites
-            self.card_delegate.show_group_badges = self._badge_show_groups
-            self.card_delegate.show_motion_badges = self._badge_show_motion
-            self.card_delegate.show_geotag_badges = self._badge_show_geotagged
-            self.card_delegate.show_desc_tag_badges = self._badge_show_desc_tags
-            self.card_delegate.show_people_tag_badges = self._badge_show_people_tags
-        if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_badges_state"):
-            self.ribbon.set_badges_state(
-                show_flags=self._badge_show_flags,
-                show_favourites=self._badge_show_favourites,
-                show_groups=self._badge_show_groups,
-                show_motion=self._badge_show_motion,
-                show_geotagged=self._badge_show_geotagged,
-                show_desc_tags=self._badge_show_desc_tags,
-                show_people_tags=self._badge_show_people_tags,
-            )
-        if save:
-            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-            settings.setValue("badge_show_flags", self._badge_show_flags)
-            settings.setValue("badge_show_favourites", self._badge_show_favourites)
-            settings.setValue("badge_show_groups", self._badge_show_groups)
-            settings.setValue("badge_show_motion", self._badge_show_motion)
-            settings.setValue("badge_show_geotagged", self._badge_show_geotagged)
-            settings.setValue("badge_show_desc_tags", self._badge_show_desc_tags)
-            settings.setValue("badge_show_people_tags", self._badge_show_people_tags)
-        if hasattr(self, "grid_view") and self.grid_view is not None:
-            self.grid_view.viewport().update()
+        return _mw_stacks.set_badge_visibility(self, flags=flags, favourites=favourites, groups=groups, motion=motion, geotagged=geotagged, desc_tags=desc_tags, people_tags=people_tags, save=save)
 
     def _current_stack_scope_folder_ids(self) -> list[int] | None:
-        """Return folder IDs for the active view/folder scope, or None for entire library."""
-        if not hasattr(self, "left_nav_dock") or self.left_nav_dock is None:
-            return None
-        spec = self.left_nav_dock.build_filter_spec()
-        records = getattr(self.catalog_model, "_records", []) or []
-        if spec.folder_id is not None:
-            fids = {int(spec.folder_id)}
-            for r in records:
-                fid = getattr(r, "folder_id", None)
-                if fid:
-                    fids.add(int(fid))
-            return sorted(fids)
-        has_scope = any(
-            getattr(spec, attr, None) is not None
-            for attr in (
-                "album_id",
-                "smart_album_id",
-                "tag_id",
-                "person_id",
-                "camera_model",
-                "location_country",
-                "location_state",
-                "location_city",
-                "date_from",
-            )
-        ) or bool(getattr(self, "_active_subject_ids", None))
-        if has_scope and records:
-            fids = sorted({int(r.folder_id) for r in records if getattr(r, "folder_id", None)})
-            if fids:
-                return fids
-        return None
+        return _mw_stacks._current_stack_scope_folder_ids(self)
 
     def auto_stack_raw_jpeg_pairs(self, *, entire_library: bool = False) -> None:
-        scope_fids = None if entire_library else self._current_stack_scope_folder_ids()
-        before_map: dict[int, int | None] = {}
-        count = self.catalog_repo.auto_stack_raw_jpeg_pairs(
-            folder_ids=scope_fids,
-            capture_undo_out=before_map,
-        )
-        if before_map:
-            after_map = self.catalog_repo.get_stack_parent_map(list(before_map.keys()))
-            self.undo_stack.push(
-                _StackMutationUndoCommand(self, before_map, after_map, "Auto-Group RAW + JPEG")
-            )
-        self._expanded_stack_ids.clear()
-        self.rebuild_and_run_query()
-        scope_lbl = "in current folder" if scope_fids else "across library"
-        self.show_status_message(f"✓ Paired {count} RAW + JPEG group(s) {scope_lbl}", 3500)
+        return _mw_stacks.auto_stack_raw_jpeg_pairs(self, entire_library=entire_library)
 
     def auto_stack_bursts(self, *, entire_library: bool = False) -> None:
-        scope_fids = None if entire_library else self._current_stack_scope_folder_ids()
-        before_map: dict[int, int | None] = {}
-        count = self.catalog_repo.auto_stack_bursts(
-            folder_ids=scope_fids,
-            max_gap_sec=2.0,
-            thumb_repo=self.thumb_repo,
-            capture_undo_out=before_map,
-        )
-        if before_map:
-            after_map = self.catalog_repo.get_stack_parent_map(list(before_map.keys()))
-            self.undo_stack.push(
-                _StackMutationUndoCommand(self, before_map, after_map, "Auto-Group Bursts")
-            )
-        self._expanded_stack_ids.clear()
-        self.rebuild_and_run_query()
-        scope_lbl = "in current folder" if scope_fids else "across library"
-        self.show_status_message(f"✓ Grouped {count} burst group(s) {scope_lbl}", 3500)
+        return _mw_stacks.auto_stack_bursts(self, entire_library=entire_library)
 
     def expand_stack_targets_if_collapsed(
         self, target_ids: Sequence[int], *, action_label: str = "modify"
     ) -> list[int] | None:
-        """If any selected ID is a collapsed stack head, prompt with clear scope choices.
-
-        Returns the resolved list of media IDs to act on, or ``None`` if the user cancelled.
-        """
-        from src.db.repository import RAW_EXTENSIONS
-
-        out: list[int] = []
-        seen: set[int] = set()
-        extra_count = 0
-        total_stacked_items = 0
-        collapsed_sources: set[str] = set()
-        expanded_groups: list[tuple[int, list[int], bool, str]] = []
-        conn = self.engine.catalog_conn()
-
-        for mid in target_ids:
-            imid = int(mid)
-            members = self.catalog_repo.get_stack_member_ids(imid)
-            if len(members) > 1 and imid not in self._expanded_stack_ids and members[0] == imid:
-                extra_count += len(members) - 1
-                total_stacked_items += len(members)
-                src_row = conn.execute(
-                    "SELECT COALESCE(stack_source, '') FROM media WHERE id = ?;", (imid,)
-                ).fetchone()
-                st_src = str(src_row[0] or "").lower() if src_row else ""
-                collapsed_sources.add(st_src or "burst")
-                expanded_groups.append((imid, members, True, st_src))
-            else:
-                expanded_groups.append((imid, [imid], False, ""))
-
-        choice = "all"
-        if extra_count > 0:
-            is_pure_raw_jpeg = collapsed_sources == {"raw_jpeg"}
-            auto_choice = getattr(self, "_auto_stack_scope_choice", None)
-            if auto_choice is not None:
-                choice = str(auto_choice)
-            elif action_label == "delete" and is_pure_raw_jpeg:
-                box = QMessageBox(self)
-                box.setWindowTitle("Delete RAW + JPEG Pair")
-                box.setIcon(QMessageBox.Question)
-                box.setText(
-                    f"Your selection includes collapsed RAW + JPEG pair(s) ({total_stacked_items} files total).\n\n"
-                    "Which files would you like to move to the Recycle Bin?"
-                )
-                btn_both = box.addButton("Delete Both (RAW + JPEG)", QMessageBox.AcceptRole)
-                btn_jpg = box.addButton("Delete JPEG Only", QMessageBox.ActionRole)
-                btn_raw = box.addButton("Delete RAW Only", QMessageBox.ActionRole)
-                btn_cancel = box.addButton(QMessageBox.Cancel)
-                box.setDefaultButton(btn_both)
-                box.exec()
-                clicked = box.clickedButton()
-                if clicked is btn_cancel or clicked is None:
-                    return None
-                if clicked is btn_jpg:
-                    choice = "jpeg_only"
-                elif clicked is btn_raw:
-                    choice = "raw_only"
-                else:
-                    choice = "all"
-            elif action_label in ("delete", "move"):
-                verb = "Delete" if action_label == "delete" else "Move"
-                box = QMessageBox(self)
-                box.setWindowTitle(f"{verb} Collapsed Photo Group")
-                box.setIcon(QMessageBox.Question)
-                if is_pure_raw_jpeg:
-                    box.setText(
-                        f"Your selection includes collapsed RAW + JPEG pair(s) ({total_stacked_items} files total).\n\n"
-                        f"How would you like to {action_label} them?"
-                    )
-                    btn_all = box.addButton(f"{verb} Both (RAW + JPEG)", QMessageBox.AcceptRole)
-                else:
-                    box.setText(
-                        f"Your selection includes collapsed photo group(s) with {extra_count} hidden item(s).\n\n"
-                        f"How would you like to {action_label} them?"
-                    )
-                    btn_all = box.addButton(f"{verb} All {total_stacked_items} Photos", QMessageBox.AcceptRole)
-                btn_top = box.addButton(f"{verb} Top Photo Only", QMessageBox.ActionRole)
-                btn_cancel = box.addButton(QMessageBox.Cancel)
-                box.setDefaultButton(btn_all)
-                box.exec()
-                clicked = box.clickedButton()
-                if clicked is btn_cancel or clicked is None:
-                    return None
-                choice = "top" if clicked is btn_top else "all"
-            else:
-                reply = QMessageBox.question(
-                    self,
-                    "Collapsed Stack Scope",
-                    f"Your selection includes collapsed stack(s) with {extra_count} hidden item(s).\n\n"
-                    f"Include all items in the stack(s) when you {action_label}?",
-                    QMessageBox.Yes | QMessageBox.No,
-                    QMessageBox.Yes,
-                )
-                choice = "all" if reply == QMessageBox.Yes else "top"
-
-        if choice == "cancel":
-            return None
-
-        for imid, members, is_collapsed, _src in expanded_groups:
-            if not is_collapsed or choice == "all":
-                use_list = members
-            elif choice == "top":
-                use_list = [imid]
-            elif choice in ("jpeg_only", "raw_only"):
-                # Partition RAW vs non-RAW (JPEG/HEIC) members cleanly
-                ph = ",".join("?" for _ in members)
-                ext_rows = conn.execute(
-                    f"SELECT id, LOWER(COALESCE(ext, '')) FROM media WHERE id IN ({ph});",
-                    tuple(members),
-                ).fetchall()
-                ext_map = {int(r[0]): str(r[1]).lstrip(".") for r in ext_rows}
-                want_raw = (choice == "raw_only")
-                use_list = [
-                    m for m in members
-                    if ((ext_map.get(m, "") in RAW_EXTENSIONS) == want_raw)
-                ]
-            else:
-                use_list = [imid]
-
-            for m in use_list:
-                if m not in seen:
-                    seen.add(m)
-                    out.append(m)
-        return out
+        return _mw_stacks.expand_stack_targets_if_collapsed(self, target_ids, action_label=action_label)
 
     def apply_caption_to_selection(self, caption: str) -> None:
         target_ids = self.get_active_target_ids()
@@ -5933,397 +5050,54 @@ class PhotoGalleryMainWindow(QMainWindow):
         )
 
     def on_selection_person_added(self, person_name: str) -> None:
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else list(self._selected_ids)
-        )
-        if not target_ids or not person_name.strip():
-            return
-        pids_added: list[int] = []
-        for mid in target_ids:
-            pid = self.catalog_repo.assign_person(mid, person_name.strip())
-            pids_added.append(int(pid))
-            self.invalidate_face_crop_ui(media_id=int(mid), person_ids=[int(pid)])
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
-        summary = self.catalog_repo.get_selection_summary(target_ids)
-        self.right_tag_dock.bind_selection(target_ids, summary)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("people", []))
-        if getattr(self, "find_people_enabled", True):
-            self.start_face_detection()
-        self.show_status_message(f"✓ Tagged '{person_name.strip()}' in {len(target_ids)} item(s)", 3000)
+        return _mw_people.on_selection_person_added(self, person_name)
 
     def on_selection_person_removed(self, person_id: int) -> None:
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else list(self._selected_ids)
-        )
-        if not target_ids:
-            return
-        for mid in target_ids:
-            self.catalog_repo.remove_person_tag(mid, person_id)
-            self.invalidate_face_crop_ui(media_id=int(mid), person_ids=[int(person_id)])
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
-        summary = self.catalog_repo.get_selection_summary(target_ids)
-        self.right_tag_dock.bind_selection(target_ids, summary)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("people", []))
+        return _mw_people.on_selection_person_removed(self, person_id)
 
     def on_locate_person_face_requested(self, person_id: int, person_name: str) -> None:
-        """Enters interactive face positioning on the open photo for the specified person with auto-snap."""
-        if not self._is_active_lazy_view("_media_viewer"):
-            sel = self.get_active_target_ids()
-            if not sel:
-                return
-            self.open_single_viewer(sel[0])
-        if getattr(self, "_media_viewer", None) is not None:
-            mid = self.media_viewer.current_media_id
-            best_rect = None
-            if mid is not None:
-                untagged = self.catalog_repo.get_untagged_faces_for_media(int(mid))
-                if untagged:
-                    best_u = untagged[0]
-                    conn = self.engine.catalog_conn()
-                    p_row = conn.execute("SELECT centroid_embedding FROM people WHERE id = ?;", (int(person_id),)).fetchone()
-                    if p_row and p_row["centroid_embedding"]:
-                        import numpy as np
-                        from src.core.face_matcher import deserialize_embedding
-                        p_vec = deserialize_embedding(bytes(p_row["centroid_embedding"]))
-                        if p_vec.ndim > 1:
-                            p_vec = p_vec[0]
-                        best_sim = -1.0
-                        for u in untagged:
-                            if u.get("embedding"):
-                                u_vec = deserialize_embedding(bytes(u["embedding"]))
-                                if u_vec.ndim > 1:
-                                    u_vec = u_vec[0]
-                                sim = float(np.dot(p_vec, u_vec))
-                                if sim > best_sim:
-                                    best_sim = sim
-                                    best_u = u
-                    best_rect = (
-                        float(best_u.get("rect_x") or 0.38),
-                        float(best_u.get("rect_y") or 0.30),
-                        float(best_u.get("rect_w") or 0.22),
-                        float(best_u.get("rect_h") or 0.22),
-                    )
-            self.media_viewer.start_face_tag_mode_for_person(int(person_id), str(person_name), initial_rect=best_rect)
+        return _mw_people.on_locate_person_face_requested(self, person_id, person_name)
 
     def on_link_person_face_requested(self, person_id: int, face_id: int) -> None:
-        """Links a boxless person tag directly to a detected face box."""
-        self.catalog_repo.assign_face_to_person(int(face_id), int(person_id))
-        self.invalidate_face_crop_ui(person_ids=[int(person_id)])
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            self.media_viewer.reload_faces(highlight_new=True)
-        curr_sel = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else (self.grid_view.selected_media_ids() or list(self._selected_ids))
-        )
-        if curr_sel and hasattr(self, "right_tag_dock") and self.right_tag_dock is not None:
-            summary = self.catalog_repo.get_selection_summary(curr_sel)
-            self.right_tag_dock.bind_selection(curr_sel, summary)
-        if getattr(self, "find_people_enabled", True):
-            self.start_face_detection()
-        pname = "person"
-        try:
-            row = self.catalog_repo.engine.catalog_conn().execute(
-                "SELECT name FROM people WHERE id = ?", (int(person_id),)
-            ).fetchone()
-            if row and row[0]:
-                pname = str(row[0]).strip() or "person"
-        except Exception:
-            pass
-        self.show_status_message(f"✓ Linked face box to '{pname}'", 3500)
+        return _mw_people.on_link_person_face_requested(self, person_id, face_id)
 
     def _on_dock_person_hovered(self, person_id: int, is_hovered: bool) -> None:
-        if self._is_active_lazy_view("_media_viewer"):
-            self.media_viewer.highlight_person_face(person_id if is_hovered else None)
+        return _mw_people._on_dock_person_hovered(self, person_id, is_hovered)
 
     def _on_dock_person_search_requested(self, person_id: int, person_name: str = "") -> None:
-        if self.central_stack.currentWidget() != self.grid_view:
-            self.show_grid_view()
-        self.left_nav_dock.show()
-        self.left_nav_dock.select_person(person_id)
-        self.rebuild_and_run_query()
+        return _mw_people._on_dock_person_search_requested(self, person_id, person_name)
 
     def _on_dock_person_view_suggestions_requested(self, person_id: int, *args: Any) -> None:
-        self.open_batch_people_view(person_id=person_id)
+        return _mw_people._on_dock_person_view_suggestions_requested(self, person_id, *args)
 
     def _on_dock_person_tag_as_other_requested(self, person_id: int, old_name: str = "") -> None:
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else list(self._selected_ids)
-        )
-        if not target_ids:
-            return
-        from src.ui.tag_someone_dialog import TagSomeoneDialog
-
-        people_rows = self.catalog_repo.get_people_list()
-        new_name, new_pid = TagSomeoneDialog.prompt(people_rows, self, title="Tag someone")
-        if not new_name or not new_name.strip():
-            return
-        new_name_clean = new_name.strip()
-        if new_pid is None or new_pid < 0:
-            new_pid = self.catalog_repo.upsert_person(new_name_clean)
-        for mid in target_ids:
-            detail = self.catalog_repo.get_media_detail(mid)
-            existing_rect = None
-            for p in detail.get("people", []):
-                if p.get("person_id") == person_id or (old_name and p.get("name") == old_name):
-                    if p.get("rect_x") is not None:
-                        existing_rect = (
-                            float(p["rect_x"]),
-                            float(p["rect_y"]),
-                            float(p["rect_w"]),
-                            float(p["rect_h"]),
-                        )
-                    break
-            self.catalog_repo.remove_person_tag(mid, person_id)
-            assigned_pid = self.catalog_repo.assign_person(mid, new_name_clean, existing_rect)
-            self.invalidate_face_crop_ui(
-                media_id=int(mid),
-                person_ids=[p for p in (int(person_id), int(assigned_pid)) if p > 0],
-            )
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
-        summary = self.catalog_repo.get_selection_summary(target_ids)
-        self.right_tag_dock.bind_selection(target_ids, summary)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("people", []))
-        if getattr(self, "find_people_enabled", True):
-            self.start_face_detection()
-        self.show_status_message(f"✓ Tagged '{new_name_clean}' in {len(target_ids)} item(s)", 3000)
+        return _mw_people._on_dock_person_tag_as_other_requested(self, person_id, old_name)
 
     def _on_dock_person_confirm_requested(self, person_id: int, face_id: int) -> None:
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else list(self._selected_ids)
-        )
-        if face_id <= 0 and target_ids and person_id > 0:
-            placeholders = ",".join("?" for _ in target_ids)
-            row = self.catalog_repo.engine.catalog_conn().execute(
-                f"""
-                SELECT id FROM media_people
-                WHERE media_id IN ({placeholders}) AND (person_id = ? OR suggested_person_id = ?) AND state = 0
-                LIMIT 1;
-                """,
-                [*target_ids, person_id, person_id],
-            ).fetchone()
-            if row:
-                face_id = int(row["id"])
-        if face_id > 0 and person_id > 0:
-            self.catalog_repo.confirm_faces(face_id, person_id)
-            self._notify_batch_people_face_changed([face_id])
-        person_name = "person"
-        if person_id > 0:
-            p_row = self.catalog_repo.engine.catalog_conn().execute(
-                "SELECT name FROM people WHERE id = ?;", (person_id,)
-            ).fetchone()
-            if p_row and p_row["name"]:
-                person_name = str(p_row["name"])
-        if hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden():
-            self._mark_nav_dirty({"people"})
-        else:
-            self.refresh_people_navigation_and_autocomplete()
-        if target_ids:
-            summary = self.catalog_repo.get_selection_summary(target_ids)
-            self.right_tag_dock.bind_selection(target_ids, summary)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("people", []))
-        if hasattr(self, "person_header_bar") and self.person_header_bar.isVisible():
-            if getattr(self.person_header_bar, "current_person_id", None) == person_id:
-                self.person_header_bar.load_person(person_id)
-        self.grid_view.viewport().update()
-        if getattr(self, "find_people_enabled", True):
-            self.start_face_detection()
-        self.show_status_message(f"✓ Confirmed '{person_name.strip()}'", 3500)
+        return _mw_people._on_dock_person_confirm_requested(self, person_id, face_id)
 
     def _on_dock_person_reject_suggestion_requested(self, person_id: int, face_id: int) -> None:
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else list(self._selected_ids)
-        )
-        if face_id <= 0 and target_ids and person_id > 0:
-            placeholders = ",".join("?" for _ in target_ids)
-            row = self.catalog_repo.engine.catalog_conn().execute(
-                f"""
-                SELECT id FROM media_people
-                WHERE media_id IN ({placeholders}) AND (person_id = ? OR suggested_person_id = ?) AND state = 0
-                LIMIT 1;
-                """,
-                [*target_ids, person_id, person_id],
-            ).fetchone()
-            if row:
-                face_id = int(row["id"])
-        if face_id > 0:
-            self.catalog_repo.reject_face_suggestion(face_id, person_id if person_id > 0 else None)
-            self._notify_batch_people_face_changed([face_id])
-        if target_ids:
-            summary = self.catalog_repo.get_selection_summary(target_ids)
-            self.right_tag_dock.bind_selection(target_ids, summary)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("people", []))
-        if hasattr(self, "person_header_bar") and self.person_header_bar.isVisible():
-            if getattr(self.person_header_bar, "current_person_id", None) == person_id:
-                self.person_header_bar.load_person(person_id)
-        self.grid_view.viewport().update()
-        self.show_status_message("Face suggestion dismissed", 3000)
+        return _mw_people._on_dock_person_reject_suggestion_requested(self, person_id, face_id)
 
     def _on_dock_face_region_hovered(self, region_id: int | None) -> None:
-        if self._is_active_lazy_view("_media_viewer"):
-            self.media_viewer.highlight_face_region(region_id)
+        return _mw_people._on_dock_face_region_hovered(self, region_id)
 
     def _on_assign_face_requested(self, face_id: int, person_name: str) -> None:
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else list(self._selected_ids)
-        )
-        self.catalog_repo.assign_face_to_person(int(face_id), person_name)
-        self._notify_batch_people_face_changed([int(face_id)])
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
-        if target_ids:
-            summary = self.catalog_repo.get_selection_summary(target_ids)
-            self.right_tag_dock.bind_selection(target_ids, summary)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("face_regions") or detail.get("people", []))
-        self.grid_view.viewport().update()
-        if getattr(self, "find_people_enabled", True):
-            self.start_face_detection()
-        self.show_status_message(f"✓ Tagged '{person_name.strip()}' in {len(target_ids)} item(s)", 3000)
+        return _mw_people._on_assign_face_requested(self, face_id, person_name)
 
     def _on_dismiss_face_requested(self, face_id: int) -> None:
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else list(self._selected_ids)
-        )
-        self.catalog_repo.dismiss_face_region(int(face_id))
-        self._notify_batch_people_face_changed([int(face_id)])
-        if target_ids:
-            summary = self.catalog_repo.get_selection_summary(target_ids)
-            self.right_tag_dock.bind_selection(target_ids, summary)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("face_regions") or detail.get("people", []))
-        self.grid_view.viewport().update()
-        self.show_status_message("Dismissed face box", 3000)
+        return _mw_people._on_dismiss_face_requested(self, face_id)
 
     def _on_remove_face_requested(self, face_id: int) -> None:
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else list(self._selected_ids)
-        )
-        self.catalog_repo.remove_face_assignment(int(face_id))
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
-        if target_ids:
-            summary = self.catalog_repo.get_selection_summary(target_ids)
-            self.right_tag_dock.bind_selection(target_ids, summary)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("face_regions") or detail.get("people", []))
-        self.grid_view.viewport().update()
-        self.show_status_message("Removed person from face", 3000)
+        return _mw_people._on_remove_face_requested(self, face_id)
 
     def _on_face_crop_set_display_pic(
         self, media_id: int, person_id: int, face_id: int | None = None
     ) -> None:
-        """Sets cover face / display picture for person_id."""
-        if face_id is not None and face_id > 0:
-            ok = self.catalog_repo.set_person_display_picture_from_face(person_id, face_id)
-        else:
-            ok = self.catalog_repo.set_person_display_picture(person_id, media_id)
-        if ok:
-            if hasattr(self, "person_header_bar") and self.person_header_bar.isVisible():
-                if getattr(self.person_header_bar, "current_person_id", None) == person_id:
-                    self.person_header_bar.load_person(person_id)
-            self.refresh_navigation_and_autocomplete({"people", "albums"})
-            target_ids = [media_id]
-            summary = self.catalog_repo.get_selection_summary(target_ids)
-            self.right_tag_dock.bind_selection(target_ids, summary)
-            self.show_status_message("✓ Updated display picture", 3500)
+        return _mw_people._on_face_crop_set_display_pic(self, media_id, person_id, face_id)
 
     def _on_face_crop_not_this_person(self, media_ids: list[int], person_id: int) -> None:
-        """Removes person tag from specified media and records negative rejection memory."""
-        if not media_ids or person_id <= 0:
-            return
-        conn = self.catalog_repo.engine.catalog_conn()
-        placeholders = ",".join("?" for _ in media_ids)
-        rows = conn.execute(
-            f"""
-            SELECT id, media_id FROM media_people
-            WHERE media_id IN ({placeholders}) AND person_id = ?;
-            """,
-            [*media_ids, person_id],
-        ).fetchall()
-        for r in rows:
-            mp_id = int(r["id"])
-            mid = int(r["media_id"])
-            self.catalog_repo.add_face_rejection(mp_id, person_id)
-            self.catalog_repo.remove_person_tag(mid, person_id)
-        for mid in media_ids:
-            self.invalidate_face_crop_ui(media_id=int(mid), person_ids=[int(person_id)])
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
-        self.rebuild_and_run_query(preserve_selection=False)
-        if hasattr(self, "person_header_bar") and self.person_header_bar.isVisible():
-            if getattr(self.person_header_bar, "current_person_id", None) == person_id:
-                self.person_header_bar.load_person(person_id)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("people", []))
-        self.show_status_message(f"✓ Removed person tag from {len(media_ids)} item(s)", 3500)
+        return _mw_people._on_face_crop_not_this_person(self, media_ids, person_id)
 
     def _on_face_crop_not_a_face(
         self,
@@ -6331,227 +5105,22 @@ class PhotoGalleryMainWindow(QMainWindow):
         person_id: int | None = None,
         face_ids: list[int] | None = None,
     ) -> None:
-        """Marks face regions as 'Not a face / Delete region' (state = -1)."""
-        target_face_ids = list(face_ids or [])
-        if not target_face_ids and media_ids:
-            conn = self.catalog_repo.engine.catalog_conn()
-            placeholders = ",".join("?" for _ in media_ids)
-            if person_id is not None and person_id > 0:
-                rows = conn.execute(
-                    f"SELECT id FROM media_people WHERE media_id IN ({placeholders}) AND person_id = ?;",
-                    [*media_ids, person_id],
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    f"SELECT id FROM media_people WHERE media_id IN ({placeholders});",
-                    list(media_ids),
-                ).fetchall()
-            target_face_ids = [int(r["id"]) for r in rows]
-        if target_face_ids:
-            self.catalog_repo.mark_not_a_face(target_face_ids)
-            if person_id is not None and person_id > 0:
-                with self.catalog_repo.engine.write_lock:
-                    conn = self.catalog_repo.engine.catalog_conn()
-                    conn.execute(
-                        """
-                        UPDATE people
-                        SET confirmed_count = (
-                            SELECT COUNT(*) FROM media_people WHERE person_id = people.id AND state = 1
-                        )
-                        WHERE id = ?;
-                        """,
-                        (person_id,),
-                    )
-                    conn.commit()
-        for mid in media_ids:
-            self.invalidate_face_crop_ui(
-                media_id=int(mid),
-                person_ids=[int(person_id)] if person_id and person_id > 0 else [],
-            )
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
-        self.rebuild_and_run_query(preserve_selection=False)
-        if hasattr(self, "person_header_bar") and self.person_header_bar.isVisible():
-            if person_id and getattr(self.person_header_bar, "current_person_id", None) == person_id:
-                self.person_header_bar.load_person(person_id)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("people", []))
-        self.show_status_message(f"✓ Marked {len(target_face_ids)} face region(s) as 'Not a face'", 3500)
+        return _mw_people._on_face_crop_not_a_face(self, media_ids, person_id, face_ids)
 
     def _on_face_crop_tag_as_someone_else(self, media_ids: list[int], person_id: int) -> None:
-        """Prompts to tag selected faces to another person contact."""
-        if not media_ids:
-            return
-        from src.ui.tag_someone_dialog import TagSomeoneDialog
-
-        people_rows = self.catalog_repo.get_people_list()
-        new_name, new_pid = TagSomeoneDialog.prompt(people_rows, self, title="Tag someone")
-        if not new_name or not new_name.strip():
-            return
-        new_name_clean = new_name.strip()
-        if new_pid is None or new_pid < 0:
-            new_pid = self.catalog_repo.upsert_person(new_name_clean)
-        for mid in media_ids:
-            detail = self.catalog_repo.get_media_detail(mid)
-            existing_rect = None
-            for p in detail.get("people", []):
-                if p.get("person_id") == person_id:
-                    if p.get("rect_x") is not None:
-                        existing_rect = (
-                            float(p["rect_x"]),
-                            float(p["rect_y"]),
-                            float(p["rect_w"]),
-                            float(p["rect_h"]),
-                        )
-                    break
-            self.catalog_repo.remove_person_tag(mid, person_id)
-            assigned_pid = self.catalog_repo.assign_person(mid, new_name_clean, existing_rect)
-            self.invalidate_face_crop_ui(
-                media_id=int(mid),
-                person_ids=[p for p in (int(person_id), int(assigned_pid)) if p > 0],
-            )
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
-        self.rebuild_and_run_query(preserve_selection=False)
-        if hasattr(self, "person_header_bar") and self.person_header_bar.isVisible():
-            if getattr(self.person_header_bar, "current_person_id", None) == person_id:
-                self.person_header_bar.load_person(person_id)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("people", []))
-        self.show_status_message(f"✓ Retagged {len(media_ids)} item(s) to '{new_name_clean}'", 3500)
+        return _mw_people._on_face_crop_tag_as_someone_else(self, media_ids, person_id)
 
     def _on_dock_person_set_display_pic_requested(self, person_id: int) -> None:
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else list(self._selected_ids)
-        )
-        if not target_ids:
-            return
-        mid = target_ids[0]
-        self._on_face_crop_set_display_pic(mid, person_id)
+        return _mw_people._on_dock_person_set_display_pic_requested(self, person_id)
 
     def _on_dock_person_merge_requested(self, source_person_id: int, source_name: str) -> None:
-        people_rows = self.catalog_repo.get_people_list()
-        candidates = [
-            dict(r)
-            for r in people_rows
-            if int(r["id"]) != int(source_person_id)
-        ]
-        if not candidates:
-            QMessageBox.information(
-                self,
-                "Merge People",
-                "There are no other people contacts in the catalog to merge with.",
-            )
-            return
-
-        src_row = next((r for r in people_rows if int(r["id"]) == int(source_person_id)), None)
-        src_thumb = src_row.get("thumbnail_blob") if src_row else None
-        src_cnt = src_row.get("confirmed_count", 0) if src_row else 0
-
-        from src.ui.people_directory_view import MergePeopleDialog
-        dlg = MergePeopleDialog(
-            source_person_name=source_name,
-            candidates=candidates,
-            source_person_id=source_person_id,
-            source_photo_count=src_cnt,
-            source_thumb_blob=src_thumb,
-            parent=self,
-        )
-        if dlg.exec() != QDialog.Accepted:
-            return
-
-        if dlg.is_rename():
-            target_name = dlg.target_person_name()
-            target_id = self.catalog_repo.rename_person(source_person_id, target_name)
-        else:
-            target_id = dlg.target_person_id()
-            target_name = dlg.target_person_name()
-            if target_id is None:
-                return
-            self.catalog_repo.merge_people(source_person_id, target_id)
-
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
-        pdv = getattr(self, "_people_directory_view", None)
-        if pdv is not None:
-            pdv.mark_dirty()
-            if self.central_stack.currentWidget() == pdv:
-                pdv.refresh_directory()
-        if hasattr(self, "left_nav_dock"):
-            curr_pids = self.left_nav_dock.current_filter_state().get("person_ids", ())
-            if source_person_id in curr_pids:
-                self.left_nav_dock.select_person(target_id)
-        if hasattr(self, "person_header_bar") and self.person_header_bar.current_person_id == source_person_id:
-            self.person_header_bar.load_person(target_id)
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else list(self._selected_ids)
-        )
-        if target_ids:
-            summary = self.catalog_repo.get_selection_summary(target_ids)
-            self.right_tag_dock.bind_selection(target_ids, summary)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("people", []))
-        self.show_status_message(f"✓ Merged '{source_name}' into '{target_name}'", 3500)
+        return _mw_people._on_dock_person_merge_requested(self, source_person_id, source_name)
 
     def _on_dock_person_rename_requested(self, person_id: int, old_name: str) -> None:
-        new_name, ok = QInputDialog.getText(
-            self,
-            "Rename Contact",
-            "Enter new name for contact:",
-            text=old_name,
-        )
-        if not ok or not new_name.strip() or new_name.strip() == old_name:
-            return
-        actual_id = self.catalog_repo.rename_person(person_id, new_name.strip())
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
-        if actual_id != person_id:
-            if hasattr(self, "left_nav_dock"):
-                curr_pids = self.left_nav_dock.current_filter_state().get("person_ids", ())
-                if person_id in curr_pids:
-                    self.left_nav_dock.select_person(actual_id)
-            if hasattr(self, "person_header_bar") and self.person_header_bar.current_person_id == person_id:
-                self.person_header_bar.load_person(actual_id)
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else list(self._selected_ids)
-        )
-        if target_ids:
-            summary = self.catalog_repo.get_selection_summary(target_ids)
-            self.right_tag_dock.bind_selection(target_ids, summary)
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        ):
-            detail = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-            self.media_viewer.render_face_regions(detail.get("people", []))
-        self.show_status_message(f"✓ Renamed '{old_name}' to '{new_name.strip()}'", 3500)
+        return _mw_people._on_dock_person_rename_requested(self, person_id, old_name)
 
     def _on_dock_person_tag_mode_requested(self) -> None:
-        """Triggered when user clicks 'Add people tags' in Right Dock or 'People tag' on Ribbon."""
-        if not self._is_active_lazy_view("_media_viewer"):
-            sel = self.grid_view.selected_media_ids() or list(self._selected_ids)
-            if not sel:
-                return
-            if not self.open_single_viewer(sel[0]):
-                return
-        self.media_viewer.start_face_tagging_mode()
+        return _mw_people._on_dock_person_tag_mode_requested(self)
 
     def _rename_single_media_with_companions(self, mid: int, new_fname: str) -> tuple[bool, str]:
         """Rename a single cataloged photo along with its .xmp/.OriginalFiles companions,
@@ -6746,23 +5315,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         rw: float,
         rh: float,
     ) -> None:
-        pid = self.catalog_repo.assign_person(media_id, person_name, (rx, ry, rw, rh))
-        self._notify_batch_people_face_changed()
-        self.invalidate_face_crop_ui(media_id=int(media_id), person_ids=[int(pid)])
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
-        detail = self.catalog_repo.get_media_detail(media_id)
-        self.media_viewer.render_face_regions(detail.get("people", []))
-        target_ids = (
-            [media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            else list(self._selected_ids)
-        )
-        if media_id in target_ids:
-            summary = self.catalog_repo.get_selection_summary(target_ids)
-            self.right_tag_dock.bind_selection(target_ids, summary)
-        if getattr(self, "find_people_enabled", True):
-            self.start_face_detection()
-        self.show_status_message(f"✓ Tagged '{person_name.strip()}' in {len(target_ids)} item(s)", 3000)
+        return _mw_people._on_viewer_face_region_tagged(self, media_id, person_name, rx, ry, rw, rh)
 
     # -------------------------------------------------------------------------
     # Relative 'Change Time Taken' Dialog Integration
@@ -7266,166 +5819,34 @@ class PhotoGalleryMainWindow(QMainWindow):
 
 
     def open_batch_people_view(self, person_id: int | None = None) -> None:
-        """Toggles between standard grid view and BatchPeopleView."""
-        if hasattr(self, "_best_shots_ctrl"):
-            self._best_shots_ctrl.deactivate(refresh=False)
-        if self._is_active_lazy_view("_batch_people_view") and person_id is None:
-            self.close_batch_people_view()
-            return
-        cur_w = self.central_stack.currentWidget()
-        if cur_w not in (self.batch_people_view, getattr(self, "_media_viewer", None)):
-            self._nav_dock_was_visible = (not self.left_nav_dock.isHidden()) if self.isVisible() else True
-            if cur_w == getattr(self, "_people_directory_view", None):
-                self._batch_people_return_target = "people_directory"
-            elif cur_w == self.grid_view and (
-                (hasattr(self, "person_header_bar") and self.person_header_bar.isVisible())
-                or person_id is not None
-            ):
-                self._batch_people_return_target = "person_grid"
-            else:
-                self._batch_people_return_target = "grid"
-        self._batch_people_modified = False
-        bpv = self.batch_people_view
-        self.central_stack.setCurrentWidget(bpv)
-        if hasattr(self, "ribbon"):
-            self.ribbon.set_active_mode("batch_people")
-        bpv.set_use_ribbon_mode(True)
-        from src.ui.batch_people_zoom_helpers import enter_batch_people_zoom; enter_batch_people_zoom(self)
-        # Ensure face detection worker runs if enabled or if no unassigned faces exist yet
-        if getattr(self, "find_people_enabled", True) and "PYTEST_CURRENT_TEST" not in os.environ:
-            has_pending = bool(self.engine.catalog_conn().execute(
-                "SELECT 1 FROM media_people WHERE state = 0 LIMIT 1;"
-            ).fetchone())
-            force_rescan = (
-                not has_pending
-                and not getattr(self, "_auto_face_rescan_triggered", False)
-            )
-            if force_rescan:
-                self._auto_face_rescan_triggered = True
-            self.start_face_detection(force_rescan=force_rescan, prompt_if_missing=True)
-        if person_id is not None:
-            bpv.filter_to_person(person_id)
-        else:
-            bpv.refresh_suggestions()
-        if hasattr(self, "ribbon") and hasattr(self.ribbon, "update_batch_action_labels"):
-            self.ribbon.update_batch_action_labels(getattr(bpv, "_current_view_mode", "suggestions"))
-        self.left_nav_dock.hide()
-        self.right_tag_dock.hide()
-        if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
-            self.bottom_dock.hide()
-        if not self._is_navigating_history:
-            self._push_nav_state({"view": "batch_people", "person_id": person_id})
+        return _mw_people.open_batch_people_view(self, person_id)
 
     def close_batch_people_view(self) -> None:
-        """Returns to parent view (Person Grid, People Directory, or Grid View) from BatchPeopleView."""
-        from src.ui.batch_people_zoom_helpers import restore_gallery_zoom_slider; restore_gallery_zoom_slider(self)
-        was_modified = bool(getattr(self, "_batch_people_modified", False))
-        if was_modified:
-            dirty = getattr(self, "_nav_dirty_sections", None)
-            if dirty is not None:
-                dirty.discard("people")
-        if (
-            getattr(self, "_batch_people_return_target", "grid") == "people_directory"
-            and getattr(self, "_people_directory_view", None) is not None
-        ):
-            self._batch_people_modified = False
-            if was_modified:
-                self.refresh_people_navigation_and_autocomplete()
-            self.open_people_directory_view()
-            if was_modified and getattr(self, "find_people_enabled", True) and self._are_face_models_installed():
-                self.start_face_detection()
-            return
-        self.central_stack.setCurrentWidget(self.grid_view)
-        if hasattr(self, "ribbon"):
-            self.ribbon.set_active_mode("grid")
-        self._restore_docks_after_batch_people()
-        if was_modified:
-            self._batch_people_modified = False
-            self.refresh_people_navigation_and_autocomplete()
-            self.rebuild_and_run_query()
-            if getattr(self, "find_people_enabled", True) and self._are_face_models_installed():
-                self.start_face_detection()
-        if not self._is_navigating_history:
-            filt = self.current_filter.to_dict() if hasattr(self, "current_filter") and self.current_filter else {}
-            self._push_nav_state({"view": "grid", "filter": filt})
+        return _mw_people.close_batch_people_view(self)
 
     def _notify_batch_people_face_changed(self, face_ids: list[int] | None = None) -> None:
-        """Immediately syncs external face confirmations/dismissals into BatchPeopleView."""
-        pdv = getattr(self, "_people_directory_view", None)
-        if pdv is not None:
-            pdv.mark_dirty()
-        bpv = getattr(self, "_batch_people_view", None)
-        if bpv is None:
-            return
-        if hasattr(bpv, "sync_external_face_change"):
-            bpv.sync_external_face_change(face_ids)
-        if self.central_stack.currentWidget() == bpv:
-            bpv._needs_external_refresh = False
-            bpv.refresh_suggestions(debounce=True)
+        return _mw_people._notify_batch_people_face_changed(self, face_ids)
 
     def _on_batch_faces_confirmed(self, face_ids: list[int], person_id: int) -> None:
-        """Slot called when faces are confirmed in BatchPeopleView."""
-        self._batch_people_modified = True
-        (self._mark_nav_dirty({"people"}) if (self.central_stack.currentWidget() == getattr(self, "_batch_people_view", None) and hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden()) else self.refresh_people_navigation_and_autocomplete())
-        pdv = getattr(self, "_people_directory_view", None)
-        if pdv is not None and self.central_stack.currentWidget() == pdv:
-            pdv.refresh_directory()
-        if hasattr(self, "grid_view") and getattr(self.grid_view, "person_header_bar", None) is not None:
-            if self.grid_view.person_header_bar.isVisible() and self.grid_view.person_header_bar.current_person_id == person_id:
-                self.grid_view.person_header_bar.load_person(person_id)
-        self.show_status_message(f"✓ Confirmed {len(face_ids)} face(s)", 3500)
-        if getattr(self, "find_people_enabled", True) and not self._is_active_lazy_view("_batch_people_view"):
-            self.start_face_detection()
+        return _mw_people._on_batch_faces_confirmed(self, face_ids, person_id)
 
     def _on_batch_faces_rejected(self, face_ids: list[int]) -> None:
-        """Slot called when faces are rejected in BatchPeopleView."""
-        self._batch_people_modified = True
-        pdv = getattr(self, "_people_directory_view", None)
-        if pdv is not None:
-            pdv.mark_dirty()
-        self.show_status_message(f"Rejected {len(face_ids)} face suggestion(s)", 3500)
+        return _mw_people._on_batch_faces_rejected(self, face_ids)
 
     def _on_batch_faces_ignored(self, face_ids: list[int]) -> None:
-        """Slot called when faces are hidden/ignored in BatchPeopleView."""
-        self._batch_people_modified = True
-        pdv = getattr(self, "_people_directory_view", None)
-        if pdv is not None:
-            pdv.mark_dirty()
+        return _mw_people._on_batch_faces_ignored(self, face_ids)
 
     def _on_batch_person_renamed(self, person_id: int, new_name: str) -> None:
-        """Slot called when a person is renamed or merged in BatchPeopleView."""
-        self._batch_people_modified = True
-        self.refresh_people_navigation_and_autocomplete()
+        return _mw_people._on_batch_person_renamed(self, person_id, new_name)
 
     def _on_batch_person_filter_changed(self, person_id: int | None) -> None:
-        """Keeps the current batch_people history entry synced when the active person filter changes."""
-        if getattr(self, "_is_navigating_history", False):
-            return
-        if (
-            0 <= getattr(self, "_nav_index", -1) < len(getattr(self, "_nav_history", []))
-            and self._nav_history[self._nav_index].get("view") == "batch_people"
-        ):
-            self._nav_history[self._nav_index]["person_id"] = person_id
+        return _mw_people._on_batch_person_filter_changed(self, person_id)
 
     def _on_batch_view_person_photos(self, person_id: int) -> None:
-        """Exits BatchPeopleView and opens the filtered gallery view for the given person_id."""
-        self.central_stack.setCurrentWidget(self.grid_view)
-        if hasattr(self, "ribbon"):
-            self.ribbon.set_active_mode("grid")
-        if getattr(self, "_batch_people_modified", False):
-            dirty = getattr(self, "_nav_dirty_sections", None)
-            if dirty is not None:
-                dirty.discard("people")
-        self._restore_docks_after_batch_people()
-        if getattr(self, "_batch_people_modified", False):
-            self._batch_people_modified = False
-            self.refresh_people_navigation_and_autocomplete()
-        self.left_nav_dock.select_person(int(person_id))
+        return _mw_people._on_batch_view_person_photos(self, person_id)
 
     def _on_batch_card_selection_changed(self, mode: str, swap_name: str | None, person_name: str | None) -> None:
-        """Updates ribbon batch actions dynamically when card selection or mode changes."""
-        if hasattr(self, "ribbon") and hasattr(self.ribbon, "update_batch_action_labels"):
-            self.ribbon.update_batch_action_labels(mode, swap_name, person_name)
+        return _mw_people._on_batch_card_selection_changed(self, mode, swap_name, person_name)
 
     def navigate_single_viewer(self, delta: int, *, is_repeat: bool = False) -> bool:
         if getattr(self, "_external_standalone_files", None):
@@ -7742,103 +6163,13 @@ class PhotoGalleryMainWindow(QMainWindow):
         _reload_meta(self, media_ids)
 
     def rescan_faces_for_selection(self, media_ids: Sequence[int] | None = None) -> None:
-        """Rescans face detection for selected media files with high-speed targeted worker."""
-        if media_ids is None:
-            media_ids = (
-                [self.media_viewer.current_media_id]
-                if self._is_active_lazy_view("_media_viewer")
-                and self.media_viewer.current_media_id is not None
-                else (self.grid_view.selected_media_ids() or list(self._selected_ids))
-            )
-        if not media_ids:
-            return
-        mids = [int(m) for m in media_ids if m is not None]
-        if not mids:
-            return
-        try:
-            from src.core.face_engine import FaceEngine
-
-            probe = FaceEngine.probe_status()
-            if not probe.get("insightface_installed"):
-                self.show_status_message(
-                    "Face recognition backend (InsightFace) is not installed in this build.",
-                    6000,
-                )
-                QMessageBox.information(
-                    self,
-                    "InsightFace Not Installed",
-                    "Cannot rescan for faces because InsightFace is not installed in this build.\n\n"
-                    "You can still tag people manually, or install InsightFace to enable automatic face detection.",
-                )
-                return
-            if not probe.get("available"):
-                self.show_status_message(
-                    "Face recognition models are not downloaded yet. Open Options → Face Recognition to download them.",
-                    6000,
-                )
-                QMessageBox.information(
-                    self,
-                    "Face Models Not Downloaded",
-                    "Cannot rescan for faces because the InsightFace models have not been downloaded yet.\n\n"
-                    "Open Options → Face Recognition to download them.",
-                )
-                return
-        except Exception:
-            pass
-        self._targeted_face_scan_active = True
-        self.catalog_repo.reset_face_scan_for_media(mids)
-        self.show_status_message(f"Rescanning {len(mids)} photo(s) for faces...", 0)
-
-        from src.workers.face_worker import FaceDetectionWorker
-
-        worker = FaceDetectionWorker(
-            engine=self.engine,
-            target_media_ids=mids,
-            batch_size=len(mids),
-        )
-        self._retain_pool_worker(worker)
-        worker.signals.media_faces_ready.connect(self._on_targeted_face_scan_ready)
-        worker.signals.worker_finished.connect(
-            lambda total_faces: self._on_targeted_face_scan_finished(len(mids), total_faces)
-        )
-        worker.signals.worker_finished.connect(
-            lambda *_args, w=worker: self._release_pool_worker(w)
-        )
-        self.priority_face_pool.start(worker)
+        return _mw_people.rescan_faces_for_selection(self, media_ids)
 
     def _on_targeted_face_scan_ready(self, mid: int) -> None:
-        """Called immediately as each targeted photo completes face scanning."""
-        if self._is_active_lazy_view("_media_viewer") and self.media_viewer.current_media_id == mid:
-            self.media_viewer.reload_faces(highlight_new=True)
-        if hasattr(self, "right_tag_dock") and self.right_tag_dock is not None:
-            curr_sel = (
-                [self.media_viewer.current_media_id]
-                if self._is_active_lazy_view("_media_viewer") and self.media_viewer.current_media_id is not None
-                else (self.grid_view.selected_media_ids() or list(self._selected_ids))
-            )
-            if mid in curr_sel:
-                try:
-                    summary = self.catalog_repo.get_selection_summary(curr_sel)
-                    self.right_tag_dock.bind_selection(curr_sel, summary)
-                except Exception:
-                    pass
-        if hasattr(self, "grid_view") and self.grid_view is not None:
-            self.grid_view.viewport().update()
+        return _mw_people._on_targeted_face_scan_ready(self, mid)
 
     def _on_targeted_face_scan_finished(self, count: int, total_faces: int) -> None:
-        """Called when all targeted photos complete face scanning."""
-        self._targeted_face_scan_active = False
-        face_txt = f"{total_faces} face(s) found" if total_faces > 0 else "no faces found"
-        self.show_status_message(f"✓ Face rescan complete ({face_txt})", 4500)
-        if self._is_active_lazy_view("_media_viewer") and self.media_viewer.current_media_id is not None:
-            self.media_viewer.reload_faces(highlight_new=True)
-            if hasattr(self, "right_tag_dock") and self.right_tag_dock is not None:
-                try:
-                    summary = self.catalog_repo.get_selection_summary([self.media_viewer.current_media_id])
-                    self.right_tag_dock.bind_selection([self.media_viewer.current_media_id], summary)
-                except Exception:
-                    pass
-        self.refresh_navigation_and_autocomplete({"people", "albums"})
+        return _mw_people._on_targeted_face_scan_finished(self, count, total_faces)
 
     def rotate_selection(self, clockwise: bool = True) -> None:
         target_ids = (
@@ -8429,15 +6760,34 @@ class PhotoGalleryMainWindow(QMainWindow):
         if not file_paths:
             return None
 
-        from src.ui.dialogs import ResizePhotoDialog
+        from src.ui.export_dialog import ResizePhotoDialog
 
         dlg = ResizePhotoDialog(file_paths, parent=self)
         if dlg.exec() == ResizePhotoDialog.Accepted:
             out_dirs = {p.parent for p in dlg.generated_files}
             for d in out_dirs:
                 self.scan_folder(d, include_subfolders=False)
-            self.show_status_message(f"✓ Resized and saved {len(dlg.generated_files)} photo(s)", 4000)
+            self.show_status_message(f"✓ Exported {len(dlg.generated_files)} photo(s)", 4000)
         return dlg
+
+    def run_export_preset(self, preset: Any, file_paths: list[Path] | None = None) -> None:
+        """Runs a 1-click export preset in the background for the current selection."""
+        if file_paths is not None:
+            paths = [Path(p) for p in file_paths if Path(p).exists()]
+        else:
+            target_ids = self.grid_view.selected_media_ids() or list(self._selected_ids)
+            paths = [Path(d["folder_path"]) / str(d["filename"]) for mid in target_ids for d in [self.catalog_repo.get_media_detail(mid)] if d and not d.get("is_video")]
+            paths = [p for p in paths if p.exists()]
+        if not paths:
+            return
+        from src.ui.export_dialog import run_quick_export_preset
+
+        def _on_done(generated: list[Path], p: Any) -> None:
+            for d in {out.parent for out in generated}:
+                self.scan_folder(d, include_subfolders=False)
+            self.show_status_message(f"✓ Exported {len(generated)} photo(s) using '{p.name}'", 5000)
+
+        run_quick_export_preset(self, paths, preset, on_done=_on_done)
 
     def make_copy_of_selection(self, prompt_dialog: bool = True) -> list[Path]:
         """Creates a duplicate copy of selected media (or current image in viewer)."""
@@ -12273,12 +10623,15 @@ class PhotoGalleryMainWindow(QMainWindow):
                 and self.semantic_engine.is_available()
             ):
                 QTimer.singleShot(2500, self._prewarm_semantic_matrix_async)
+            from src.ui.smart_album_visibility import load_builtin_smart_visibility_prefs as _load_sv
+            _sv_m = _load_sv()["maintenance"]
             self.left_nav_dock.set_builtin_smart_albums_visibility(
                 favourites=_to_bool(_get_val("smart_show_favourites", True), True),
                 picked=_to_bool(_get_val("smart_show_picked", True), True),
                 rejected=_to_bool(_get_val("smart_show_rejected", True), True),
                 unflagged=_to_bool(_get_val("smart_show_unflagged", False), False),
                 recently_added=_to_bool(_get_val("smart_show_recently_added", True), True),
+                maintenance=_sv_m,
                 emit_signal=False,
             )
 

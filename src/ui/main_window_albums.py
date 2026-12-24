@@ -399,9 +399,21 @@ def _on_save_filter_as_smart_album_requested(mw: Any) -> None:
 
 
 def activate_builtin_smart_album(mw: Any, key: str) -> None:
-    """Activate a built-in Smart Album filter (favourites/picked/rejected) and switch to Gallery Grid."""
+    """Activate a built-in Smart Album or Library Maintenance view and switch to Gallery Grid."""
+    from src.db.library_maintenance_ops import normalize_maintenance_key
+
     mw._active_map_media_ids = None
     norm = str(key or "").strip().lower()
+    maint_key = normalize_maintenance_key(norm)
+    if maint_key is not None:
+        mw._favourites_only = False
+        if hasattr(mw, "_clear_scope_for_builtin_smart_album"):
+            mw._clear_scope_for_builtin_smart_album()
+        nav = getattr(mw, "left_nav_dock", None)
+        if nav is not None and hasattr(nav, "set_maintenance_filter"):
+            nav.set_maintenance_filter(maint_key)
+        mw.show_grid_view()
+        return
     if norm == "favourites":
         mw._on_favourite_filter_selected(True)
         target_type, target_payload = "favourites", True
@@ -411,6 +423,9 @@ def activate_builtin_smart_album(mw: Any, key: str) -> None:
     elif norm == "rejected":
         mw._on_nav_smart_flag_selected(-1)
         target_type, target_payload = "smart_flag", -1
+    elif norm == "unflagged":
+        mw._on_nav_smart_flag_selected(0)
+        target_type, target_payload = "smart_flag", 0
     elif norm == "recently_added":
         import json as _json
         repo = getattr(mw, "catalog_repo", None)

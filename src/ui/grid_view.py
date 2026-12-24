@@ -4479,9 +4479,18 @@ class ThumbnailGridView(QListView):
             if is_mw:
                 act_ren.triggered.connect(main_win.rename_selection)
 
-            act_res = menu.addAction(make_wlpg_icon("make_copy", 16), "Export / Resize...")
-            if is_mw:
-                act_res.triggered.connect(main_win.open_resize_dialog)
+            from src.ui.export_dialog import populate_export_menu
+
+            export_menu = menu.addMenu(make_wlpg_icon("make_copy", 16), "Export")
+            populate_export_menu(
+                export_menu,
+                on_open_dialog=(main_win.open_resize_dialog if is_mw else None),
+                on_run_preset=(
+                    (lambda p: main_win.run_export_preset(p))
+                    if is_mw and hasattr(main_win, "run_export_preset")
+                    else None
+                ),
+            )
 
             menu.addSeparator()
 

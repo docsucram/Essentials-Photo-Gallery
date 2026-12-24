@@ -308,6 +308,7 @@ class FilterQuerySpec(HybridFilterSpecMixin):
     album_ids: tuple[int, ...] = ()
     smart_album_id: int | None = None
     smart_album_ids: tuple[int, ...] = ()
+    maintenance_filter: str | None = None
     smart_album_rules: str | None = None
     collapse_stacks: bool = True
     expanded_stack_ids: tuple[int, ...] = ()
@@ -612,6 +613,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                    COALESCE(f.scan_ocr, 0) AS scan_ocr,
                    COALESCE(f.scan_semantic, 1) AS scan_semantic,
                    COALESCE(f.is_private, 0) AS is_private,
+                   COALESCE(f.volume_offline, 0) AS volume_offline,
                    COALESCE(f.ocr_scanned_count, 0) AS ocr_scanned_count,
                    COALESCE(mc.media_count, 0) AS media_count
             FROM folders f
@@ -1015,9 +1017,21 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
 
             return media_ids
 
-    def relocate_folder_tree(self, folder_id: int, new_root_path: str) -> int:
+    def relocate_folder_tree(
+        self, folder_id: int, new_root_path: str, *, require_exists: bool = True
+    ) -> int:
         from src.db.folder_tree_ops import relocate_folder_tree_paths
-        return relocate_folder_tree_paths(self.engine, folder_id, new_root_path)
+        return relocate_folder_tree_paths(
+            self.engine, folder_id, new_root_path, require_exists=require_exists
+        )
+
+    def check_relocate_target_matches(
+        self, folder_id: int, new_root_path: str, sample_limit: int = 50
+    ) -> tuple[int, int, int]:
+        from src.db.folder_tree_ops import check_relocate_target_matches
+        return check_relocate_target_matches(
+            self.engine, folder_id, new_root_path, sample_limit=sample_limit
+        )
 
     def move_folder_tree(
         self, folder_id: int, target_parent_id: int | None, new_root_path: str
@@ -1317,11 +1331,18 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         cur = conn.cursor()
         cur.row_factory = None
 
+        maint_clause, allow_missing = ("", False)
+        if spec.maintenance_filter:
+            from src.db.library_maintenance_ops import build_maintenance_filter_clause
+            maint_clause, allow_missing = build_maintenance_filter_clause(spec.maintenance_filter)
         where_clauses: list[str] = [
             f"EXISTS (SELECT 1 FROM folders f WHERE f.id = m.folder_id AND {self._private_folder_clause('f')})",
             "m.live_companion_for_id IS NULL",
-            "COALESCE(m.is_missing, 0) = 0",
         ]
+        if not allow_missing:
+            where_clauses.append("COALESCE(m.is_missing, 0) = 0")
+        if maint_clause:
+            where_clauses.append(maint_clause)
         params: list[Any] = []
 
         if getattr(spec, "collapse_stacks", True):
@@ -7762,6 +7783,12 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             params,
         ).fetchone()
         return int(row[0]) if row else 0
+
+    def get_library_maintenance_summaries(self, *, include_private: bool | None = None) -> list[dict[str, Any]]:
+        """Returns live counts and preview cover media_ids for the 6 Library Maintenance smart views."""
+        from src.db.library_maintenance_ops import get_library_maintenance_summaries as _get_maint
+        inc_priv = bool(self.include_private if include_private is None else include_private)
+        return _get_maint(self.engine.catalog_conn(), include_private=inc_priv)
 
     def get_smart_albums_with_counts(self) -> list[dict[str, Any]]:
         conn = self.engine.catalog_conn()

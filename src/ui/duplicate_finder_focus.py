@@ -1704,7 +1704,7 @@ class DuplicateFocusStage(QWidget):
             f"QPushButton {{ background: transparent; border: 1px solid {tok.border_subtle}; "
             f"color: {tok.text_secondary}; border-radius: 5px; padding: 2px 10px; }}"
             f"QPushButton:hover {{ background-color: {tok.bg_hover}; color: {tok.text_primary}; border-color: {tok.accent}; }}"
-            f"QPushButton:disabled {{ color: {tok.text_secondary}; border-color: {tok.border_subtle}; opacity: 0.5; }}"
+            f"QPushButton:disabled {{ color: {tok.text_secondary}; border-color: {tok.border_subtle}; }}"
         )
         danger_ghost_css = (
             f"QPushButton {{ background: transparent; border: 1px solid {tok.border_subtle}; "

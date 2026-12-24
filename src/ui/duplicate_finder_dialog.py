@@ -1159,13 +1159,18 @@ class DuplicateFinderView(QWidget):
         conn = self.catalog_repo.engine.catalog_conn()
         cur = conn.cursor()
         cur.row_factory = None
-        sql = """
+        priv_clause = (
+            self.catalog_repo._private_folder_clause("f")
+            if hasattr(self.catalog_repo, "_private_folder_clause")
+            else "1=1"
+        )
+        sql = f"""
         SELECT m.id, f.path, m.filename, m.size, m.width, m.height, m.mtime, m.date_taken,
                m.rating, m.flag, m.caption, m.is_video
         FROM media m
         JOIN folders f ON m.folder_id = f.id
         JOIN album_items ai ON ai.media_id = m.id
-        WHERE ai.album_id = ?
+        WHERE ai.album_id = ? AND COALESCE(m.is_missing, 0) = 0 AND {priv_clause};
         """
         rows = cur.execute(sql, (int(album_id),)).fetchall()
         return [
@@ -1194,17 +1199,26 @@ class DuplicateFinderView(QWidget):
         """Fetches all catalog records residing in folder_path or any of its subfolders."""
         if not self.catalog_repo:
             return []
+        from src.db.smart_album_compiler import _escape_like_term
+
         conn = self.catalog_repo.engine.catalog_conn()
         cur = conn.cursor()
         cur.row_factory = None
-        sql = """
+        priv_clause = (
+            self.catalog_repo._private_folder_clause("f")
+            if hasattr(self.catalog_repo, "_private_folder_clause")
+            else "1=1"
+        )
+        esc_path = _escape_like_term(folder_path.rstrip("\\/"))
+        sql = f"""
         SELECT m.id, f.path, m.filename, m.size, m.width, m.height, m.mtime, m.date_taken,
                m.rating, m.flag, m.caption, m.is_video
         FROM media m
         JOIN folders f ON m.folder_id = f.id
-        WHERE m.is_missing = 0 AND (f.path = ? OR f.path LIKE ? || '\\%' OR f.path LIKE ? || '/%');
+        WHERE COALESCE(m.is_missing, 0) = 0 AND {priv_clause}
+          AND (f.path = ? OR f.path LIKE ? ESCAPE '\\' OR f.path LIKE ? ESCAPE '\\');
         """
-        rows = cur.execute(sql, (folder_path, folder_path, folder_path)).fetchall()
+        rows = cur.execute(sql, (folder_path, f"{esc_path}\\\\%", f"{esc_path}/%")).fetchall()
         records = []
         for r in rows:
             records.append({
@@ -1688,10 +1702,10 @@ class DuplicateFinderView(QWidget):
             if sort_key == "count":
                 return (-len(g.items), -rec_b)
             if sort_key == "date_desc":
-                dmax = max(((it.date_taken if it.date_taken > 0 else it.mtime) for it in g.items), default=0.0)
+                dmax = max(((it.date_taken if it.date_taken != 0 else it.mtime) for it in g.items), default=0.0)
                 return (-float(dmax), -rec_b)
             if sort_key == "date_asc":
-                dmin = min(((it.date_taken if it.date_taken > 0 else it.mtime) for it in g.items), default=0.0)
+                dmin = min(((it.date_taken if it.date_taken != 0 else it.mtime) for it in g.items), default=0.0)
                 return (float(dmin), -rec_b)
             if sort_key == "folder":
                 f = str(g.items[0].folder_path).lower() if g.items else ""
@@ -2306,6 +2320,45 @@ class DuplicateFinderView(QWidget):
             self.txt_preferred_folder.setText(f"{cur}; {chosen}" if cur else chosen)
             self._on_rule_changed()
 
+    def _hydrate_tag_people_metadata(self, groups: Sequence[DuplicateGroup]) -> None:
+        """Lazily populate tag_names and people_names for items missing them so most_metadata scores accurately."""
+        if not self.catalog_repo or not hasattr(self.catalog_repo, "engine"):
+            return
+        targets: dict[int, list[DuplicateMediaItem]] = {}
+        for g in groups:
+            for it in g.items:
+                if not it.tag_names and not it.people_names:
+                    targets.setdefault(int(it.media_id), []).append(it)
+        if not targets:
+            return
+        conn = self.catalog_repo.engine.catalog_conn()
+        mids = list(targets.keys())
+        for i in range(0, len(mids), 500):
+            chunk = mids[i : i + 500]
+            ph = ",".join("?" for _ in chunk)
+            try:
+                for mid, tname in conn.execute(
+                    f"SELECT mt.media_id, t.name FROM media_tags mt JOIN tags t ON mt.tag_id = t.id WHERE mt.media_id IN ({ph});",
+                    chunk,
+                ).fetchall():
+                    if tname:
+                        for it in targets.get(int(mid), ()):
+                            if tname not in it.tag_names:
+                                it.tag_names.append(str(tname))
+            except Exception:
+                pass
+            try:
+                for mid, pname in conn.execute(
+                    f"SELECT mp.media_id, p.name FROM media_people mp JOIN people p ON mp.person_id = p.id WHERE mp.media_id IN ({ph}) AND mp.state = 1;",
+                    chunk,
+                ).fetchall():
+                    if pname:
+                        for it in targets.get(int(mid), ()):
+                            if pname not in it.people_names:
+                                it.people_names.append(str(pname))
+            except Exception:
+                pass
+
     def _on_rule_changed(self) -> None:
         rule, prefs = self._current_rule_and_prefs()
         is_pref = rule == "preferred_folder"
@@ -2314,7 +2367,11 @@ class DuplicateFinderView(QWidget):
         if hasattr(self, "btn_browse_pref_folder"):
             self.btn_browse_pref_folder.setVisible(is_pref)
         if self.active_group:
+            if rule == "most_metadata":
+                self._hydrate_tag_people_metadata([self.active_group])
             auto_recommend_rules([self.active_group], rule=rule, preferred_folders=prefs)
+            if hasattr(self, "focus_stage"):
+                self.focus_stage.refresh_active_group()
             if hasattr(self, "grid_stage"):
                 self.grid_stage.refresh_selection_states()
             self._update_summary_counts()
@@ -2322,6 +2379,8 @@ class DuplicateFinderView(QWidget):
     def _apply_rule_to_all_groups(self) -> None:
         rule, prefs = self._current_rule_and_prefs()
         target_groups = self._filtered_visible_groups()
+        if rule == "most_metadata":
+            self._hydrate_tag_people_metadata(target_groups)
         auto_recommend_rules(target_groups, rule=rule, preferred_folders=prefs)
         if hasattr(self, "focus_stage"):
             self.focus_stage.refresh_active_group()
@@ -2530,6 +2589,8 @@ class DuplicateFinderView(QWidget):
         dlg.setWindowTitle(title or ("Move Duplicate Photos to Folder" if is_backup else "Delete Duplicate Photos"))
         dlg.setMinimumWidth(440)
         tok = get_theme_tokens(self._theme_name)
+        from src.ui.win32_frame import apply_windows_dark_titlebar
+        apply_windows_dark_titlebar(dlg, tok.is_dark)
         dlg.setStyleSheet(
             f"QDialog {{ background-color: {tok.bg_elevated}; color: {tok.text_primary}; }}"
             f"QLabel {{ color: {tok.text_primary}; background: transparent; }}"
@@ -2718,6 +2779,7 @@ class DuplicateFinderView(QWidget):
         send2trash = load_send2trash()
         db_dir = resolve_db_dir_from_repo(self.catalog_repo) if self.catalog_repo else None
         deleted_mids: list[int] = []
+        freed_bytes = 0
         trash_failures: list[tuple[Path, str]] = []
         for it in items_to_remove:
             p = it.full_path
@@ -2738,34 +2800,39 @@ class DuplicateFinderView(QWidget):
                 send2trash_fn=send2trash,
             )
             deleted_mids.append(it.media_id)
+            freed_bytes += int(it.file_size or 0)
 
         if trash_failures:
             show_trash_failures_warning(self, trash_failures)
 
-        if deleted_mids and self.catalog_repo:
+        if not deleted_mids:
+            return
+
+        if self.catalog_repo:
             self._merge_group_metadata_before_delete(set(deleted_mids))
             self.catalog_repo.delete_media(deleted_mids)
 
         del_set = set(deleted_mids)
-        if del_set:
-            remaining_groups: list[DuplicateGroup] = []
-            for g in self.groups:
-                g.items = [it for it in g.items if it.media_id not in del_set]
-                if len(g.items) >= 2:
-                    if not any(it.is_recommended_keep for it in g.items):
-                        g.items[0].is_recommended_keep = True
-                        g.items[0].is_selected_for_removal = False
-                    remaining_groups.append(g)
-            self.groups = remaining_groups
+        remaining_groups: list[DuplicateGroup] = []
+        for g in self.groups:
+            g.items = [it for it in g.items if it.media_id not in del_set]
+            if len(g.items) >= 2:
+                if not any(it.is_recommended_keep for it in g.items):
+                    g.items[0].is_recommended_keep = True
+                    g.items[0].is_selected_for_removal = False
+                remaining_groups.append(g)
+        self.groups = remaining_groups
 
-        self.duplicates_cleaned.emit(len(deleted_mids), tot_bytes)
+        fs = float(freed_bytes)
+        freed_str = f"{fs / (1024 ** 2):.1f} MB" if fs >= 1024 ** 2 else f"{fs / 1024:.0f} KB"
+        self.duplicates_cleaned.emit(len(deleted_mids), freed_bytes)
         if self.groups:
             self._populate_groups_list()
             self._update_summary_counts()
             QMessageBox.information(
                 self,
                 "Duplicates Cleaned",
-                f"Moved {len(deleted_mids)} duplicate files to the Recycle Bin, recovering {sz_str}.",
+                f"Moved {len(deleted_mids)} duplicate files to the Recycle Bin, recovering {freed_str}.",
             )
         else:
             self._clear_workspace()
@@ -2776,7 +2843,7 @@ class DuplicateFinderView(QWidget):
             QMessageBox.information(
                 self,
                 "Duplicates Cleaned",
-                f"Successfully moved {len(deleted_mids)} duplicate files to the Recycle Bin, recovering {sz_str}.",
+                f"Successfully moved {len(deleted_mids)} duplicate files to the Recycle Bin, recovering {freed_str}.",
             )
             self.back_to_gallery_requested.emit()
 
@@ -2799,6 +2866,7 @@ class DuplicateFinderView(QWidget):
 
         dest_path = Path(dest_folder)
         moved_count = 0
+        moved_bytes = 0
         deleted_mids: list[int] = []
 
         import shutil
@@ -2811,21 +2879,62 @@ class DuplicateFinderView(QWidget):
                 try:
                     shutil.move(str(src), str(dst))
                     moved_count += 1
+                    moved_bytes += int(it.file_size or 0)
                     deleted_mids.append(it.media_id)
+                    # Move matching .xmp sidecars if present alongside the moved file.
+                    for sc_src in (src.with_suffix(".xmp"), Path(f"{src}.xmp")):
+                        if sc_src.exists():
+                            sc_dst = (
+                                dst.with_suffix(".xmp")
+                                if sc_src == src.with_suffix(".xmp")
+                                else Path(f"{dst}.xmp")
+                            )
+                            try:
+                                shutil.move(str(sc_src), str(sc_dst))
+                            except Exception:
+                                pass
                 except Exception:
                     pass
 
-        if deleted_mids and self.catalog_repo:
+        if not deleted_mids:
+            return
+
+        if self.catalog_repo:
             self._merge_group_metadata_before_delete(set(deleted_mids))
             self.catalog_repo.delete_media(deleted_mids)
 
-        self.duplicates_cleaned.emit(moved_count, sum(it.file_size for it in items_to_remove))
-        QMessageBox.information(
-            self,
-            "Duplicates Moved",
-            f"Moved {moved_count} duplicate files into:\n{dest_folder}",
-        )
-        self.back_to_gallery_requested.emit()
+        del_set = set(deleted_mids)
+        remaining_groups: list[DuplicateGroup] = []
+        for g in self.groups:
+            g.items = [it for it in g.items if it.media_id not in del_set]
+            if len(g.items) >= 2:
+                if not any(it.is_recommended_keep for it in g.items):
+                    g.items[0].is_recommended_keep = True
+                    g.items[0].is_selected_for_removal = False
+                remaining_groups.append(g)
+        self.groups = remaining_groups
+
+        self.duplicates_cleaned.emit(moved_count, moved_bytes)
+        if self.groups:
+            self._populate_groups_list()
+            self._update_summary_counts()
+            QMessageBox.information(
+                self,
+                "Duplicates Moved",
+                f"Moved {moved_count} duplicate files into:\n{dest_folder}",
+            )
+        else:
+            self._clear_workspace()
+            if hasattr(self, "focus_stage"):
+                self.focus_stage.set_groups([], self.groups, {}, card_width=self._card_size)
+            self._update_type_filter_counts()
+            self._update_summary_counts()
+            QMessageBox.information(
+                self,
+                "Duplicates Moved",
+                f"Moved {moved_count} duplicate files into:\n{dest_folder}",
+            )
+            self.back_to_gallery_requested.emit()
 
 
 class DuplicateFinderDialog(QDialog):

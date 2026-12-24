@@ -214,7 +214,21 @@ def _draw_status_pixmap(mode: str, size: int = 16) -> QPixmap:
 
 _STATUS_ICON_CACHE: dict[tuple[str, int], QIcon] = {}
 _FOLDER_ROW_ICON_CACHE: dict[str, QIcon] = {}
-_FEATURE_ICON_CACHE: dict[tuple[str, bool], QIcon] = {}
+_FEATURE_ICON_CACHE: dict[tuple[str, bool, int], QIcon] = {}
+
+
+def _is_folder_offline(f: dict[str, Any]) -> bool:
+    """Return True when a folder is marked offline or a local root folder is missing on disk."""
+    if int(f.get("volume_offline") or 0) == 1:
+        return True
+    if f.get("parent_id") is None:
+        raw_path = str(f.get("path") or "").strip()
+        if raw_path and not raw_path.startswith("\\\\"):
+            try:
+                return not Path(raw_path).is_dir()
+            except OSError:
+                return True
+    return False
 
 
 def _make_status_icon(mode: str, size: int = 16) -> QIcon:
@@ -465,6 +479,7 @@ class FolderManagerDialog(QDialog):
     open_ocr_options_requested = Signal()
     folder_add_requested = Signal(str)
     folder_removed = Signal(list)
+    folder_relocated = Signal(int, str, str)
 
     def __init__(
         self,
@@ -473,22 +488,27 @@ class FolderManagerDialog(QDialog):
         *,
         initial_folder_id: int | None = None,
         is_dark: bool | None = None,
+        theme_name: str | None = None,
         semantic_repo: Any | None = None,
     ) -> None:
         super().__init__(parent)
+        self.setObjectName("FolderManagerDialog")
         self.repo = repo
         self._semantic_repo = semantic_repo if semantic_repo is not None else getattr(parent, "semantic_repo", None)
         self._initial_folder_id = initial_folder_id
         self._folder_map: dict[int, dict[str, Any]] = {}
         self._item_map: dict[int, QTreeWidgetItem] = {}
         self._loading_ui = False
-        if is_dark is None:
-            from src.ui.theme_tokens import is_dark_theme
 
-            is_dark = is_dark_theme(getattr(parent, "current_theme", "")) or (
+        from src.ui.theme_tokens import get_theme_tokens, is_dark_theme
+
+        resolved_name = theme_name or getattr(parent, "current_theme", None)
+        if is_dark is None:
+            is_dark = is_dark_theme(str(resolved_name or "")) or (
                 self.palette().color(self.backgroundRole()).lightness() < 128
             )
-        self._is_dark = bool(is_dark)
+        self._tokens = get_theme_tokens(resolved_name, is_dark=bool(is_dark))
+        self._is_dark = bool(self._tokens.is_dark)
 
         self.setWindowTitle("Folder Manager")
         default_h = 715
@@ -498,11 +518,17 @@ class FolderManagerDialog(QDialog):
                 default_h = max(540, min(715, scr.availableGeometry().height() - 40))
         except Exception:
             default_h = 715
-        self.resize(880, default_h)
-        self.setMinimumSize(700, 540)
+        self.resize(900, default_h)
+        self.setMinimumSize(720, 540)
         self._setup_ui()
         self._apply_theme_styles()
         self.refresh_tree(select_folder_id=initial_folder_id)
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        from src.ui.win32_frame import apply_windows_dark_titlebar
+
+        apply_windows_dark_titlebar(self, self._tokens.is_dark)
 
     def _setup_ui(self) -> None:
         root_layout = QVBoxLayout(self)
@@ -583,6 +609,14 @@ class FolderManagerDialog(QDialog):
         self.btn_add_folder.clicked.connect(self._on_add_folder_clicked)
         folder_ops_row.addWidget(self.btn_add_folder)
 
+        self.btn_relocate_folder = QPushButton("Relink Folder…", left_frame)
+        self.btn_relocate_folder.setToolTip(
+            "Update the saved catalog path if this folder already moved or its drive letter changed. "
+            "Does NOT move or copy files on disk."
+        )
+        self.btn_relocate_folder.clicked.connect(self._on_relocate_folder_clicked)
+        folder_ops_row.addWidget(self.btn_relocate_folder)
+
         self.btn_remove_folder = QPushButton("Remove from Catalog...", left_frame)
         self.btn_remove_folder.setToolTip("Remove selected folder(s) from catalog (files on disk are untouched)")
         self.btn_remove_folder.clicked.connect(self._on_remove_folder_clicked)
@@ -616,6 +650,28 @@ class FolderManagerDialog(QDialog):
         self.lbl_selected_path.setStyleSheet("font-size: 11px;")
         set_ui_role(self.lbl_selected_path, "muted")
         right_layout.addWidget(self.lbl_selected_path)
+
+        self.offline_banner = QFrame(right_frame)
+        self.offline_banner.setObjectName("FolderOfflineBanner")
+        banner_layout = QHBoxLayout(self.offline_banner)
+        banner_layout.setContentsMargins(10, 8, 10, 8)
+        banner_layout.setSpacing(8)
+        self.lbl_offline_banner = QLabel(
+            "This folder is currently offline or missing on disk. If it moved or its drive letter "
+            "changed, locate the existing folder to relink your catalog.",
+            self.offline_banner,
+        )
+        self.lbl_offline_banner.setWordWrap(True)
+        banner_layout.addWidget(self.lbl_offline_banner, 1)
+        self.btn_banner_locate = QPushButton("Locate Folder…", self.offline_banner)
+        self.btn_banner_locate.setToolTip(
+            "Update the saved catalog path if this folder already moved or its drive letter changed. "
+            "Does NOT move or copy files on disk."
+        )
+        self.btn_banner_locate.clicked.connect(self._on_relocate_folder_clicked)
+        banner_layout.addWidget(self.btn_banner_locate, 0, Qt.AlignVCenter)
+        self.offline_banner.setVisible(False)
+        right_layout.addWidget(self.offline_banner)
 
         def _add_helper_note(parent_layout: QVBoxLayout, text: str, parent_w: QWidget) -> QLabel:
             lbl = QLabel(text, parent_w)
@@ -744,71 +800,142 @@ class FolderManagerDialog(QDialog):
         self._set_controls_enabled(False)
 
     def _apply_theme_styles(self) -> None:
-        from src.ui.theme_tokens import get_theme_tokens
+        from src.ui.theme_tokens import scrollbar_qss
 
-        tok = get_theme_tokens(is_dark=self._is_dark)
-        if self._is_dark:
-            self.setStyleSheet(
-                f"""
-                QDialog {{
-                    background-color: {tok.bg_surface};
-                    color: {tok.text_primary};
-                }}
-                QLabel {{
-                    color: {tok.text_primary};
-                    background: transparent;
-                }}
-                QGroupBox {{
-                    color: {tok.accent};
-                    font-weight: 600;
-                    border: 1px solid {tok.border_subtle};
-                    border-radius: 5px;
-                    margin-top: 8px;
-                    padding-top: 10px;
-                    background-color: {tok.bg_card};
-                }}
-                QGroupBox::title {{
-                    subcontrol-origin: margin;
-                    left: 10px;
-                    padding: 0 4px;
-                    color: {tok.accent};
-                }}
-                QRadioButton, QCheckBox {{
-                    color: {tok.text_primary};
-                    background: transparent;
-                    spacing: 6px;
-                }}
-                QRadioButton:disabled, QCheckBox:disabled {{
-                    color: {tok.text_secondary};
-                }}
-                QPushButton {{
-                    background-color: {tok.bg_elevated};
-                    color: {tok.text_primary};
-                    border: 1px solid {tok.border_subtle};
-                    border-radius: 4px;
-                    padding: 4px 10px;
-                }}
-                QPushButton:hover {{
-                    background-color: {tok.bg_hover};
-                    border: 1px solid {tok.accent};
-                }}
-                QPushButton:disabled {{
-                    color: {tok.text_secondary};
-                    background-color: {tok.bg_surface};
-                    border-color: {tok.border_subtle};
-                }}
-                QTreeWidget {{
-                    background-color: {tok.bg_input};
-                    alternate-background-color: {tok.bg_surface};
-                    color: {tok.text_primary};
-                    border: 1px solid {tok.border_subtle};
-                }}
-                QTreeWidget::item:selected {{
-                    background-color: {tok.selection_bg};
-                    color: {tok.selection_text};
-                }}
-                """
-            )
+        tok = self._tokens
+        is_dark = tok.is_dark
+        inp_bg = tok.bg_input
+        radio_border = tok.border_strong or tok.border_subtle
+        banner_bg = "#3D2B10" if is_dark else "#FEF3C7"
+        banner_border = tok.warning
+        banner_text = "#FDE68A" if is_dark else "#78350F"
+        hdr_bg = tok.bg_header or tok.bg_elevated
+
+        self.setStyleSheet(
+            f"""
+            QDialog#FolderManagerDialog {{
+                background-color: {tok.bg_surface};
+                color: {tok.text_primary};
+            }}
+            QDialog#FolderManagerDialog QLabel {{
+                color: {tok.text_primary};
+                background: transparent;
+            }}
+            QDialog#FolderManagerDialog QScrollArea,
+            QDialog#FolderManagerDialog QScrollArea > QWidget > QWidget {{
+                background: transparent;
+                border: none;
+            }}
+            QDialog#FolderManagerDialog QGroupBox {{
+                color: {tok.accent};
+                font-weight: 600;
+                border: 1px solid {tok.border_subtle};
+                border-radius: 5px;
+                margin-top: 8px;
+                padding-top: 10px;
+                background-color: {tok.bg_card};
+            }}
+            QDialog#FolderManagerDialog QGroupBox::title {{
+                subcontrol-origin: margin;
+                left: 10px;
+                padding: 0 4px;
+                color: {tok.accent};
+            }}
+            QDialog#FolderManagerDialog QRadioButton, QCheckBox {{
+                color: {tok.text_primary};
+                background: transparent;
+                spacing: 6px;
+            }}
+            QDialog#FolderManagerDialog QRadioButton:disabled,
+            QDialog#FolderManagerDialog QCheckBox:disabled {{
+                color: {tok.text_secondary};
+            }}
+            QDialog#FolderManagerDialog QRadioButton::indicator {{
+                width: 14px;
+                height: 14px;
+                border-radius: 8px;
+                border: 1.5px solid {radio_border};
+                background-color: {inp_bg};
+            }}
+            QDialog#FolderManagerDialog QRadioButton::indicator:hover {{
+                border-color: {tok.accent};
+            }}
+            QDialog#FolderManagerDialog QRadioButton::indicator:checked {{
+                border: 1.5px solid {tok.accent};
+                background-color: qradialgradient(
+                    cx: 0.5, cy: 0.5, radius: 0.5, fx: 0.5, fy: 0.5,
+                    stop: 0 {tok.accent},
+                    stop: 0.50 {tok.accent},
+                    stop: 0.56 {inp_bg},
+                    stop: 1 {inp_bg}
+                );
+            }}
+            QDialog#FolderManagerDialog QRadioButton::indicator:disabled {{
+                border-color: {tok.border_subtle};
+                background-color: {tok.bg_card};
+            }}
+            QDialog#FolderManagerDialog QLineEdit {{
+                background-color: {inp_bg};
+                color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle};
+                border-radius: 4px;
+                padding: 3px 6px;
+            }}
+            QDialog#FolderManagerDialog QLineEdit:focus {{
+                border-color: {tok.accent};
+            }}
+            QDialog#FolderManagerDialog QLineEdit:disabled {{
+                color: {tok.text_secondary};
+                background-color: {tok.bg_card};
+            }}
+            QDialog#FolderManagerDialog QPushButton {{
+                background-color: {tok.bg_elevated};
+                color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle};
+                border-radius: 4px;
+                padding: 4px 10px;
+            }}
+            QDialog#FolderManagerDialog QPushButton:hover {{
+                background-color: {tok.bg_hover};
+                border: 1px solid {tok.accent};
+            }}
+            QDialog#FolderManagerDialog QPushButton:disabled {{
+                color: {tok.text_secondary};
+                background-color: {tok.bg_surface};
+                border-color: {tok.border_subtle};
+            }}
+            QDialog#FolderManagerDialog QTreeWidget {{
+                background-color: {inp_bg};
+                alternate-background-color: {tok.bg_surface};
+                color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle};
+            }}
+            QDialog#FolderManagerDialog QTreeWidget::item:selected {{
+                background-color: {tok.selection_bg};
+                color: {tok.selection_text};
+            }}
+            QDialog#FolderManagerDialog QHeaderView::section {{
+                background-color: {hdr_bg};
+                color: {tok.text_primary};
+                border: none;
+                border-bottom: 1px solid {tok.border_subtle};
+                border-right: 1px solid {tok.border_subtle};
+                padding: 4px 6px;
+                font-weight: 600;
+            }}
+            QFrame#FolderOfflineBanner {{
+                background-color: {banner_bg};
+                border: 1px solid {banner_border};
+                border-radius: 5px;
+            }}
+            QFrame#FolderOfflineBanner QLabel {{
+                color: {banner_text};
+                font-size: 11px;
+                background: transparent;
+            }}
+            {scrollbar_qss(theme_name=tok.name, is_dark=is_dark)}
+            """
+        )
         muted_css = f"color: {tok.text_secondary}; font-size: 11px;"
         for lbl in (
             self.lbl_selected_path,
@@ -837,15 +964,26 @@ class FolderManagerDialog(QDialog):
             w.setEnabled(enabled)
 
     def _apply_folder_to_item(self, item: QTreeWidgetItem, f: dict[str, Any]) -> None:
-        """Update an existing QTreeWidgetItem's icons and tooltips from folder policy dict."""
+        """Update an existing QTreeWidgetItem's icons, offline cue, and tooltips from folder policy dict."""
         mode = str(f.get("monitor_mode") or "always").lower()
         faces_on = int(f.get("scan_faces") if f.get("scan_faces") is not None else 1) == 1
         ocr_on = int(f.get("scan_ocr") if f.get("scan_ocr") is not None else 0) == 1
         sem_on = int(f.get("scan_semantic") if f.get("scan_semantic") is not None else 1) == 1
         is_priv = int(f.get("is_private") or 0) == 1
+        is_offline = _is_folder_offline(f)
+
+        base_name = str(f.get("name") or Path(str(f.get("path") or "")).name or f.get("path") or "")
+        item.setText(0, f"{base_name} (Offline)" if is_offline else base_name)
+        if is_offline:
+            item.setForeground(0, QColor(self._tokens.warning))
+        else:
+            item.setForeground(0, QColor(self._tokens.text_primary))
 
         item.setIcon(0, _make_folder_row_icon(mode))
-        item.setToolTip(0, format_folder_badges(f))
+        tip0 = format_folder_badges(f)
+        if is_offline:
+            tip0 += "\nOffline or missing on disk — click Locate Folder… to relink."
+        item.setToolTip(0, tip0)
 
         item.setIcon(1, _make_feature_icon("faces", faces_on))
         item.setToolTip(1, f"Scan Faces: {'On' if faces_on else 'Off'} (click to toggle)")
@@ -861,6 +999,19 @@ class FolderManagerDialog(QDialog):
             4,
             f"Private Folder: {'On (Hidden when locked)' if is_priv else 'Off'} (click to toggle)",
         )
+
+    def _sync_selection_actions(self, ids: list[int]) -> None:
+        """Keep Remove, Relink/Locate, and the offline banner in sync with the current selection."""
+        if hasattr(self, "btn_remove_folder"):
+            self.btn_remove_folder.setEnabled(bool(ids))
+        single_offline = False
+        if len(ids) == 1 and ids[0] in self._folder_map:
+            single_offline = _is_folder_offline(self._folder_map[ids[0]])
+        if hasattr(self, "btn_relocate_folder"):
+            self.btn_relocate_folder.setEnabled(len(ids) == 1)
+            self.btn_relocate_folder.setText("Locate Folder…" if single_offline else "Relink Folder…")
+        if hasattr(self, "offline_banner"):
+            self.offline_banner.setVisible(single_offline)
 
     def refresh_tree(
         self,
@@ -958,8 +1109,7 @@ class FolderManagerDialog(QDialog):
             self._load_folders_into_controls(targets)
         else:
             self._set_controls_enabled(False)
-        if hasattr(self, "btn_remove_folder"):
-            self.btn_remove_folder.setEnabled(bool(targets))
+        self._sync_selection_actions(targets)
         if hasattr(self, "txt_filter_folders") and self.txt_filter_folders.text().strip():
             self._apply_folder_filter(self.txt_filter_folders.text())
 
@@ -986,8 +1136,6 @@ class FolderManagerDialog(QDialog):
             self.tree_folders.setUpdatesEnabled(True)
 
     def _on_add_folder_clicked(self) -> None:
-        from PySide6.QtCore import QStandardPaths
-        pic = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.PicturesLocation)
         from src.utils.paths import get_user_pictures_dir
         start_dir = str(get_user_pictures_dir())
         folder = QFileDialog.getExistingDirectory(self, "Add Folder to Catalog", start_dir)
@@ -1000,6 +1148,110 @@ class FolderManagerDialog(QDialog):
             self.repo.upsert_folder(str(p), p.name or str(p), None, int(p.stat().st_mtime))
             self.policies_changed.emit()
         self.refresh_tree()
+
+    def _on_relocate_folder_clicked(self) -> None:
+        from src.db.folder_tree_ops import collect_descendant_folder_ids, normalize_folder_path
+        from src.utils.paths import get_user_pictures_dir
+
+        ids = self.selected_folder_ids()
+        if len(ids) != 1:
+            return
+        fid = ids[0]
+        f = self._folder_map.get(fid)
+        if not f:
+            return
+
+        old_path = str(f.get("path") or "")
+        is_offline = _is_folder_offline(f)
+        parent_candidate = Path(old_path).parent if old_path else None
+        if parent_candidate is not None and not str(parent_candidate).startswith("\\\\") and parent_candidate.is_dir():
+            start_dir = str(parent_candidate)
+        else:
+            start_dir = str(get_user_pictures_dir())
+
+        dlg_title = "Locate Moved Folder" if is_offline else "Relink Folder (Updates Catalog Path Only)"
+        chosen = QFileDialog.getExistingDirectory(self, dlg_title, start_dir)
+        if not chosen:
+            return
+
+        old_cmp = normalize_folder_path(old_path)
+        new_cmp = normalize_folder_path(chosen)
+        if new_cmp == old_cmp:
+            QMessageBox.warning(
+                self,
+                "Same Folder Selected",
+                "The selected folder is already the current catalog path for this entry.",
+            )
+            return
+        old_prefix_cmp = old_cmp if old_cmp.endswith("/") else f"{old_cmp}/"
+        if old_cmp and new_cmp.startswith(old_prefix_cmp):
+            QMessageBox.warning(
+                self,
+                "Invalid Target Folder",
+                "Cannot relink a folder into one of its own subfolders.",
+            )
+            return
+        for other_id, other_row in self._folder_map.items():
+            if other_id != fid and normalize_folder_path(other_row.get("path")) == new_cmp:
+                QMessageBox.warning(
+                    self,
+                    "Folder Already in Catalog",
+                    f"Another cataloged folder already uses that path:\n{other_row.get('path')}",
+                )
+                return
+
+        desc_ids = collect_descendant_folder_ids(self._folder_map, [fid], include_base=False)
+        matched, sampled, total_items = self.repo.check_relocate_target_matches(fid, chosen)
+
+        if total_items > 0 and matched == 0:
+            warn_box = QMessageBox(self)
+            warn_box.setIcon(QMessageBox.Warning)
+            warn_box.setWindowTitle("No Matching Photos Found")
+            warn_box.setText(
+                f"0 of {sampled} checked photos were found in the selected folder."
+            )
+            warn_box.setInformativeText(
+                "Relink Folder only updates paths in your catalog — it does NOT move or copy files on your PC. "
+                "To move photos on disk, move the folder in File Explorer (or drag folders in the Left Navigation pane) first."
+            )
+            btn_anyway = warn_box.addButton("Relink Anyway", QMessageBox.AcceptRole)
+            btn_cancel = warn_box.addButton("Cancel", QMessageBox.RejectRole)
+            warn_box.setDefaultButton(btn_cancel)
+            warn_box.exec()
+            if warn_box.clickedButton() is not btn_anyway:
+                return
+        else:
+            lines = [
+                f"From: {old_path}",
+                f"To: {chosen}",
+                f"Subfolders affected: {len(desc_ids)}",
+                f"Cataloged items: {total_items:,}",
+            ]
+            if sampled > 0:
+                lines.append(f"Verified {matched} of {sampled} expected files in the new folder.")
+            lines.append("")
+            lines.append(
+                "Files on disk are untouched. All tags, ratings, faces, albums, and cached thumbnails stay intact."
+            )
+            ans = QMessageBox.question(
+                self,
+                "Confirm Relink Folder",
+                "\n".join(lines),
+                QMessageBox.Ok | QMessageBox.Cancel,
+                QMessageBox.Ok,
+            )
+            if ans != QMessageBox.Ok:
+                return
+
+        try:
+            self.repo.relocate_folder_tree(fid, chosen)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "Could Not Relink Folder", str(exc))
+            return
+
+        self.folder_relocated.emit(fid, old_path, chosen)
+        self.policies_changed.emit()
+        self.refresh_tree(select_folder_id=fid)
 
     def _on_remove_folder_clicked(self) -> None:
         fids = self.selected_folder_ids()
@@ -1068,8 +1320,10 @@ class FolderManagerDialog(QDialog):
         ids = self.selected_folder_ids()
         if not ids:
             self._set_controls_enabled(False)
+            self._sync_selection_actions([])
             return
         self._load_folders_into_controls(ids)
+        self._sync_selection_actions(ids)
 
     def _collect_target_ids_with_descendants(self, base_ids: list[int]) -> list[int]:
         """Return base_ids plus all descendant folder IDs when auto-cascade is enabled."""
@@ -1135,6 +1389,9 @@ class FolderManagerDialog(QDialog):
         field, default_val = col_map[column]
         cur_on = int(f0.get(field) if f0.get(field) is not None else default_val) == 1
         new_val = not cur_on
+
+        if field == "scan_ocr" and new_val is True and not self._ensure_ocr_ready_prompt():
+            return
 
         cascade = bool(hasattr(self, "chk_auto_cascade") and self.chk_auto_cascade.isChecked())
         if hasattr(self.repo, "update_folders_policy_batch"):
@@ -1205,7 +1462,7 @@ class FolderManagerDialog(QDialog):
                     chk.setCheckState(Qt.PartiallyChecked)
 
             _apply_check(self.chk_scan_faces, "scan_faces", 1)
-            _apply_check(self.chk_scan_ocr, "scan_ocr", 1)
+            _apply_check(self.chk_scan_ocr, "scan_ocr", 0)
             _apply_check(self.chk_scan_semantic, "scan_semantic", 1)
             _apply_check(self.chk_is_private, "is_private", 0)
         finally:
@@ -1418,9 +1675,23 @@ class FolderManagerDialog(QDialog):
             resolve_tesseract_executable,
         )
 
+        from src.ui.win32_frame import apply_windows_dark_titlebar
+
+        tok = self._tokens
         dlg = QDialog(self)
         dlg.setWindowTitle("Configure Offline OCR Engine")
         dlg.setMinimumWidth(460)
+        dlg.setStyleSheet(
+            f"""
+            QDialog {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }}
+            QLabel {{ color: {tok.text_primary}; background: transparent; }}
+            QPushButton {{
+                background-color: {tok.bg_elevated}; color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle}; border-radius: 4px; padding: 4px 10px;
+            }}
+            QPushButton:hover {{ background-color: {tok.bg_hover}; border-color: {tok.accent}; }}
+            """
+        )
         v = QVBoxLayout(dlg)
 
         st = get_ocr_engine_status()
@@ -1440,7 +1711,7 @@ class FolderManagerDialog(QDialog):
             dlg,
         )
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #555; font-size: 11px;")
+        hint.setStyleSheet(f"color: {tok.text_secondary}; font-size: 11px;")
         v.addWidget(hint)
 
         btn_tess = QPushButton("Select tesseract.exe...", dlg)
@@ -1494,11 +1765,33 @@ class FolderManagerDialog(QDialog):
         v.addWidget(btn_rapid)
         v.addWidget(btn_reset)
         v.addWidget(btn_close)
+        apply_windows_dark_titlebar(dlg, tok.is_dark)
         dlg.exec()
 
     def _on_private_lock_settings(self) -> None:
+        from src.ui.theme_tokens import build_combobox_qss
+        from src.ui.win32_frame import apply_windows_dark_titlebar
+
+        tok = self._tokens
         dlg = QDialog(self)
         dlg.setWindowTitle("Private Folders Unlock & Auto-Lock")
+        dlg.setStyleSheet(
+            f"""
+            QDialog {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }}
+            QLabel {{ color: {tok.text_primary}; background: transparent; }}
+            QLineEdit {{
+                background-color: {tok.bg_input}; color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle}; border-radius: 4px; padding: 3px 6px;
+            }}
+            QLineEdit:disabled {{ color: {tok.text_secondary}; background-color: {tok.bg_card}; }}
+            QPushButton {{
+                background-color: {tok.bg_elevated}; color: {tok.text_primary};
+                border: 1px solid {tok.border_subtle}; border-radius: 4px; padding: 4px 10px;
+            }}
+            QPushButton:hover {{ background-color: {tok.bg_hover}; border-color: {tok.accent}; }}
+            {build_combobox_qss(tok.is_dark)}
+            """
+        )
         form = QFormLayout(dlg)
 
         cmb_auth = QComboBox(dlg)
@@ -1534,6 +1827,7 @@ class FolderManagerDialog(QDialog):
         btns.accepted.connect(dlg.accept)
         btns.rejected.connect(dlg.reject)
         form.addRow(btns)
+        apply_windows_dark_titlebar(dlg, tok.is_dark)
 
         if dlg.exec() == QDialog.Accepted:
             chosen_mode = str(cmb_auth.currentData() or "none")

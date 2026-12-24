@@ -773,12 +773,17 @@ class DuplicateDetectionEngine:
         conn = self.catalog_repo.engine.catalog_conn()
         cur = conn.cursor()
         cur.row_factory = None
-        sql = """
+        priv_clause = (
+            self.catalog_repo._private_folder_clause("f")
+            if hasattr(self.catalog_repo, "_private_folder_clause")
+            else "1=1"
+        )
+        sql = f"""
         SELECT m.id, f.path, m.filename, m.size, m.width, m.height, m.mtime, m.date_taken,
                m.rating, m.flag, m.caption, m.is_video
         FROM media m
         JOIN folders f ON m.folder_id = f.id
-        WHERE m.is_missing = 0;
+        WHERE COALESCE(m.is_missing, 0) = 0 AND {priv_clause};
         """
         rows = cur.execute(sql).fetchall()
         records = []
@@ -989,7 +994,7 @@ class DuplicateDetectionEngine:
             it for it in items
             if not it.is_video
             and it.media_id not in exclude
-            and it.date_taken > 0
+            and it.date_taken != 0
             and it.width > 0
             and it.height > 0
         ]
@@ -1716,7 +1721,7 @@ def auto_recommend_rules(
             sorted_items = sorted(
                 g.items,
                 key=lambda it: (
-                    it.date_taken if it.date_taken > 0 else it.mtime,
+                    it.date_taken if it.date_taken != 0 else it.mtime,
                     -(it.width * it.height),
                     _filename_copy_penalty(it.filename),
                     len(it.filename),

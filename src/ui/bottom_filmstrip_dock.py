@@ -15,6 +15,7 @@ from PySide6.QtCore import (
     QIODevice,
     QModelIndex,
     QObject,
+    QPoint,
     QRect,
     QRunnable,
     QSize,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListView,
+    QMenu,
     QPushButton,
     QStackedWidget,
     QStyledItemDelegate,
@@ -41,7 +43,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.ui.theme_tokens import get_theme_tokens
+from src.ui.icon_provider import make_wlpg_icon
+from src.ui.theme_tokens import get_theme_tokens, menu_stylesheet
 
 _FILMSTRIP_ID_ROLE = Qt.ItemDataRole.UserRole + 101
 _FILMSTRIP_IS_VIDEO_ROLE = Qt.ItemDataRole.UserRole + 102
@@ -579,6 +582,14 @@ class BottomFilmstripDock(QDockWidget):
         self.filmstrip_view.setItemDelegate(self.filmstrip_delegate)
         self.filmstrip_view.viewport().installEventFilter(self)
         self.page_filmstrip.installEventFilter(self)
+        self.filmstrip_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.filmstrip_view.customContextMenuRequested.connect(
+            lambda pos: self._show_filmstrip_context_menu(pos, self.filmstrip_view)
+        )
+        self.page_filmstrip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.page_filmstrip.customContextMenuRequested.connect(
+            lambda pos: self._show_filmstrip_context_menu(pos, self.page_filmstrip)
+        )
         self.filmstrip_view.selectionModel().currentChanged.connect(self._on_filmstrip_current_changed)
         self.filmstrip_view.clicked.connect(self._on_filmstrip_clicked)
         if self.filmstrip_view.horizontalScrollBar() is not None:
@@ -606,10 +617,10 @@ class BottomFilmstripDock(QDockWidget):
             return QIcon(pm)
 
         _overlay_btn_qss = (
-            "QPushButton { background-color: rgba(15, 23, 42, 135); "
-            "border: 1px solid rgba(148, 163, 184, 85); border-radius: 9px; }"
-            "QPushButton:hover { background-color: rgba(15, 23, 42, 230); "
-            "border: 1px solid rgba(56, 189, 248, 190); }"
+            "QPushButton { background-color: rgba(15, 23, 42, 35); "
+            "border: none; border-radius: 9px; }"
+            "QPushButton:hover { background-color: rgba(15, 23, 42, 220); "
+            "border: none; }"
         )
         self.btn_scroll_left = QPushButton(self.page_filmstrip)
         self.btn_scroll_left.setObjectName("FilmstripOverlayScrollBtn")
@@ -657,6 +668,9 @@ class BottomFilmstripDock(QDockWidget):
         cy = max(4, (h - self.btn_scroll_right.height()) // 2)
         self.btn_scroll_left.move(8, cy)
         self.btn_scroll_right.move(max(8, w - self.btn_scroll_right.width() - 8), cy)
+        if not getattr(self, "_animating_visibility", False) and self.stack.currentIndex() == 0:
+            self.btn_scroll_left.show()
+            self.btn_scroll_right.show()
         self.btn_scroll_left.raise_()
         self.btn_scroll_right.raise_()
 
@@ -938,7 +952,7 @@ class BottomFilmstripDock(QDockWidget):
     def _scroll_filmstrip(self, step_items: int) -> None:
         sb = self.filmstrip_view.horizontalScrollBar()
         if sb is not None:
-            sb.setValue(sb.value() + step_items * _FilmstripItemDelegate.ITEM_W)
+            sb.setValue(sb.value() + step_items * self.filmstrip_delegate.ITEM_W)
 
     def _cancel_thumb_backfill(self) -> None:
         self._thumb_backfill_timer.stop()
@@ -1035,6 +1049,8 @@ class BottomFilmstripDock(QDockWidget):
     def showEvent(self, event: QEvent) -> None:
         super().showEvent(event)
         if self.stack.currentIndex() == 0:
+            if not getattr(self, "_animating_visibility", False):
+                self._position_scroll_buttons()
             if self._active_media_id is not None:
                 QTimer.singleShot(0, self._center_active_media)
             self._request_visible_thumb_backfill()
@@ -1086,6 +1102,26 @@ class BottomFilmstripDock(QDockWidget):
         mid = self.filmstrip_model.media_id_at_row(current.row())
         if mid is not None:
             self.media_selected.emit(mid)
+
+    def _show_filmstrip_context_menu(
+        self, pos: QPoint, source_widget: QWidget | None = None
+    ) -> QMenu | None:
+        if self.stack.currentIndex() != 0:
+            return None
+        menu = QMenu(self)
+        menu.setStyleSheet(menu_stylesheet(theme_name=self._theme_name))
+        act_hide = menu.addAction(
+            make_wlpg_icon("filmstrip", 16),
+            "Hide filmstrip\tCtrl+Shift+F",
+        )
+        act_hide.triggered.connect(self.close_requested.emit)
+        act_reset_h = menu.addAction("Reset filmstrip height")
+        act_reset_h.setEnabled(self.saved_filmstrip_height() != 96)
+        act_reset_h.triggered.connect(lambda: self.set_saved_filmstrip_height(96))
+        if not getattr(self, "_suppress_menu_exec", False):
+            target = source_widget if source_widget is not None else self.filmstrip_view
+            menu.exec(target.mapToGlobal(pos))
+        return menu
 
     def _on_filmstrip_clicked(self, index: QModelIndex) -> None:
         if not index.isValid():
@@ -1175,19 +1211,6 @@ class BottomFilmstripDock(QDockWidget):
             QPushButton#BottomDockCloseBtn:hover {{
                 background-color: {tok.danger};
                 color: {tok.text_on_accent};
-            }}
-            QPushButton#FilmstripScrollBtn {{
-                background-color: {tok.bg_card};
-                color: {tok.text_primary};
-                border: 1px solid {tok.border_subtle};
-                border-radius: 4px;
-                padding: 0px;
-                font-size: 13pt;
-                font-weight: 600;
-            }}
-            QPushButton#FilmstripScrollBtn:hover {{
-                background-color: {tok.bg_hover};
-                border-color: {tok.accent};
             }}
             QWidget#FilmstripPage {{
                 background-color: {tok.bg_surface};

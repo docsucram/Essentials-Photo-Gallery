@@ -49,7 +49,14 @@ from PySide6.QtWidgets import (
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository, ThumbnailRepository
 from src.ui.icon_provider import make_wlpg_icon
-from src.ui.theme_tokens import get_theme_tokens, scrollbar_qss
+from src.ui.smart_album_visibility import (
+    BUILTIN_SMART_PREF_DEFS,
+    load_builtin_smart_visibility_prefs,
+    make_maintenance_glyph_pixmap,
+    populate_maintenance_visibility_submenu,
+    save_builtin_smart_visibility_prefs,
+)
+from src.ui.theme_tokens import get_theme_tokens, menu_stylesheet, scrollbar_qss
 
 logger = logging.getLogger(__name__)
 
@@ -57,67 +64,25 @@ _BUILTIN_SMART_DEFS: tuple[tuple[int, str, str, str], ...] = (
     (-1, "favourites", "Favourites", "COALESCE(m.is_favourite, 0) = 1"),
     (-2, "picked", "Picked", "COALESCE(m.flag, 0) = 1"),
     (-3, "rejected", "Rejected", "COALESCE(m.is_rejected, 0) = 1"),
+    (-5, "unflagged", "Unflagged", "COALESCE(m.flag, 0) = 0 AND COALESCE(m.is_rejected, 0) = 0"),
     (-4, "recently_added", "Recently Added", "COALESCE(m.added_at, m.mtime, 0) >= strftime('%s', 'now', '-30 days')"),
 )
 
+_MAINTENANCE_CARD_IDS: dict[str, int] = {
+    "ungeotagged": -101,
+    "missing_date": -102,
+    "unrated": -103,
+    "untagged": -104,
+    "untagged_people": -105,
+    "offline_missing": -106,
+}
 
-def _make_title_glyph_pixmap(kind: str, size: int = 13) -> QPixmap:
-    """Render a crisp 13 px glyph for built-in or user Smart Album card titles."""
+
+def _make_title_glyph_pixmap(kind: str, size: int = 13, *, color_hex: str = "#64748B") -> QPixmap:
+    """Render a crisp 13 px glyph for built-in Smart Album or Library Maintenance card titles."""
     if kind == "smart":
         return make_wlpg_icon("star_filled", size).pixmap(size, size)
-
-    dpr = 2
-    pm = QPixmap(size * dpr, size * dpr)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    p.scale(dpr, dpr)
-
-    if kind == "favourites":
-        p.setPen(Qt.PenStyle.NoPen)
-        cx, cy, r = size / 2.0, size / 2.0, size * 0.36
-        grad = QLinearGradient(cx, cy - r, cx, cy + r)
-        grad.setColorAt(0.0, QColor("#FB7185"))
-        grad.setColorAt(1.0, QColor("#E11D48"))
-        p.setBrush(grad)
-        hpath = QPainterPath()
-        hpath.moveTo(cx, cy + 1.0 * r)
-        hpath.cubicTo(cx - 1.15 * r, cy + 0.30 * r, cx - 1.20 * r, cy - 0.72 * r, cx - 0.64 * r, cy - 0.96 * r)
-        hpath.cubicTo(cx - 0.28 * r, cy - 1.12 * r, cx - 0.06 * r, cy - 0.76 * r, cx, cy - 0.46 * r)
-        hpath.cubicTo(cx + 0.06 * r, cy - 0.76 * r, cx + 0.28 * r, cy - 1.12 * r, cx + 0.64 * r, cy - 0.96 * r)
-        hpath.cubicTo(cx + 1.20 * r, cy - 0.72 * r, cx + 1.15 * r, cy + 0.30 * r, cx, cy + 1.0 * r)
-        p.drawPath(hpath)
-    elif kind == "picked":
-        s = size / 16.0
-        banner = QPolygonF([QPointF(4.5 * s, 2.5 * s), QPointF(13.5 * s, 5.5 * s), QPointF(4.5 * s, 8.8 * s)])
-        grad = QLinearGradient(4.5 * s, 2.5 * s, 4.5 * s, 9.0 * s)
-        grad.setColorAt(0.0, QColor("#F87171"))
-        grad.setColorAt(1.0, QColor("#DC2626"))
-        p.setPen(QPen(QColor("#991B1B"), 0.8))
-        p.setBrush(grad)
-        p.drawPolygon(banner)
-        p.setPen(QPen(QColor("#94A3B8"), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.drawLine(QPointF(4.0 * s, 2.2 * s), QPointF(4.0 * s, 13.8 * s))
-    elif kind == "rejected":
-        s = size / 16.0
-        p.setPen(QPen(QColor("#94A3B8"), 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawLine(QPointF(4.0 * s, 2.2 * s), QPointF(4.0 * s, 13.8 * s))
-        banner = QPolygonF([QPointF(4.0 * s, 2.5 * s), QPointF(13.0 * s, 5.5 * s), QPointF(4.0 * s, 8.8 * s)])
-        p.drawPolygon(banner)
-        p.setPen(QPen(QColor("#EF4444"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.drawLine(QPointF(2.5 * s, 13.2 * s), QPointF(13.5 * s, 2.5 * s))
-    elif kind == "recently_added":
-        s = size / 16.0
-        p.setPen(QPen(QColor("#2563EB"), 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QPointF(8.0 * s, 8.0 * s), 5.6 * s, 5.6 * s)
-        p.drawLine(QPointF(8.0 * s, 4.6 * s), QPointF(8.0 * s, 8.2 * s))
-        p.drawLine(QPointF(8.0 * s, 8.2 * s), QPointF(10.8 * s, 9.6 * s))
-
-    p.end()
-    pm.setDevicePixelRatio(dpr)
-    return pm
+    return make_maintenance_glyph_pixmap(kind, size, color_hex=color_hex)
 
 
 def render_album_stack_pixmap(
@@ -228,8 +193,8 @@ def render_album_stack_pixmap(
 class _AlbumsDataSignals(QObject):
     """Signals emitted by _AlbumsDataWorker on completion."""
 
-    # (generation, static_albums, smart_albums, all_blobs, backfill_tasks)
-    data_ready = Signal(int, object, object, object, object)
+    # (generation, static_albums, smart_albums, all_blobs, backfill_tasks, maintenance_albums)
+    data_ready = Signal(int, object, object, object, object, object)
     finished = Signal(int)
 
 
@@ -329,6 +294,24 @@ class _AlbumsDataWorker(QRunnable):
             except Exception as exc:
                 logger.debug("Failed to load user smart albums: %s", exc)
 
+            maintenance_albums: list[dict[str, Any]] = []
+            try:
+                for m in repo.get_library_maintenance_summaries():
+                    mkey = str(m["key"])
+                    maintenance_albums.append(
+                        {
+                            "id": _MAINTENANCE_CARD_IDS.get(mkey, -199),
+                            "name": str(m["name"]),
+                            "builtin_key": f"maintenance:{mkey}",
+                            "maintenance_key": mkey,
+                            "description": str(m.get("description") or ""),
+                            "item_count": int(m.get("item_count") or 0),
+                            "_cand_ids": [int(mid) for mid in (m.get("preview_media_ids") or ())],
+                        }
+                    )
+            except Exception as exc:
+                logger.debug("Failed to load library maintenance summaries: %s", exc)
+
             if self.cancel_flag.is_set():
                 return
 
@@ -337,6 +320,8 @@ class _AlbumsDataWorker(QRunnable):
                 all_cand_ids.extend(a.get("_cand_ids") or [])
             for s in smart_albums:
                 all_cand_ids.extend(s.get("_cand_ids") or [])
+            for m in maintenance_albums:
+                all_cand_ids.extend(m.get("_cand_ids") or [])
 
             all_blobs = (
                 thumb_repo.get_webp_blobs_batch(list(dict.fromkeys(all_cand_ids)))
@@ -345,8 +330,10 @@ class _AlbumsDataWorker(QRunnable):
             )
 
             backfill_tasks: list[tuple[bool, int, int, list[int]]] = []
-            for is_smart, album_list in ((False, static_albums), (True, smart_albums)):
+            for is_smart, album_list in ((False, static_albums), (True, smart_albums), (True, maintenance_albums)):
                 for alb in album_list:
+                    if alb.get("maintenance_key") == "offline_missing":
+                        continue
                     cand_ids: list[int] = alb.get("_cand_ids") or []
                     cached_count = sum(1 for mid in cand_ids[:3] if mid in all_blobs)
                     uncached = [mid for mid in cand_ids if mid not in all_blobs]
@@ -361,7 +348,7 @@ class _AlbumsDataWorker(QRunnable):
             if not self.cancel_flag.is_set():
                 try:
                     self.signals.data_ready.emit(
-                        self.generation, static_albums, smart_albums, all_blobs, backfill_tasks
+                        self.generation, static_albums, smart_albums, all_blobs, backfill_tasks, maintenance_albums
                     )
                 except RuntimeError:
                     pass
@@ -382,6 +369,8 @@ class _AlbumStackCard(QFrame):
     delete_requested = Signal(int, str)
     edit_rules_requested = Signal(int)
     set_cover_requested = Signal(int, str)
+    open_folder_manager_requested = Signal()
+    builtin_smart_albums_changed = Signal()
 
     def __init__(
         self,
@@ -393,6 +382,7 @@ class _AlbumStackCard(QFrame):
         is_dark: bool = False,
         *,
         builtin_key: str | None = None,
+        description: str = "",
         theme_name: str | None = None,
         card_width: int = 194,
         parent: QWidget | None = None,
@@ -403,13 +393,15 @@ class _AlbumStackCard(QFrame):
         self.item_count = item_count
         self.is_smart = is_smart
         self.builtin_key = builtin_key
+        self._description = str(description or "")
         self._is_dark = is_dark
         self._theme_name = theme_name
         self._card_width = card_width
         self._thumbs: list[QPixmap] = list(thumbs)
 
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(f"{name} ({item_count:,} item{'s' if item_count != 1 else ''})")
+        cnt_lbl = f"{item_count:,} item{'s' if item_count != 1 else ''}"
+        self.setToolTip(f"{name} ({cnt_lbl})\n{self._description}" if self._description else f"{name} ({cnt_lbl})")
 
         v = QVBoxLayout(self)
         v.setContentsMargins(8, 8, 8, 8)
@@ -432,7 +424,8 @@ class _AlbumStackCard(QFrame):
         self.lbl_glyph.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         glyph_kind = builtin_key
         if glyph_kind is not None:
-            self.lbl_glyph.setPixmap(_make_title_glyph_pixmap(glyph_kind, 13))
+            tok = get_theme_tokens(self._theme_name, is_dark=self._is_dark)
+            self.lbl_glyph.setPixmap(_make_title_glyph_pixmap(glyph_kind, 13, color_hex=tok.text_secondary))
             title_row.addWidget(self.lbl_glyph)
         else:
             self.lbl_glyph.hide()
@@ -473,7 +466,9 @@ class _AlbumStackCard(QFrame):
         self.item_count = int(item_count)
         cnt_text = f"{self.item_count:,} item{'s' if self.item_count != 1 else ''}"
         self.lbl_count.setText(cnt_text)
-        self.setToolTip(f"{self.album_name} ({cnt_text})")
+        self.setToolTip(
+            f"{self.album_name} ({cnt_text})\n{self._description}" if self._description else f"{self.album_name} ({cnt_text})"
+        )
         self.update_thumbs(thumbs)
 
     def update_thumbs(self, thumbs: list[QPixmap]) -> None:
@@ -517,7 +512,11 @@ class _AlbumStackCard(QFrame):
         menu = QMenu(self)
         actions: dict[str, Any] = {}
         if self.builtin_key is not None:
-            actions["open"] = menu.addAction("Open Smart Album")
+            actions["open"] = menu.addAction(
+                "Open" if self.builtin_key.startswith("maintenance:") else "Open Smart Album"
+            )
+            if self.builtin_key == "maintenance:offline_missing":
+                actions["folder_manager"] = menu.addAction("Open Folder Manager…")
             return menu, actions
 
         actions["open"] = menu.addAction("Open Album" if not self.is_smart else "Open Smart Album")
@@ -550,6 +549,8 @@ class _AlbumStackCard(QFrame):
             self.rename_requested.emit(self.album_id, self.album_name)
         elif chosen == actions.get("delete"):
             self.delete_requested.emit(self.album_id, self.album_name)
+        elif chosen == actions.get("folder_manager"):
+            self.open_folder_manager_requested.emit()
 
 
 class _CreateAlbumCard(QFrame):
@@ -637,6 +638,8 @@ class AlbumsView(QWidget):
     set_smart_album_cover_requested = Signal(int, str)
     rename_smart_album_requested = Signal(int, str)
     delete_smart_album_requested = Signal(int, str)
+    open_folder_manager_requested = Signal()
+    builtin_smart_albums_changed = Signal()
 
     def __init__(self, engine: DualDatabaseEngine, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -648,8 +651,10 @@ class AlbumsView(QWidget):
         self._section_filter: str = "all"
         self._static_albums: list[dict[str, Any]] = []
         self._smart_albums: list[dict[str, Any]] = []
+        self._maintenance_albums: list[dict[str, Any]] = []
         self._static_cards: dict[int, _AlbumStackCard] = {}
         self._smart_cards: dict[int, _AlbumStackCard] = {}
+        self._maintenance_cards: dict[int, _AlbumStackCard] = {}
         self._last_cols: int = 0
         self._last_rendered_query: str = ""
         self._load_generation: int = 0
@@ -741,6 +746,21 @@ class AlbumsView(QWidget):
         self.smart_grid.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.scroll_layout.addWidget(self.smart_grid_host)
 
+        sec_maint_hdr = QHBoxLayout()
+        sec_maint_hdr.setSpacing(10)
+        self.lbl_maint_hdr = QLabel("Library Maintenance", self.scroll_content)
+        self.lbl_maint_hdr.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
+        sec_maint_hdr.addWidget(self.lbl_maint_hdr)
+        sec_maint_hdr.addStretch(1)
+        self.scroll_layout.addLayout(sec_maint_hdr)
+
+        self.maint_grid_host = QWidget(self.scroll_content)
+        self.maint_grid = QGridLayout(self.maint_grid_host)
+        self.maint_grid.setContentsMargins(0, 0, 0, 0)
+        self.maint_grid.setSpacing(14)
+        self.maint_grid.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.scroll_layout.addWidget(self.maint_grid_host)
+
         self.scroll_layout.addStretch(1)
         self.scroll_area.setWidget(self.scroll_content)
         root.addWidget(self.scroll_area, 1)
@@ -755,7 +775,7 @@ class AlbumsView(QWidget):
         changed = clamped != self._card_size
         self._card_size = clamped
         QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/albums_card_size", clamped)
-        for grid in (self.static_grid, self.smart_grid):
+        for grid in (self.static_grid, self.smart_grid, self.maint_grid):
             for i in range(grid.count()):
                 w = grid.itemAt(i).widget()
                 if isinstance(w, (_AlbumStackCard, _CreateAlbumCard)):
@@ -764,7 +784,7 @@ class AlbumsView(QWidget):
         if cols != self._last_cols:
             self._reflow_grids()
         else:
-            for grid in (self.static_grid, self.smart_grid):
+            for grid in (self.static_grid, self.smart_grid, self.maint_grid):
                 grid.invalidate()
             if hasattr(self, "content_widget"):
                 self.content_widget.adjustSize()
@@ -795,6 +815,8 @@ class AlbumsView(QWidget):
         self.lbl_smart_hdr.setVisible(show_smart)
         self.btn_new_smart_album.setVisible(show_smart)
         self.smart_grid_host.setVisible(show_smart)
+        self.lbl_maint_hdr.setVisible(show_smart)
+        self.maint_grid_host.setVisible(show_smart)
         if sec == "my":
             self.lbl_title.setText("My Albums")
         elif sec == "smart":
@@ -829,6 +851,7 @@ class AlbumsView(QWidget):
         self.lbl_title.setObjectName("AlbumsTitle")
         self.lbl_static_hdr.setObjectName("AlbumsSectionHdr")
         self.lbl_smart_hdr.setObjectName("AlbumsSectionHdr")
+        self.lbl_maint_hdr.setObjectName("AlbumsSectionHdr")
         self.btn_new_album.setObjectName("AlbumsActionPill")
         self.btn_new_smart_album.setObjectName("AlbumsActionPill")
         self.scroll_content.setObjectName("AlbumsScrollContent")
@@ -858,7 +881,7 @@ class AlbumsView(QWidget):
     def resizeEvent(self, event: Any) -> None:
         super().resizeEvent(event)
         cols = self._compute_columns()
-        if cols != self._last_cols and (self._static_albums or self._smart_albums):
+        if cols != self._last_cols and (self._static_albums or self._smart_albums or self._maintenance_albums):
             self._reflow_grids()
 
     def _cancel_backfill(self) -> None:
@@ -898,7 +921,11 @@ class AlbumsView(QWidget):
     ) -> None:
         if generation != self._load_generation or not items:
             return
-        albums = self._smart_albums if is_smart else self._static_albums
+        albums = (
+            self._smart_albums + self._maintenance_albums
+            if is_smart
+            else self._static_albums
+        )
         target = next((a for a in albums if int(a["id"]) == int(album_id)), None)
         if target is None:
             return
@@ -909,8 +936,11 @@ class AlbumsView(QWidget):
         cand_ids: list[int] = target.get("_cand_ids") or []
         pixmaps = self._pixmaps_from_ordered_blobs(cand_ids, blobs_map, limit=3)
         target["_thumbs"] = pixmaps
-        card_map = self._smart_cards if is_smart else self._static_cards
-        card = card_map.get(int(album_id))
+        card = (
+            self._smart_cards.get(int(album_id)) or self._maintenance_cards.get(int(album_id))
+            if is_smart
+            else self._static_cards.get(int(album_id))
+        )
         if card is not None:
             card.update_thumbs(pixmaps)
 
@@ -927,13 +957,15 @@ class AlbumsView(QWidget):
         smart_albums: list[dict[str, Any]],
         all_blobs: dict[int, bytes],
         backfill_tasks: list[tuple[bool, int, int, list[int]]],
+        maintenance_albums: list[dict[str, Any]] | None = None,
     ) -> None:
         if generation != self._load_generation:
             return
         self._static_albums = static_albums
         self._smart_albums = smart_albums
+        self._maintenance_albums = list(maintenance_albums or ())
 
-        for album_list in (self._static_albums, self._smart_albums):
+        for album_list in (self._static_albums, self._smart_albums, self._maintenance_albums):
             for alb in album_list:
                 cand_ids: list[int] = [int(m) for m in (alb.get("_cand_ids") or ())]
                 album_blobs: dict[int, bytes] = {
@@ -946,23 +978,25 @@ class AlbumsView(QWidget):
         filtered_static = [
             a for a in self._static_albums if not query or query in str(a.get("name", "")).lower()
         ]
-        filtered_smart = [
-            s for s in self._smart_albums if not query or query in str(s.get("name", "")).lower()
-        ]
-        has_existing_cards = bool(self._static_cards or self._smart_cards)
+        filtered_smart, filtered_maint = self._visible_smart_and_maint(query)
+        has_existing_cards = bool(self._static_cards or self._smart_cards or self._maintenance_cards)
         current_static_sig = [(aid, card.album_name) for aid, card in self._static_cards.items()]
         current_smart_sig = [(sid, card.album_name) for sid, card in self._smart_cards.items()]
+        current_maint_sig = [(mid, card.album_name) for mid, card in self._maintenance_cards.items()]
         new_static_sig = [(int(a["id"]), str(a["name"])) for a in filtered_static]
         new_smart_sig = [(int(s["id"]), str(s["name"])) for s in filtered_smart]
+        new_maint_sig = [(int(m["id"]), str(m["name"])) for m in filtered_maint]
 
         if (
             has_existing_cards
             and query == self._last_rendered_query
             and current_static_sig == new_static_sig
             and current_smart_sig == new_smart_sig
+            and current_maint_sig == new_maint_sig
         ):
             self.lbl_static_hdr.setText(f"My Albums ({len(filtered_static)})")
             self.lbl_smart_hdr.setText(f"Smart Albums ({len(filtered_smart)})")
+            self.lbl_maint_hdr.setText(f"Library Maintenance ({len(filtered_maint)})")
             for alb in filtered_static:
                 self._static_cards[int(alb["id"])].update_album_data(
                     int(alb.get("item_count") or 0), alb.get("_thumbs") or []
@@ -970,6 +1004,10 @@ class AlbumsView(QWidget):
             for salb in filtered_smart:
                 self._smart_cards[int(salb["id"])].update_album_data(
                     int(salb.get("item_count") or 0), salb.get("_thumbs") or []
+                )
+            for malb in filtered_maint:
+                self._maintenance_cards[int(malb["id"])].update_album_data(
+                    int(malb.get("item_count") or 0), malb.get("_thumbs") or []
                 )
         else:
             self._rebuild_grids()
@@ -1021,10 +1059,10 @@ class AlbumsView(QWidget):
                 w.deleteLater()
 
     def _reflow_grids(self) -> None:
-        """Reposition existing card widgets in static_grid and smart_grid without recreating them."""
+        """Reposition existing card widgets across all grids without recreating them."""
         cols = self._compute_columns()
         self._last_cols = cols
-        for grid in (self.static_grid, self.smart_grid):
+        for grid in (self.static_grid, self.smart_grid, self.maint_grid):
             old_rows = grid.rowCount()
             old_cols = grid.columnCount()
             widgets: list[QWidget] = []
@@ -1045,6 +1083,88 @@ class AlbumsView(QWidget):
             self.content_widget.adjustSize()
             self.content_widget.updateGeometry()
 
+    def _visible_smart_and_maint(self, query: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        prefs = load_builtin_smart_visibility_prefs()
+        b_prefs: dict[str, bool] = prefs["builtins"]
+        m_prefs: dict[str, bool] = prefs["maintenance"]
+        vis_smart = [
+            s for s in self._smart_albums
+            if (s.get("builtin_key") is None or b_prefs.get(str(s.get("builtin_key")), True))
+            and (not query or query in str(s.get("name", "")).lower())
+        ]
+        vis_maint = [
+            m for m in self._maintenance_albums
+            if m_prefs.get(str(m.get("maintenance_key") or ""), True)
+            and (not query or query in str(m.get("name", "")).lower())
+        ]
+        return vis_smart, vis_maint
+
+    def _build_blank_context_menu(self) -> QMenu:
+        """Build the ThemeTokens-styled context menu shown when right-clicking blank space."""
+        from PySide6.QtGui import QAction
+        from src.db.library_maintenance_ops import MAINTENANCE_KEYS
+
+        tok = get_theme_tokens(self._theme_name, is_dark=self._is_dark)
+        m_style = menu_stylesheet(theme_name=tok.name, is_dark=tok.is_dark)
+        menu = QMenu(self)
+        menu.setStyleSheet(m_style)
+
+        act_new = QAction("New Album…", menu)
+        act_new.triggered.connect(self.new_album_requested.emit)
+        menu.addAction(act_new)
+
+        act_new_smart = QAction("New Smart Album…", menu)
+        act_new_smart.triggered.connect(self.new_smart_album_requested.emit)
+        menu.addAction(act_new_smart)
+
+        menu.addSeparator()
+        prefs = load_builtin_smart_visibility_prefs()
+        b_prefs: dict[str, bool] = prefs["builtins"]
+        m_prefs: dict[str, bool] = prefs["maintenance"]
+
+        def _toggle_builtin(bkey: str, checked: bool) -> None:
+            save_builtin_smart_visibility_prefs(builtins={bkey: checked})
+            self._rebuild_grids()
+            self.builtin_smart_albums_changed.emit()
+
+        def _toggle_maint(mkey: str, checked: bool) -> None:
+            save_builtin_smart_visibility_prefs(maintenance={mkey: checked})
+            self._rebuild_grids()
+            self.builtin_smart_albums_changed.emit()
+
+        def _set_all_maint(val: bool) -> None:
+            save_builtin_smart_visibility_prefs(maintenance={k: val for k in MAINTENANCE_KEYS})
+            self._rebuild_grids()
+            self.builtin_smart_albums_changed.emit()
+
+        for bkey, _qkey, label, _default in BUILTIN_SMART_PREF_DEFS:
+            act = QAction(label, menu)
+            act.setCheckable(True)
+            act.setChecked(bool(b_prefs.get(bkey, True)))
+            act.toggled.connect(lambda checked, k=bkey: _toggle_builtin(k, checked))
+            menu.addAction(act)
+
+        populate_maintenance_visibility_submenu(
+            menu,
+            m_prefs,
+            _toggle_maint,
+            _set_all_maint,
+            menu_style=m_style,
+        )
+        return menu
+
+    def contextMenuEvent(self, event: Any) -> None:
+        child = self.childAt(event.pos())
+        w = child
+        while w is not None and w is not self:
+            if isinstance(w, (_AlbumStackCard, _CreateAlbumCard)):
+                event.ignore()
+                return
+            w = w.parentWidget()
+        menu = self._build_blank_context_menu()
+        menu.exec(event.globalPos())
+        event.accept()
+
     def _rebuild_grids(self) -> None:
         cols = self._compute_columns()
         self._last_cols = cols
@@ -1054,12 +1174,11 @@ class AlbumsView(QWidget):
         filtered_static = [
             a for a in self._static_albums if not query or query in str(a.get("name", "")).lower()
         ]
-        filtered_smart = [
-            s for s in self._smart_albums if not query or query in str(s.get("name", "")).lower()
-        ]
+        filtered_smart, filtered_maint = self._visible_smart_and_maint(query)
 
         self.lbl_static_hdr.setText(f"My Albums ({len(filtered_static)})")
         self.lbl_smart_hdr.setText(f"Smart Albums ({len(filtered_smart)})")
+        self.lbl_maint_hdr.setText(f"Library Maintenance ({len(filtered_maint)})")
 
         # 1. Static Albums grid
         self._static_cards.clear()
@@ -1141,3 +1260,32 @@ class AlbumsView(QWidget):
             )
             create_smart.clicked.connect(self.new_smart_album_requested.emit)
             self.smart_grid.addWidget(create_smart, s_idx // cols, s_idx % cols)
+
+        # 3. Library Maintenance grid (read-only built-in catalog health views)
+        self._maintenance_cards.clear()
+        self._clear_grid(self.maint_grid)
+        for m_idx, malb in enumerate(filtered_maint):
+            mid = int(malb["id"])
+            mname = str(malb["name"])
+            cnt = int(malb.get("item_count") or 0)
+            bkey = str(malb.get("builtin_key") or f"maintenance:{malb.get('maintenance_key', '')}")
+            card = _AlbumStackCard(
+                album_id=mid,
+                name=mname,
+                item_count=cnt,
+                thumbs=malb.get("_thumbs") or [],
+                is_smart=True,
+                is_dark=self._is_dark,
+                builtin_key=bkey,
+                description=str(malb.get("description") or ""),
+                theme_name=self._theme_name,
+                card_width=self._card_size,
+                parent=self.maint_grid_host,
+            )
+            card.builtin_open_requested.connect(self.builtin_smart_album_selected.emit)
+            card.open_folder_manager_requested.connect(self.open_folder_manager_requested.emit)
+            self.maint_grid.addWidget(card, m_idx // cols, m_idx % cols)
+            self._maintenance_cards[mid] = card
+        show_maint = self._section_filter in ("all", "smart") and bool(filtered_maint)
+        self.lbl_maint_hdr.setVisible(show_maint)
+        self.maint_grid_host.setVisible(show_maint)

@@ -2,22 +2,19 @@
 
 This document tracks **genuinely unbuilt future enhancements** for **Essentials Photo Gallery**, maintaining the classic Windows Live Photo Gallery (WLPG) ease-of-use, clean UI, and speed while expanding optional local AI, heritage migration, and enthusiast editing capabilities.
 
-> **Graduated Features:** Completed initiatives—including recent milestones **v0.40.0–v0.42.0** (full-window Import Workspace with provider-grouped Cloud Drives, dimmed-by-default duplicates with `New Only` toggle, leaf-preserving destination path & comma-aware tag autocomplete; per-view scroll memory; Ignore JPEG Metadata duplicate matching; Reload Metadata from File; permanent `Date added` tracking & **Recently Added** card; unified Google Picasa importer with DB-backed tracking & quiet discovery banner; ribbon Light/Dark toggle & update pill; polished First-Run Setup Wizard; and the Astro GitHub Pages site), **v0.39.0** (Gallery-mode Quick Adjustments & live hover previews, unified 15-look Curated Film Looks catalog, custom user edit presets, and unified `EssentialsPhotoGallery` settings/AppData migration), and **v0.38.0** (photo-first Duplicate & Burst Finder overhaul, redesigned Smart Album Builder, collapsed-ribbon flyouts, and USB MTP/PTP import hardening)—are documented in [`RELEASES.md`](../RELEASES.md), [`docs/ARCHITECTURE.md`](ARCHITECTURE.md), and [`docs/editing_engine.md`](editing_engine.md).
-
----
-
-## Near-Term Roadmap Candidates
-
-* **Relocate Root Folder / Drive Letter Remap:** On-demand Folder Manager action (`D:\Photos` → `E:\Photos`) extending existing startup missing-folder relinking (`relocate_folder_tree()`) for drive upgrades, NAS moves, and portable USB drives.
-* **Portable Edition (`.zip`):** `portable.flag` / `--portable` mode storing `settings.ini`, `db/`, `addons/`, and `logs/` next to the `.exe`, published alongside the Inno Setup installer on GitHub Releases.
-* **Free Open-Source Code Signing (`SignPath.io`):** Removes the Windows SmartScreen "Unknown publisher" warning and can shave seconds off Windows Defender cold-boot scanning on the installed `.exe`.
-* **Winget & Scoop Package Manifests:** Submit `EssentialsPhotoGallery` to `winget` (installer) and `scoop` (once the portable `.zip` exists) for one-command installs and updates.
-* **Metadata Quality / "Fix My Library" Filters:** Quick maintenance views for *Ungeotagged Photos*, *Untagged People*, and *Offline / Missing Files*.
+> **Graduated Features:** Completed initiatives—including recent milestones **v0.43.0–v0.44.0** (100 built-in AI subjects, visual Places/Cameras/Subjects browsers, revamped **Export** dialog & 1-click presets, on-demand **Relink / Locate Folder**, **Library Maintenance** Smart Albums, and `main_window.py` / `media_viewer.py` modular splits), **v0.40.0–v0.42.0** (full-window Import Workspace with provider-grouped Cloud Drives, dimmed-by-default duplicates with `New Only` toggle, leaf-preserving destination path & comma-aware tag autocomplete; per-view scroll memory; Ignore JPEG Metadata duplicate matching; Reload Metadata from File; permanent `Date added` tracking & **Recently Added** card; unified Google Picasa importer with DB-backed tracking & quiet discovery banner; ribbon Light/Dark toggle & update pill; polished First-Run Setup Wizard; and the Astro GitHub Pages site), **v0.39.0** (Gallery-mode Quick Adjustments & live hover previews, unified 15-look Curated Film Looks catalog, custom user edit presets, and unified `EssentialsPhotoGallery` settings/AppData migration), and **v0.38.0** (photo-first Duplicate & Burst Finder overhaul, redesigned Smart Album Builder, collapsed-ribbon flyouts, and USB MTP/PTP import hardening)—are documented in [`RELEASES.md`](../RELEASES.md), [`docs/ARCHITECTURE.md`](ARCHITECTURE.md), and [`docs/editing_engine.md`](editing_engine.md).
 
 ---
 
 ## Longer-Term / Unscheduled Ideas
 
+* **Image Basket (Temporary Cross-Folder Holding Tray):** Progressive-disclosure collapsible bottom tray (100% hidden until populated, reusing `BottomFilmstripDock` / `CompareFilmstripBar` visual grammar) for collecting photos across folders, dates, and searches without creating a permanent Album—with direct **Compare**, **Create ▸**, **Export / Resize…**, **Save as Album…**, and **Clear** actions.
+* **Portable Edition (`.zip`):** `portable.flag` / `--portable` mode storing `settings.ini`, `db/`, `addons/`, and `logs/` next to the `.exe`, published alongside the Inno Setup installer on GitHub Releases.
+* **Free Open-Source Code Signing (`SignPath.io`):** Removes the Windows SmartScreen "Unknown publisher" warning and can shave seconds off Windows Defender cold-boot scanning on the installed `.exe`.
+* **Winget & Scoop Package Manifests:** Submit `EssentialsPhotoGallery` to `winget` (installer) and `scoop` (once the portable `.zip` exists) for one-command installs and updates.
+* **Optional Manual Stacking & Custom Auto-Stack Rules *(Opt-In)*:** Revisit manual stacking (`Stack Selected` / `Unstack` / `Set as Stack Cover`) and tunable auto-stacking time thresholds strictly as an opt-in advanced toggle in *Options → General* (right-click only, hidden by default) so it never clutters the core UI or competes with Albums.
+* **Color Labels (`xmp:Label`) *(Opt-In)*:** Standard Lightroom/digiKam-compatible color labels alongside stars and Pick/Reject flags, optionally enabled in *Options* (hidden by default; renders only an unobtrusive color dot on thumbnails when active).
+* **Zero-Cable Local Phone Transfer (LAN QR Upload):** Optional local-Wi-Fi upload mode inside the Import Workspace spinning up a temporary local web page + QR code so users can beam photos straight from a phone browser into EPG's duplicate-checked Import pipeline with no native mobile app or cloud account required.
 * **Year in Review Enhancements:** Additional slide templates, highlights curation, and Google Photos–inspired storytelling touches.
 * **Quick Batch Crop:** Synchronized cropping workflow across a large group of images.
 * **AI Upscaler (Optional ONNX Add-on):** Local upscaling tool similar in spirit to Upscayl, delivered as an optional downloadable add-on.
@@ -30,11 +27,9 @@ This document tracks **genuinely unbuilt future enhancements** for **Essentials 
 * **"On This Day" Memories & Automatic Smart Album Examples *(Low Priority)*:** Optional showcase inside **Smart Albums** view without cluttering the main Thumbnail Grid.
 * **Ultra HDR (Gain Map JPEG) Badge & Edit Warning:** MPF offset preservation during XMP write-back shipped in `v0.41.0`; remaining future work covers detecting ISO 21496-1 / Ultra HDR gain maps, showing a subtle HDR badge, and warning before SDR-flattening edits.
 * **Animated AVIF & APNG Playback:** Multi-frame playback in Single Image View via Pillow / `pillow-heif` frame iteration (low priority).
-* **Color Labels (`xmp:Label`):** Standard Lightroom/digiKam-compatible color labels alongside stars and Pick/Reject flags, if culling workflows ever call for them.
 
 ### Maintenance / Performance Backlog
 
-* **`media_viewer.py` Modular Split Part 2:** Extract `viewer_markup_controller.py` and `viewer_face_tagging.py` to bring `media_viewer.py` well under 9,000 LOC.
 * **Ribbon Split Part 2 (Lazy Contextual Tabs):** Lazy-build the 7 hidden contextual ribbon tabs to trim another ~300–500 ms off startup.
 
 ---
@@ -43,9 +38,8 @@ This document tracks **genuinely unbuilt future enhancements** for **Essentials 
 
 The following previously proposed ideas have been **removed or placed on hold for rethinking** to keep Essentials Photo Gallery fast, clean, and easy to understand:
 
-* **Info Pane Suggested AI Subject Tags:** *Removed / Rethink.* Surfacing automatic AI tag suggestions inside the Info dock adds unnecessary clutter when Smart Search and the 70-concept AI Subjects catalog (`MobileCLIP2-S2`) already find subjects directly without per-photo accept/dismiss noise.
+* **Info Pane Suggested AI Subject Tags:** *Removed / Rethink.* Surfacing automatic AI tag suggestions inside the Info dock adds unnecessary clutter when Smart Search and the 100-concept AI Subjects catalog (`MobileCLIP2-S2`) already find subjects directly without per-photo accept/dismiss noise.
 * **4th AI Conceptual Similarity Mode inside `Find Duplicates`:** *Removed.* Putting conceptual/semantic similarity inside Duplicate Finder confuses "exact/burst duplicates to delete" with "similar-looking scenes to explore." Instead, `Find Duplicates` stays focused on fast cached `media_signatures` + sharpness-aware keeper picking, while `Find Similar` (right-click) transparently blends `MobileCLIP2-S2` semantic embeddings behind the scenes.
-* **Manual Stack Creation UI:** *Removed.* Previously prototyped and removed because it added extra dropdown complexity and overlapped confusingly with Albums.
 * **RAW Display Preference:** *Retired.* Automatic 100%+ RAW zoom demosaicing (`raw_zoom_helper.py`) now upgrades soft embedded camera previews to full sensor demosaic on demand with zero UI clutter.
 * **Semantic Masking Phase 2 (`MobileSAM` / `EdgeSAM` + `sam3_presets.bin`):** *Removed / Rethink.* Heavy model footprint and complex Lightroom-style masking UX that goes beyond WLPG's clean, approachable editing philosophy.
 * **Portable `.epgbackup` Catalog Bundles:** *Removed / Rethink.* High maintenance and path-remapping edge-case complexity relative to standard folder/sidecar backup workflows.

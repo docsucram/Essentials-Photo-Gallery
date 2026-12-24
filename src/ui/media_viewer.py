@@ -223,6 +223,17 @@ from src.imaging.opencv_engine import (
 
 from src.ui import viewer_retouch_controller as _retouch_ctrl
 from src.ui import viewer_save_helper as _save_helper
+from src.ui import viewer_markup_controller as _markup_ctrl
+from src.ui import viewer_face_tagging as _face_ctrl
+from src.ui.viewer_face_tagging import (
+    _InlineFaceNamePopup,
+    _FaceNameBadgeItem,
+    _FaceHoverRegionItem,
+    _FaceAdjustToolbar,
+    _FaceTagTargetBoxItem,
+    _PersonPopupRowButton,
+    _TagSomeonePopup,
+)
 from src.ui.viewer_retouch_controller import PixelArrayUndoCommand
 from src.ui.viewer_save_helper import RevertToOriginalUndoCommand
 
@@ -237,784 +248,14 @@ def pil_to_qimage(pil_img: Image.Image) -> QImage:
     return qimg.copy()
 
 
-class _InlineFaceNamePopup(QFrame):
-    """
-    Inline floating popup with QLineEdit + QCompleter directly below an unknown
-    or suggested face on the canvas, allowing instant naming without moving the mouse.
-    """
 
-    name_committed = Signal(int, str)  # (face_id, person_name)
-    cancelled = Signal()
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("InlineFaceNamePopup")
-        self.setFixedHeight(26)
-        self.setMinimumWidth(165)
-        self.setStyleSheet(
-            """
-            QFrame#InlineFaceNamePopup {
-                background: #FFFFFF;
-                border: 1.5px solid #2979CC;
-                border-radius: 3px;
-            }
-            QLineEdit {
-                background: transparent;
-                border: none;
-                font-family: 'Segoe UI';
-                font-size: 9pt;
-                color: #1E395B;
-                padding: 1px 4px;
-            }
-            """
-        )
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(4, 1, 4, 1)
-        layout.setSpacing(2)
 
-        self.txt_name = QLineEdit(self)
-        self.txt_name.setObjectName("InlineFaceNameInput")
-        self.txt_name.setPlaceholderText("Who is this?")
-        self.completer = QCompleter(self)
-        self.completer.setCaseSensitivity(Qt.CaseInsensitive)
-        self.completer.setFilterMode(Qt.MatchContains)
-        self.txt_name.setCompleter(self.completer)
-        self.txt_name.returnPressed.connect(self._on_commit)
-        self.completer.activated[str].connect(self._on_completer_activated)
-        layout.addWidget(self.txt_name, 1)
 
-        self.btn_done = QPushButton(self)
-        self.btn_done.setIcon(make_symbol_icon("check", 14))
-        self.btn_done.setFixedSize(20, 20)
-        self.btn_done.setCursor(Qt.PointingHandCursor)
-        self.btn_done.setToolTip("Save name (Enter)")
-        self.btn_done.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 2px; }"
-            "QPushButton:hover { background: #E8F5E9; border: 1px solid #A5D6A7; }"
-            "QPushButton:pressed { background: #C8E6C9; }"
-        )
-        self.btn_done.clicked.connect(self._on_commit)
-        layout.addWidget(self.btn_done)
 
-        self.btn_cancel = QPushButton(self)
-        self.btn_cancel.setIcon(make_symbol_icon("cross", 14))
-        self.btn_cancel.setFixedSize(20, 20)
-        self.btn_cancel.setCursor(Qt.PointingHandCursor)
-        self.btn_cancel.setToolTip("Cancel (Esc)")
-        self.btn_cancel.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 2px; }"
-            "QPushButton:hover { background: #FFEBEE; border: 1px solid #FFCDD2; }"
-            "QPushButton:pressed { background: #FFCDD2; }"
-        )
-        self.btn_cancel.clicked.connect(self._on_cancel)
-        layout.addWidget(self.btn_cancel)
 
-        self.current_face_id: int | None = None
-        self._target_badge: Any | None = None
-        self._is_dark: bool = False
-        self._theme_name: str | None = None
-        self.set_dark_mode(False)
-        self.hide()
 
-    def set_dark_mode(self, is_dark: bool, theme_name: str | None = None) -> None:
-        from src.ui.theme_tokens import get_theme_tokens
 
-        self._is_dark = bool(is_dark)
-        if theme_name is not None:
-            self._theme_name = theme_name
-        tok = get_theme_tokens(self._theme_name, is_dark=self._is_dark)
-        text_col = tok.text_primary
-        bg_col = tok.bg_elevated if tok.is_dark else "#FFFFFF"
-        border_col = tok.accent if tok.is_dark else "#2979CC"
-        self.setStyleSheet(
-            f"""
-            QFrame#InlineFaceNamePopup {{
-                background: {bg_col};
-                border: 1.5px solid {border_col};
-                border-radius: {tok.radius_sm}px;
-            }}
-            QLineEdit#InlineFaceNameInput,
-            QLineEdit#InlineFaceNameInput:focus {{
-                background: transparent;
-                border: none;
-                font-family: 'Segoe UI';
-                font-size: 9pt;
-                color: {text_col};
-                selection-background-color: {tok.selection_bg};
-                selection-color: {tok.selection_text};
-                padding: 1px 4px;
-            }}
-            """
-        )
-        line_ss = (
-            f"QLineEdit#InlineFaceNameInput, QLineEdit#InlineFaceNameInput:focus {{"
-            f" background: transparent; border: none; font-family: 'Segoe UI';"
-            f" font-size: 9pt; color: {text_col};"
-            f" selection-background-color: {tok.selection_bg};"
-            f" selection-color: {tok.selection_text}; padding: 1px 4px; }}"
-        )
-        self.txt_name.setStyleSheet(line_ss)
-        pal = self.txt_name.palette()
-        pal.setColor(QPalette.ColorRole.Text, QColor(text_col))
-        pal.setColor(QPalette.ColorRole.WindowText, QColor(text_col))
-        pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(tok.text_secondary))
-        pal.setColor(QPalette.ColorRole.Base, QColor(bg_col))
-        self.txt_name.setPalette(pal)
-
-        if tok.is_dark:
-            self.btn_done.setStyleSheet(
-                f"QPushButton {{ background: transparent; border: 1px solid transparent; border-radius: 2px; }}"
-                f"QPushButton:hover {{ background: {tok.bg_hover}; border: 1px solid {tok.success}; }}"
-                f"QPushButton:pressed {{ background: {tok.selection_bg}; }}"
-            )
-            self.btn_cancel.setStyleSheet(
-                f"QPushButton {{ background: transparent; border: 1px solid transparent; border-radius: 2px; }}"
-                f"QPushButton:hover {{ background: {tok.bg_hover}; border: 1px solid {tok.danger}; }}"
-                f"QPushButton:pressed {{ background: {tok.selection_bg}; }}"
-            )
-        else:
-            self.btn_done.setStyleSheet(
-                "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 2px; }"
-                "QPushButton:hover { background: #E8F5E9; border: 1px solid #A5D6A7; }"
-                "QPushButton:pressed { background: #C8E6C9; }"
-            )
-            self.btn_cancel.setStyleSheet(
-                "QPushButton { background: transparent; border: 1px solid transparent; border-radius: 2px; }"
-                "QPushButton:hover { background: #FFEBEE; border: 1px solid #FFCDD2; }"
-                "QPushButton:pressed { background: #FFCDD2; }"
-            )
-
-        popup_view = self.completer.popup()
-        if popup_view is not None:
-            popup_view.setStyleSheet(
-                f"QAbstractItemView {{"
-                f" background: {bg_col}; color: {text_col};"
-                f" border: 1px solid {tok.border_subtle};"
-                f" selection-background-color: {tok.selection_bg};"
-                f" selection-color: {tok.selection_text}; }}"
-            )
-
-    def keyPressEvent(self, event) -> None:
-        if event.key() == Qt.Key_Escape:
-            self._on_cancel()
-            event.accept()
-            return
-        super().keyPressEvent(event)
-
-    def set_people_list(self, names: list[str]) -> None:
-        model = QStringListModel(names, self.completer)
-        self.completer.setModel(model)
-
-    def popup_at(
-        self,
-        face_id: int,
-        pos_view: QPoint,
-        initial_text: str = "",
-        target_badge: Any | None = None,
-        unlinked_names: list[str] | None = None,
-    ) -> None:
-        self.current_face_id = face_id
-        self._target_badge = target_badge
-        if self._target_badge is not None:
-            self._target_badge.setVisible(False)
-        self.txt_name.setText(initial_text)
-        self.txt_name.selectAll()
-
-        if hasattr(self, "_quick_btns"):
-            for b in self._quick_btns:
-                b.deleteLater()
-        self._quick_btns = []
-
-        cands = [c.strip() for c in (unlinked_names or []) if c and c.strip()]
-        if cands:
-            from src.ui.theme_tokens import get_theme_tokens
-
-            tok = get_theme_tokens(self._theme_name, is_dark=self._is_dark)
-            q_bg = tok.bg_card if tok.is_dark else "#E8F4FD"
-            q_bdr = tok.border_subtle if tok.is_dark else "#70A6E8"
-            q_fg = tok.text_primary if tok.is_dark else "#104C8A"
-            q_hover = tok.bg_hover if tok.is_dark else "#D0E8FC"
-            q_hover_bdr = tok.accent if tok.is_dark else "#2979CC"
-            for cand in cands[:2]:
-                btn = QPushButton(f"Link {cand}", self)
-                btn.setFixedHeight(20)
-                btn.setCursor(Qt.PointingHandCursor)
-                btn.setToolTip(f"Link detected face to tagged person '{cand}'")
-                btn.setStyleSheet(
-                    f"""
-                    QPushButton {{
-                        background: {q_bg};
-                        border: 1px solid {q_bdr};
-                        border-radius: 2px;
-                        color: {q_fg};
-                        font-family: 'Segoe UI';
-                        font-size: 8pt;
-                        font-weight: 600;
-                        padding: 0 4px;
-                    }}
-                    QPushButton:hover {{
-                        background: {q_hover};
-                        border-color: {q_hover_bdr};
-                    }}
-                    """
-                )
-                btn.clicked.connect(lambda _, c=cand: self._on_quick_link(c))
-                self.layout().insertWidget(self.layout().indexOf(self.btn_done), btn)
-                self._quick_btns.append(btn)
-
-        self.adjustSize()
-        w = max(180, self.sizeHint().width())
-        self.resize(w, 26)
-        # Position popup directly centered over where the badge was
-        self.move(pos_view.x() - w // 2, pos_view.y() - 13)
-        self.show()
-        self.raise_()
-        self.txt_name.setFocus()
-
-    def _on_quick_link(self, person_name: str) -> None:
-        if person_name and self.current_face_id is not None:
-            fid = self.current_face_id
-            self.hide()
-            self.name_committed.emit(fid, person_name)
-
-    def _on_commit(self) -> None:
-        name = self.txt_name.text().strip()
-        if name and self.current_face_id is not None:
-            fid = self.current_face_id
-            self.hide()
-            self.name_committed.emit(fid, name)
-        else:
-            self._on_cancel()
-
-    def _on_completer_activated(self, text: str) -> None:
-        if text.strip() and self.current_face_id is not None:
-            fid = self.current_face_id
-            self.hide()
-            self.name_committed.emit(fid, text.strip())
-
-    def _on_cancel(self) -> None:
-        self.hide()
-        if self._target_badge is not None:
-            self._target_badge.setVisible(True)
-            self._target_badge = None
-        self.cancelled.emit()
-
-
-class _FaceNameBadgeItem(QGraphicsItem):
-    """
-    Zoom-independent WLPG face name pill rendered directly below the bottom center
-    of a face rectangle.
-    Uses ItemIgnoresTransformations so the text is always a crisp 9.5pt Segoe UI pill
-    regardless of photo resolution or zoom level.
-    Supports confirmed faces, unconfirmed suggestions, and detected unknown faces.
-    """
-
-    def __init__(
-        self,
-        name: str,
-        person_id: int | None = None,
-        face_id: int | None = None,
-        state: int = 1,
-        is_suggestion: bool = False,
-        is_unknown: bool = False,
-        viewer: Any | None = None,
-    ) -> None:
-        super().__init__()
-        self.name = str(name or "")
-        self.person_id = person_id
-        self.face_id = face_id
-        self.state = int(state)
-        self.is_suggestion = bool(is_suggestion)
-        self.is_unknown = bool(is_unknown)
-        self.viewer = viewer
-        self.highlighted: bool = False
-        self.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
-        self.setZValue(15)
-        self._font = QFont("Segoe UI", 10, QFont.DemiBold)
-        fm = QFontMetrics(self._font)
-        disp_txt = f"{self.name}?" if self.is_suggestion else self.name
-        text_w = max(32, fm.horizontalAdvance(disp_txt))
-        extra_w = 68 if self.is_suggestion else 22
-        self._pill_w = float(text_w + extra_w)
-        self._pill_h = float(max(24, fm.height() + 6))
-        self.setCursor(Qt.PointingHandCursor)
-        self.setAcceptHoverEvents(True)
-        self.sensor: Any | None = None
-
-    def setText(self, text: str) -> None:
-        self.prepareGeometryChange()
-        self.name = str(text or "")
-        fm = QFontMetrics(self._font)
-        disp_txt = f"{self.name}?" if self.is_suggestion else self.name
-        text_w = max(32, fm.horizontalAdvance(disp_txt))
-        extra_w = 68 if self.is_suggestion else 22
-        self._pill_w = float(text_w + extra_w)
-        self._pill_h = float(max(24, fm.height() + 6))
-        self.update()
-
-    def text(self) -> str:
-        return self.name
-
-    def set_highlighted(self, highlighted: bool) -> None:
-        if self.highlighted != highlighted:
-            self.highlighted = highlighted
-            self.update()
-
-    def boundingRect(self) -> QRectF:
-        return QRectF(-self._pill_w / 2.0 - 2.0, 2.0, self._pill_w + 4.0, self._pill_h + 6.0)
-
-    def hoverEnterEvent(self, event) -> None:
-        sensor = getattr(self, "sensor", None)
-        if sensor is not None:
-            if hasattr(sensor, "_leave_timer"):
-                sensor._leave_timer.stop()
-            for it in getattr(sensor, "related_items", []):
-                it.setVisible(True)
-        super().hoverEnterEvent(event)
-
-    def hoverLeaveEvent(self, event) -> None:
-        sensor = getattr(self, "sensor", None)
-        if sensor is not None and hasattr(sensor, "_leave_timer"):
-            sensor._leave_timer.start(250)
-        super().hoverLeaveEvent(event)
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton and self.viewer is not None and self.face_id is not None:
-            if self.is_unknown:
-                event.accept()
-                badge_center_scene = self.mapToScene(QPointF(0, self._pill_h * 0.5))
-                vp_pos = self.viewer.graphics_view.mapFromScene(badge_center_scene)
-                self.viewer.prompt_inline_name_face(self.face_id, vp_pos, initial_text="", target_badge=self)
-                return
-            elif self.is_suggestion:
-                pos_x = event.pos().x()
-                half_w = self._pill_w / 2.0
-                if pos_x >= half_w - 28.0:
-                    event.accept()
-                    self.viewer.face_suggestion_rejected.emit(self.person_id or 0, self.face_id)
-                    return
-                elif pos_x >= half_w - 56.0:
-                    event.accept()
-                    self.viewer.face_suggestion_confirmed.emit(self.person_id or 0, self.face_id)
-                    return
-                else:
-                    event.accept()
-                    badge_center_scene = self.mapToScene(QPointF(0, self._pill_h * 0.5))
-                    vp_pos = self.viewer.graphics_view.mapFromScene(badge_center_scene)
-                    pname = self.name.split("?")[0].strip()
-                    self.setVisible(False)
-                    self.viewer.prompt_inline_name_face(self.face_id, vp_pos, initial_text=pname, target_badge=self)
-                    return
-            else:
-                # Confirmed person tag: clicking allows directly editing or retagging the name
-                event.accept()
-                badge_center_scene = self.mapToScene(QPointF(0, self._pill_h * 0.5))
-                vp_pos = self.viewer.graphics_view.mapFromScene(badge_center_scene)
-                self.setVisible(False)
-                self.viewer.prompt_inline_name_face(self.face_id, vp_pos, initial_text=self.name, target_badge=self)
-                return
-        super().mousePressEvent(event)
-
-    def paint(self, painter: QPainter, _option, _widget=None) -> None:
-        if not self.name:
-            return
-        painter.save()
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        rect = QRectF(-self._pill_w / 2.0, 4.0, self._pill_w, self._pill_h)
-
-        # Subtle drop shadow
-        shadow_rect = rect.translated(0.0, 1.0)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 75))
-        painter.drawRoundedRect(shadow_rect, 4.0, 4.0)
-
-        # Pill background & border
-        if self.highlighted:
-            painter.setBrush(QColor("#D8EAFD"))
-            painter.setPen(QPen(QColor("#2979CC"), 1.4))
-        elif self.is_unknown:
-            painter.setBrush(QColor("#FFFFFF"))
-            pen = QPen(QColor("#70A6E8"), 1.2, Qt.DashLine)
-            painter.setPen(pen)
-        elif self.is_suggestion:
-            painter.setBrush(QColor("#F0F8FF"))
-            pen = QPen(QColor("#00B4D8"), 1.2, Qt.DashLine)
-            painter.setPen(pen)
-        else:
-            painter.setBrush(QColor(238, 242, 247, 245))
-            painter.setPen(QPen(QColor("#7A8A99"), 1.0))
-        painter.drawRoundedRect(rect, 3.5, 3.5)
-
-        painter.setFont(self._font)
-        half_w = self._pill_w / 2.0
-        if self.is_suggestion:
-            # Draw suggestion name with question mark on the left, with full margin so '?' is never cut off
-            disp_txt = f"{self.name}?" if not self.name.endswith("?") else self.name
-            fm = QFontMetrics(self._font)
-            text_w = fm.horizontalAdvance(disp_txt)
-            text_rect = QRectF(-half_w + 10.0, 4.0, text_w + 16.0, self._pill_h)
-            painter.setPen(QColor("#0B3D91"))
-            painter.drawText(text_rect, Qt.AlignVCenter | Qt.AlignLeft, disp_txt)
-
-            # Vector green checkmark icon
-            btn_check_center = QPointF(half_w - 40.0, 4.0 + self._pill_h * 0.5)
-            painter.setPen(QPen(QColor("#2E7D32"), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            painter.drawLine(
-                QPointF(btn_check_center.x() - 4.5, btn_check_center.y()),
-                QPointF(btn_check_center.x() - 1.5, btn_check_center.y() + 3.5),
-            )
-            painter.drawLine(
-                QPointF(btn_check_center.x() - 1.5, btn_check_center.y() + 3.5),
-                QPointF(btn_check_center.x() + 4.5, btn_check_center.y() - 3.5),
-            )
-
-            # Vector red cross icon
-            btn_cross_center = QPointF(half_w - 16.0, 4.0 + self._pill_h * 0.5)
-            painter.setPen(QPen(QColor("#C50F1F"), 1.8, Qt.SolidLine, Qt.RoundCap))
-            painter.drawLine(
-                QPointF(btn_cross_center.x() - 3.5, btn_cross_center.y() - 3.5),
-                QPointF(btn_cross_center.x() + 3.5, btn_cross_center.y() + 3.5),
-            )
-            painter.drawLine(
-                QPointF(btn_cross_center.x() + 3.5, btn_cross_center.y() - 3.5),
-                QPointF(btn_cross_center.x() - 3.5, btn_cross_center.y() + 3.5),
-            )
-        elif self.is_unknown:
-            painter.setPen(QColor("#1A5FB4"))
-            painter.drawText(rect, Qt.AlignCenter, self.name)
-        else:
-            painter.setPen(QColor("#111111"))
-            painter.drawText(rect, Qt.AlignCenter, self.name)
-        painter.restore()
-
-
-class _FaceHoverRegionItem(QGraphicsRectItem):
-    """Transparent sensor that detects mouse hover over a face region to reveal face boxes and badges."""
-
-    def __init__(
-        self,
-        rect: QRectF,
-        viewer: "SingleMediaViewer",
-        related_items: list[QGraphicsItem],
-        person_id: int | None,
-        region_data: dict | None = None,
-    ) -> None:
-        super().__init__(rect)
-        self.viewer = viewer
-        self.related_items = related_items
-        self.person_id = person_id
-        self.region_data = region_data or {}
-        self.related_badge: _FaceNameBadgeItem | None = None
-        self._leave_timer = QTimer(self.viewer if isinstance(self.viewer, QWidget) else None)
-        self._leave_timer.setSingleShot(True)
-        self._leave_timer.timeout.connect(self._do_leave_hide)
-        self.setAcceptHoverEvents(True)
-        self.setAcceptedMouseButtons(Qt.LeftButton | Qt.RightButton)
-        self.setPen(QPen(Qt.NoPen))
-        self.setBrush(QBrush(QColor(0, 0, 0, 1)))
-        self.setZValue(3)
-
-    def hoverEnterEvent(self, event) -> None:
-        if hasattr(self.viewer, "is_in_edit_mode") and self.viewer.is_in_edit_mode():
-            return
-        if hasattr(self, "_leave_timer"):
-            self._leave_timer.stop()
-        popup = getattr(self.viewer, "_inline_name_popup", None)
-        popup_fid = popup.current_face_id if (popup is not None and popup.isVisible()) else None
-        for it in self.related_items:
-            if isinstance(it, _FaceNameBadgeItem) and popup_fid is not None and it.face_id == popup_fid:
-                continue
-            it.setVisible(True)
-        super().hoverEnterEvent(event)
-
-    def hoverLeaveEvent(self, event) -> None:
-        self._leave_timer.start(250)
-        super().hoverLeaveEvent(event)
-
-    def _do_leave_hide(self) -> None:
-        fid = self.region_data.get("face_id") or self.region_data.get("region_id")
-        is_highlighted = (
-            (self.person_id is not None and getattr(self.viewer, "_highlighted_person_id", None) == self.person_id)
-            or (fid is not None and getattr(self.viewer, "_highlighted_region_id", None) == fid)
-        )
-        if not is_highlighted:
-            if self.related_badge is not None and self.related_badge.isUnderMouse():
-                return
-            if self.isUnderMouse():
-                return
-            for it in self.related_items:
-                it.setVisible(False)
-
-    def mousePressEvent(self, event) -> None:
-        if hasattr(self.viewer, "is_in_edit_mode") and self.viewer.is_in_edit_mode():
-            super().mousePressEvent(event)
-            return
-        if event.button() == Qt.LeftButton:
-            reg = self.region_data
-            fid = reg.get("face_id") or reg.get("region_id")
-            pname = reg.get("person_name") or reg.get("name")
-            st = reg.get("state", 1 if reg.get("person_id") else 0)
-            if fid is not None and (st == 0 or not pname):
-                event.accept()
-                badge_item = next((it for it in self.related_items if isinstance(it, _FaceNameBadgeItem)), None)
-                if badge_item is not None:
-                    badge_center_scene = badge_item.mapToScene(QPointF(0, badge_item._pill_h * 0.5))
-                    vp_pos = self.viewer.graphics_view.mapFromScene(badge_center_scene)
-                    self.viewer.prompt_inline_name_face(fid, vp_pos, initial_text=pname or "", target_badge=badge_item)
-                else:
-                    r = self.rect()
-                    bot_center = QPointF(r.center().x(), r.bottom())
-                    vp_pos = self.viewer.graphics_view.mapFromScene(bot_center)
-                    self.viewer.prompt_inline_name_face(fid, vp_pos, initial_text=pname or "")
-                return
-        super().mousePressEvent(event)
-
-    def contextMenuEvent(self, event) -> None:
-        if hasattr(self.viewer, "is_in_edit_mode") and self.viewer.is_in_edit_mode():
-            event.ignore()
-            return
-        event.accept()
-        self.viewer.show_face_region_context_menu(
-            event.screenPos(), self.region_data, self.person_id
-        )
-
-
-class _FaceAdjustToolbar(QFrame):
-    """Floating Aero action pill shown when interactively adjusting a face bounding box."""
-
-    saved = Signal()
-    cancelled = Signal()
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("FaceAdjustToolbar")
-        self._theme_name: str | None = None
-        self._is_dark: bool = False
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 4, 8, 4)
-        layout.setSpacing(6)
-
-        lbl = QLabel("Adjust face box:", self)
-        layout.addWidget(lbl)
-
-        btn_save = QPushButton("✓ Done", self)
-        btn_save.setObjectName("AdjustSaveBtn")
-        btn_save.setCursor(Qt.PointingHandCursor)
-        btn_save.setToolTip("Save new bounding box (Enter)")
-        btn_save.clicked.connect(self.saved.emit)
-        layout.addWidget(btn_save)
-
-        btn_cancel = QPushButton("✕ Cancel", self)
-        btn_cancel.setObjectName("AdjustCancelBtn")
-        btn_cancel.setCursor(Qt.PointingHandCursor)
-        btn_cancel.setToolTip("Cancel adjustment (Esc)")
-        btn_cancel.clicked.connect(self.cancelled.emit)
-        layout.addWidget(btn_cancel)
-        self.apply_theme_mode(is_dark=False)
-        self.adjustSize()
-
-    def apply_theme_mode(self, theme_name: str | None = None, *, is_dark: bool | None = None) -> None:
-        from src.ui.media_viewer_theme import face_adjust_toolbar_qss
-        from src.ui.theme_tokens import get_theme_tokens
-
-        if theme_name is not None:
-            self._theme_name = theme_name
-        if is_dark is not None:
-            self._is_dark = bool(is_dark)
-        tok = get_theme_tokens(self._theme_name, is_dark=self._is_dark)
-        self._is_dark = tok.is_dark
-        self.setStyleSheet(face_adjust_toolbar_qss(tok))
-
-
-class _FaceTagTargetBoxItem(QGraphicsItem):
-    """
-    Interactive WLPG manual face tagging box with thick white corner brackets
-    for face region tagging.
-    Can be dragged by its interior or resized by its corners/edges.
-    """
-
-    def __init__(
-        self,
-        rect: QRectF,
-        image_bounds: QRectF,
-        on_changed_callback=None,
-        on_changed=None,
-    ) -> None:
-        super().__init__()
-        self._rect = QRectF(rect)
-        self._image_bounds = QRectF(image_bounds)
-        self._on_changed = on_changed if on_changed is not None else on_changed_callback
-        self._drag_mode: str | None = None
-        self._drag_start_scene = QPointF()
-        self._drag_start_rect = QRectF()
-        self.setAcceptHoverEvents(True)
-        self.setAcceptedMouseButtons(Qt.LeftButton)
-        self.setZValue(25)
-
-    def rect(self) -> QRectF:
-        return QRectF(self._rect)
-
-    def setRect(self, rect: QRectF) -> None:
-        self.prepareGeometryChange()
-        self._rect = self._clamp_rect(rect)
-        self.update()
-        if self._on_changed is not None:
-            self._on_changed()
-
-    set_rect = setRect
-
-    def _clamp_rect(self, r: QRectF) -> QRectF:
-         r = r.normalized()
-         ib = self._image_bounds
-         if ib.isEmpty():
-             return r
-         min_sz = max(16.0, min(ib.width(), ib.height()) * 0.03)
-         w = max(min_sz, min(r.width(), ib.width()))
-         h = max(min_sz, min(r.height(), ib.height()))
-         x = max(ib.left(), min(r.left(), ib.right() - w))
-         y = max(ib.top(), min(r.top(), ib.bottom() - h))
-         return QRectF(x, y, w, h)
-
-    def boundingRect(self) -> QRectF:
-        pad = 24.0
-        return self._rect.adjusted(-pad, -pad, pad, pad)
-
-    def _hit_mode(self, pos: QPointF) -> str | None:
-        r = self._rect
-        # Scale tolerance by view zoom so handles are easy to grab at any resolution
-        tol = max(10.0, min(r.width(), r.height()) * 0.16)
-        near_l = abs(pos.x() - r.left()) <= tol
-        near_r = abs(pos.x() - r.right()) <= tol
-        near_t = abs(pos.y() - r.top()) <= tol
-        near_b = abs(pos.y() - r.bottom()) <= tol
-        in_x = (r.left() - tol) <= pos.x() <= (r.right() + tol)
-        in_y = (r.top() - tol) <= pos.y() <= (r.bottom() + tol)
-
-        if near_t and near_l:
-            return "tl"
-        if near_t and near_r:
-            return "tr"
-        if near_b and near_l:
-            return "bl"
-        if near_b and near_r:
-            return "br"
-        if near_l and in_y:
-            return "l"
-        if near_r and in_y:
-            return "r"
-        if near_t and in_x:
-            return "t"
-        if near_b and in_x:
-            return "b"
-        if r.contains(pos):
-            return "move"
-        return None
-
-    def hoverMoveEvent(self, event) -> None:
-        mode = self._hit_mode(event.pos())
-        cursors = {
-            "tl": Qt.SizeFDiagCursor,
-            "br": Qt.SizeFDiagCursor,
-            "tr": Qt.SizeBDiagCursor,
-            "bl": Qt.SizeBDiagCursor,
-            "l": Qt.SizeHorCursor,
-            "r": Qt.SizeHorCursor,
-            "t": Qt.SizeVerCursor,
-            "b": Qt.SizeVerCursor,
-            "move": Qt.SizeAllCursor,
-        }
-        if mode in cursors:
-            self.setCursor(cursors[mode])
-        else:
-            self.unsetCursor()
-        super().hoverMoveEvent(event)
-
-    def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.LeftButton:
-            mode = self._hit_mode(event.pos())
-            if mode is not None:
-                self._drag_mode = mode
-                self._drag_start_scene = event.scenePos()
-                self._drag_start_rect = QRectF(self._rect)
-                event.accept()
-                return
-        event.ignore()
-
-    def mouseMoveEvent(self, event) -> None:
-        if not self._drag_mode:
-            super().mouseMoveEvent(event)
-            return
-        delta = event.scenePos() - self._drag_start_scene
-        r = QRectF(self._drag_start_rect)
-        min_sz = max(16.0, min(self._image_bounds.width(), self._image_bounds.height()) * 0.03)
-        m = self._drag_mode
-        if m == "move":
-            r.translate(delta)
-        else:
-            if "l" in m:
-                r.setLeft(min(r.right() - min_sz, r.left() + delta.x()))
-            if "r" in m:
-                r.setRight(max(r.left() + min_sz, r.right() + delta.x()))
-            if "t" in m:
-                r.setTop(min(r.bottom() - min_sz, r.top() + delta.y()))
-            if "b" in m:
-                r.setBottom(max(r.top() + min_sz, r.bottom() + delta.y()))
-        self.setRect(r)
-        event.accept()
-
-    def mouseReleaseEvent(self, event) -> None:
-        if self._drag_mode:
-            self._drag_mode = None
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-    def paint(self, painter: QPainter, _option, _widget=None) -> None:
-        painter.save()
-        r = self._rect
-
-        # 1. Outer dark shadow border + crisp inner white border (cosmetic so thickness is zoom-invariant)
-        shadow_pen = QPen(QColor(0, 0, 0, 165), 3.0)
-        shadow_pen.setCosmetic(True)
-        painter.setPen(shadow_pen)
-        painter.setBrush(Qt.NoBrush)
-        painter.drawRect(r)
-
-        thin_white = QPen(QColor(255, 255, 255, 210), 1.4)
-        thin_white.setCosmetic(True)
-        painter.setPen(thin_white)
-        painter.drawRect(r)
-
-        # 2. Thick white L-shaped corner brackets
-        arm = max(6.0, min(r.width(), r.height()) * 0.22)
-        path = QPainterPath()
-        # Top-Left
-        path.moveTo(r.left(), r.top() + arm)
-        path.lineTo(r.left(), r.top())
-        path.lineTo(r.left() + arm, r.top())
-        # Top-Right
-        path.moveTo(r.right() - arm, r.top())
-        path.lineTo(r.right(), r.top())
-        path.lineTo(r.right(), r.top() + arm)
-        # Bottom-Left
-        path.moveTo(r.left(), r.bottom() - arm)
-        path.lineTo(r.left(), r.bottom())
-        path.lineTo(r.left() + arm, r.bottom())
-        # Bottom-Right
-        path.moveTo(r.right() - arm, r.bottom())
-        path.lineTo(r.right(), r.bottom())
-        path.lineTo(r.right(), r.bottom() - arm)
-
-        corner_shadow = QPen(QColor(0, 0, 0, 190), 5.5, Qt.SolidLine, Qt.SquareCap, Qt.MiterJoin)
-        corner_shadow.setCosmetic(True)
-        painter.setPen(corner_shadow)
-        painter.drawPath(path)
-
-        corner_white = QPen(QColor(255, 255, 255, 255), 3.5, Qt.SolidLine, Qt.SquareCap, Qt.MiterJoin)
-        corner_white.setCosmetic(True)
-        painter.setPen(corner_white)
-        painter.drawPath(path)
-        painter.restore()
 
 
 class _VirtualLightGizmoItem(QGraphicsItem):
@@ -1226,233 +467,8 @@ class _VirtualLightGizmoItem(QGraphicsItem):
         painter.restore()
 
 
-class _PersonPopupRowButton(QPushButton):
-    """Clickable row in the WLPG 'Tag someone' popup with 36x36 square face avatar and name."""
-
-    person_clicked = Signal(str)
-
-    def __init__(
-        self,
-        name: str,
-        avatar_pixmap: QPixmap,
-        parent: QWidget | None = None,
-        *,
-        theme_name: str | None = None,
-        is_dark: bool = False,
-    ) -> None:
-        super().__init__(parent)
-        self.person_name = name
-        self.setFixedHeight(42)
-        self.setCursor(Qt.PointingHandCursor)
-        hbox = QHBoxLayout(self)
-        hbox.setContentsMargins(4, 3, 6, 3)
-        hbox.setSpacing(8)
-
-        self.lbl_icon = QLabel(self)
-        self.lbl_icon.setFixedSize(36, 36)
-        self.lbl_icon.setPixmap(avatar_pixmap.scaled(36, 36, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
-        hbox.addWidget(self.lbl_icon)
-
-        self.lbl_name = QLabel(name, self)
-        hbox.addWidget(self.lbl_name, 1)
-        self.apply_theme_mode(theme_name, is_dark=is_dark)
-        self.clicked.connect(lambda: self.person_clicked.emit(self.person_name))
-
-    def apply_theme_mode(self, theme_name: str | None = None, *, is_dark: bool | None = None) -> None:
-        from src.ui.media_viewer_theme import person_popup_row_qss
-        from src.ui.theme_tokens import get_theme_tokens
-
-        tok = get_theme_tokens(theme_name, is_dark=bool(is_dark) if is_dark is not None else False)
-        btn_qss, icon_qss, lbl_qss = person_popup_row_qss(tok)
-        self.setStyleSheet(btn_qss)
-        self.lbl_icon.setStyleSheet(icon_qss)
-        self.lbl_name.setStyleSheet(lbl_qss)
 
 
-class _TagSomeonePopup(QFrame):
-    """
-    Floating WLPG 'Tag someone' card anchored beside the active face target box
-    for face region tagging.
-    Displays:
-    - 'Tag someone' blue title + '✕' close button
-    - Search QLineEdit with magnifying glass icon
-    - Scrollable list of existing people with 36x36 square face avatars + names
-    """
-
-    person_selected = Signal(str)
-    cancelled = Signal()
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("TagSomeonePopup")
-        self.setFixedSize(235, 280)
-        self._theme_name: str | None = None
-        self._is_dark: bool = False
-        self._people_data: list[dict] = []
-        self._opacity_fx = QGraphicsOpacityEffect(self)
-        self._opacity_fx.setOpacity(1.0)
-        self.setGraphicsEffect(self._opacity_fx)
-        self._fade_anim: QPropertyAnimation | None = None
-
-        vbox = QVBoxLayout(self)
-        vbox.setContentsMargins(10, 8, 10, 10)
-        vbox.setSpacing(6)
-
-        # 1. Header row: "Tag someone" + close "✕"
-        hdr = QHBoxLayout()
-        hdr.setContentsMargins(0, 0, 0, 0)
-        self.lbl_title = QLabel("Tag someone", self)
-        hdr.addWidget(self.lbl_title)
-        hdr.addStretch(1)
-
-        self.btn_close = QToolButton(self)
-        self.btn_close.setText("✕")
-        self.btn_close.setFixedSize(18, 18)
-        self.btn_close.setCursor(Qt.PointingHandCursor)
-        self.btn_close.clicked.connect(self.cancelled.emit)
-        hdr.addWidget(self.btn_close)
-        vbox.addLayout(hdr)
-
-        # 2. Search input box with magnifying glass icon
-        self._search_frame = QFrame(self)
-        self._search_frame.setObjectName("TagSomeoneSearchFrame")
-        self._search_frame.setFixedHeight(24)
-        s_hbox = QHBoxLayout(self._search_frame)
-        s_hbox.setContentsMargins(4, 1, 4, 1)
-        s_hbox.setSpacing(4)
-
-        self.txt_search = QLineEdit(self._search_frame)
-        self.txt_search.setPlaceholderText("Type a name")
-        self.txt_search.textChanged.connect(self._filter_list)
-        self.txt_search.returnPressed.connect(self._on_return_pressed)
-        s_hbox.addWidget(self.txt_search, 1)
-
-        lbl_mag = QLabel(self._search_frame)
-        lbl_mag.setFixedSize(16, 16)
-        lbl_mag.setPixmap(make_wlpg_icon("text_search", 14).pixmap(14, 14))
-        lbl_mag.setStyleSheet("border: none; background: transparent;")
-        s_hbox.addWidget(lbl_mag)
-        vbox.addWidget(self._search_frame)
-
-        # 3. Scrollable People List
-        self.scroll_area = QScrollArea(self)
-        self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setFrameShape(QFrame.NoFrame)
-        self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.list_container = QWidget(self.scroll_area)
-        self.list_layout = QVBoxLayout(self.list_container)
-        self.list_layout.setContentsMargins(2, 2, 2, 2)
-        self.list_layout.setSpacing(1)
-        self.list_layout.addStretch(1)
-        self.scroll_area.setWidget(self.list_container)
-        vbox.addWidget(self.scroll_area, 1)
-        self.apply_theme_mode(is_dark=False)
-
-    def apply_theme_mode(self, theme_name: str | None = None, *, is_dark: bool | None = None) -> None:
-        from src.ui.media_viewer_theme import tag_someone_popup_qss
-        from src.ui.theme_tokens import get_theme_tokens
-
-        if theme_name is not None:
-            self._theme_name = theme_name
-        if is_dark is not None:
-            self._is_dark = bool(is_dark)
-        tok = get_theme_tokens(self._theme_name, is_dark=self._is_dark)
-        self._is_dark = tok.is_dark
-        styles = tag_someone_popup_qss(tok)
-        self.setStyleSheet(styles["frame"])
-        self.lbl_title.setStyleSheet(styles["title"])
-        self.btn_close.setStyleSheet(styles["close"])
-        self._search_frame.setStyleSheet(styles["search_frame"])
-        self.txt_search.setStyleSheet(styles["search_input"])
-        pal = self.txt_search.palette()
-        pal.setColor(QPalette.ColorRole.Text, QColor(tok.text_primary))
-        pal.setColor(QPalette.ColorRole.WindowText, QColor(tok.text_primary))
-        pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(tok.text_secondary))
-        pal.setColor(QPalette.ColorRole.Base, QColor(tok.bg_input))
-        self.txt_search.setPalette(pal)
-        self.scroll_area.setStyleSheet(styles["scroll"])
-        self.list_container.setStyleSheet(styles["container"])
-        for row_btn in self.list_container.findChildren(_PersonPopupRowButton):
-            row_btn.apply_theme_mode(tok.name, is_dark=tok.is_dark)
-
-    def populate_people(self, people_list: list[dict]) -> None:
-        self._people_data = list(people_list)
-        self.txt_search.clear()
-        self._rebuild_rows("")
-
-    populate = populate_people
-
-    def focus_input(self) -> None:
-        self.txt_search.setFocus(Qt.ActiveWindowFocusReason)
-        self.txt_search.selectAll()
-        QTimer.singleShot(0, lambda: (self.txt_search.setFocus(Qt.ActiveWindowFocusReason), self.txt_search.selectAll()))
-
-    def showEvent(self, event: Any) -> None:
-        if getattr(self, "_fade_anim", None) is not None:
-            self._fade_anim.stop()
-        if hasattr(self, "_opacity_fx"):
-            self._opacity_fx.setOpacity(1.0)
-        super().showEvent(event)
-
-    def fade_out_and_hide(self) -> None:
-        if not self.isVisible():
-            return
-        from PySide6.QtCore import QEasingCurve, QPropertyAnimation
-
-        if getattr(self, "_fade_anim", None) is not None:
-            self._fade_anim.stop()
-        anim = QPropertyAnimation(self._opacity_fx, b"opacity", self)
-        anim.setDuration(140)
-        anim.setStartValue(float(self._opacity_fx.opacity()))
-        anim.setEndValue(0.0)
-        anim.setEasingCurve(QEasingCurve.OutCubic)
-        anim.finished.connect(self.hide)
-        self._fade_anim = anim
-        anim.start()
-
-    def _filter_list(self, text: str) -> None:
-        self._rebuild_rows(text.strip())
-
-    def _rebuild_rows(self, query: str) -> None:
-        from src.ui.people_autocomplete import rank_people_dicts
-
-        while self.list_layout.count() > 0:
-            item = self.list_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-
-        q_lower = query.lower()
-        matched = rank_people_dicts(query, self._people_data)
-        for p in matched:
-            pname = str(p.get("name", ""))
-            blob = p.get("thumbnail_blob")
-            pix = make_person_avatar_pixmap(pname, blob, size=36)
-            row_btn = _PersonPopupRowButton(
-                pname, pix, self.list_container, theme_name=self._theme_name, is_dark=self._is_dark
-            )
-            row_btn.person_clicked.connect(self.person_selected.emit)
-            self.list_layout.addWidget(row_btn)
-
-        if query and not any(str(p.get("name", "")).lower() == q_lower for p in matched):
-            pix_new = make_person_avatar_pixmap(query, None, size=36)
-            row_new = _PersonPopupRowButton(
-                query, pix_new, self.list_container, theme_name=self._theme_name, is_dark=self._is_dark
-            )
-            row_new.person_clicked.connect(self.person_selected.emit)
-            self.list_layout.addWidget(row_new)
-
-        self.list_layout.addStretch(1)
-
-    def _on_return_pressed(self) -> None:
-        text = self.txt_search.text().strip()
-        if text:
-            self.person_selected.emit(text)
-            return
-        # If search is empty and there is at least one person row, pick the first
-        if self._people_data:
-            first_name = str(self._people_data[0].get("name", "")).strip()
-            if first_name:
-                self.person_selected.emit(first_name)
 
 
 class RecipeUndoCommand(QUndoCommand):
@@ -1788,7 +804,7 @@ class SingleMediaViewer(QWidget):
         self.btn_filmstrip_toggle.setFixedSize(44, 20)
         self.btn_filmstrip_toggle.setIconSize(QSize(18, 12))
         self.btn_filmstrip_toggle.setCursor(Qt.PointingHandCursor)
-        self.btn_filmstrip_toggle.setToolTip("Show / Hide Filmstrip")
+        self.btn_filmstrip_toggle.setToolTip("Show filmstrip (Ctrl+Shift+F)")
         self.btn_filmstrip_toggle.setStyleSheet(
             "QPushButton { background-color: rgba(24, 29, 38, 235); "
             "border: 1px solid rgba(148, 163, 184, 80); border-bottom: none; "
@@ -1955,6 +971,18 @@ class SingleMediaViewer(QWidget):
         self.slider_volume.setToolTip("Volume")
         self.slider_volume.valueChanged.connect(self._on_volume_changed)
         t_hbox.addWidget(self.slider_volume)
+
+        self.btn_video_filmstrip = QPushButton(transport)
+        self.btn_video_filmstrip.setObjectName("VideoFilmstripBtn")
+        self.btn_video_filmstrip.setCheckable(True)
+        self.btn_video_filmstrip.setFocusPolicy(Qt.NoFocus)
+        self.btn_video_filmstrip.setFixedSize(24, 24)
+        self.btn_video_filmstrip.setIcon(make_wlpg_icon("filmstrip", 16))
+        self.btn_video_filmstrip.setIconSize(QSize(16, 16))
+        self.btn_video_filmstrip.setCursor(Qt.PointingHandCursor)
+        self.btn_video_filmstrip.setToolTip("Show filmstrip (Ctrl+Shift+F)")
+        self.btn_video_filmstrip.clicked.connect(self._on_filmstrip_toggle_clicked)
+        t_hbox.addWidget(self.btn_video_filmstrip)
 
         vid_vbox.addWidget(transport)
         self.media_stack.addWidget(self.video_container)
@@ -2528,120 +1556,19 @@ class SingleMediaViewer(QWidget):
         self.status_message_requested.emit(msg, timeout)
 
     def _on_markup_tool_changed(self, tool_id: str) -> None:
-        """Commits inline text and any pending element before switching markup tools."""
-        if getattr(self, "_inline_text_input", None) is not None:
-            self._commit_inline_text()
-        self._finalize_movable_markup()
-        if tool_id not in ("magnify", "magnifier"):
-            self._magnify_source_pt = None
-            self._cleanup_magnify_preview()
-        self._on_markup_settings_changed()
-        self._position_floating_toolbars()
+        return _markup_ctrl._on_markup_tool_changed(self, tool_id)
 
     def _on_magnifier_zoom_changed(self, zoom: float) -> None:
-        self._show_status(f"Magnifier Zoom: {zoom:.1f}x", 2500)
-        sp = getattr(self, "_last_mouse_scene_pos", None)
-        if sp is not None:
-            self._update_magnify_hover(sp)
+        return _markup_ctrl._on_magnifier_zoom_changed(self, zoom)
 
     def _on_markup_font_family_changed(self, _family: str) -> None:
-        self._update_inline_text_style()
-        if getattr(self, "_pending_markup_element", None) is not None:
-            self._on_markup_settings_changed()
+        return _markup_ctrl._on_markup_font_family_changed(self, _family)
 
     def _on_text_format_changed(self, is_bold: bool, is_italic: bool) -> None:
-        self._update_inline_text_style()
-        if getattr(self, "_pending_markup_element", None) is not None:
-            self._on_markup_settings_changed()
+        return _markup_ctrl._on_text_format_changed(self, is_bold, is_italic)
 
     def _update_inline_text_style(self) -> None:
-        """Dynamically styles and sizes the on-canvas inline text editor to match view scale and secondary background."""
-        inp = getattr(self, "_inline_text_input", None)
-        if inp is None:
-            return
-        if getattr(self.markup_toolbar, "active_tool", "pen") != "text":
-            return
-        width = getattr(self.markup_toolbar, "stroke_width", 16)
-        col = getattr(self.markup_toolbar, "current_color", QColor(230, 40, 40))
-        sec_col = getattr(self.markup_toolbar, "secondary_color", QColor(20, 25, 35))
-        view_scale = self.graphics_view.transform().m11()
-        if abs(view_scale) < 1e-4:
-            view_scale = 1.0
-        master_font_pt = max(10, int(round(width * 2.2)))
-        screen_font_pt = max(9, int(round(master_font_pt * view_scale)))
-        screen_pad_x = max(6, int(round(12.0 * view_scale)))
-        screen_pad_y = max(4, int(round(8.0 * view_scale)))
-        text_style = str(getattr(self.markup_toolbar, "text_style", "pill") or "pill").strip().lower()
-        bg_op = max(0.0, min(1.0, float(getattr(self.markup_toolbar, "bg_opacity", 0.85))))
-        if sec_col.alpha() == 0 or text_style != "pill":
-            bg_qss = "background: transparent; border: 1.5px dashed rgba(56, 144, 240, 190);"
-        else:
-            bg_alpha = int(round(255 * bg_op))
-            bg_rgba = f"rgba({sec_col.red()}, {sec_col.green()}, {sec_col.blue()}, {bg_alpha})"
-            bg_qss = f"background: {bg_rgba}; border: 1.5px solid #3890F0;"
-
-        # Store WYSIWYG outline/shadow parameters rendered directly in _InlineTextEdit.paintEvent
-        # so live typing, backspace-to-empty, paste, and style toggles work cleanly on the first keystroke.
-        outline_col = (
-            QColor(sec_col.red(), sec_col.green(), sec_col.blue(), max(25, int(round(255 * max(0.25, bg_op)))))
-            if (sec_col is not None and sec_col.isValid() and sec_col.alpha() > 0)
-            else QColor(17, 24, 39, max(25, int(round(255 * max(0.25, bg_op)))))
-        )
-        stroke_w = max(2.5, screen_font_pt * 0.22)
-        shadow_off = max(2.0, screen_font_pt * 0.09)
-        inp.viewport().setGraphicsEffect(None)
-        inp.setGraphicsEffect(None)
-        inp._effect_style = text_style
-        inp._outline_col = outline_col
-        inp._stroke_w = stroke_w
-        inp._shadow_off = shadow_off
-
-        font_family = str(getattr(self.markup_toolbar, "font_family", "Segoe UI") or "Segoe UI").replace("'", "")
-        is_bold = getattr(self.markup_toolbar, "is_text_bold", True)
-        is_italic = getattr(self.markup_toolbar, "is_text_italic", False)
-        text_align = getattr(self.markup_toolbar, "text_align", "left")
-        align_map = {"left": Qt.AlignLeft, "center": Qt.AlignHCenter, "right": Qt.AlignRight}
-        align_flag = align_map.get(text_align, Qt.AlignLeft)
-        saved_cursor = inp.textCursor()
-        saved_anchor = saved_cursor.anchor()
-        saved_pos = saved_cursor.position()
-        all_cursor = QTextCursor(inp.document())
-        all_cursor.select(QTextCursor.Document)
-        block_fmt = QTextBlockFormat()
-        block_fmt.setAlignment(align_flag)
-        all_cursor.mergeBlockFormat(block_fmt)
-        restore_cursor = inp.textCursor()
-        restore_cursor.setPosition(saved_anchor)
-        restore_cursor.setPosition(saved_pos, QTextCursor.KeepAnchor)
-        inp.setTextCursor(restore_cursor)
-        inp.setAlignment(align_flag)
-
-        inp_font = QFont(font_family, screen_font_pt)
-        inp_font.setBold(bool(is_bold))
-        inp_font.setItalic(bool(is_italic))
-        inp.setFont(inp_font)
-        inp.document().setDefaultFont(inp_font)
-
-        doc_margin = max(2, int(math.ceil(stroke_w * 0.5)) + 1) if text_style == "outline" else 0
-        inp.document().setDocumentMargin(doc_margin)
-        pad_y = max(2, screen_pad_y - doc_margin)
-        pad_x = max(2, screen_pad_x - doc_margin)
-
-        inp.setStyleSheet(f"""
-            QTextEdit {{
-                {bg_qss}
-                color: {col.name()};
-                border-radius: 6px;
-                padding: {pad_y}px {pad_x}px;
-                font-family: '{font_family}';
-                font-size: {screen_font_pt}pt;
-                font-weight: {'bold' if is_bold else 'normal'};
-                font-style: {'italic' if is_italic else 'normal'};
-            }}
-        """)
-        self._adjust_inline_text_size()
-        inp.viewport().update()
-        inp.update()
+        return _markup_ctrl._update_inline_text_style(self)
 
     def _position_floating_toolbars(self) -> None:
         gw = self.graphics_view.width()
@@ -2818,11 +1745,18 @@ class SingleMediaViewer(QWidget):
         self._update_filmstrip_toggle()
 
     def _update_filmstrip_toggle(self) -> None:
+        mw = getattr(self, "main_window", None) or self.window()
+        enabled = bool(getattr(mw, "_filmstrip_viewer_enabled", False))
+        vbtn = getattr(self, "btn_video_filmstrip", None)
+        if vbtn is not None:
+            vbtn.blockSignals(True)
+            vbtn.setChecked(enabled)
+            vbtn.setToolTip("Hide filmstrip (Ctrl+Shift+F)" if enabled else "Show filmstrip (Ctrl+Shift+F)")
+            vbtn.blockSignals(False)
         btn = getattr(self, "btn_filmstrip_toggle", None)
         if btn is None:
             return
         vp = self.graphics_view.viewport()
-        mw = getattr(self, "main_window", None) or self.window()
         in_viewer = (
             self.isVisible()
             and self.current_media_id is not None
@@ -2836,7 +1770,6 @@ class SingleMediaViewer(QWidget):
         if not in_viewer:
             btn.hide()
             return
-        enabled = bool(getattr(mw, "_filmstrip_viewer_enabled", False))
 
         # Attached pull-tab welded flush onto the top of the filmstrip (bridging any QMainWindow dock separator)
         target_parent = mw if (mw is not None and mw is not self) else vp
@@ -2887,7 +1820,7 @@ class SingleMediaViewer(QWidget):
             btn.blockSignals(True)
             btn.setChecked(enabled)
             btn.setIcon(QIcon(pm))
-            btn.setToolTip("Hide Filmstrip" if enabled else "Show Filmstrip")
+            btn.setToolTip("Hide filmstrip (Ctrl+Shift+F)" if enabled else "Show filmstrip (Ctrl+Shift+F)")
             btn.blockSignals(False)
         if target_parent is mw:
             vp_bl = vp.mapTo(mw, QPoint(10, vp.height()))
@@ -5024,444 +3957,36 @@ class SingleMediaViewer(QWidget):
     # Quick Markup, Callouts & Privacy Redaction Tool
     # -------------------------------------------------------------------------
     def set_markup_mode(self, enabled: bool) -> None:
-        self.is_markup_mode = bool(enabled)
-        if self.is_markup_mode:
-            self.set_split_compare_mode(False)
-            self._is_sliding = False
-            self._dismiss_depth_light_pane_if_active()
-            self._markup_alt_select_active = False
-            app_inst = QApplication.instance()
-            if app_inst is not None and not getattr(self, "_markup_app_alt_filter_installed", False):
-                app_inst.installEventFilter(self)
-                self._markup_app_alt_filter_installed = True
-            self._session_markup_command_count = 0
-            if not getattr(self, "_markup_elements", None):
-                self._markup_step_counter = 1
-            self._markup_session_start_master = self.master_np_rgb.copy() if self.master_np_rgb is not None else None
-            self._markup_session_start_undo_idx = self.undo_stack.index() if hasattr(self, "undo_stack") else 0
-            if self.master_np_rgb is not None and hasattr(self, "markup_toolbar"):
-                _mh, _mw = self.master_np_rgb.shape[:2]
-                _short_edge = min(_mh, _mw)
-                if _short_edge >= 600:
-                    _auto_w = max(12, min(48, int(round(_short_edge / 120.0))))
-                else:
-                    _auto_w = 16
-                self.markup_toolbar.set_stroke_width(_auto_w)
-            self.stop_face_tagging_mode()
-            self.set_crop_mode(False)
-            self.set_retouch_mode(False)
-            self.set_red_eye_mode(False)
-            self._update_face_overlays_visibility()
-            self.graphics_view.setDragMode(ImageGraphicsView.NoDrag)
-            self._update_markup_cursor()
-            if hasattr(self.markup_toolbar, "btn_undo") and hasattr(self, "undo_stack"):
-                self.markup_toolbar.btn_undo.setEnabled(self.undo_stack.canUndo())
-            if not getattr(self, "_use_ribbon_markup_controls", False):
-                self.markup_toolbar.show()
-                self._position_floating_toolbars()
-                self.markup_toolbar.raise_()
-            else:
-                self.markup_toolbar.hide()
-            self._purge_all_transient_scene_items()
-            self.update_revert_state()
-            self._show_status("Markup Mode: Pen, Text, Shapes, Line, Obscure, Stickers, Magnify or Stamp • Drag top handle to rotate • Enter to commit, Esc to close", 5000)
-            self.markup_mode_changed.emit(True)
-        else:
-            self._markup_alt_select_active = False
-            app_inst = QApplication.instance()
-            if app_inst is not None and getattr(self, "_markup_app_alt_filter_installed", False):
-                app_inst.removeEventFilter(self)
-                self._markup_app_alt_filter_installed = False
-            if getattr(self, "_inline_text_input", None) is not None:
-                self._commit_inline_text()
-            self._finalize_movable_markup()
-            self.markup_toolbar.hide()
-            self._cleanup_markup_temp_items()
-            self._markup_step_counter = 1
-            self._update_face_overlays_visibility()
-            if not self.is_crop_mode and not self.is_retouch_mode and not self.is_red_eye_mode:
-                self.graphics_view.viewport().unsetCursor()
-                self.graphics_view.setDragMode(ImageGraphicsView.ScrollHandDrag)
-            self._purge_all_transient_scene_items()
-            self.update_revert_state()
-            self._show_status("", 0)
-            self.markup_mode_changed.emit(False)
+        return _markup_ctrl.set_markup_mode(self, enabled)
 
     def _on_markup_save_requested(self) -> None:
-        """Saves current image with pristine backup and displays status on toolbar."""
-        if getattr(self, "_inline_text_input", None) is not None:
-            self._commit_inline_text()
-        self._finalize_movable_markup()
-        res = self.save_current_image_with_backup()
-        if res:
-            self.markup_saved.emit()
-            if hasattr(self, "markup_toolbar") and hasattr(self.markup_toolbar, "btn_save"):
-                self.markup_toolbar.btn_save.setText("Saved!")
-                QTimer.singleShot(
-                    1500,
-                    lambda: self.markup_toolbar.btn_save.setText("Save")
-                    if hasattr(self.markup_toolbar, "btn_save")
-                    else None,
-                )
+        return _markup_ctrl._on_markup_save_requested(self)
 
     def _update_markup_cursor(self) -> None:
-        """Constructs a circular cursor matching the exact on-screen stroke width."""
-        if not getattr(self, "is_markup_mode", False) or not hasattr(self, "markup_toolbar"):
-            return
-
-        tool = getattr(self.markup_toolbar, "active_tool", "pen")
-        stroke_w = getattr(self.markup_toolbar, "stroke_width", 4)
-        col = getattr(self.markup_toolbar, "current_color", QColor(230, 40, 40))
-
-        # View scale: viewport pixels per scene pixel
-        tr = self.graphics_view.transform()
-        scale = max(0.001, float(tr.m11()))
-
-        if tool == "pen":
-            d_screen = max(4, int(round(stroke_w * scale)))
-            rad = max(2, d_screen // 2)
-        elif tool == "highlighter":
-            hl_w = max(8, int(stroke_w * 2.6))
-            d_screen = max(6, int(round(hl_w * scale)))
-            rad = max(3, d_screen // 2)
-        elif tool in ("blur", "pixelate") and getattr(self.markup_toolbar, "obscure_mode", "brush") == "brush":
-            ob_r = max(10, int(round(stroke_w * 2.2)))
-            d_screen = max(8, int(round(ob_r * 2.0 * scale)))
-            rad = max(4, d_screen // 2)
-            col = QColor(56, 144, 240)
-        elif tool in ("magnify", "magnifier"):
-            # The magnifying lens is rendered live on scene in _update_magnify_hover;
-            # use a clean precision crosshair cursor to avoid showing a confusing second circle!
-            self.graphics_view.viewport().setCursor(Qt.CrossCursor)
-            return
-        elif tool == "select" or getattr(self, "_markup_alt_select_active", False):
-            from src.ui.markup_overlay import make_select_tool_cursor
-            self.graphics_view.viewport().setCursor(make_select_tool_cursor())
-            return
-        elif tool == "text":
-            self.graphics_view.viewport().setCursor(Qt.IBeamCursor)
-            return
-        else:
-            self.graphics_view.viewport().setCursor(Qt.CrossCursor)
-            return
-
-        d = min(180, rad * 2)
-        size = d + 8
-        pm = QPixmap(size, size)
-        pm.fill(Qt.transparent)
-
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        center = size / 2.0
-        r = d / 2.0
-
-        # Outer high-contrast dark drop-ring
-        p.setPen(QPen(QColor(0, 0, 0, 200), 2.0))
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(QPointF(center, center), r, r)
-
-        # Inner ring colored with the active markup color
-        inner_col = col if col.isValid() else QColor(255, 255, 255)
-        p.setPen(QPen(inner_col, 1.5))
-        p.drawEllipse(QPointF(center, center), r - 1.0, r - 1.0)
-
-        # Center dot
-        dot_col = QColor(255, 255, 255, 230) if inner_col.lightness() < 128 else QColor(0, 0, 0, 220)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(dot_col))
-        p.drawEllipse(QPointF(center, center), 1.0, 1.0)
-        p.end()
-
-        cursor = QCursor(pm, int(center), int(center))
-        self.graphics_view.viewport().setCursor(cursor)
+        return _markup_ctrl._update_markup_cursor(self)
 
     def _on_markup_settings_changed(self) -> None:
-        self._update_markup_cursor()
-        tool = getattr(self.markup_toolbar, "active_tool", "pen")
-        if tool not in ("magnify", "magnifier"):
-            self._cleanup_magnify_preview()
-        else:
-            sp = getattr(self, "_last_mouse_scene_pos", None)
-            if sp is None and self.master_np_rgb is not None:
-                sp = self.graphics_view.mapToScene(self.graphics_view.viewport().rect().center())
-            if sp is not None:
-                self._update_magnify_hover(sp)
-        if getattr(self.markup_toolbar, "active_tool", "pen") == "text":
-            self._update_inline_text_style()
-
-        def _apply_tb_to_el(el: MarkupElement) -> None:
-            el.color = getattr(self.markup_toolbar, "current_color", QColor(230, 40, 40))
-            el.stroke_width = getattr(self.markup_toolbar, "stroke_width", 4)
-            if hasattr(self.markup_toolbar, "secondary_color"):
-                el.bg_color = getattr(self.markup_toolbar, "secondary_color", None)
-            if hasattr(self.markup_toolbar, "magnifier_zoom"):
-                el.zoom_factor = getattr(self.markup_toolbar, "magnifier_zoom", 2.5)
-            el.font_family = getattr(self.markup_toolbar, "font_family", "Segoe UI") or "Segoe UI"
-            el.font_bold = getattr(self.markup_toolbar, "is_text_bold", True)
-            el.font_italic = getattr(self.markup_toolbar, "is_text_italic", False)
-            el.text_style = getattr(self.markup_toolbar, "text_style", "pill")
-            el.text_align = getattr(self.markup_toolbar, "text_align", "left")
-            el.opacity = float(getattr(self.markup_toolbar, "opacity", 1.0))
-            el.bg_opacity = float(getattr(self.markup_toolbar, "bg_opacity", 0.85))
-            el.shape_filled = bool(getattr(self.markup_toolbar, "shape_filled", False))
-            el.line_style = getattr(self.markup_toolbar, "line_style", "arrow")
-            el.dash_style = str(getattr(self.markup_toolbar, "dash_style", "solid") or "solid")
-            if el.kind in ALL_LINE_KINDS and getattr(self.markup_toolbar, "line_style", None) in ALL_LINE_KINDS:
-                el.kind = str(getattr(self.markup_toolbar, "line_style"))
-            el.obscure_strength = int(getattr(self.markup_toolbar, "obscure_strength", 55))
-
-        if getattr(self, "_pending_markup_element", None) is not None:
-            el = self._pending_markup_element
-            _apply_tb_to_el(el)
-            crop_tuple = self.current_recipe.crop_rect if self.current_recipe else None
-            pm, top_left = render_markup_element_pixmap(el, self.master_np_rgb, crop_tuple)
-            if self._pending_markup_item is not None and not pm.isNull():
-                self._pending_markup_item.setPixmap(pm)
-                self._pending_markup_item.setPos(top_left)
-            if self._pending_selection_box_item is not None:
-                self._pending_selection_box_item.setRect(get_markup_element_bounds(el))
-            self._update_active_markup_selection_handles()
-            self.markup_selection_changed.emit(True, el.kind == "text")
-        elif (
-            getattr(self, "_active_movable_element", None) is not None
-            and not getattr(self, "_is_moving_pending_markup", False)
-            and not getattr(self, "_markup_transform_mode", None)
-            and (
-                getattr(self, "_active_movable_before_roi", None) is not None
-                or getattr(self, "_active_movable_before_master", None) is not None
-            )
-            and not getattr(self, "_updating_active_el_live", False)
-        ):
-            self._updating_active_el_live = True
-            try:
-                el = self._active_movable_element
-                before_els = self._snapshot_markup_elements()
-                before_master = (
-                    self._active_movable_reselect_orig_master.copy()
-                    if getattr(self, "_active_movable_reselect_orig_master", None) is not None
-                    else (self.master_np_rgb.copy() if self.master_np_rgb is not None else None)
-                )
-                _apply_tb_to_el(el)
-                self._commit_active_movable_edit(el, before_els, before_master, f"Markup {el.kind.title()}")
-            finally:
-                self._updating_active_el_live = False
+        return _markup_ctrl._on_markup_settings_changed(self)
 
     def _get_magnifier_scene_radius(self) -> float:
-        """Returns the scene radius for the magnifying lens so it maintains a prominent screen diameter."""
-        tr = self.graphics_view.transform()
-        scale = max(0.001, float(tr.m11()))
-        w = getattr(self.markup_toolbar, "stroke_width", 4)
-        mag_screen_radius = 45.0 + (w - 2) * 5.0
-        return max(30.0, mag_screen_radius / scale)
+        return _markup_ctrl._get_magnifier_scene_radius(self)
 
     def _cleanup_magnify_preview(self) -> None:
-        """Hides temporary scene items used by the 2-point magnifier callout preview."""
-        if getattr(self, "_magnify_src_circle_item", None) is not None:
-            self._magnify_src_circle_item.setVisible(False)
-        if getattr(self, "_magnify_rays_item", None) is not None:
-            self._magnify_rays_item.setVisible(False)
-        if getattr(self, "_magnify_hover_item", None) is not None:
-            self._magnify_hover_item.setVisible(False)
+        return _markup_ctrl._cleanup_magnify_preview(self)
 
     def _clear_markup_selection_handles(self) -> None:
-        for h_item in getattr(self, "_pending_resize_handles", {}).values():
-            self._remove_scene_item(h_item)
-        self._pending_resize_handles = {}
-        if getattr(self, "_pending_selection_poly_item", None) is not None:
-            self._remove_scene_item(self._pending_selection_poly_item)
-            self._pending_selection_poly_item = None
-        if getattr(self, "_pending_rotate_stem", None) is not None:
-            self._remove_scene_item(self._pending_rotate_stem)
-            self._pending_rotate_stem = None
-        if getattr(self, "_pending_rotate_handle", None) is not None:
-            self._remove_scene_item(self._pending_rotate_handle)
-            self._pending_rotate_handle = None
-        if getattr(self, "_pending_rotate_badge", None) is not None:
-            self._remove_scene_item(self._pending_rotate_badge)
-            self._pending_rotate_badge = None
+        return _markup_ctrl._clear_markup_selection_handles(self)
 
     def _get_markup_oriented_geometry(
         self, el: MarkupElement
     ) -> tuple[QRectF, QPolygonF, dict[str, QPointF], QPointF, QPointF]:
-        """Returns (unrotated_rect, oriented_poly, rotated_corners_dict, top_mid_rot, knob_c_rot)."""
-        base_r = get_markup_element_unrotated_rect(el)
-        if base_r.isEmpty():
-            base_r = get_markup_element_bounds(el)
-        rot = float(getattr(el, "rotation_deg", 0.0) or 0.0)
-        pad = 4.0
-        padded_r = base_r.adjusted(-pad, -pad, pad, pad)
-        c = padded_r.center()
-        tr_rot = QTransform()
-        tr_rot.translate(c.x(), c.y())
-        tr_rot.rotate(rot)
-        tr_rot.translate(-c.x(), -c.y())
-
-        poly = tr_rot.map(QPolygonF(padded_r))
-        corners = {
-            "tl": tr_rot.map(padded_r.topLeft()),
-            "tr": tr_rot.map(padded_r.topRight()),
-            "bl": tr_rot.map(padded_r.bottomLeft()),
-            "br": tr_rot.map(padded_r.bottomRight()),
-        }
-        v_scale = max(0.05, float(self.graphics_view.transform().m11()))
-        stem_len = 26.0 / v_scale
-        top_mid = tr_rot.map(QPointF(padded_r.center().x(), padded_r.top()))
-        knob_c = tr_rot.map(QPointF(padded_r.center().x(), padded_r.top() - stem_len))
-        return base_r, poly, corners, top_mid, knob_c
+        return _markup_ctrl._get_markup_oriented_geometry(self, el)
 
     def _update_active_markup_selection_handles(self, *, show_angle_badge: bool = False) -> None:
-        """Draws Crop-style oriented selection frame, rotated corner resize squares, and rotation knob."""
-        el = getattr(self, "_active_movable_element", None)
-        if el is None:
-            self._clear_markup_selection_handles()
-            return
-        bounds = get_markup_element_bounds(el)
-        if bounds.isEmpty():
-            self._clear_markup_selection_handles()
-            return
-
-        # Keep invisible/subtle bounds rect item for backward compatibility with tests checking _pending_selection_box_item
-        if getattr(self, "_pending_selection_box_item", None) is None:
-            box_item = QGraphicsRectItem(bounds)
-            box_item.setPen(QPen(Qt.transparent))
-            box_item.setBrush(Qt.NoBrush)
-            box_item.setZValue(9998)
-            self.scene.addItem(box_item)
-            self._pending_selection_box_item = box_item
-        else:
-            self._pending_selection_box_item.setRect(bounds)
-
-        can_orient = el.kind in ("text", "sticker") or el.kind in ALL_SHAPE_KINDS or el.kind in ALL_LINE_KINDS
-        can_resize = can_orient or (el.kind in ("pixelate", "blur") and getattr(el, "obscure_mode", "box") == "box")
-
-        if can_orient:
-            _base_r, poly, corners, top_mid, knob_c = self._get_markup_oriented_geometry(el)
-        else:
-            poly = QPolygonF(bounds)
-            corners = {
-                "tl": bounds.topLeft(),
-                "tr": bounds.topRight(),
-                "bl": bounds.bottomLeft(),
-                "br": bounds.bottomRight(),
-            }
-            top_mid = QPointF(bounds.center().x(), bounds.top())
-            knob_c = top_mid
-
-        poly_pen = QPen(QColor(56, 144, 240, 230), 1.5, Qt.DashLine)
-        poly_pen.setCosmetic(True)
-        if getattr(self, "_pending_selection_poly_item", None) is None:
-            p_item = QGraphicsPolygonItem(poly)
-            p_item.setPen(poly_pen)
-            p_item.setBrush(Qt.NoBrush)
-            p_item.setZValue(9999)
-            self.scene.addItem(p_item)
-            self._pending_selection_poly_item = p_item
-        else:
-            self._pending_selection_poly_item.setPolygon(poly)
-
-        tr = self.graphics_view.transform()
-        scale = max(0.05, float(tr.m11()))
-        hs = 8.5 / scale
-
-        if can_resize:
-            if not hasattr(self, "_pending_resize_handles") or self._pending_resize_handles is None:
-                self._pending_resize_handles = {}
-            h_pen = QPen(QColor("#2563EB"), 1.5)
-            h_pen.setCosmetic(True)
-            for key, pt in corners.items():
-                r_item = self._pending_resize_handles.get(key)
-                rect_h = QRectF(pt.x() - hs * 0.5, pt.y() - hs * 0.5, hs, hs)
-                if r_item is None:
-                    r_item = QGraphicsRectItem(rect_h)
-                    r_item.setPen(h_pen)
-                    r_item.setBrush(QBrush(QColor("#FFFFFF")))
-                    r_item.setZValue(10000)
-                    self.scene.addItem(r_item)
-                    self._pending_resize_handles[key] = r_item
-                else:
-                    r_item.setRect(rect_h)
-        else:
-            for h_item in getattr(self, "_pending_resize_handles", {}).values():
-                self._remove_scene_item(h_item)
-            self._pending_resize_handles = {}
-
-        if can_orient:
-            knob_r = 6.0 / scale
-            s_pen = QPen(QColor(56, 144, 240, 230), 1.5)
-            s_pen.setCosmetic(True)
-            if getattr(self, "_pending_rotate_stem", None) is None:
-                stem = QGraphicsLineItem(top_mid.x(), top_mid.y(), knob_c.x(), knob_c.y())
-                stem.setPen(s_pen)
-                stem.setZValue(9999)
-                self.scene.addItem(stem)
-                self._pending_rotate_stem = stem
-            else:
-                self._pending_rotate_stem.setLine(top_mid.x(), top_mid.y(), knob_c.x(), knob_c.y())
-
-            knob_rect = QRectF(knob_c.x() - knob_r, knob_c.y() - knob_r, knob_r * 2.0, knob_r * 2.0)
-            if getattr(self, "_pending_rotate_handle", None) is None:
-                knob = QGraphicsEllipseItem(knob_rect)
-                knob.setPen(s_pen)
-                knob.setBrush(QBrush(QColor("#2563EB")))
-                knob.setZValue(10001)
-                self.scene.addItem(knob)
-                self._pending_rotate_handle = knob
-            else:
-                self._pending_rotate_handle.setRect(knob_rect)
-
-            if show_angle_badge:
-                rot_val = float(getattr(el, "rotation_deg", 0.0) or 0.0)
-                badge_txt = f"{rot_val:+.0f}°" if abs(rot_val) >= 0.5 else "0°"
-                badge = getattr(self, "_pending_rotate_badge", None)
-                if badge is None:
-                    badge = QGraphicsSimpleTextItem(badge_txt)
-                    badge.setBrush(QBrush(QColor("#FFFFFF")))
-                    badge.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
-                    badge.setZValue(10002)
-                    self.scene.addItem(badge)
-                    self._pending_rotate_badge = badge
-                else:
-                    badge.setText(badge_txt)
-                badge.setFont(QFont("Segoe UI", 9, QFont.Bold))
-                badge.setPos(knob_c.x() + 10.0 / scale, knob_c.y() - 10.0 / scale)
-                badge.setVisible(True)
-            elif getattr(self, "_pending_rotate_badge", None) is not None:
-                self._pending_rotate_badge.setVisible(False)
-            self.markup_rotation_changed.emit(float(getattr(el, "rotation_deg", 0.0) or 0.0))
-        else:
-            if getattr(self, "_pending_rotate_stem", None) is not None:
-                self._remove_scene_item(self._pending_rotate_stem)
-                self._pending_rotate_stem = None
-            if getattr(self, "_pending_rotate_handle", None) is not None:
-                self._remove_scene_item(self._pending_rotate_handle)
-                self._pending_rotate_handle = None
-            if getattr(self, "_pending_rotate_badge", None) is not None:
-                self._pending_rotate_badge.setVisible(False)
+        return _markup_ctrl._update_active_markup_selection_handles(self, show_angle_badge=show_angle_badge)
 
     def _hit_test_markup_handles(self, sp: QPointF) -> str | None:
-        """Returns 'rotate', 'rotate_corner:<c>', 'resize:tl|tr|bl|br', or None."""
-        tr = self.graphics_view.transform()
-        scale = max(0.05, float(tr.m11()))
-        pad = 7.0 / scale
-        knob = getattr(self, "_pending_rotate_handle", None)
-        if knob is not None and knob.rect().adjusted(-pad, -pad, pad, pad).contains(sp):
-            return "rotate"
-        for key, item in getattr(self, "_pending_resize_handles", {}).items():
-            if item is not None and item.rect().adjusted(-pad, -pad, pad, pad).contains(sp):
-                return f"resize:{key}"
-
-        # Crop-style outer-corner rotation halo (outside oriented polygon near corners)
-        el = getattr(self, "_active_movable_element", None)
-        if el is not None and (el.kind in ("text", "sticker") or el.kind in ALL_SHAPE_KINDS):
-            _base_r, poly, corners, _tm, _kc = self._get_markup_oriented_geometry(el)
-            if not poly.containsPoint(sp, Qt.OddEvenFill):
-                halo_min = 8.0 / scale
-                halo_max = 30.0 / scale
-                for key, pt in corners.items():
-                    dist = math.hypot(sp.x() - pt.x(), sp.y() - pt.y())
-                    if halo_min <= dist <= halo_max:
-                        return f"rotate_corner:{key}"
-        return None
+        return _markup_ctrl._hit_test_markup_handles(self, sp)
 
     def _refresh_viewport_after_master_roi(
         self, bbox: tuple[int, int, int, int] | None
@@ -5549,120 +4074,22 @@ class SingleMediaViewer(QWidget):
             self._render_current_recipe()
 
     def _begin_pending_markup_preview(self, el_obj: MarkupElement, *, for_rotation: bool = False) -> None:
-        """Detaches active movable element into a fast scene-layer pixmap for 120 FPS drag/rotate."""
-        self._restore_active_movable_before_state()
-        if getattr(self, "_pending_markup_item", None) is not None:
-            self._remove_scene_item(self._pending_markup_item)
-            self._pending_markup_item = None
-        crop_tuple = self.current_recipe.crop_rect if self.current_recipe else None
-        if for_rotation:
-            orig_rot = float(getattr(el_obj, "rotation_deg", 0.0) or 0.0)
-            el_obj.rotation_deg = 0.0
-            pm, top_left = render_markup_element_pixmap(el_obj, self.master_np_rgb, crop_tuple)
-            el_obj.rotation_deg = orig_rot
-            if not pm.isNull():
-                base_r = get_markup_element_unrotated_rect(el_obj)
-                p_item = QGraphicsPixmapItem(pm)
-                p_item.setTransformationMode(Qt.SmoothTransformation)
-                p_item.setPos(top_left)
-                p_item.setTransformOriginPoint(base_r.center() - top_left)
-                p_item.setRotation(orig_rot)
-                p_item.setZValue(9995)
-                self.scene.addItem(p_item)
-                self._pending_markup_item = p_item
-                self._pending_markup_item_is_rot_cached = True
-                return
-        pm, top_left = render_markup_element_pixmap(el_obj, self.master_np_rgb, crop_tuple)
-        if not pm.isNull():
-            p_item = QGraphicsPixmapItem(pm)
-            p_item.setTransformationMode(Qt.SmoothTransformation)
-            p_item.setPos(top_left)
-            p_item.setZValue(9995)
-            self.scene.addItem(p_item)
-            self._pending_markup_item = p_item
-            self._pending_markup_item_is_rot_cached = False
+        return _markup_ctrl._begin_pending_markup_preview(self, el_obj, for_rotation=for_rotation)
 
     def preview_active_markup_rotation(self, deg: float) -> None:
-        """Live 120 FPS transform-only rotation preview while dragging the Ribbon rotation slider."""
-        if getattr(self, "_inline_text_input", None) is not None:
-            self._commit_inline_text()
-        el = getattr(self, "_active_movable_element", None)
-        if el is None or not (el.kind in ("text", "sticker") or el.kind in ALL_SHAPE_KINDS):
-            return
-        if getattr(self, "_pending_markup_item", None) is None or not getattr(self, "_pending_markup_item_is_rot_cached", False):
-            self._begin_pending_markup_preview(el, for_rotation=True)
-        el.rotation_deg = float(deg)
-        if getattr(self, "_pending_markup_item", None) is not None:
-            self._pending_markup_item.setRotation(float(deg))
-        self._update_active_markup_selection_handles(show_angle_badge=True)
+        return _markup_ctrl.preview_active_markup_rotation(self, deg)
 
     def set_active_markup_rotation(self, deg: float) -> None:
-        """Sets and commits rotation angle on the active movable element (Ribbon slider release / 0° reset)."""
-        if getattr(self, "_inline_text_input", None) is not None:
-            self._commit_inline_text()
-        el = getattr(self, "_active_movable_element", None)
-        if el is None:
-            return
-        if not (el.kind in ("text", "sticker") or el.kind in ALL_SHAPE_KINDS):
-            return
-        if getattr(self, "_pending_markup_item", None) is not None:
-            self._remove_scene_item(self._pending_markup_item)
-            self._pending_markup_item = None
-            self._pending_markup_item_is_rot_cached = False
-        if getattr(self, "_pending_rotate_badge", None) is not None:
-            self._pending_rotate_badge.setVisible(False)
-        before_els = self._snapshot_markup_elements()
-        before_master = (
-            self._active_movable_reselect_orig_master.copy()
-            if getattr(self, "_active_movable_reselect_orig_master", None) is not None
-            else (self.master_np_rgb.copy() if self.master_np_rgb is not None else None)
-        )
-        el.rotation_deg = float(deg)
-        if (
-            getattr(self, "_active_movable_before_roi", None) is not None
-            or getattr(self, "_active_movable_before_master", None) is not None
-        ):
-            self._commit_active_movable_edit(el, before_els, before_master, f"Markup {el.kind.title()}")
+        return _markup_ctrl.set_active_markup_rotation(self, deg)
 
     def _finalize_movable_markup(self) -> None:
-        """Finalizes the active movable element and hides the selection outline and transform handles."""
-        self._clear_markup_selection_handles()
-        if getattr(self, "_pending_selection_box_item", None) is not None:
-            self._remove_scene_item(self._pending_selection_box_item)
-            self._pending_selection_box_item = None
-        if getattr(self, "_pending_markup_item", None) is not None:
-            self._remove_scene_item(self._pending_markup_item)
-            self._pending_markup_item = None
-        self._pending_markup_item_is_rot_cached = False
-        self._active_movable_element = None
-        self._active_movable_before_master = None
-        self._active_movable_before_roi = None
-        self._active_movable_from_reselect = False
-        self._active_movable_reselect_orig_master = None
-        self._is_moving_pending_markup = False
-        self._markup_transform_changed = False
-        self._markup_transform_before_elements = None
-        self._markup_transform_before_master = None
-        self._markup_transform_mode = None
-        self._markup_resize_corner = None
-        self._markup_resize_anchor_rect = None
-        self._markup_rotate_start_angle = None
-        self._markup_rotate_orig_deg = 0.0
-        self._move_markup_last_pt = None
-        self.markup_rotation_changed.emit(0.0)
-        self.markup_selection_changed.emit(False, False)
+        return _markup_ctrl._finalize_movable_markup(self)
 
     def _snapshot_markup_elements(self) -> list[MarkupElement]:
-        """Returns deep-cloned snapshots of committed markup elements for safe undo/redo isolation."""
-        return [self._clone_markup_element(e) for e in getattr(self, "_markup_elements", [])]
+        return _markup_ctrl._snapshot_markup_elements(self)
 
     def _hit_test_markup_text_at(self, sp: QPointF) -> MarkupElement | None:
-        """Returns the topmost committed text markup element whose bounds contain scene point sp."""
-        for el in reversed(getattr(self, "_markup_elements", [])):
-            if getattr(el, "kind", None) == "text" and el.rect is not None:
-                if get_markup_element_bounds(el).contains(sp):
-                    return el
-        return None
+        return _markup_ctrl._hit_test_markup_text_at(self, sp)
 
     def _commit_active_movable_edit(
         self,
@@ -5671,453 +4098,40 @@ class SingleMediaViewer(QWidget):
         before_master: np.ndarray | None,
         desc: str,
     ) -> None:
-        """
-        Applies an interactive transform or live toolbar property update to the active movable element
-        without ever undoing unrelated prior undo-stack commands (such as deletions or text edits).
-        """
-        if self.master_np_rgb is None or el is None:
-            return
-        top_cmd = (
-            self.undo_stack.command(self.undo_stack.index() - 1)
-            if hasattr(self, "undo_stack") and self.undo_stack.canUndo()
-            else None
-        )
-        is_own_top = (
-            not getattr(self, "_active_movable_from_reselect", False)
-            and top_cmd is not None
-            and getattr(top_cmd, "_markup_owner_id", None) == id(el)
-        )
-        if is_own_top:
-            self._restore_active_movable_before_state()
-            self.undo_stack.undo()
-            if el in self._markup_elements:
-                self._markup_elements.remove(el)
-            if self._markup_preview_items:
-                it = self._markup_preview_items.pop()
-                self._remove_scene_item(it)
-            self._commit_single_markup_element(el, desc)
-            return
-
-        # Re-render cleanly from base_without so prior undo entries stay completely intact
-        base_clean = getattr(self, "_active_movable_before_master", None)
-        if base_clean is None:
-            self._restore_active_movable_before_state()
-            base_clean = self.master_np_rgb.copy()
-        orig_master = before_master if before_master is not None else self.master_np_rgb.copy()
-        orig_elements = list(before_elements) if before_elements is not None else self._snapshot_markup_elements()
-
-        rebuilt = base_clean.copy()
-        baked_el = self._shift_markup_element_for_crop(el)
-        if flatten_markup_element_roi(rebuilt, baked_el) is None:
-            rebuilt = flatten_markup_onto_rgb_image(rebuilt, [baked_el])
-        self.master_np_rgb = rebuilt
-        mh, mw = self.master_np_rgb.shape[:2]
-        self._refresh_viewport_after_master_roi((0, mh, 0, mw))
-
-        if np.array_equal(orig_master, self.master_np_rgb):
-            self._update_active_markup_selection_handles()
-            return
-
-        cmd = PixelArrayUndoCommand(self, orig_master, self.master_np_rgb.copy(), desc)
-        cmd._before_markup_elements = orig_elements
-        cmd._after_markup_elements = self._snapshot_markup_elements()
-        self.undo_stack.push(cmd)
-        self._session_markup_command_count = getattr(self, "_session_markup_command_count", 0) + 1
-        if hasattr(self.markup_toolbar, "btn_undo"):
-            self.markup_toolbar.btn_undo.setEnabled(True)
-        self._active_movable_before_master = base_clean
-        self._active_movable_before_roi = None
-        self._active_movable_from_reselect = True
-        self._active_movable_reselect_orig_master = self.master_np_rgb.copy()
-        self._update_active_markup_selection_handles()
-        self.update_revert_state()
-        if self.current_media_id is not None:
-            self.pixel_edit_saved.emit(self.current_media_id, "")
+        return _markup_ctrl._commit_active_movable_edit(self, el, before_elements, before_master, desc)
 
     def _shift_markup_element_for_crop(self, el: MarkupElement) -> MarkupElement:
-        if self.current_recipe.crop_rect is None:
-            return el
-        l, t, _, _ = self.current_recipe.crop_rect
-        return MarkupElement(
-            kind=el.kind,
-            rect=QRectF(el.rect.x() + l, el.rect.y() + t, el.rect.width(), el.rect.height()) if el.rect else None,
-            start_pt=QPointF(el.start_pt.x() + l, el.start_pt.y() + t) if el.start_pt else None,
-            end_pt=QPointF(el.end_pt.x() + l, el.end_pt.y() + t) if el.end_pt else None,
-            points=[QPointF(pt.x() + l, pt.y() + t) for pt in el.points],
-            color=el.color,
-            bg_color=el.bg_color,
-            stroke_width=el.stroke_width,
-            text=el.text,
-            zoom_factor=el.zoom_factor,
-            font_family=getattr(el, "font_family", "Segoe UI") or "Segoe UI",
-            font_bold=getattr(el, "font_bold", True),
-            font_italic=getattr(el, "font_italic", False),
-            rotation_deg=float(getattr(el, "rotation_deg", 0.0) or 0.0),
-            text_style=str(getattr(el, "text_style", "pill") or "pill"),
-            text_align=str(getattr(el, "text_align", "left") or "left"),
-            opacity=float(getattr(el, "opacity", 1.0) if getattr(el, "opacity", None) is not None else 1.0),
-            bg_opacity=float(getattr(el, "bg_opacity", 0.85) if getattr(el, "bg_opacity", None) is not None else 0.85),
-            shape_filled=bool(getattr(el, "shape_filled", False)),
-            line_style=str(getattr(el, "line_style", "arrow") or "arrow"),
-            dash_style=str(getattr(el, "dash_style", "solid") or "solid"),
-            sticker_id=str(getattr(el, "sticker_id", "") or ""),
-            obscure_mode=str(getattr(el, "obscure_mode", "brush") or "brush"),
-            obscure_strength=int(getattr(el, "obscure_strength", 55) or 55),
-        )
+        return _markup_ctrl._shift_markup_element_for_crop(self, el)
 
     def _rebuild_master_from_session_base(self, elements: list[MarkupElement]) -> np.ndarray | None:
-        """Re-composites master_np_rgb from the pre-markup session snapshot plus the given elements."""
-        base = getattr(self, "_markup_session_start_master", None)
-        if base is None:
-            return None
-        canvas = base.copy()
-        for elem in elements:
-            baked_el = self._shift_markup_element_for_crop(elem)
-            if flatten_markup_element_roi(canvas, baked_el) is None:
-                canvas = flatten_markup_onto_rgb_image(canvas, [baked_el])
-        return canvas
+        return _markup_ctrl._rebuild_master_from_session_base(self, elements)
 
     def _select_markup_element_at(self, sp: QPointF) -> bool:
-        """Hit-tests session markup elements top-to-bottom and detaches the hit element for editing."""
-        if not getattr(self, "_markup_elements", None) or self.master_np_rgb is None:
-            return False
-        self._finalize_movable_markup()
-        view_scale = max(0.05, float(self.graphics_view.transform().m11()))
-        pad = min(24.0, max(8.0, 10.0 / view_scale))
-
-        hit_idx: int | None = None
-        # Pass 1: exact inside-bounds hit (topmost first)
-        for idx in range(len(self._markup_elements) - 1, -1, -1):
-            el = self._markup_elements[idx]
-            bounds = get_markup_element_bounds(el)
-            if not bounds.isNull() and bounds.contains(sp):
-                hit_idx = idx
-                break
-        # Pass 2: padded hit for thin lines/arrows
-        if hit_idx is None:
-            for idx in range(len(self._markup_elements) - 1, -1, -1):
-                el = self._markup_elements[idx]
-                bounds = get_markup_element_bounds(el)
-                if not bounds.isNull() and bounds.adjusted(-pad, -pad, pad, pad).contains(sp):
-                    hit_idx = idx
-                    break
-
-        if hit_idx is None:
-            self.markup_selection_changed.emit(False, False)
-            return False
-
-        el = self._markup_elements.pop(hit_idx)
-        base_without = self._rebuild_master_from_session_base(self._markup_elements)
-        self._markup_elements.append(el)
-        if base_without is None:
-            self.markup_selection_changed.emit(False, False)
-            return False
-
-        # Re-render base_without + el on top so z-order matches the active selection
-        rebuilt = base_without.copy()
-        baked_el = self._shift_markup_element_for_crop(el)
-        roi_res = flatten_markup_element_roi(rebuilt, baked_el)
-        if roi_res is None:
-            rebuilt = flatten_markup_onto_rgb_image(rebuilt, [baked_el])
-        self.master_np_rgb = rebuilt
-        mh, mw = self.master_np_rgb.shape[:2]
-        self._refresh_viewport_after_master_roi((0, mh, 0, mw))
-
-        self._active_movable_element = el
-        self._active_movable_before_master = base_without
-        self._active_movable_before_roi = None
-        self._active_movable_from_reselect = True
-        self._active_movable_reselect_orig_master = rebuilt.copy()
-        # Sync toolbar & ribbon colours/style from the reselected element so Swap/edits reflect it accurately
-        if hasattr(self, "markup_toolbar") and self.markup_toolbar is not None:
-            tb = self.markup_toolbar
-            el_p = QColor(el.color) if el.color is not None else QColor(tb.current_color)
-            el_s = QColor(el.bg_color) if el.bg_color is not None else QColor(tb.secondary_color)
-            tb.blockSignals(True)
-            try:
-                tb.current_color = el_p
-                tb.secondary_color = el_s
-                if hasattr(tb, "color_picker"):
-                    tb.color_picker.blockSignals(True)
-                    tb.color_picker.set_primary_color(el_p)
-                    tb.color_picker.set_secondary_color(el_s)
-                    tb.color_picker.blockSignals(False)
-                tb._update_color_indicators()
-            finally:
-                tb.blockSignals(False)
-            mw = self.window()
-            if hasattr(mw, "ribbon") and hasattr(mw.ribbon, "sync_markup_state"):
-                mw.ribbon.sync_markup_state(primary_color=el_p, secondary_color=el_s)
-        self._update_active_markup_selection_handles()
-        self.markup_rotation_changed.emit(float(getattr(el, "rotation_deg", 0.0) or 0.0))
-        self.markup_selection_changed.emit(True, el.kind == "text")
-        return True
+        return _markup_ctrl._select_markup_element_at(self, sp)
 
     def _clone_markup_element(self, el: MarkupElement) -> MarkupElement:
-        return MarkupElement(
-            kind=el.kind,
-            rect=QRectF(el.rect) if el.rect is not None else None,
-            start_pt=QPointF(el.start_pt) if el.start_pt is not None else None,
-            end_pt=QPointF(el.end_pt) if el.end_pt is not None else None,
-            points=[QPointF(pt) for pt in el.points],
-            color=QColor(el.color) if el.color is not None else QColor(17, 17, 17),
-            bg_color=QColor(el.bg_color) if el.bg_color is not None else None,
-            stroke_width=el.stroke_width,
-            text=el.text,
-            zoom_factor=el.zoom_factor,
-            font_family=getattr(el, "font_family", "Segoe UI") or "Segoe UI",
-            font_bold=getattr(el, "font_bold", True),
-            font_italic=getattr(el, "font_italic", False),
-            rotation_deg=float(getattr(el, "rotation_deg", 0.0) or 0.0),
-            text_style=str(getattr(el, "text_style", "pill") or "pill"),
-            text_align=str(getattr(el, "text_align", "left") or "left"),
-            opacity=float(getattr(el, "opacity", 1.0) if getattr(el, "opacity", None) is not None else 1.0),
-            bg_opacity=float(getattr(el, "bg_opacity", 0.85) if getattr(el, "bg_opacity", None) is not None else 0.85),
-            shape_filled=bool(getattr(el, "shape_filled", False)),
-            line_style=str(getattr(el, "line_style", "arrow") or "arrow"),
-            dash_style=str(getattr(el, "dash_style", "solid") or "solid"),
-            sticker_id=str(getattr(el, "sticker_id", "") or ""),
-            obscure_mode=str(getattr(el, "obscure_mode", "brush") or "brush"),
-            obscure_strength=int(getattr(el, "obscure_strength", 55) or 55),
-        )
+        return _markup_ctrl._clone_markup_element(self, el)
 
     def copy_active_markup_element(self) -> bool:
-        """Copies the currently selected markup item to the session markup clipboard (Ctrl+C)."""
-        el = getattr(self, "_active_movable_element", None)
-        if el is None:
-            return False
-        self._markup_clipboard_element = self._clone_markup_element(el)
-        self._markup_paste_offset_count = 0
-        self._show_status("Markup item copied — press Ctrl+V to paste", 2500)
-        return True
+        return _markup_ctrl.copy_active_markup_element(self)
 
     def paste_markup_element(self) -> MarkupElement | None:
-        """Pastes the last copied markup item onto the canvas with a slight offset (Ctrl+V)."""
-        clip = getattr(self, "_markup_clipboard_element", None)
-        if clip is None or self.master_np_rgb is None:
-            return None
-        self._markup_paste_offset_count = getattr(self, "_markup_paste_offset_count", 0) + 1
-        step = 24.0 * self._markup_paste_offset_count
-        pasted = self._clone_markup_element(clip)
-        translate_markup_element(pasted, step, step)
-        self._finalize_movable_markup()
-        self._commit_single_markup_element(pasted, "Paste Markup Item")
-        return pasted
+        return _markup_ctrl.paste_markup_element(self)
 
     def delete_active_markup_element(self) -> bool:
-        """Deletes the currently selected markup element (undoable via Ctrl+Z)."""
-        el = getattr(self, "_active_movable_element", None)
-        if el is None or self.master_np_rgb is None:
-            return False
-        before_del = self.master_np_rgb.copy()
-        before_els = self._snapshot_markup_elements()
-        if el in self._markup_elements:
-            self._markup_elements.remove(el)
-        if getattr(self, "_markup_preview_items", None):
-            it = self._markup_preview_items.pop()
-            self._remove_scene_item(it)
-        self._restore_active_movable_before_state()
-        mh, mw = self.master_np_rgb.shape[:2]
-        self._refresh_viewport_after_master_roi((0, mh, 0, mw))
-        after_del = self.master_np_rgb.copy()
-        cmd = PixelArrayUndoCommand(self, before_del, after_del, "Delete Markup Item")
-        cmd._before_markup_elements = before_els
-        cmd._after_markup_elements = self._snapshot_markup_elements()
-        self.undo_stack.push(cmd)
-        self._session_markup_command_count = getattr(self, "_session_markup_command_count", 0) + 1
-        if hasattr(self.markup_toolbar, "btn_undo"):
-            self.markup_toolbar.btn_undo.setEnabled(True)
-        self._finalize_movable_markup()
-        self.update_revert_state()
-        if self.current_media_id is not None:
-            self.pixel_edit_saved.emit(self.current_media_id, "")
-        return True
+        return _markup_ctrl.delete_active_markup_element(self)
 
     def duplicate_active_markup_element(self) -> MarkupElement | None:
-        """Clones the currently selected markup element with a slight offset and selects the clone."""
-        el = getattr(self, "_active_movable_element", None)
-        if el is None or self.master_np_rgb is None:
-            return None
-        dup = self._clone_markup_element(el)
-        translate_markup_element(dup, 24.0, 24.0)
-        self._finalize_movable_markup()
-        self._commit_single_markup_element(dup, "Duplicate Markup Item")
-        return dup
+        return _markup_ctrl.duplicate_active_markup_element(self)
 
     def edit_active_markup_text(self) -> bool:
-        """Reopens the inline text editor for the currently selected Text or Stamp markup item."""
-        el = getattr(self, "_active_movable_element", None)
-        if el is None or el.kind != "text" or el.rect is None or self.master_np_rgb is None:
-            return False
-        edit_pt = QPointF(el.rect.topLeft())
-        edit_txt = str(el.text or "")
-        edit_rot = float(getattr(el, "rotation_deg", 0.0) or 0.0)
-
-        orig_el = self._clone_markup_element(el)
-        orig_master = self.master_np_rgb.copy()
-        orig_elements = self._snapshot_markup_elements()
-
-        if el in self._markup_elements:
-            self._markup_elements.remove(el)
-        if getattr(self, "_markup_preview_items", None):
-            it = self._markup_preview_items.pop()
-            self._remove_scene_item(it)
-        self._restore_active_movable_before_state()
-        base_without = self.master_np_rgb.copy()
-        remaining_elements = self._snapshot_markup_elements()
-        self._finalize_movable_markup()
-
-        self._updating_active_el_live = True
-        try:
-            if hasattr(self, "markup_toolbar"):
-                self.markup_toolbar.set_tool("text")
-                self.markup_toolbar.set_stroke_width(orig_el.stroke_width)
-                self.markup_toolbar.set_primary_color(orig_el.color)
-                if orig_el.bg_color is not None:
-                    self.markup_toolbar.set_secondary_color(orig_el.bg_color)
-                self.markup_toolbar.set_font_family(getattr(orig_el, "font_family", "Segoe UI"))
-                self.markup_toolbar.set_text_bold(getattr(orig_el, "font_bold", True))
-                self.markup_toolbar.set_text_italic(getattr(orig_el, "font_italic", False))
-                self.markup_toolbar.set_text_style(getattr(orig_el, "text_style", "pill"))
-                self.markup_toolbar.set_text_align(getattr(orig_el, "text_align", "left"))
-                self.markup_toolbar.set_opacity(getattr(orig_el, "opacity", 1.0))
-        finally:
-            self._updating_active_el_live = False
-
-        # Re-apply base_without in case toolbar tool sync touched scene/handles
-        self.master_np_rgb = base_without.copy()
-        self._markup_elements = [self._clone_markup_element(e) for e in remaining_elements]
-        self._editing_existing_text_state = {
-            "orig_el": orig_el,
-            "orig_master": orig_master,
-            "orig_elements": orig_elements,
-            "base_without": base_without,
-            "remaining_elements": remaining_elements,
-        }
-        self._open_inline_text_editor(edit_pt, initial_text=edit_txt, preserve_rotation=edit_rot)
-        return True
+        return _markup_ctrl.edit_active_markup_text(self)
 
     def _commit_magnifier_callout(self, p_src: QPointF, p_tgt: QPointF) -> None:
-        """Commits a 2-point circular loupe callout with connecting rays from p_src to p_tgt."""
-        if self.master_np_rgb is None:
-            return
-        col = getattr(self.markup_toolbar, "current_color", QColor(230, 40, 40))
-        width = getattr(self.markup_toolbar, "stroke_width", 16)
-        zoom = getattr(self.markup_toolbar, "magnifier_zoom", 2.5)
-        rad = self._get_magnifier_scene_radius()
-
-        el = MarkupElement(
-            kind="magnifier",
-            start_pt=p_src,
-            end_pt=p_tgt,
-            rect=QRectF(p_tgt.x() - rad, p_tgt.y() - rad, rad * 2.0, rad * 2.0),
-            color=col,
-            stroke_width=width,
-            zoom_factor=zoom,
-        )
-        self._cleanup_magnify_preview()
-        self._commit_single_markup_element(el, f"Markup Magnify Callout {zoom:.1f}x")
+        return _markup_ctrl._commit_magnifier_callout(self, p_src, p_tgt)
 
     def _update_magnify_hover(self, sp: QPointF | None) -> None:
-        """
-        Shows or updates live interactive preview for the 2-step / drag loupe callout:
-        - When no source is selected: displays a source capture ring at the cursor.
-        - When source is selected: displays anchored source circle at p_src, tangent connector
-          rays, and the magnified loupe following the cursor at p_tgt.
-        """
-        if (
-            not getattr(self, "is_markup_mode", False)
-            or getattr(self.markup_toolbar, "active_tool", "pen") not in ("magnify", "magnifier")
-            or sp is None
-            or self.master_np_rgb is None
-        ):
-            self._cleanup_magnify_preview()
-            return
-
-        rad = self._get_magnifier_scene_radius()
-        zoom = getattr(self.markup_toolbar, "magnifier_zoom", 2.5)
-        src_r = max(6.0, rad / max(1.0, zoom))
-        ring_col = getattr(self.markup_toolbar, "current_color", QColor(230, 40, 40))
-        w = getattr(self.markup_toolbar, "stroke_width", 4)
-        src_pt = getattr(self, "_magnify_source_pt", None)
-
-        if src_pt is not None:
-            # Step 2 active: source is anchored at src_pt, loupe is at sp
-            p_src = src_pt
-            p_tgt = sp
-
-            # 1. Source circle item
-            if getattr(self, "_magnify_src_circle_item", None) is None:
-                self._magnify_src_circle_item = QGraphicsEllipseItem()
-                self._magnify_src_circle_item.setZValue(9996)
-            if self._magnify_src_circle_item.scene() is not self.scene:
-                self.scene.addItem(self._magnify_src_circle_item)
-            self._magnify_src_circle_item.setRect(QRectF(p_src.x() - src_r, p_src.y() - src_r, src_r * 2.0, src_r * 2.0))
-            self._magnify_src_circle_item.setPen(QPen(ring_col, max(2.0, w * 0.5), Qt.SolidLine))
-            self._magnify_src_circle_item.setBrush(QColor(ring_col.red(), ring_col.green(), ring_col.blue(), 35))
-            self._magnify_src_circle_item.setVisible(True)
-
-            # 2. Tangent rays connecting source circle to target loupe
-            tangents = compute_circle_tangent_lines(p_src, src_r, p_tgt, rad)
-            if getattr(self, "_magnify_rays_item", None) is None:
-                self._magnify_rays_item = QGraphicsPathItem()
-                self._magnify_rays_item.setZValue(9997)
-            if self._magnify_rays_item.scene() is not self.scene:
-                self.scene.addItem(self._magnify_rays_item)
-            ray_path = QPainterPath()
-            for pt1, pt2 in tangents:
-                ray_path.moveTo(pt1)
-                ray_path.lineTo(pt2)
-            self._magnify_rays_item.setPath(ray_path)
-            self._magnify_rays_item.setPen(QPen(ring_col, max(1.5, w * 0.4), Qt.SolidLine, Qt.RoundCap))
-            self._magnify_rays_item.setVisible(bool(tangents))
-
-            # 3. Magnified loupe at target cursor position (cached per source/radius/zoom for 120 FPS drag!)
-            sample_src = p_src
-            if self.current_recipe.crop_rect is not None:
-                cl, ct, _, _ = self.current_recipe.crop_rect
-                sample_src = QPointF(p_src.x() + cl, p_src.y() + ct)
-            cache_key = (
-                id(self.master_np_rgb),
-                round(sample_src.x(), 1),
-                round(sample_src.y(), 1),
-                round(rad, 1),
-                round(zoom, 2),
-                ring_col.rgba(),
-            )
-            cached = getattr(self, "_magnify_cached_loupe", None)
-            if cached is not None and cached[0] == cache_key and not cached[1].isNull():
-                loupe_pm = cached[1]
-            else:
-                loupe_pm = create_magnifier_pixmap(self.master_np_rgb, sample_src, rad, zoom_factor=zoom, ring_color=ring_col)
-                self._magnify_cached_loupe = (cache_key, loupe_pm)
-            if getattr(self, "_magnify_hover_item", None) is None:
-                self._magnify_hover_item = QGraphicsPixmapItem()
-                self._magnify_hover_item.setZValue(9998)
-            if self._magnify_hover_item.scene() is not self.scene:
-                self.scene.addItem(self._magnify_hover_item)
-            if self._magnify_hover_item.pixmap().cacheKey() != loupe_pm.cacheKey():
-                self._magnify_hover_item.setPixmap(loupe_pm)
-            offset = loupe_pm.width() / 2.0
-            self._magnify_hover_item.setPos(p_tgt.x() - offset, p_tgt.y() - offset)
-            self._magnify_hover_item.setVisible(True)
-
-        else:
-            # Step 1: Pre-selection hover ring showing the exact source area that will be magnified
-            if getattr(self, "_magnify_src_circle_item", None) is None:
-                self._magnify_src_circle_item = QGraphicsEllipseItem()
-                self._magnify_src_circle_item.setZValue(9996)
-            if self._magnify_src_circle_item.scene() is not self.scene:
-                self.scene.addItem(self._magnify_src_circle_item)
-            self._magnify_src_circle_item.setRect(QRectF(sp.x() - src_r, sp.y() - src_r, src_r * 2.0, src_r * 2.0))
-            self._magnify_src_circle_item.setPen(QPen(ring_col, 1.5, Qt.DashLine))
-            self._magnify_src_circle_item.setBrush(QColor(ring_col.red(), ring_col.green(), ring_col.blue(), 20))
-            self._magnify_src_circle_item.setVisible(True)
-
-            if getattr(self, "_magnify_rays_item", None) is not None:
-                self._magnify_rays_item.setVisible(False)
-            if getattr(self, "_magnify_hover_item", None) is not None:
-                self._magnify_hover_item.setVisible(False)
+        return _markup_ctrl._update_magnify_hover(self, sp)
 
     def _remove_scene_item(self, item: Any) -> None:
         if item is not None:
@@ -6128,356 +4142,33 @@ class SingleMediaViewer(QWidget):
                 pass
 
     def _cleanup_inline_text_rotate_gizmo(self) -> None:
-        for attr in ("_inline_text_rotate_stem", "_inline_text_rotate_handle"):
-            item = getattr(self, attr, None)
-            if item is not None:
-                self._remove_scene_item(item)
-                setattr(self, attr, None)
+        return _markup_ctrl._cleanup_inline_text_rotate_gizmo(self)
 
     def _update_inline_text_rotate_gizmo(self) -> None:
-        """Draws a live rotation knob above the active inline text input so users can rotate immediately."""
-        inp = getattr(self, "_inline_text_input", None)
-        if inp is None or not getattr(self, "is_markup_mode", False):
-            self._cleanup_inline_text_rotate_gizmo()
-            return
-        g = inp.geometry()
-        top_mid_vp = QPoint(int(round(g.center().x())), int(round(g.top())))
-        top_mid = self.graphics_view.mapToScene(top_mid_vp)
-        tr = self.graphics_view.transform()
-        scale = max(0.05, float(tr.m11()))
-        stem_len = 26.0 / scale
-        knob_c = QPointF(top_mid.x(), top_mid.y() - stem_len)
-        knob_r = 6.0 / scale
-        self._inline_text_rotate_knob_scene = knob_c
-
-        s_pen = QPen(QColor(56, 144, 240, 230), 1.5)
-        s_pen.setCosmetic(True)
-        if getattr(self, "_inline_text_rotate_stem", None) is None:
-            stem = QGraphicsLineItem(top_mid.x(), top_mid.y(), knob_c.x(), knob_c.y())
-            stem.setPen(s_pen)
-            stem.setZValue(9999)
-            self.scene.addItem(stem)
-            self._inline_text_rotate_stem = stem
-        else:
-            self._inline_text_rotate_stem.setLine(top_mid.x(), top_mid.y(), knob_c.x(), knob_c.y())
-
-        knob_rect = QRectF(knob_c.x() - knob_r, knob_c.y() - knob_r, knob_r * 2.0, knob_r * 2.0)
-        if getattr(self, "_inline_text_rotate_handle", None) is None:
-            knob = QGraphicsEllipseItem(knob_rect)
-            knob.setPen(s_pen)
-            knob.setBrush(QBrush(QColor("#2563EB")))
-            knob.setZValue(10001)
-            self.scene.addItem(knob)
-            self._inline_text_rotate_handle = knob
-        else:
-            self._inline_text_rotate_handle.setRect(knob_rect)
+        return _markup_ctrl._update_inline_text_rotate_gizmo(self)
 
     def _hit_test_inline_rotate_knob(self, sp: QPointF) -> bool:
-        if getattr(self, "_inline_text_input", None) is None or getattr(self, "_inline_text_rotate_handle", None) is None:
-            return False
-        knob_c = getattr(self, "_inline_text_rotate_knob_scene", None)
-        if knob_c is None:
-            return False
-        scale = max(0.05, float(self.graphics_view.transform().m11()))
-        tol = 16.0 / scale
-        return math.hypot(sp.x() - knob_c.x(), sp.y() - knob_c.y()) <= tol
+        return _markup_ctrl._hit_test_inline_rotate_knob(self, sp)
 
     def _hit_test_inline_text_border(
         self, vp_pt: QPoint, *, outer_pad: int = 7, inner_pad: int = 8
     ) -> bool:
-        """Return True when viewport point lies along the active inline text box's border ring."""
-        inp = getattr(self, "_inline_text_input", None)
-        if inp is None or not inp.isVisible():
-            return False
-        g = inp.geometry()
-        in_pad = min(inner_pad, max(4, g.width() // 4), max(4, g.height() // 4))
-        outer_rect = g.adjusted(-outer_pad, -outer_pad, outer_pad, outer_pad)
-        inner_rect = g.adjusted(in_pad, in_pad, -in_pad, -in_pad)
-        return outer_rect.contains(vp_pt) and not inner_rect.contains(vp_pt)
+        return _markup_ctrl._hit_test_inline_text_border(self, vp_pt, outer_pad=outer_pad, inner_pad=inner_pad)
 
     def _move_inline_text_box_to(self, new_vp_pos: QPoint) -> None:
-        """Reposition the active uncommitted inline text box and keep scene coords & rotate knob synced."""
-        inp = getattr(self, "_inline_text_input", None)
-        if inp is None:
-            return
-        vp_rect = self.graphics_view.viewport().rect()
-        min_x = min(4, -inp.width() + 24)
-        max_x = max(4, vp_rect.width() - 24)
-        max_y = max(4, vp_rect.height() - 24)
-        clamped = QPoint(
-            max(min_x, min(max_x, int(new_vp_pos.x()))),
-            max(4, min(max_y, int(new_vp_pos.y()))),
-        )
-        inp.move(clamped)
-        self._inline_text_scene_pos = self.graphics_view.mapToScene(inp.pos())
-        self._update_inline_text_rotate_gizmo()
-        self.graphics_view.viewport().update()
+        return _markup_ctrl._move_inline_text_box_to(self, new_vp_pos)
 
     def _commit_inline_text(self) -> None:
-        """Commits the active on-canvas inline text editor directly onto the photo."""
-        self._is_dragging_inline_text = False
-        if getattr(self, "_inline_text_input", None) is None:
-            self._cleanup_inline_text_rotate_gizmo()
-            return
-        widget = self._inline_text_input
-        raw_txt = widget.toPlainText() if hasattr(widget, "toPlainText") else widget.text()
-        txt = raw_txt.replace("\r\n", "\n").replace("\u2028", "\n").strip()
-        sp = getattr(self, "_inline_text_scene_pos", None)
-        width = getattr(self.markup_toolbar, "stroke_width", 16)
-        col = getattr(self.markup_toolbar, "current_color", QColor(230, 40, 40))
-
-        sec_col = getattr(self.markup_toolbar, "secondary_color", QColor(20, 25, 35))
-        preserved_rot = float(getattr(self, "_inline_text_preserved_rotation", 0.0) or 0.0)
-        self._inline_text_preserved_rotation = 0.0
-
-        self._cleanup_inline_text_rotate_gizmo()
-        self._inline_text_input.hide()
-        self._inline_text_input.deleteLater()
-        self._inline_text_input = None
-        self._inline_text_scene_pos = None
-
-        edit_state = getattr(self, "_editing_existing_text_state", None)
-        self._editing_existing_text_state = None
-        if edit_state is not None and self.master_np_rgb is not None:
-            orig_el = edit_state["orig_el"]
-            orig_master = edit_state["orig_master"]
-            orig_elements = edit_state["orig_elements"]
-            base_without = edit_state["base_without"]
-            remaining_elements = edit_state["remaining_elements"]
-            if not txt:
-                # Clearing text completely during edit deletes that text element cleanly
-                self.master_np_rgb = base_without.copy()
-                self._markup_elements = [self._clone_markup_element(e) for e in remaining_elements]
-                mh, mw = self.master_np_rgb.shape[:2]
-                self._refresh_viewport_after_master_roi((0, mh, 0, mw))
-                cmd = PixelArrayUndoCommand(self, orig_master, self.master_np_rgb.copy(), "Delete Markup Text")
-                cmd._before_markup_elements = orig_elements
-                cmd._after_markup_elements = self._snapshot_markup_elements()
-                self.undo_stack.push(cmd)
-                self._session_markup_command_count = getattr(self, "_session_markup_command_count", 0) + 1
-                if hasattr(self.markup_toolbar, "btn_undo"):
-                    self.markup_toolbar.btn_undo.setEnabled(True)
-                self.update_revert_state()
-                if self.current_media_id is not None:
-                    self.pixel_edit_saved.emit(self.current_media_id, "")
-                return
-
-            new_pos = sp if sp is not None else (orig_el.rect.topLeft() if orig_el.rect is not None else QPointF(16.0, 16.0))
-            el = MarkupElement(
-                kind="text",
-                rect=QRectF(new_pos.x(), new_pos.y(), 120, 32),
-                text=txt,
-                color=col,
-                bg_color=sec_col,
-                stroke_width=width,
-                font_family=getattr(self.markup_toolbar, "font_family", "Segoe UI") or "Segoe UI",
-                font_bold=getattr(self.markup_toolbar, "is_text_bold", True),
-                font_italic=getattr(self.markup_toolbar, "is_text_italic", False),
-                rotation_deg=preserved_rot,
-                text_style=getattr(self.markup_toolbar, "text_style", "pill"),
-                text_align=getattr(self.markup_toolbar, "text_align", "left"),
-                opacity=float(getattr(self.markup_toolbar, "opacity", 1.0)),
-                bg_opacity=float(getattr(self.markup_toolbar, "bg_opacity", 0.85)),
-            )
-            rebuilt = base_without.copy()
-            baked_el = self._shift_markup_element_for_crop(el)
-            if flatten_markup_element_roi(rebuilt, baked_el) is None:
-                rebuilt = flatten_markup_onto_rgb_image(rebuilt, [baked_el])
-            if np.array_equal(rebuilt, orig_master) and txt == orig_el.text:
-                self.master_np_rgb = orig_master.copy()
-                self._markup_elements = [self._clone_markup_element(e) for e in orig_elements]
-                restored_el = self._markup_elements[-1] if self._markup_elements else orig_el
-                mh, mw = self.master_np_rgb.shape[:2]
-                self._refresh_viewport_after_master_roi((0, mh, 0, mw))
-                self._active_movable_element = restored_el
-                self._active_movable_before_master = base_without.copy()
-                self._active_movable_before_roi = None
-                self._active_movable_from_reselect = True
-                self._active_movable_reselect_orig_master = orig_master.copy()
-                self._update_active_markup_selection_handles()
-                self.markup_selection_changed.emit(True, True)
-                return
-
-            self.master_np_rgb = rebuilt
-            self._markup_elements = [self._clone_markup_element(e) for e in remaining_elements] + [el]
-            mh, mw = self.master_np_rgb.shape[:2]
-            self._refresh_viewport_after_master_roi((0, mh, 0, mw))
-            cmd = PixelArrayUndoCommand(self, orig_master, self.master_np_rgb.copy(), "Edit Markup Text")
-            cmd._before_markup_elements = orig_elements
-            cmd._after_markup_elements = self._snapshot_markup_elements()
-            self.undo_stack.push(cmd)
-            self._session_markup_command_count = getattr(self, "_session_markup_command_count", 0) + 1
-            if hasattr(self.markup_toolbar, "btn_undo"):
-                self.markup_toolbar.btn_undo.setEnabled(True)
-            self._active_movable_element = el
-            self._active_movable_before_master = base_without.copy()
-            self._active_movable_before_roi = None
-            self._active_movable_from_reselect = True
-            self._active_movable_reselect_orig_master = self.master_np_rgb.copy()
-            self._update_active_markup_selection_handles()
-            self.markup_selection_changed.emit(True, True)
-            self.update_revert_state()
-            if self.current_media_id is not None:
-                self.pixel_edit_saved.emit(self.current_media_id, "")
-            return
-
-        if txt and sp is not None:
-            el = MarkupElement(
-                kind="text",
-                rect=QRectF(sp.x(), sp.y(), 120, 32),
-                text=txt,
-                color=col,
-                bg_color=sec_col,
-                stroke_width=width,
-                font_family=getattr(self.markup_toolbar, "font_family", "Segoe UI") or "Segoe UI",
-                font_bold=getattr(self.markup_toolbar, "is_text_bold", True),
-                font_italic=getattr(self.markup_toolbar, "is_text_italic", False),
-                rotation_deg=preserved_rot,
-                text_style=getattr(self.markup_toolbar, "text_style", "pill"),
-                text_align=getattr(self.markup_toolbar, "text_align", "left"),
-                opacity=float(getattr(self.markup_toolbar, "opacity", 1.0)),
-                bg_opacity=float(getattr(self.markup_toolbar, "bg_opacity", 0.85)),
-            )
-            self._commit_single_markup_element(el, "Markup Text")
+        return _markup_ctrl._commit_inline_text(self)
 
     def _cancel_inline_text(self) -> None:
-        self._is_dragging_inline_text = False
-        self._cleanup_inline_text_rotate_gizmo()
-        if getattr(self, "_inline_text_input", None) is not None:
-            self._inline_text_input.hide()
-            self._inline_text_input.deleteLater()
-            self._inline_text_input = None
-            self._inline_text_scene_pos = None
-            self._inline_text_preserved_rotation = 0.0
-        edit_state = getattr(self, "_editing_existing_text_state", None)
-        self._editing_existing_text_state = None
-        if edit_state is not None and self.master_np_rgb is not None:
-            self.master_np_rgb = edit_state["orig_master"].copy()
-            self._markup_elements = [self._clone_markup_element(e) for e in edit_state["orig_elements"]]
-            mh, mw = self.master_np_rgb.shape[:2]
-            self._refresh_viewport_after_master_roi((0, mh, 0, mw))
+        return _markup_ctrl._cancel_inline_text(self)
 
     def _adjust_inline_text_size(self) -> None:
-        """Dynamically scales the on-canvas inline text editor to match typed multi-line contents."""
-        inp = getattr(self, "_inline_text_input", None)
-        if inp is None:
-            return
-        view_scale = self.graphics_view.transform().m11()
-        if abs(view_scale) < 1e-4:
-            view_scale = 1.0
-        screen_pad_x = max(8, int(round(12.0 * view_scale)))
-        screen_pad_y = max(4, int(round(6.0 * view_scale)))
-        font = inp.font()
-        fm = QFontMetrics(font)
-        line_h = fm.lineSpacing()
-        doc = inp.document()
-        doc.setTextWidth(-1)
-        style = str(getattr(inp, "_effect_style", "pill") or "pill").lower()
-        extra = 0
-        if style == "shadow":
-            extra = int(math.ceil(float(getattr(inp, "_shadow_off", 2.0) or 2.0) * 1.6)) + 2
-        elif style == "outline":
-            extra = int(math.ceil(float(getattr(inp, "_stroke_w", 3.0) or 3.0) * 0.5)) + 2
-        w = max(200, int(math.ceil(doc.idealWidth())) + 2 * screen_pad_x + 24 + extra)
-        h = max(line_h + 2 * screen_pad_y + 12 + extra, int(math.ceil(doc.size().height())) + 2 * screen_pad_y + 10 + extra)
-        inp.resize(w, h)
-        vp_w = inp.viewport().width()
-        if vp_w <= 0:
-            vp_w = max(1, w - 2 * screen_pad_x)
-        doc.setTextWidth(float(vp_w))
-        inp.viewport().update()
-        self._update_inline_text_rotate_gizmo()
+        return _markup_ctrl._adjust_inline_text_size(self)
 
     def _commit_single_markup_element(self, el: MarkupElement, desc: str = "Markup") -> None:
-        """Bakes a single markup element onto master_np_rgb and pushes to undo_stack."""
-        if self.master_np_rgb is None or el is None:
-            return
-
-        # Shift elements if cropped
-        if self.current_recipe.crop_rect is not None:
-            l, t, _, _ = self.current_recipe.crop_rect
-            shifted = MarkupElement(
-                kind=el.kind,
-                rect=QRectF(el.rect.x() + l, el.rect.y() + t, el.rect.width(), el.rect.height()) if el.rect else None,
-                start_pt=QPointF(el.start_pt.x() + l, el.start_pt.y() + t) if el.start_pt else None,
-                end_pt=QPointF(el.end_pt.x() + l, el.end_pt.y() + t) if el.end_pt else None,
-                points=[QPointF(pt.x() + l, pt.y() + t) for pt in el.points],
-                color=el.color,
-                bg_color=el.bg_color,
-                stroke_width=el.stroke_width,
-                text=el.text,
-                zoom_factor=el.zoom_factor,
-                font_family=getattr(el, "font_family", "Segoe UI") or "Segoe UI",
-                font_bold=getattr(el, "font_bold", True),
-                font_italic=getattr(el, "font_italic", False),
-                rotation_deg=float(getattr(el, "rotation_deg", 0.0) or 0.0),
-                text_style=str(getattr(el, "text_style", "pill") or "pill"),
-                text_align=str(getattr(el, "text_align", "left") or "left"),
-                opacity=float(getattr(el, "opacity", 1.0) if getattr(el, "opacity", None) is not None else 1.0),
-                bg_opacity=float(getattr(el, "bg_opacity", 0.85) if getattr(el, "bg_opacity", None) is not None else 0.85),
-                shape_filled=bool(getattr(el, "shape_filled", False)),
-                line_style=str(getattr(el, "line_style", "arrow") or "arrow"),
-                sticker_id=str(getattr(el, "sticker_id", "") or ""),
-                obscure_mode=str(getattr(el, "obscure_mode", "brush") or "brush"),
-                obscure_strength=int(getattr(el, "obscure_strength", 55) or 55),
-            )
-            element_to_bake = shifted
-        else:
-            element_to_bake = el
-
-        # Fast ROI-only bake when possible (avoids 72MB full-frame copy & full QImage conversion)
-        roi_result = flatten_markup_element_roi(self.master_np_rgb, element_to_bake)
-        before_full: np.ndarray | None = None
-        if roi_result is not None:
-            bbox, before_roi, after_roi = roi_result
-            cmd = PixelArrayUndoCommand.from_roi_patch(self, bbox, before_roi, after_roi, desc)
-        else:
-            before_full = self.master_np_rgb.copy()
-            self.master_np_rgb = flatten_markup_onto_rgb_image(self.master_np_rgb, [element_to_bake])
-            cmd = PixelArrayUndoCommand(self, before_full, self.master_np_rgb.copy(), desc)
-
-        self._session_markup_command_count = getattr(self, "_session_markup_command_count", 0) + 1
-        before_els = self._snapshot_markup_elements()
-        self._markup_elements.append(el)
-        cmd._before_markup_elements = before_els
-        cmd._after_markup_elements = self._snapshot_markup_elements()
-        cmd._markup_owner_id = id(el)
-
-        # Record dummy preview item for test assertions
-        if el.kind in ("pixelate", "blur", "magnifier", "magnify"):
-            r = el.rect or QRectF(0, 0, 10, 10)
-            pm = QPixmap(int(max(1, r.width())), int(max(1, r.height())))
-            it = QGraphicsPixmapItem(pm)
-            self._markup_preview_items.append(it)
-        else:
-            p_item = QGraphicsPathItem()
-            self._markup_preview_items.append(p_item)
-
-        self.undo_stack.push(cmd)
-        if hasattr(self.markup_toolbar, "btn_undo"):
-            self.markup_toolbar.btn_undo.setEnabled(True)
-        if roi_result is not None:
-            self._refresh_viewport_after_master_roi(roi_result[0])
-        else:
-            self._update_display_proxy()
-            self._render_current_recipe()
-        self.update_revert_state()
-        if self.current_media_id is not None:
-            self.pixel_edit_saved.emit(self.current_media_id, "")
-
-        is_obscure_brush = (
-            el.kind in ("blur", "pixelate") and str(getattr(el, "obscure_mode", "box") or "box") == "brush"
-        )
-        if el.kind not in ("pen", "highlighter") and not is_obscure_brush:
-            self._active_movable_element = el
-            if roi_result is not None:
-                self._active_movable_before_roi = (roi_result[0], roi_result[1])
-                self._active_movable_before_master = None
-            else:
-                self._active_movable_before_roi = None
-                self._active_movable_before_master = before_full.copy() if before_full is not None else None
-            self._update_active_markup_selection_handles()
-            self.markup_selection_changed.emit(True, el.kind == "text")
+        return _markup_ctrl._commit_single_markup_element(self, el, desc)
 
     def _clamp_point_to_image(self, pt: QPointF) -> QPointF:
         if self.master_np_rgb is not None:
@@ -6491,227 +4182,13 @@ class SingleMediaViewer(QWidget):
         return QPointF(cx, cy)
 
     def insert_markup_sticker(self, sticker_id: str, scene_pos: QPointF | None = None) -> MarkupElement | None:
-        """Drops a movable, resizable, rotatable vector sticker onto the photo."""
-        if not getattr(self, "is_markup_mode", False):
-            self.set_markup_mode(True)
-        if self.master_np_rgb is None:
-            return None
-        if getattr(self, "_inline_text_input", None) is not None:
-            self._commit_inline_text()
-        self._finalize_movable_markup()
-
-        sid = (sticker_id or "heart").strip().lower()
-        if sid not in ALL_STICKER_IDS:
-            sid = "heart"
-        h, w = self.master_np_rgb.shape[:2]
-        side = max(48.0, min(float(min(w, h)) * 0.22, 220.0))
-        if scene_pos is not None:
-            cx, cy = float(scene_pos.x()), float(scene_pos.y())
-        else:
-            vp_c = self.graphics_view.mapToScene(self.graphics_view.viewport().rect().center())
-            if QRectF(0.0, 0.0, float(w), float(h)).contains(vp_c):
-                cx, cy = float(vp_c.x()), float(vp_c.y())
-            else:
-                cx, cy = float(w) * 0.5, float(h) * 0.5
-
-        rx = max(8.0, min(float(w) - side - 8.0, cx - side * 0.5))
-        ry = max(8.0, min(float(h) - side - 8.0, cy - side * 0.5))
-        opacity = float(getattr(self.markup_toolbar, "opacity", 1.0)) if hasattr(self, "markup_toolbar") else 1.0
-
-        el = MarkupElement(
-            kind="sticker",
-            rect=QRectF(rx, ry, side, side),
-            sticker_id=sid,
-            stroke_width=4,
-            opacity=opacity,
-        )
-        self._commit_single_markup_element(el, f"Markup Sticker ({sid.title()})")
-        return el
+        return _markup_ctrl.insert_markup_sticker(self, sticker_id, scene_pos)
 
     def resolve_markup_stamp_text(self, stamp_kind: str, custom_text: str = "") -> str:
-        """Resolves editable preview/stamp text for location, date, camera, or watermark stamps."""
-        kind = (stamp_kind or "watermark").strip().lower()
-        custom = str(custom_text or "").strip()
-        if custom:
-            if kind == "watermark":
-                return custom if custom.startswith("©") else f"© {custom}"
-            return custom
-
-        rec: dict = {}
-        repo = getattr(self, "catalog_repo", None) or getattr(self, "repo", None)
-        if repo is not None and self.current_media_id is not None:
-            try:
-                got = repo.get_media_by_id(self.current_media_id)
-                if got:
-                    rec = dict(got)
-            except Exception:
-                rec = {}
-        if not rec and isinstance(getattr(self, "_current_record", None), dict):
-            rec = dict(self._current_record)
-
-        if kind == "location":
-            city = str(rec.get("location_city") or "").strip()
-            country = str(rec.get("location_country") or "").strip()
-            loc_name = str(rec.get("location_name") or "").strip()
-            parts = [p for p in (city, country) if p]
-            label = ", ".join(parts) if parts else loc_name
-            if not label:
-                lat = rec.get("lat") if rec.get("lat") is not None else rec.get("latitude")
-                lon = rec.get("lon") if rec.get("lon") is not None else rec.get("longitude")
-                if lat is not None and lon is not None:
-                    try:
-                        from src.core.geotag_resolver import reverse_geocode
-
-                        db_eng = getattr(getattr(self, "main_window", None), "engine", None)
-                        geo = reverse_geocode(float(lat), float(lon), db_engine=db_eng) or {}
-                        g_city = str(geo.get("name") or geo.get("admin2") or "").strip()
-                        g_country = str(geo.get("country") or "").strip()
-                        g_parts = [p for p in (g_city, g_country) if p]
-                        label = ", ".join(g_parts) or str(geo.get("formatted_address") or "").strip()
-                    except Exception:
-                        label = ""
-            return f"📍 {label or 'Location'}"
-        if kind == "date":
-            import datetime
-            dt_val = rec.get("date_taken") or rec.get("mtime")
-            label = ""
-            if isinstance(dt_val, (int, float)) and not isinstance(dt_val, bool) and dt_val != 0:
-                from src.utils.runtime_helpers import safe_fromtimestamp
-                _dt = safe_fromtimestamp(float(dt_val))
-                label = _dt.strftime("%d %b %Y") if _dt is not None else ""
-            elif isinstance(dt_val, str) and dt_val.strip():
-                label = dt_val.strip()[:10]
-            if not label and getattr(self, "current_file_path", None):
-                try:
-                    from src.utils.paths import is_cloud_only_stat
-
-                    if not is_cloud_only_stat(os.stat(self.current_file_path)):
-                        with Image.open(self.current_file_path) as im_dt:
-                            exif = im_dt.getexif()
-                            dt_raw = str(exif.get(0x9003) or exif.get(0x0132) or "").strip()
-                            if len(dt_raw) >= 10:
-                                parsed = datetime.datetime.strptime(dt_raw[:10], "%Y:%m:%d")
-                                label = parsed.strftime("%d %b %Y")
-                except Exception:
-                    pass
-            return label or datetime.date.today().strftime("%d %b %Y")
-        if kind == "camera":
-            cam = str(rec.get("camera_model") or "").strip()
-            parts = [cam] if cam else []
-            fl = rec.get("focal_length")
-            if fl:
-                try:
-                    parts.append(f"{int(round(float(fl)))}mm")
-                except Exception:
-                    pass
-            fn = rec.get("f_number")
-            if fn:
-                try:
-                    parts.append(f"f/{float(fn):.1f}")
-                except Exception:
-                    pass
-            iso = rec.get("iso")
-            if iso:
-                try:
-                    parts.append(f"ISO {int(iso)}")
-                except Exception:
-                    pass
-            return " • ".join(parts) if parts else "Camera EXIF"
-        if kind == "step_number":
-            return str(max(1, int(getattr(self, "_markup_step_counter", 1) or 1)))
-        if kind == "watermark":
-            from PySide6.QtCore import QSettings
-
-            saved_wm = str(
-                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("markup/watermark_text", "") or ""
-            ).strip()
-            if saved_wm:
-                return saved_wm if saved_wm.startswith("©") else f"© {saved_wm}"
-            author = str(rec.get("author") or "").strip()
-            return f"© {author}" if author else "© Copyright"
-        return "Stamp"
+        return _markup_ctrl.resolve_markup_stamp_text(self, stamp_kind, custom_text)
 
     def insert_markup_stamp(self, stamp_kind: str, custom_text: str = "") -> MarkupElement | None:
-        """Inserts a movable, rotatable text stamp derived from catalog/EXIF/reverse-geocoded metadata or custom text."""
-        if not getattr(self, "is_markup_mode", False):
-            self.set_markup_mode(True)
-        if self.master_np_rgb is None:
-            return None
-        if getattr(self, "_inline_text_input", None) is not None:
-            self._commit_inline_text()
-        self._finalize_movable_markup()
-
-        h, w = self.master_np_rgb.shape[:2]
-        stroke_w = max(4, min(28, int(round(min(w, h) / 72.0))))
-        col = QColor(255, 255, 255)
-        bg_col = QColor(20, 25, 35)
-        tb = getattr(self, "markup_toolbar", None)
-        style = str(getattr(tb, "text_style", "pill") or "pill") if tb is not None else "pill"
-        opacity = float(getattr(tb, "opacity", 1.0)) if tb is not None else 1.0
-        pos = QPointF(max(16.0, w * 0.05), max(16.0, h * 0.06))
-
-        kind = (stamp_kind or "watermark").strip().lower()
-        prev_step_counter = max(1, int(getattr(self, "_markup_step_counter", 1) or 1))
-        stamp_text = self.resolve_markup_stamp_text(kind, custom_text)
-        if kind == "step_number":
-            style = "step_badge"
-            if tb is not None:
-                fg_c = getattr(tb, "current_color", None)
-                bg_c = getattr(tb, "secondary_color", None)
-                if fg_c is not None and fg_c.isValid():
-                    col = QColor(fg_c)
-                if bg_c is not None and bg_c.isValid():
-                    bg_col = QColor(bg_c)
-        elif kind == "watermark":
-            if style == "pill":
-                style = "shadow"
-            if abs(opacity - 1.0) < 1e-3:
-                opacity = 0.70
-            stroke_w = max(4, int(round(stroke_w * 0.85)))
-            pos = QPointF(max(16.0, w * 0.62), max(16.0, h * 0.86))
-
-        if hasattr(self, "markup_toolbar"):
-            self.markup_toolbar.set_tool("text")
-            if style != "step_badge":
-                self.markup_toolbar.set_text_style(style)
-            self.markup_toolbar.set_opacity(opacity)
-
-        el = MarkupElement(
-            kind="text",
-            rect=QRectF(pos.x(), pos.y(), 160, 36),
-            text=stamp_text,
-            color=col,
-            bg_color=bg_col,
-            stroke_width=stroke_w,
-            font_family=getattr(self.markup_toolbar, "font_family", "Segoe UI") or "Segoe UI",
-            font_bold=True,
-            font_italic=False,
-            rotation_deg=0.0,
-            text_style=style,
-            text_align="center" if style == "step_badge" else "left",
-            opacity=opacity,
-            bg_opacity=float(getattr(self.markup_toolbar, "bg_opacity", 0.85) if hasattr(self, "markup_toolbar") else 0.85),
-        )
-        # Clamp inside right/bottom edge so stamp never spawns clipped off-image
-        bounds = get_markup_element_bounds(el)
-        if bounds.right() > w - 12.0:
-            el.rect.moveLeft(max(8.0, float(w) - bounds.width() - 12.0))
-        if bounds.bottom() > h - 12.0:
-            el.rect.moveTop(max(8.0, float(h) - bounds.height() - 12.0))
-
-        self._commit_single_markup_element(el, f"Markup Stamp ({kind.title()})")
-        if kind == "step_number":
-            next_counter = (int(stamp_text) + 1) if stamp_text.isdigit() else (prev_step_counter + 1)
-            self._markup_step_counter = next_counter
-            if hasattr(self, "undo_stack") and self.undo_stack.index() > 0:
-                top_cmd = self.undo_stack.command(self.undo_stack.index() - 1)
-                if top_cmd is not None:
-                    top_cmd._before_step_counter = prev_step_counter
-                    top_cmd._after_step_counter = next_counter
-            mw = getattr(self, "main_window", None)
-            if mw is not None and hasattr(mw, "ribbon") and getattr(mw.ribbon, "_mk_active_stamp_kind", "") == "step_number":
-                mw.ribbon.set_markup_stamp_preview_text(str(next_counter))
-        return el
+        return _markup_ctrl.insert_markup_stamp(self, stamp_kind, custom_text)
 
     def _open_inline_text_editor(
         self,
@@ -6719,658 +4196,29 @@ class SingleMediaViewer(QWidget):
         initial_text: str = "",
         preserve_rotation: float = 0.0,
     ) -> None:
-        if getattr(self, "_inline_text_input", None) is not None:
-            self._commit_inline_text()
-
-        vp_pt = self.graphics_view.mapFromScene(sp)
-        view_scale = self.graphics_view.transform().m11()
-        if abs(view_scale) < 1e-4:
-            view_scale = 1.0
-
-        width = getattr(self.markup_toolbar, "stroke_width", 16)
-        master_font_pt = max(10, int(round(width * 2.2)))
-        screen_font_pt = max(9, int(round(master_font_pt * view_scale)))
-        screen_pad_x = max(8, int(round(12.0 * view_scale)))
-        screen_pad_y = max(4, int(round(6.0 * view_scale)))
-        font_family = str(getattr(self.markup_toolbar, "font_family", "Segoe UI") or "Segoe UI")
-        is_bold = getattr(self.markup_toolbar, "is_text_bold", True)
-        is_italic = getattr(self.markup_toolbar, "is_text_italic", False)
-
-        viewer_ref = self
-
-        class _InlineTextEdit(QTextEdit):
-            returnPressed = Signal()
-
-            def __init__(self, parent_vp: Any) -> None:
-                super().__init__(parent_vp)
-                self._effect_style: str = "pill"
-                self._outline_col: QColor = QColor(17, 24, 39, 245)
-                self._stroke_w: float = 3.0
-                self._shadow_off: float = 2.0
-                self.setMouseTracking(True)
-                self.viewport().setMouseTracking(True)
-                self.installEventFilter(self)
-                self.viewport().installEventFilter(self)
-                self.textChanged.connect(lambda: self.viewport().update())
-                self.cursorPositionChanged.connect(lambda: self.viewport().update())
-
-            def paintEvent(self, event: Any) -> None:
-                style = str(getattr(self, "_effect_style", "pill") or "pill").lower()
-                if style in ("outline", "shadow") and self.toPlainText():
-                    p = QPainter(self.viewport())
-                    p.setRenderHint(QPainter.Antialiasing, True)
-                    p.setRenderHint(QPainter.TextAntialiasing, True)
-                    p.translate(-self.horizontalScrollBar().value(), -self.verticalScrollBar().value())
-                    doc = self.document()
-                    doc_layout = doc.documentLayout()
-                    font = self.font()
-                    block = doc.begin()
-                    while block.isValid():
-                        br = doc_layout.blockBoundingRect(block)
-                        layout = block.layout()
-                        if layout is not None:
-                            btxt = block.text()
-                            for i in range(layout.lineCount()):
-                                line = layout.lineAt(i)
-                                seg = btxt[line.textStart():line.textStart() + line.textLength()]
-                                if not seg:
-                                    continue
-                                lp = line.position()
-                                lx = br.left() + line.naturalTextRect().left()
-                                ly = br.top() + lp.y() + line.ascent()
-                                if style == "outline":
-                                    t_path = QPainterPath()
-                                    t_path.addText(QPointF(lx, ly), font, seg)
-                                    p.setPen(QPen(self._outline_col, self._stroke_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-                                    p.setBrush(Qt.NoBrush)
-                                    p.drawPath(t_path)
-                                elif style == "shadow":
-                                    off = self._shadow_off
-                                    p.setFont(font)
-                                    p.setPen(QPen(QColor(0, 0, 0, 155)))
-                                    p.drawText(QPointF(lx + off, ly + off), seg)
-                                    p.setPen(QPen(QColor(0, 0, 0, 75)))
-                                    p.drawText(QPointF(lx + off * 1.6, ly + off * 1.6), seg)
-                        block = block.next()
-                    p.end()
-                super().paintEvent(event)
-
-            def eventFilter(self, obj: Any, ev: Any) -> bool:
-                if viewer_ref._inline_text_input is self:
-                    etype = ev.type()
-                    if etype in (QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.MouseButtonRelease):
-                        gv_vp = viewer_ref.graphics_view.viewport()
-                        vp_pt = obj.mapTo(gv_vp, ev.position().toPoint())
-                        if etype == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
-                            if viewer_ref._hit_test_inline_text_border(vp_pt):
-                                viewer_ref._is_dragging_inline_text = True
-                                viewer_ref._inline_text_drag_start_vp = vp_pt
-                                viewer_ref._inline_text_drag_orig_pos = self.pos()
-                                self.setCursor(Qt.SizeAllCursor)
-                                self.viewport().setCursor(Qt.SizeAllCursor)
-                                return True
-                        elif etype == QEvent.MouseMove:
-                            if getattr(viewer_ref, "_is_dragging_inline_text", False):
-                                delta = vp_pt - viewer_ref._inline_text_drag_start_vp
-                                viewer_ref._move_inline_text_box_to(viewer_ref._inline_text_drag_orig_pos + delta)
-                                self.setCursor(Qt.SizeAllCursor)
-                                self.viewport().setCursor(Qt.SizeAllCursor)
-                                return True
-                            on_border = viewer_ref._hit_test_inline_text_border(vp_pt)
-                            cur = Qt.SizeAllCursor if on_border else Qt.IBeamCursor
-                            self.setCursor(cur)
-                            self.viewport().setCursor(cur)
-                            if on_border:
-                                return True
-                        elif etype == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton:
-                            if getattr(viewer_ref, "_is_dragging_inline_text", False):
-                                viewer_ref._is_dragging_inline_text = False
-                                on_border = viewer_ref._hit_test_inline_text_border(vp_pt)
-                                cur = Qt.SizeAllCursor if on_border else Qt.IBeamCursor
-                                self.setCursor(cur)
-                                self.viewport().setCursor(cur)
-                                self.setFocus()
-                                return True
-                return super().eventFilter(obj, ev)
-
-            def keyPressEvent(self, e: Any) -> None:
-                if hasattr(e, "key") and e.key() in (Qt.Key_Return, Qt.Key_Enter):
-                    if not (e.modifiers() & (Qt.ShiftModifier | Qt.AltModifier)):
-                        self.returnPressed.emit()
-                        e.accept()
-                        return
-                super().keyPressEvent(e)
-
-        inp = _InlineTextEdit(self.graphics_view.viewport())
-        inp_font = QFont(font_family, screen_font_pt)
-        if is_bold:
-            inp_font.setBold(True)
-        if is_italic:
-            inp_font.setItalic(True)
-        inp.setFont(inp_font)
-        fm = QFontMetrics(inp_font)
-        line_h = fm.lineSpacing()
-
-        inp.setPlaceholderText("Type text note (Enter to commit, Shift+Enter for newline)...")
-        inp.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        inp.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        inp.setTabChangesFocus(True)
-        inp.document().setDocumentMargin(0)
-        if initial_text:
-            inp.setPlainText(initial_text)
-            inp.selectAll()
-        inp.move(max(4, vp_pt.x()), max(4, vp_pt.y()))
-        init_w = max(240, fm.horizontalAdvance("Type text note...") + 2 * screen_pad_x + 36)
-        init_h = max(38, line_h + 2 * screen_pad_y + 12)
-        inp.resize(init_w, init_h)
-        inp.textChanged.connect(self._adjust_inline_text_size)
-        inp.returnPressed.connect(self._commit_inline_text)
-        self._inline_text_input = inp
-        self._inline_text_scene_pos = sp
-        self._inline_text_preserved_rotation = float(preserve_rotation or 0.0)
-        self._update_inline_text_style()
-        inp.show()
-        inp.setFocus()
-        self._update_inline_text_rotate_gizmo()
-        self._markup_active = False
+        return _markup_ctrl._open_inline_text_editor(self, sp, initial_text, preserve_rotation)
 
     @staticmethod
     def _constrain_markup_point(p1: QPointF, sp: QPointF, tool: str, obscure_mode: str = "box") -> QPointF:
-        """Applies Shift-drag aspect ratio (1:1 square shapes) or 45° angle snapping (lines)."""
-        if not (QApplication.keyboardModifiers() & Qt.ShiftModifier):
-            return sp
-        dx = sp.x() - p1.x()
-        dy = sp.y() - p1.y()
-        if tool in ALL_LINE_KINDS:
-            length = math.hypot(dx, dy)
-            if length < 1e-3:
-                return sp
-            ang = math.atan2(dy, dx)
-            snap_ang = round(ang / (math.pi / 4.0)) * (math.pi / 4.0)
-            return QPointF(p1.x() + math.cos(snap_ang) * length, p1.y() + math.sin(snap_ang) * length)
-        if tool in ALL_SHAPE_KINDS or (tool in ("blur", "pixelate") and obscure_mode == "box"):
-            side = max(abs(dx), abs(dy))
-            sx = 1.0 if dx >= 0 else -1.0
-            sy = 1.0 if dy >= 0 else -1.0
-            return QPointF(p1.x() + sx * side, p1.y() + sy * side)
-        return sp
+        return _markup_ctrl._constrain_markup_point(p1, sp, tool, obscure_mode)
 
     def _start_markup(self, sp: QPointF) -> None:
-        if getattr(self, "_active_movable_element", None) is not None:
-            self._finalize_movable_markup()
-        if self.master_np_rgb is not None:
-            h, w = self.master_np_rgb.shape[:2]
-        elif self.current_pil_image is not None:
-            w, h = self.current_pil_image.size
-        else:
-            return
-        if not QRectF(0.0, 0.0, float(w), float(h)).contains(sp):
-            return
-        tool = getattr(self.markup_toolbar, "active_tool", "pen")
-        col = getattr(self.markup_toolbar, "current_color", QColor(230, 40, 40))
-        width = getattr(self.markup_toolbar, "stroke_width", 16)
-        el_opacity = float(getattr(self.markup_toolbar, "opacity", 1.0))
-
-        if tool == "select":
-            if self._select_markup_element_at(sp):
-                el = getattr(self, "_active_movable_element", None)
-                if el is not None:
-                    self._is_moving_pending_markup = True
-                    self._markup_transform_mode = "move"
-                    self._markup_transform_changed = False
-                    self._markup_transform_before_elements = self._snapshot_markup_elements()
-                    self._markup_transform_before_master = self.master_np_rgb.copy() if self.master_np_rgb is not None else None
-                    self._move_markup_last_pt = sp
-                    self._begin_pending_markup_preview(el)
-            return
-
-        if tool in ("magnify", "magnifier"):
-            if getattr(self, "_magnify_source_pt", None) is None:
-                self._magnify_source_pt = sp
-                self._magnify_press_pt = sp
-                self._markup_active = True
-                self._update_magnify_hover(sp)
-                self._show_status("Source selected. Drag or click where you want the magnified loupe placed (Esc to cancel)", 3500)
-            else:
-                self._commit_magnifier_callout(self._magnify_source_pt, sp)
-                self._magnify_source_pt = None
-                self._markup_active = False
-            return
-
-        elif tool == "text":
-            self._open_inline_text_editor(sp)
-            return
-
-        if not hasattr(self, "_active_markup_scene_items"):
-            self._active_markup_scene_items = set()
-
-        # Remove any previously uncommitted or dangling temporary item
-        if self._markup_current_item is not None:
-            self._remove_scene_item(self._markup_current_item)
-            self._markup_current_item = None
-        for it in list(self._active_markup_scene_items):
-            self._remove_scene_item(it)
-        self._active_markup_scene_items.clear()
-
-        self._markup_active = True
-        self._markup_start_pt = sp
-
-        if tool == "pen":
-            item = QGraphicsPathItem()
-            pen_col = QColor(col.red(), col.green(), col.blue(), 255)
-            pen = QPen(pen_col, max(1, width), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-            item.setPen(pen)
-            item.setBrush(Qt.NoBrush)
-            item.setOpacity(max(0.15, min(1.0, el_opacity)))
-            path = QPainterPath(sp)
-            item.setPath(path)
-            self.scene.addItem(item)
-            self._active_markup_scene_items.add(item)
-            self._markup_current_item = item
-            self._markup_current_element = MarkupElement(
-                kind="pen", points=[sp], color=col, stroke_width=width, opacity=el_opacity
-            )
-
-        elif tool == "highlighter":
-            hl_w = max(8, int(width * 2.6))
-            hl_col = QColor(col.red(), col.green(), col.blue(), 105)
-            item = QGraphicsPathItem()
-            pen = QPen(hl_col, hl_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-            item.setPen(pen)
-            item.setBrush(Qt.NoBrush)
-            path = QPainterPath(sp)
-            item.setPath(path)
-            self.scene.addItem(item)
-            self._active_markup_scene_items.add(item)
-            self._markup_current_item = item
-            self._markup_current_element = MarkupElement(
-                kind="highlighter", points=[sp], color=col, stroke_width=width, opacity=el_opacity
-            )
-
-        elif tool in ALL_LINE_KINDS:
-            from src.ui.markup_overlay import _pen_style_from_dash
-
-            dash_st = str(getattr(self.markup_toolbar, "dash_style", "solid") or "solid")
-            sec_col = getattr(self.markup_toolbar, "secondary_color", QColor(255, 255, 255))
-            item = QGraphicsPathItem()
-            item.setPen(QPen(col, max(1, width), _pen_style_from_dash(dash_st), Qt.RoundCap, Qt.RoundJoin))
-            item.setBrush(QBrush(col))
-            item.setOpacity(max(0.15, min(1.0, el_opacity)))
-            self.scene.addItem(item)
-            self._active_markup_scene_items.add(item)
-            self._markup_current_item = item
-            self._markup_current_element = MarkupElement(
-                kind=tool,
-                start_pt=sp,
-                end_pt=sp,
-                color=col,
-                bg_color=QColor(sec_col) if sec_col is not None and sec_col.isValid() else None,
-                stroke_width=width,
-                opacity=el_opacity,
-                line_style=tool,
-                dash_style=dash_st,
-            )
-
-        elif tool in ALL_SHAPE_KINDS:
-            from src.ui.markup_overlay import _pen_style_from_dash
-
-            filled = bool(getattr(self.markup_toolbar, "shape_filled", False))
-            dash_st = str(getattr(self.markup_toolbar, "dash_style", "solid") or "solid")
-            sec_col = getattr(self.markup_toolbar, "secondary_color", QColor(255, 255, 255))
-            pen = QPen(col, max(1, width), _pen_style_from_dash(dash_st), Qt.RoundCap, Qt.RoundJoin) if width > 0 else Qt.NoPen
-            if filled and sec_col is not None and sec_col.isValid() and sec_col.alpha() > 0:
-                brush = QBrush(QColor(sec_col.red(), sec_col.green(), sec_col.blue(), sec_col.alpha()))
-            else:
-                brush = Qt.NoBrush
-            if tool == "rect":
-                item = QGraphicsRectItem(QRectF(sp, sp))
-            elif tool == "ellipse":
-                item = QGraphicsEllipseItem(QRectF(sp, sp))
-            else:
-                item = QGraphicsPathItem()
-            item.setPen(pen)
-            item.setBrush(brush)
-            item.setOpacity(max(0.15, min(1.0, el_opacity)))
-            self.scene.addItem(item)
-            self._active_markup_scene_items.add(item)
-            self._markup_current_item = item
-            self._markup_current_element = MarkupElement(
-                kind=tool,
-                rect=QRectF(sp, sp),
-                color=col,
-                bg_color=QColor(sec_col) if sec_col is not None and sec_col.isValid() else None,
-                stroke_width=width,
-                opacity=el_opacity,
-                shape_filled=filled,
-                dash_style=dash_st,
-            )
-
-        elif tool == "sticker":
-            from src.ui.markup_overlay import draw_vector_sticker
-
-            sid = str(getattr(self.markup_toolbar, "active_sticker", "smiley") or "smiley").strip().lower()
-            if sid not in ALL_STICKER_IDS:
-                sid = "smiley"
-            pm = QPixmap(256, 256)
-            pm.fill(Qt.transparent)
-            sp_painter = QPainter(pm)
-            sp_painter.setRenderHint(QPainter.Antialiasing, True)
-            draw_vector_sticker(sp_painter, QRectF(8, 8, 240, 240), sid, rotation_deg=0.0, opacity=el_opacity)
-            sp_painter.end()
-            item = QGraphicsPixmapItem(pm)
-            item.setTransformationMode(Qt.SmoothTransformation)
-            item.setPos(sp)
-            item.setScale(1.0 / 256.0)
-            item.setZValue(9995)
-            self.scene.addItem(item)
-            self._active_markup_scene_items.add(item)
-            self._markup_current_item = item
-            self._markup_current_element = MarkupElement(
-                kind="sticker", rect=QRectF(sp, sp), sticker_id=sid, stroke_width=4, opacity=el_opacity
-            )
-
-        elif tool in ("pixelate", "blur"):
-            ob_mode = str(getattr(self.markup_toolbar, "obscure_mode", "brush") or "brush")
-            ob_str = int(getattr(self.markup_toolbar, "obscure_strength", 55) or 55)
-            if ob_mode == "brush":
-                ob_w = max(20, int(round(width * 4.4)))
-                item = QGraphicsPathItem()
-                pen = QPen(QColor(240, 245, 250, 255), ob_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-                item.setPen(pen)
-                item.setBrush(Qt.NoBrush)
-                item.setOpacity(0.45)
-                path = QPainterPath(sp)
-                path.lineTo(QPointF(sp.x() + 0.1, sp.y() + 0.1))
-                item.setPath(path)
-                self.scene.addItem(item)
-                self._active_markup_scene_items.add(item)
-                self._markup_current_item = item
-                self._markup_current_element = MarkupElement(
-                    kind=tool, points=[sp], color=col, stroke_width=width, obscure_mode="brush", obscure_strength=ob_str
-                )
-            else:
-                item = QGraphicsRectItem(QRectF(sp, sp))
-                pen = QPen(col, 1.5, Qt.DashLine)
-                item.setPen(pen)
-                brush_col = QColor(col.red(), col.green(), col.blue(), 40)
-                item.setBrush(QBrush(brush_col))
-                self.scene.addItem(item)
-                self._active_markup_scene_items.add(item)
-                self._markup_current_item = item
-                self._markup_current_element = MarkupElement(
-                    kind=tool, rect=QRectF(sp, sp), color=col, stroke_width=width, obscure_mode="box", obscure_strength=ob_str
-                )
+        return _markup_ctrl._start_markup(self, sp)
 
     def _drag_markup(self, sp: QPointF) -> None:
-        sp = self._clamp_point_to_image(sp)
-        tool = getattr(self.markup_toolbar, "active_tool", "pen")
-        if tool == "select":
-            return
-        if tool in ("magnify", "magnifier"):
-            self._update_magnify_hover(sp)
-            return
-
-        if not self._markup_active or self._markup_current_item is None or self._markup_start_pt is None:
-            return
-        p1 = self._markup_start_pt
-        width = getattr(self.markup_toolbar, "stroke_width", 16)
-        ob_mode_cur = getattr(self.markup_toolbar, "obscure_mode", "brush")
-        sp = self._clamp_point_to_image(self._constrain_markup_point(p1, sp, tool, ob_mode_cur))
-
-        if tool in ("pen", "highlighter") or (tool in ("blur", "pixelate") and getattr(self.markup_toolbar, "obscure_mode", "brush") == "brush"):
-            if self._markup_current_element:
-                pts = self._markup_current_element.points
-                scale = max(0.05, float(self.graphics_view.transform().m11()))
-                min_step = max(1.5, 2.0 / scale)
-                if pts and math.hypot(sp.x() - pts[-1].x(), sp.y() - pts[-1].y()) < min_step:
-                    return
-                pts.append(sp)
-                path = self._markup_current_item.path()
-                path.lineTo(sp)
-                self._markup_current_item.setPath(path)
-
-        elif tool in ALL_LINE_KINDS:
-            dx = sp.x() - p1.x()
-            dy = sp.y() - p1.y()
-            if math.hypot(dx, dy) >= 4.0:
-                path = QPainterPath()
-                if tool == "line":
-                    path.moveTo(p1)
-                    path.lineTo(sp)
-                elif tool == "double_arrow":
-                    p_eb, head_e = build_arrow_geometry(p1, sp, width)
-                    p_sb, head_s = build_arrow_geometry(sp, p1, width)
-                    path.moveTo(p_sb)
-                    path.lineTo(p_eb)
-                    for head in (head_e, head_s):
-                        if head.count() >= 3:
-                            path.moveTo(head[0])
-                            for i in range(1, head.count()):
-                                path.lineTo(head[i])
-                            path.closeSubpath()
-                else:
-                    p_base, arrowhead = build_arrow_geometry(p1, sp, width)
-                    path.moveTo(p1)
-                    path.lineTo(p_base)
-                    if arrowhead.count() >= 3:
-                        path.moveTo(arrowhead[0])
-                        for i in range(1, arrowhead.count()):
-                            path.lineTo(arrowhead[i])
-                        path.closeSubpath()
-                self._markup_current_item.setPath(path)
-            if self._markup_current_element:
-                self._markup_current_element.end_pt = sp
-
-        elif tool in ALL_SHAPE_KINDS:
-            r = QRectF(min(p1.x(), sp.x()), min(p1.y(), sp.y()), abs(sp.x() - p1.x()), abs(sp.y() - p1.y()))
-            if tool in ("rect", "ellipse"):
-                self._markup_current_item.setRect(r)
-            elif tool == "heart_shape":
-                self._markup_current_item.setPath(build_heart_path_in_rect(r))
-            elif tool == "speech_bubble":
-                self._markup_current_item.setPath(build_speech_bubble_path_in_rect(r))
-            else:
-                sides_map = {"triangle": 3, "pentagon": 5, "hexagon": 6}
-                poly = build_regular_polygon_in_rect(r, sides_map[tool], -90.0) if tool in sides_map else build_star_polygon_in_rect(r)
-                p = QPainterPath()
-                if not poly.isEmpty():
-                    p.moveTo(poly[0])
-                    for i in range(1, poly.count()):
-                        p.lineTo(poly[i])
-                    p.closeSubpath()
-                self._markup_current_item.setPath(p)
-            if self._markup_current_element:
-                self._markup_current_element.rect = r
-
-        elif tool == "sticker":
-            dx = sp.x() - p1.x()
-            dy = sp.y() - p1.y()
-            side = max(abs(dx), abs(dy))
-            x0 = p1.x() if dx >= 0 else p1.x() - side
-            y0 = p1.y() if dy >= 0 else p1.y() - side
-            r = QRectF(x0, y0, side, side)
-            self._markup_current_item.setPos(r.topLeft())
-            self._markup_current_item.setScale(max(1.0, side) / 256.0)
-            if self._markup_current_element:
-                self._markup_current_element.rect = r
-
-        elif tool in ("pixelate", "blur"):
-            r = QRectF(min(p1.x(), sp.x()), min(p1.y(), sp.y()), abs(sp.x() - p1.x()), abs(sp.y() - p1.y()))
-            self._markup_current_item.setRect(r)
-            if self._markup_current_element:
-                self._markup_current_element.rect = r
+        return _markup_ctrl._drag_markup(self, sp)
 
     def _finish_markup(self, sp: QPointF) -> None:
-        sp = self._clamp_point_to_image(sp)
-        tool = getattr(self.markup_toolbar, "active_tool", "pen")
-        if tool == "select":
-            self._markup_active = False
-            return
-        if tool in ("magnify", "magnifier"):
-            self._markup_active = False
-            src_pt = getattr(self, "_magnify_source_pt", None)
-            press_pt = getattr(self, "_magnify_press_pt", None)
-            if src_pt is not None and press_pt is not None:
-                dist = math.hypot(sp.x() - press_pt.x(), sp.y() - press_pt.y())
-                if dist >= 16.0:
-                    self._commit_magnifier_callout(src_pt, sp)
-                    self._magnify_source_pt = None
-            return
-
-        if not getattr(self, "_markup_active", False):
-            return
-        self._markup_active = False
-        p1 = getattr(self, "_markup_start_pt", None)
-        cur_item = getattr(self, "_markup_current_item", None)
-
-        tool = getattr(self.markup_toolbar, "active_tool", "pen")
-        col = getattr(self.markup_toolbar, "current_color", QColor(230, 40, 40))
-        width = getattr(self.markup_toolbar, "stroke_width", 16)
-        ob_mode_fin = getattr(self.markup_toolbar, "obscure_mode", "brush")
-        p1_fin = getattr(self, "_markup_start_pt", None)
-        if p1_fin is not None and tool not in ("magnify", "magnifier"):
-            sp = self._clamp_point_to_image(self._constrain_markup_point(p1_fin, sp, tool, ob_mode_fin))
-        element_to_commit: MarkupElement | None = None
-
-        try:
-            if p1 is not None and cur_item is not None:
-                if tool in ("pen", "highlighter"):
-                    if self._markup_current_element:
-                        self._markup_current_element.points.append(sp)
-                        if len(self._markup_current_element.points) >= 2:
-                            element_to_commit = self._markup_current_element
-
-                elif tool in ALL_LINE_KINDS:
-                    dx = sp.x() - p1.x()
-                    dy = sp.y() - p1.y()
-                    if math.hypot(dx, dy) >= 6.0 and self._markup_current_element:
-                        self._markup_current_element.end_pt = sp
-                        element_to_commit = self._markup_current_element
-
-                elif tool in ALL_SHAPE_KINDS:
-                    r = QRectF(min(p1.x(), sp.x()), min(p1.y(), sp.y()), abs(sp.x() - p1.x()), abs(sp.y() - p1.y()))
-                    if r.width() >= 6 and r.height() >= 6 and self._markup_current_element:
-                        self._markup_current_element.rect = r
-                        element_to_commit = self._markup_current_element
-
-                elif tool == "sticker":
-                    dx = sp.x() - p1.x()
-                    dy = sp.y() - p1.y()
-                    side = max(abs(dx), abs(dy))
-                    if self._markup_current_element is not None:
-                        if side >= 12.0:
-                            x0 = p1.x() if dx >= 0 else p1.x() - side
-                            y0 = p1.y() if dy >= 0 else p1.y() - side
-                            self._markup_current_element.rect = QRectF(x0, y0, side, side)
-                        else:
-                            mh, mw = self.master_np_rgb.shape[:2] if self.master_np_rgb is not None else (800, 800)
-                            def_side = max(48.0, min(float(min(mw, mh)) * 0.16, 180.0))
-                            rx = max(4.0, min(float(mw) - def_side - 4.0, p1.x() - def_side * 0.5))
-                            ry = max(4.0, min(float(mh) - def_side - 4.0, p1.y() - def_side * 0.5))
-                            self._markup_current_element.rect = QRectF(rx, ry, def_side, def_side)
-                        element_to_commit = self._markup_current_element
-
-                elif tool in ("pixelate", "blur"):
-                    ob_mode = getattr(self.markup_toolbar, "obscure_mode", "brush")
-                    ob_str = int(getattr(self.markup_toolbar, "obscure_strength", 55) or 55)
-                    if ob_mode == "brush" and self._markup_current_element is not None:
-                        self._markup_current_element.points.append(sp)
-                        element_to_commit = self._markup_current_element
-                    else:
-                        r = QRectF(min(p1.x(), sp.x()), min(p1.y(), sp.y()), abs(sp.x() - p1.x()), abs(sp.y() - p1.y()))
-                        if r.width() >= 8 and r.height() >= 8 and self.master_np_rgb is not None:
-                            rx = max(0, int(round(r.x())))
-                            ry = max(0, int(round(r.y())))
-                            rw = max(1, min(self.master_np_rgb.shape[1] - rx, int(round(r.width()))))
-                            rh = max(1, min(self.master_np_rgb.shape[0] - ry, int(round(r.height()))))
-                            if rw > 4 and rh > 4:
-                                element_to_commit = MarkupElement(
-                                    kind=tool,
-                                    rect=QRectF(rx, ry, rw, rh),
-                                    color=col,
-                                    stroke_width=width,
-                                    obscure_mode="box",
-                                    obscure_strength=ob_str,
-                                )
-        finally:
-            if cur_item is not None:
-                self._remove_scene_item(cur_item)
-            if hasattr(self, "_active_markup_scene_items"):
-                for it in list(self._active_markup_scene_items):
-                    self._remove_scene_item(it)
-                self._active_markup_scene_items.clear()
-            self._markup_current_item = None
-            self._markup_current_element = None
-            self._markup_start_pt = None
-
-        if element_to_commit is not None:
-            self._commit_single_markup_element(element_to_commit, f"Markup {tool.title()}")
+        return _markup_ctrl._finish_markup(self, sp)
 
     def _undo_markup(self) -> None:
-        if getattr(self, "_inline_text_input", None) is not None:
-            self._cancel_inline_text()
-            return
-        self._finalize_movable_markup()
-        if hasattr(self, "undo_stack") and self.undo_stack.canUndo():
-            undone_cmd = self.undo_stack.command(self.undo_stack.index() - 1)
-            self.undo_stack.undo()
-            if getattr(undone_cmd, "_before_step_counter", None) is not None:
-                self._markup_step_counter = int(undone_cmd._before_step_counter)
-                mw = getattr(self, "main_window", None)
-                if mw is not None and hasattr(mw, "ribbon") and getattr(mw.ribbon, "_mk_active_stamp_kind", "") == "step_number":
-                    mw.ribbon.set_markup_stamp_preview_text(str(self._markup_step_counter))
-            if getattr(undone_cmd, "_before_markup_elements", None) is None and self._markup_elements:
-                self._markup_elements.pop()
-            if self._markup_preview_items:
-                it = self._markup_preview_items.pop()
-                self._remove_scene_item(it)
-            if hasattr(self.markup_toolbar, "btn_undo"):
-                self.markup_toolbar.btn_undo.setEnabled(self.undo_stack.canUndo())
-            self.update_revert_state()
+        return _markup_ctrl._undo_markup(self)
 
     def _redo_markup(self) -> None:
-        if getattr(self, "_inline_text_input", None) is not None:
-            return
-        self._finalize_movable_markup()
-        if hasattr(self, "undo_stack") and self.undo_stack.canRedo():
-            redone_cmd = self.undo_stack.command(self.undo_stack.index())
-            self.undo_stack.redo()
-            if getattr(redone_cmd, "_after_step_counter", None) is not None:
-                self._markup_step_counter = int(redone_cmd._after_step_counter)
-                mw = getattr(self, "main_window", None)
-                if mw is not None and hasattr(mw, "ribbon") and getattr(mw.ribbon, "_mk_active_stamp_kind", "") == "step_number":
-                    mw.ribbon.set_markup_stamp_preview_text(str(self._markup_step_counter))
-            if hasattr(self.markup_toolbar, "btn_undo"):
-                self.markup_toolbar.btn_undo.setEnabled(self.undo_stack.canUndo())
-            self.update_revert_state()
+        return _markup_ctrl._redo_markup(self)
 
     def _cleanup_markup_temp_items(self, *, clear_committed: bool = True) -> None:
-        """Removes temporary floating preview items and cursor overlays without rolling back undo stack."""
-        self._clear_markup_selection_handles()
-        if clear_committed:
-            for it in self._markup_preview_items:
-                self._remove_scene_item(it)
-            self._markup_preview_items.clear()
-            self._markup_elements.clear()
-            self._markup_step_counter = 1
-        if self._markup_current_item:
-            self._remove_scene_item(self._markup_current_item)
-            self._markup_current_item = None
-        self._markup_current_element = None
-        self._markup_active = False
-        if hasattr(self, "_active_markup_scene_items"):
-            for it in list(self._active_markup_scene_items):
-                self._remove_scene_item(it)
-            self._active_markup_scene_items.clear()
-        if hasattr(self, "_magnify_hover_item") and self._magnify_hover_item is not None:
-            self._remove_scene_item(self._magnify_hover_item)
-            self._magnify_hover_item = None
-        if hasattr(self, "_magnify_src_circle_item") and self._magnify_src_circle_item is not None:
-            self._remove_scene_item(self._magnify_src_circle_item)
-            self._magnify_src_circle_item = None
-        if hasattr(self, "_magnify_rays_item") and self._magnify_rays_item is not None:
-            self._remove_scene_item(self._magnify_rays_item)
-            self._magnify_rays_item = None
+        return _markup_ctrl._cleanup_markup_temp_items(self, clear_committed=clear_committed)
 
     def _purge_all_transient_scene_items(self) -> None:
         """Purges any loose, orphaned, or abandoned graphics items from the scene."""
@@ -7396,41 +4244,10 @@ class SingleMediaViewer(QWidget):
                     pass
 
     def _clear_markup_overlays(self) -> None:
-        """User-triggered clear: cancels active text, cleans overlays, and rolls back all markups on image."""
-        self._cancel_inline_text()
-        self._finalize_movable_markup()
-        self._cleanup_markup_temp_items()
-        self._markup_step_counter = 1
-
-        # Revert all markup operations performed on this photo
-        start_idx = getattr(self, "_markup_session_start_undo_idx", 0)
-        while hasattr(self, "undo_stack") and self.undo_stack.canUndo() and self.undo_stack.index() > 0:
-            cmd = self.undo_stack.command(self.undo_stack.index() - 1)
-            cmd_text = cmd.text() if cmd else ""
-            if any(k in cmd_text for k in ("Markup", "Arrow", "Pen", "Shape", "Text", "Magnif", "Loupe", "Callout")):
-                self.undo_stack.undo()
-            elif self.undo_stack.index() > start_idx:
-                self.undo_stack.undo()
-            else:
-                break
-
-        # If baseline master is saved, unconditionally restore master_np_rgb to session start
-        start_master = getattr(self, "_markup_session_start_master", None)
-        if start_master is not None and self.master_np_rgb is not None:
-            self.master_np_rgb = start_master.copy()
-            self._update_display_proxy()
-            self._render_current_recipe()
-
-        if hasattr(self.markup_toolbar, "btn_undo"):
-            self.markup_toolbar.btn_undo.setEnabled(self.undo_stack.canUndo())
-        self._purge_all_transient_scene_items()
-        self.update_revert_state()
+        return _markup_ctrl._clear_markup_overlays(self)
 
     def _commit_markup(self) -> None:
-        if getattr(self, "_inline_text_input", None) is not None:
-            self._commit_inline_text()
-        self._finalize_movable_markup()
-        self.set_markup_mode(False)
+        return _markup_ctrl._commit_markup(self)
 
     # -------------------------------------------------------------------------
     # OpenCV-Powered High-Fidelity Adjustments
@@ -8822,30 +5639,10 @@ class SingleMediaViewer(QWidget):
     # Static-Image Face Region Overlay & Interactive WLPG Face Tagging
     # -------------------------------------------------------------------------
     def _clear_face_overlays(self) -> None:
-        if hasattr(self, "_inline_name_popup") and self._inline_name_popup is not None:
-            self._inline_name_popup.hide()
-        for item in self._face_overlay_items:
-            if item.scene() is self.scene:
-                self.scene.removeItem(item)
-        self._face_overlay_items.clear()
+        return _face_ctrl._clear_face_overlays(self)
 
     def reload_faces(self, highlight_new: bool = False) -> None:
-        """Re-fetches and renders face regions from the database for the current media immediately."""
-        if self.current_media_id is None:
-            return
-        mw = getattr(self, "main_window", None) or self.window()
-        if not hasattr(mw, "catalog_repo"):
-            return
-        try:
-            detail = mw.catalog_repo.get_media_detail(int(self.current_media_id))
-            self.render_face_regions(detail.get("people", []))
-            if highlight_new:
-                self.temporarily_show_face_overlays(duration_ms=6000)
-            if hasattr(mw, "right_tag_dock") and mw.right_tag_dock is not None:
-                summary = mw.catalog_repo.get_selection_summary([int(self.current_media_id)])
-                mw.right_tag_dock.bind_selection([int(self.current_media_id)], summary)
-        except Exception:
-            pass
+        return _face_ctrl.reload_faces(self, highlight_new)
 
     def temporarily_show_face_overlays(self, duration_ms: int = 6000) -> None:
         """Reveals all face boxes and badges temporarily (e.g. after rescan or tag someone mode)."""
@@ -8880,146 +5677,7 @@ class SingleMediaViewer(QWidget):
                     item.setVisible(False)
 
     def render_face_regions(self, people_regions: list[dict]) -> None:
-        """Draws normalized XMP MP:RegionInfo face rectangles and screen-space name badges on static images."""
-        self._clear_face_overlays()
-        self._current_people_regions = list(people_regions or [])
-        if self.current_is_video or self.current_pil_image is None:
-            return
-
-        # Determine master dimensions
-        if self.master_np_rgb is not None:
-            mw = float(self.master_np_rgb.shape[1])
-            mh = float(self.master_np_rgb.shape[0])
-        else:
-            mw = float(self.current_pil_image.size[0])
-            mh = float(self.current_pil_image.size[1])
-
-        crop_rect = getattr(self.current_recipe, "crop_rect", None)
-        if crop_rect is not None:
-            cl, ct, cr, cb = [float(v) for v in crop_rect]
-            cw = max(1.0, cr - cl)
-            ch = max(1.0, cb - ct)
-        else:
-            cl, ct = 0.0, 0.0
-            cw, ch = mw, mh
-
-        for reg in self._current_people_regions:
-            rx = float(reg.get("rect_x") or 0.0)
-            ry = float(reg.get("rect_y") or 0.0)
-            rw = float(reg.get("rect_w") or 0.0)
-            rh = float(reg.get("rect_h") or 0.0)
-            if rw <= 0.0 or rh <= 0.0:
-                continue
-
-            # Convert normalized master coordinates to master pixels
-            fx = rx * mw
-            fy = ry * mh
-            fw = rw * mw
-            fh = rh * mh
-            face_orig_area = fw * fh
-
-            # Map to scene coordinates (offset by crop top-left)
-            sx = fx - cl
-            sy = fy - ct
-
-            # Clip against visible scene area [0, cw] x [0, ch]
-            ix1 = max(0.0, sx)
-            iy1 = max(0.0, sy)
-            ix2 = min(cw, sx + fw)
-            iy2 = min(ch, sy + fh)
-
-            if ix2 <= ix1 or iy2 <= iy1:
-                # Completely outside cropped area
-                continue
-
-            visible_area = (ix2 - ix1) * (iy2 - iy1)
-            if face_orig_area > 0 and (visible_area / face_orig_area) < 0.25:
-                # Less than 25% of face is visible: omit face tag
-                continue
-
-            rect_scene = QRectF(ix1, iy1, ix2 - ix1, iy2 - iy1)
-
-            pid = reg.get("person_id")
-            fid = reg.get("face_id") or reg.get("region_id")
-            st = int(reg.get("state", 1 if (pid and not reg.get("is_unconfirmed")) else 0))
-            pname = str(reg.get("person_name") or reg.get("name") or "").strip()
-
-            shadow_box = QGraphicsRectItem(rect_scene)
-            shadow_pen = QPen(QColor(0, 0, 0, 165), 3.0)
-            shadow_pen.setCosmetic(True)
-            shadow_box.setPen(shadow_pen)
-            shadow_box.setBrush(QBrush(Qt.transparent))
-            shadow_box.setZValue(2)
-            shadow_box.setData(0, pid)
-            shadow_box.setData(1, fid)
-            shadow_box.setData(3, st)
-            shadow_box.setVisible(False)
-            self.scene.addItem(shadow_box)
-            self._face_overlay_items.append(shadow_box)
-
-            box = QGraphicsRectItem(rect_scene)
-            if st == 1:
-                fg_pen = QPen(QColor("#FFFFFF"), 1.5, Qt.SolidLine)
-            elif pname:
-                fg_pen = QPen(QColor("#00B4D8"), 1.8, Qt.DashLine)
-            else:
-                fg_pen = QPen(QColor("#70A6E8"), 1.8, Qt.DashLine)
-            fg_pen.setCosmetic(True)
-            box.setPen(fg_pen)
-            box.setBrush(QBrush(Qt.transparent))
-            box.setZValue(2.5)
-            box.setData(0, pid)
-            box.setData(1, fid)
-            box.setData(3, st)
-            box.setVisible(False)
-            self.scene.addItem(box)
-            self._face_overlay_items.append(box)
-
-            if st == 1:
-                display_pill = pname
-                is_sug = False
-                is_unk = False
-            elif pname:
-                display_pill = pname
-                is_sug = True
-                is_unk = False
-            else:
-                display_pill = "Who is this?"
-                is_sug = False
-                is_unk = True
-
-            badge = _FaceNameBadgeItem(
-                display_pill,
-                person_id=pid,
-                face_id=fid,
-                state=st,
-                is_suggestion=is_sug,
-                is_unknown=is_unk,
-                viewer=self,
-            )
-            badge.setPos(rect_scene.center().x(), min(ch - 10.0, rect_scene.bottom()))
-            badge.setData(0, pid)
-            badge.setData(1, fid)
-            badge.setData(3, st)
-            badge.setVisible(False)
-            self.scene.addItem(badge)
-            self._face_overlay_items.append(badge)
-
-            # Interactive hover sensor over face region
-            related = [shadow_box, box, badge]
-            sensor_rect = QRectF(rect_scene)
-            sensor_rect.adjust(-8, -8, 8, max(46.0, rect_scene.height() * 0.35))
-            sensor = _FaceHoverRegionItem(sensor_rect, self, related, pid, region_data=reg)
-            sensor.setData(0, pid)
-            sensor.setData(1, fid)
-            sensor.setData(3, st)
-            sensor.related_badge = badge
-            badge.sensor = sensor
-            self.scene.addItem(sensor)
-            self._face_overlay_items.append(sensor)
-
-        if self.is_in_edit_mode():
-            self._update_face_overlays_visibility()
+        return _face_ctrl.render_face_regions(self, people_regions)
 
     def prompt_inline_name_face(
         self,
@@ -9028,62 +5686,13 @@ class SingleMediaViewer(QWidget):
         initial_text: str = "",
         target_badge: Any | None = None,
     ) -> None:
-        """Opens the on-canvas inline QLineEdit popup with completer for naming an unknown/suggested face."""
-        mw = getattr(self, "main_window", None) or self.window()
-        repo = getattr(mw, "catalog_repo", None) or getattr(mw, "repo", None)
-        names = []
-        if repo and hasattr(repo, "get_people_list"):
-            try:
-                names = [str(r["name"]) for r in repo.get_people_list() if r.get("name")]
-            except Exception:
-                names = []
-
-        # Boxless / unlinked person tags on current photo
-        unlinked_names = [
-            str(r.get("person_name") or r.get("name") or "").strip()
-            for r in getattr(self, "_current_people_regions", [])
-            if int(r.get("state") or 0) == 1
-            and (float(r.get("rect_w") or 0.0) <= 0.005 or float(r.get("rect_h") or 0.0) <= 0.005)
-            and (r.get("person_name") or r.get("name"))
-        ]
-        merged_names = list(unlinked_names) + [n for n in names if n not in unlinked_names]
-        self._inline_name_popup.set_people_list(merged_names)
-        self._inline_name_popup.popup_at(
-            face_id, pos_view, initial_text, target_badge=target_badge, unlinked_names=unlinked_names
-        )
+        return _face_ctrl.prompt_inline_name_face(self, face_id, pos_view, initial_text, target_badge)
 
     def _on_inline_name_committed(self, face_id: int, name: str) -> None:
-        self.face_region_named.emit(face_id, name)
+        return _face_ctrl._on_inline_name_committed(self, face_id, name)
 
     def highlight_face_region(self, region_id: int | None) -> None:
-        """Highlights a specific face box by its media_people.id (region_id) on the photo canvas."""
-        if self.is_in_edit_mode():
-            return
-        self._highlighted_region_id = region_id
-        for item in self._face_overlay_items:
-            if isinstance(item, _FaceHoverRegionItem):
-                continue
-            item_fid = item.data(1)
-            is_match = region_id is not None and item_fid == region_id
-            if is_match:
-                item.setVisible(True)
-                if isinstance(item, QGraphicsRectItem) and item.zValue() > 2.2:
-                    p = QPen(QColor("#3399FF"), 2.5)
-                    p.setCosmetic(True)
-                    item.setPen(p)
-                elif isinstance(item, _FaceNameBadgeItem):
-                    item.set_highlighted(True)
-            else:
-                if isinstance(item, QGraphicsRectItem) and item.zValue() > 2.2:
-                    st = item.data(3) if item.data(3) is not None else 1
-                    col = QColor("#FFFFFF") if st == 1 else (QColor("#00B4D8") if st == 0 and item.data(0) else QColor("#70A6E8"))
-                    style = Qt.SolidLine if st == 1 else Qt.DashLine
-                    p = QPen(col, 1.5, style)
-                    p.setCosmetic(True)
-                    item.setPen(p)
-                elif isinstance(item, _FaceNameBadgeItem):
-                    item.set_highlighted(False)
-                item.setVisible(False)
+        return _face_ctrl.highlight_face_region(self, region_id)
 
     @property
     def is_face_tagging_mode(self) -> bool:
@@ -9098,31 +5707,7 @@ class SingleMediaViewer(QWidget):
         return self.scene
 
     def highlight_person_face(self, person_id: int | None) -> None:
-        """Highlights a specific person's face box and name badge on the image when hovered in the right pane."""
-        if self.is_in_edit_mode():
-            return
-        self._highlighted_person_id = person_id
-        for item in self._face_overlay_items:
-            if isinstance(item, _FaceHoverRegionItem):
-                continue
-            item_pid = item.data(0)
-            is_match = person_id is not None and item_pid == person_id
-            if is_match:
-                item.setVisible(True)
-                if isinstance(item, QGraphicsRectItem) and item.zValue() > 2.2:
-                    p = QPen(QColor("#3399FF"), 2.5)
-                    p.setCosmetic(True)
-                    item.setPen(p)
-                elif isinstance(item, _FaceNameBadgeItem):
-                    item.set_highlighted(True)
-            else:
-                if isinstance(item, QGraphicsRectItem) and item.zValue() > 2.2:
-                    p = QPen(QColor("#FFFFFF"), 1.5)
-                    p.setCosmetic(True)
-                    item.setPen(p)
-                elif isinstance(item, _FaceNameBadgeItem):
-                    item.set_highlighted(False)
-                item.setVisible(False)
+        return _face_ctrl.highlight_person_face(self, person_id)
 
     def start_face_tagging_mode(
         self,
@@ -9130,85 +5715,7 @@ class SingleMediaViewer(QWidget):
         replace_person_id: int | None = None,
         prefill_name: str | None = None,
     ) -> bool:
-        """
-        Enters WLPG interactive face tagging mode:
-        - Displays a movable/resizable white L-bracket face target box on the photo
-        - Displays the floating 'Tag someone' popup card with existing people list + search
-        """
-        if self.current_is_video or self.current_pil_image is None or self.current_media_id is None:
-            return False
-
-        if self.is_crop_mode:
-            self.set_crop_mode(False)
-        if self.is_retouch_mode:
-            self.set_retouch_mode(False)
-        if self.is_red_eye_mode:
-            self.set_red_eye_mode(False)
-        if getattr(self, "is_markup_mode", False):
-            self.set_markup_mode(False)
-
-        self.stop_face_tagging_mode()
-        self.is_face_tag_mode = True
-        self._face_tag_replace_person_id = replace_person_id
-
-        w, h = self.current_pil_image.size
-        img_rect = QRectF(0, 0, w, h)
-
-        mw = getattr(self, "main_window", None) or self.window()
-        repo = getattr(mw, "repo", None)
-
-        norm_rect: tuple[float, float, float, float] | None = initial_rect
-        if norm_rect is None and replace_person_id is not None:
-            for reg in self._current_people_regions:
-                if reg.get("person_id") == replace_person_id:
-                    rx = float(reg.get("rect_x") or 0.0)
-                    ry = float(reg.get("rect_y") or 0.0)
-                    rw = float(reg.get("rect_w") or 0.0)
-                    rh = float(reg.get("rect_h") or 0.0)
-                    if rw > 0.0 and rh > 0.0:
-                        norm_rect = (rx, ry, rw, rh)
-                        break
-
-        if norm_rect is None and repo is not None and hasattr(repo, "get_untagged_faces_for_media"):
-            untagged = repo.get_untagged_faces_for_media(int(self.current_media_id))
-            if untagged:
-                u0 = untagged[0]
-                norm_rect = (
-                    float(u0.get("rect_x") or 0.38),
-                    float(u0.get("rect_y") or 0.30),
-                    float(u0.get("rect_w") or 0.22),
-                    float(u0.get("rect_h") or 0.22),
-                )
-
-        if norm_rect is not None:
-            rx, ry, rw, rh = norm_rect
-            target_scene_rect = QRectF(rx * w, ry * h, max(32.0, rw * w), max(32.0, rh * h))
-        else:
-            side = max(48.0, min(w, h) * 0.22)
-            target_scene_rect = QRectF((w - side) * 0.5, (h - side) * 0.42, side, side)
-
-        self._face_target_item = _FaceTagTargetBoxItem(
-            target_scene_rect,
-            img_rect,
-            on_changed=self._position_tag_someone_popup,
-        )
-        self.scene.addItem(self._face_target_item)
-
-        people_rows = []
-        if repo is not None and hasattr(repo, "get_people_list"):
-            try:
-                people_rows = repo.get_people_list()
-            except Exception:
-                people_rows = []
-        self._tag_someone_popup.populate(people_rows)
-        if prefill_name:
-            self._tag_someone_popup.txt_search.setText(prefill_name)
-            self._tag_someone_popup.txt_search.selectAll()
-        self._tag_someone_popup.show()
-        self._tag_someone_popup.raise_()
-        self._position_tag_someone_popup()
-        self._tag_someone_popup.focus_input()
-        return True
+        return _face_ctrl.start_face_tagging_mode(self, initial_rect, replace_person_id, prefill_name)
 
     def start_face_tag_mode_for_person(
         self,
@@ -9216,52 +5723,16 @@ class SingleMediaViewer(QWidget):
         person_name: str,
         initial_rect: QRectF | tuple[float, float, float, float] | None = None,
     ) -> bool:
-        """Starts interactive face tagging mode pre-targeted to position/link a box for person_name."""
-        return self.start_face_tagging_mode(
-            initial_rect=initial_rect,
-            replace_person_id=person_id,
-            prefill_name=person_name,
-        )
+        return _face_ctrl.start_face_tag_mode_for_person(self, person_id, person_name, initial_rect)
 
     def stop_face_tagging_mode(self) -> None:
-        """Exits interactive WLPG face tagging mode and hides the 'Tag someone' popup."""
-        self.is_face_tag_mode = False
-        self._face_tag_replace_person_id = None
-        if self._face_target_item is not None:
-            if self._face_target_item.scene() is self.scene:
-                self.scene.removeItem(self._face_target_item)
-            self._face_target_item = None
-        if hasattr(self, "_tag_someone_popup") and self._tag_someone_popup is not None:
-            if hasattr(self._tag_someone_popup, "fade_out_and_hide"):
-                self._tag_someone_popup.fade_out_and_hide()
-            else:
-                self._tag_someone_popup.hide()
-        if getattr(self, "is_face_adjust_mode", False):
-            self.stop_face_adjust_mode()
+        return _face_ctrl.stop_face_tagging_mode(self)
 
     def _position_tag_someone_popup(self) -> None:
-        if not getattr(self, "is_face_tag_mode", False):
-            return
-        if self._face_target_item is None or not self._tag_someone_popup.isVisible():
-            return
-        r = self._face_target_item.rect()
-        top_right_vp = self.graphics_view.mapFromScene(QPointF(r.right(), r.top()))
-        top_left_vp = self.graphics_view.mapFromScene(QPointF(r.left(), r.top()))
-        pw = self._tag_someone_popup.width()
-        ph = self._tag_someone_popup.height()
-        gw = self.graphics_view.width()
-        gh = self.graphics_view.height()
-
-        px = top_right_vp.x() + 10
-        if px + pw > gw - 8:
-            px = max(8, top_left_vp.x() - pw - 10)
-        py = max(8, min(gh - ph - 8, top_right_vp.y()))
-        self._tag_someone_popup.move(px, py)
+        return _face_ctrl._position_tag_someone_popup(self)
 
     def _on_tag_someone_selected(self, person_name: str) -> None:
-        if not person_name or not person_name.strip():
-            return
-        self.tag_selected_crop_as_face(person_name.strip())
+        return _face_ctrl._on_tag_someone_selected(self, person_name)
 
     def tag_selected_crop_as_face(self, person_name: str | None = None) -> bool:
         """
@@ -9314,103 +5785,7 @@ class SingleMediaViewer(QWidget):
     def show_face_region_context_menu(
         self, screen_pos: QPoint, region_data: dict, person_id: int | None
     ) -> QMenu:
-        """Context menu when right-clicking a face region in Single Image View."""
-        menu = QMenu(self)
-        menu.setFont(QFont("Segoe UI", 9))
-
-        mw = getattr(self, "main_window", None) or self.window()
-        face_id = region_data.get("face_id") or region_data.get("id") or 0
-        if not face_id and self.current_media_id is not None and person_id is not None:
-            if hasattr(mw, "catalog_repo"):
-                row = mw.catalog_repo.engine.catalog_conn().execute(
-                    "SELECT id FROM media_people WHERE media_id = ? AND (person_id = ? OR suggested_person_id = ?) LIMIT 1;",
-                    (int(self.current_media_id), int(person_id), int(person_id)),
-                ).fetchone()
-                if row:
-                    face_id = int(row["id"])
-
-        is_unconfirmed = bool(region_data.get("is_unconfirmed"))
-        person_name = str(region_data.get("person_name") or region_data.get("name") or "").strip()
-
-        # Unknown face case:
-        if not person_id and not person_name:
-            act_tag = menu.addAction("Tag person...")
-            bold = QFont(act_tag.font())
-            bold.setBold(True)
-            act_tag.setFont(bold)
-            act_tag.triggered.connect(
-                lambda: self.prompt_inline_name_face(face_id, self.graphics_view.mapFromGlobal(screen_pos), "")
-            )
-            act_adjust = menu.addAction("Adjust bounding box")
-            act_adjust.triggered.connect(
-                lambda: self.start_face_adjust_mode(region_data, face_id, person_id)
-            )
-            menu.addSeparator()
-            act_ignore = menu.addAction("Ignore face")
-            act_ignore.triggered.connect(
-                lambda: self._on_face_region_dismiss(face_id)
-            )
-            act_not_face = menu.addAction("Not a face")
-            act_not_face.triggered.connect(
-                lambda: self._on_face_region_not_a_face(region_data, person_id, face_id)
-            )
-            _mw_ref = self.window()
-            if hasattr(_mw_ref, "ribbon") and hasattr(_mw_ref.ribbon, "_apply_menu_polish"):
-                _mw_ref.ribbon._apply_menu_polish(menu)
-            if not getattr(self, "_suppress_menu_exec", False):
-                menu.exec(screen_pos)
-            return menu
-
-        # 1. Confirm (if unconfirmed suggestion)
-        if is_unconfirmed and face_id and person_id:
-            act_confirm = menu.addAction(f"Confirm '{person_name}'")
-            bold = QFont(act_confirm.font())
-            bold.setBold(True)
-            act_confirm.setFont(bold)
-            act_confirm.triggered.connect(
-                lambda: mw._on_dock_person_confirm_requested(int(person_id), int(face_id))
-            )
-
-        # 2. Adjust bounding box
-        act_adjust = menu.addAction("Adjust bounding box")
-        act_adjust.triggered.connect(
-            lambda: self.start_face_adjust_mode(region_data, face_id, person_id)
-        )
-
-        menu.addSeparator()
-
-        # 3. Tag as someone else...
-        act_retag = menu.addAction("Tag as someone else...")
-        act_retag.triggered.connect(
-            lambda: self._on_face_region_tag_as_someone_else(region_data, person_id, face_id, screen_pos)
-        )
-
-        # 4. Not this person (Remove tag)
-        if person_id:
-            act_not_person = menu.addAction("Not this person")
-            act_not_person.triggered.connect(
-                lambda: self._on_face_region_not_this_person(region_data, person_id, face_id)
-            )
-
-        # 5. Not a face (Delete region)
-        act_not_face = menu.addAction("Not a face")
-        act_not_face.triggered.connect(
-            lambda: self._on_face_region_not_a_face(region_data, person_id, face_id)
-        )
-
-        # 6. Set as display picture
-        if person_id:
-            act_display_pic = menu.addAction("Set as display picture")
-            act_display_pic.triggered.connect(
-                lambda: self._on_face_region_set_display_pic(person_id, face_id)
-            )
-
-        if not getattr(self, "_suppress_menu_exec", False):
-            menu.exec(screen_pos)
-        _mw_ref = self.window()
-        if hasattr(_mw_ref, "ribbon") and hasattr(_mw_ref.ribbon, "_apply_menu_polish"):
-            _mw_ref.ribbon._apply_menu_polish(menu)
-        return menu
+        return _face_ctrl.show_face_region_context_menu(self, screen_pos, region_data, person_id)
 
     def _on_face_region_dismiss(self, face_id: int) -> None:
         mw = getattr(self, "main_window", None) or self.window()
@@ -9429,146 +5804,16 @@ class SingleMediaViewer(QWidget):
         face_id: int | None = None,
         person_id: int | None = None,
     ) -> bool:
-        """Enters interactive bounding box adjustment mode for a face region."""
-        if self.current_is_video or self.current_pil_image is None or self.current_media_id is None:
-            return False
-
-        if self.is_crop_mode:
-            self.set_crop_mode(False)
-        if self.is_retouch_mode:
-            self.set_retouch_mode(False)
-        if self.is_red_eye_mode:
-            self.set_red_eye_mode(False)
-        if getattr(self, "is_markup_mode", False):
-            self.set_markup_mode(False)
-        if self.is_face_tag_mode:
-            self.stop_face_tagging_mode()
-
-        self.stop_face_adjust_mode()
-        self.is_face_adjust_mode = True
-        self._adjusting_face_info = {
-            "region": dict(region_data),
-            "face_id": face_id,
-            "person_id": person_id,
-        }
-
-        # Hide static face overlays while adjusting
-        for it in self._face_overlay_items:
-            it.setVisible(False)
-
-        w, h = self.current_pil_image.size
-        img_rect = QRectF(0, 0, w, h)
-        rx = float(region_data.get("rect_x") or 0.0)
-        ry = float(region_data.get("rect_y") or 0.0)
-        rw = float(region_data.get("rect_w") or 0.2)
-        rh = float(region_data.get("rect_h") or 0.2)
-        target_scene_rect = QRectF(rx * w, ry * h, max(24.0, rw * w), max(24.0, rh * h))
-
-        self._face_adjust_box_item = _FaceTagTargetBoxItem(
-            target_scene_rect,
-            img_rect,
-            on_changed=self._position_adjust_toolbar,
-        )
-        self.scene.addItem(self._face_adjust_box_item)
-
-        self._adjust_toolbar.show()
-        self._adjust_toolbar.raise_()
-        self._position_adjust_toolbar()
-        return True
+        return _face_ctrl.start_face_adjust_mode(self, region_data, face_id, person_id)
 
     def stop_face_adjust_mode(self) -> None:
-        """Exits bounding box adjustment mode and restores face overlays."""
-        self.is_face_adjust_mode = False
-        self._adjusting_face_info = {}
-        if hasattr(self, "_adjust_toolbar") and self._adjust_toolbar is not None:
-            self._adjust_toolbar.hide()
-        if hasattr(self, "_face_adjust_box_item") and self._face_adjust_box_item is not None:
-            if self._face_adjust_box_item.scene() is self.scene:
-                self.scene.removeItem(self._face_adjust_box_item)
-            self._face_adjust_box_item = None
-        for it in self._face_overlay_items:
-            it.setVisible(False)
-
-        # Reset mouse cursor and restore hover for item currently under cursor
-        if hasattr(self, "graphics_view") and self.graphics_view is not None:
-            self.graphics_view.viewport().unsetCursor()
-            self.graphics_view.unsetCursor()
-            try:
-                from PySide6.QtGui import QCursor
-                vp_pos = self.graphics_view.mapFromGlobal(QCursor.pos())
-                if self.graphics_view.viewport().rect().contains(vp_pos):
-                    scene_pos = self.graphics_view.mapToScene(vp_pos)
-                    for it in self.scene.items(scene_pos):
-                        if isinstance(it, _FaceHoverRegionItem):
-                            for rel in it.related_items:
-                                rel.setVisible(True)
-                            break
-            except Exception:
-                pass
+        return _face_ctrl.stop_face_adjust_mode(self)
 
     def save_face_adjust(self) -> None:
-        """Saves updated bounding box to catalog.db, updates face thumbnail, and re-renders."""
-        if not getattr(self, "is_face_adjust_mode", False) or self._face_adjust_box_item is None:
-            return
-        if self.current_pil_image is None or self.current_media_id is None:
-            self.stop_face_adjust_mode()
-            return
-        w, h = self.current_pil_image.size
-        r = self._face_adjust_box_item.rect()
-        norm_rect = (
-            max(0.0, min(1.0, r.x() / w)),
-            max(0.0, min(1.0, r.y() / h)),
-            max(0.01, min(1.0, r.width() / w)),
-            max(0.01, min(1.0, r.height() / h)),
-        )
-        face_info = getattr(self, "_adjusting_face_info", {})
-        face_id = face_info.get("face_id") or 0
-        person_id = face_info.get("person_id")
-        mw = getattr(self, "main_window", None) or self.window()
-        if hasattr(mw, "catalog_repo"):
-            if not face_id and person_id:
-                row = mw.catalog_repo.engine.catalog_conn().execute(
-                    "SELECT id FROM media_people WHERE media_id = ? AND (person_id = ? OR suggested_person_id = ?) LIMIT 1;",
-                    (int(self.current_media_id), int(person_id), int(person_id)),
-                ).fetchone()
-                if row:
-                    face_id = int(row["id"])
-            if face_id > 0:
-                thumb_repo = getattr(mw, "thumb_repo", None)
-                mw.catalog_repo.update_face_rect(face_id, norm_rect, thumb_repo=thumb_repo)
-                mw.lbl_sync_status.setText("✓ Face bounding box updated")
-            if hasattr(mw, "invalidate_face_crop_ui"):
-                pids = [int(person_id)] if person_id else []
-                mw.invalidate_face_crop_ui(media_id=int(self.current_media_id), person_ids=pids)
-            mw.refresh_navigation_and_autocomplete()
-        self.stop_face_adjust_mode()
-        if hasattr(mw, "catalog_repo"):
-            detail = mw.catalog_repo.get_media_detail(int(self.current_media_id))
-            self.render_face_regions(detail.get("people", []))
+        return _face_ctrl.save_face_adjust(self)
 
     def _position_adjust_toolbar(self) -> None:
-        if not getattr(self, "is_face_adjust_mode", False):
-            return
-        if (
-            self._face_adjust_box_item is None
-            or not hasattr(self, "_adjust_toolbar")
-            or not self._adjust_toolbar.isVisible()
-        ):
-            return
-        r = self._face_adjust_box_item.rect()
-        bottom_center_vp = self.graphics_view.mapFromScene(QPointF(r.center().x(), r.bottom()))
-        tw = self._adjust_toolbar.width()
-        th = self._adjust_toolbar.height()
-        gw = self.graphics_view.width()
-        gh = self.graphics_view.height()
-
-        px = int(bottom_center_vp.x() - tw / 2)
-        px = max(8, min(gw - tw - 8, px))
-        py = int(bottom_center_vp.y() + 8)
-        if py + th > gh - 8:
-            top_center_vp = self.graphics_view.mapFromScene(QPointF(r.center().x(), r.top()))
-            py = max(8, int(top_center_vp.y() - th - 8))
-        self._adjust_toolbar.move(px, py)
+        return _face_ctrl._position_adjust_toolbar(self)
 
     def _on_face_region_tag_as_someone_else(
         self,
@@ -9883,6 +6128,14 @@ class SingleMediaViewer(QWidget):
         )
         if hasattr(main_win, "toggle_immersive_viewer_mode"):
             act_immersive.triggered.connect(main_win.toggle_immersive_viewer_mode)
+
+        act_filmstrip = menu.addAction(
+            make_wlpg_icon("filmstrip", 16),
+            "Show filmstrip\tCtrl+Shift+F",
+        )
+        act_filmstrip.setCheckable(True)
+        act_filmstrip.setChecked(bool(getattr(main_win, "_filmstrip_viewer_enabled", False)))
+        act_filmstrip.triggered.connect(self._on_filmstrip_toggle_clicked)
 
         act_save_frame = menu.addAction(make_wlpg_icon("camera", 16), "Save still frame as photo")
         act_save_frame.triggered.connect(self.save_current_video_frame)
@@ -11120,11 +7373,23 @@ class SingleMediaViewer(QWidget):
             act_ren.triggered.connect(mw.rename_selection)
 
         if not is_vid:
-            act_res = menu.addAction(make_wlpg_icon("make_copy", 16), "Export / Resize...")
-            if hasattr(mw, "dispatch_ribbon_action"):
-                act_res.triggered.connect(lambda: mw.dispatch_ribbon_action("save_as_resized_copy"))
-            elif hasattr(mw, "open_resize_dialog"):
-                act_res.triggered.connect(mw.open_resize_dialog)
+            from src.ui.export_dialog import populate_export_menu
+
+            export_menu = menu.addMenu(make_wlpg_icon("make_copy", 16), "Export")
+            open_cb = (
+                (lambda: mw.dispatch_ribbon_action("save_as_resized_copy"))
+                if hasattr(mw, "dispatch_ribbon_action")
+                else (mw.open_resize_dialog if hasattr(mw, "open_resize_dialog") else None)
+            )
+            populate_export_menu(
+                export_menu,
+                on_open_dialog=open_cb,
+                on_run_preset=(
+                    (lambda p: mw.run_export_preset(p, [self.current_file_path] if self.current_file_path else None))
+                    if hasattr(mw, "run_export_preset")
+                    else None
+                ),
+            )
 
         menu.addSeparator()
 
