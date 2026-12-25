@@ -407,3 +407,133 @@ Tests step sequentially through a folder of JPEGs comparing pre-v0.31.0 synchron
 | :--- | :---: | :--- |
 | **Warm Grid Scroll (`60` frames, `sb.maximum() = 59,055`)** | **`p50: 4.08 ms` / `p95: 9.16 ms` / `max: 13.36 ms`** | All `60` frames under `16.6 ms` (`60 FPS`) |
 | **`get_windows_open_with_apps("jpg")` (`16` apps) — Uncached / Cached** | **`16.911 ms`** / **`0.0009 ms`** (median, `100` calls) | **`~18,790×`** speedup on cached context-menu lookups |
+
+---
+
+## 11. v0.44.0 Startup Trace, Cold-Boot, Populated-Catalog & Trend Comparison
+
+*Measured: 2026-12-24 (`QT_QPA_PLATFORM=offscreen`, clean second-run subprocesses for empty-DB cold boot with `defer_initial_load=True`, real `550.66 MB` `db/catalog.db` with `100,893` active rows / `98,721` dated rows, plus live dev startup traces from [`logs/startup_timings.log`](../logs/startup_timings.log))*
+
+### A. Empty-DB Cold Boot (`defer_initial_load=True`) vs. Past Versions
+
+| Measurement | v0.26.0 | v0.28.0-dev | v0.31.0-pre | v0.34.0 (`wlpg_aero`) | v0.35.0 (`wlpg_aero`) | v0.44.0 (`wlpg_aero`) | v0.44.0 (`dark_modern`) | Delta (v0.44.0 vs. v0.35.0) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`import main` + UI modules** | `546.0 ms` | `721.8 ms` | `1,043.6 ms` | `564.5 ms` | **`423.7 ms`** | `499.6 ms` | `555.5 ms` | `+75.9 ms` (`+17.9%`) |
+| **`create_app()`** | `19.9 ms` | `64.0 ms` | `61.3 ms` | `43.1 ms` | **`29.8 ms`** | `38.8 ms` | `44.1 ms` | `+9.0 ms` |
+| **`DualDatabaseEngine` init (empty DB)** | `33.6 ms` | `40.8 ms` | `57.9 ms` | `45.9 ms` | `43.3 ms` | **`41.7 ms`** | `43.3 ms` | `-1.6 ms` (flat) |
+| **`MainWindow(defer_initial_load=True).__init__`** | `733.1 ms` | `2,276.0 ms` | `1,130.1 ms` | `1,084.5 ms` | **`750.4 ms`** | `1,275.3 ms` | `1,494.0 ms` | **`+524.9 ms`** (`+69.9%` `wlpg_aero`) |
+| **`show()` + initial events** | `182.0 ms` | `340.9 ms` | `303.5 ms` | `326.6 ms` | **`218.5 ms`** | `258.7 ms` | `320.1 ms` | `+40.2 ms` (`+18.4%`) |
+| **Full Cold Boot / Hydrated Total** | `1,514.7 / 1,522.8 ms` | `3,443.5 / 3,498.5 ms` | `2,596.4 ms` | `2,064.6 / 2,078.2 ms` | **`1,465.7 ms`** | `2,114.1 / 2,125.1 ms` | `2,456.9 / 2,469.2 ms` | **`+659.4 ms`** (`+45.0%` `wlpg_aero`); **`+908.8 ms`** (`dark_modern` vs. `1,560.4 ms`) |
+| **Working-Set RSS (empty DB)** | `172.7 MB` | `370.2 MB` | `174.5 MB` | `170.2 MB` | **`169.8 MB`** | `172.8 MB` | `195.0 MB` | `+3.0 MB` (`wlpg_aero`), `+2.9 MB` (`dark_modern`) |
+| **Loaded Modules (`sys.modules`)** | `['cv2']` | `['cv2']` | `['cv2']` | `[]` | `['PIL.Image', 'numpy', 'src.ui.dialogs']` | `['PIL.Image', 'numpy', 'src.ui.dialogs', 'src.ui.export_dialog', 'src.ui.folder_manager_dialog']` | same + `'qtawesome'` | **2 new eager dialog imports** (`cv2`, `skimage`, `onnxruntime`, `rawpy`, `PIL.ImageCms`, `exiftool_service`, `QtWebEngineWidgets`, and all 6 lazy views remain unloaded) |
+
+> **Why v0.44.0 regressed on empty-DB cold boot vs. v0.35.0:**
+> - `src/ui/left_nav_dock.py:90` eagerly imports `TagMergeConfirmDialog` from `src/ui/dialogs.py`, which now re-exports `src/ui/export_dialog.py` (`1,640` lines) at module import time (`src/ui/dialogs.py:2325`).
+> - `src/ui/ribbon_toolbar.py:695, 2017, 2928` imports `_make_feature_icon` from `src/ui/folder_manager_dialog.py`, pulling the full Folder Manager dialog module into startup.
+> - Inside `MainWindow.__init__`, stylesheet application (`theme_ribbon_done`: `624–661 ms` + `theme_right_dock_done`: `166–185 ms`) accounts for the majority of the build time.
+
+---
+
+### B. Populated Real-World Catalog Startup & View Switching (`550.66 MB` `db/catalog.db`, `100,893` Active Rows)
+
+| Phase / Operation | v0.28.0-dev After | v0.34.0 (After) | v0.35.0 | v0.44.0 (`defer=False`) | Delta (v0.44.0 vs. v0.35.0) |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`PhotoGalleryMainWindow.__init__()` (`cProfile`)** | `6,596.8 ms` | `2,279.5 ms` | **`1,933.7 ms`** | `2,955.8 ms` | **`+1,022.1 ms`** (`+52.9%`, `871,897` calls) |
+| **`PhotoGalleryMainWindow.__init__()` (unprofiled)** | — | `1,913.1 ms` | **`1,721.0 ms`** | `2,750.0 ms` | **`+1,029.0 ms`** (`+59.8%`) |
+| **Unprofiled Startup Total (`import` → `show()`)** | — | — | **`2,532.2 ms`** | `3,576.6 ms` | **`+1,044.4 ms`** (`import`: `529.7`, `QApp`: `32.1`, `DB`: `8.0`, `init`: `2,750.0`, `show`: `256.8 ms`) |
+| **`query_media_records()` at startup** | `1×` (`530 ms`) | `1×` (`90.7 ms`) | `1×` (`92.5 ms`) | **`1×` (`66.4–67.6 ms`)** | **`-27%` faster** (strictly single query preserved) |
+| **Working-Set RSS (populated `100k` DB)** | — | `504.5 MB` | `521.0 MB` | **`476.7–478.0 MB`** | **`-43 to -44 MB` leaner** (`-8.5%`) |
+| **Lazy Views (`None` after boot)** | — | — | All 6 `None` | **All 6 `None`** | No lazy view regressions |
+| **Gallery → People Directory View** | `400.0 ms` | `470.8 ms` | `303.7 ms` | **`248.1–270.3 ms`** | **`-18.3%` faster** (`228.3 ms` open + `19.8 ms` render) |
+| **Person Grid (`'Nansumay Robinson'`, `25,104` photos)** | `1,450.8 ms` | `314.6 ms` | `225.9 ms` | **`209.0–215.5 ms`** | **`-7.5%` faster** (`6.9×` faster vs. v0.28.0-dev) |
+| **Face Crops Toggle (`'crops'` / `'photos'`)** | `961.6 / 324.5 ms` | `99.9 / 10.6 ms` | `147.4 / 20.0 ms` | `133.4 / 24.8 ms` | Flat (`-9.5%` crops, `+4.8 ms` photos) |
+| **People → Gallery** | `337.0 ms` | `49.0 ms` | `63.5 ms` | `86.7–100.9 ms` | `+23 to +37 ms` |
+| **Gallery → Albums → Gallery** | — | `116.9 / 36.5 ms` | `147.6 / 1.7 ms` | **`102.5–114.1`** / `106.3–109.4 ms` | Opening Albums is faster (`-23%`); return to Gallery regressed (`1.7 → 106.3 ms`) |
+| **Library Maintenance SQL (`get_library_maintenance_summaries()`)** | — | — | — | **`234.95–249.59 ms`** | New in v0.44.0 (6 built-in views; runs synchronously in `left_nav_dock.py:2543` during startup!) |
+| **Warm Grid Scroll (`60` frames, `sb.maximum() = 61,733`)** | — | — | `p50: 4.08 / p95: 9.16 / max: 13.36 ms` (0 >16.6 ms) | `p50: 2.35–3.08 / p95: 10.52–10.87 / max: 55.15–80.64 ms` (`1–3` >16.6 ms) | Better median (`p50`), slightly higher `p95` and occasional single-frame hitch |
+
+**`cProfile` Top Hotspots in `PhotoGalleryMainWindow.__init__()` (`defer=False`, `2,955.8 ms`, `871,897` calls):**
+- `sqlite3.Connection.execute` (`292/270` calls): **`815 ms` tottime / `1,007 ms` cumtime** (`+232 ms` `fetchall` + `186 ms` `get_tag_tree`)
+- `QApplication.setStyleSheet` (`1` call): **`513 ms` tottime**
+- `QWidget.setStyleSheet` (`1,185/1,108` calls): **`461 ms` tottime** (combined `setStyleSheet`: **`974 ms`** vs. `392 ms` in v0.35.0 — **`+582 ms`**)
+
+---
+
+### C. Live Dev Startup Trace (`logs/startup_timings.log`, `550.66 MB` `catalog.db`, `wlpg_aero`)
+
+| Run Timestamp | Context | `imports_done` | `ribbon_built` Δ | `theme_ribbon_done` Δ | `hydration_nav_done` Δ | `restore_pre_query` Δ | `restore_query_done` Δ | Total (`deferred_hydration_done`) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `2026-12-23 08:42:53` | Pre-v0.44.0 (warm) | `815.3 ms` | `780.0 ms` | `669.4 ms` | `774.0 ms` | `107.6 ms` | `75.2 ms` | `4,432.1 ms` |
+| **`2026-12-23 08:50:29`** | **Pre-v0.44.0 (fastest warm)** | **`522.3 ms`** | `770.1 ms` | `624.9 ms` | **`162.3 ms`** | **`74.9 ms`** | `50.2 ms` | **`3,116.5 ms`** |
+| `2026-12-23 09:28:31` | Pre-v0.44.0 (cold imports) | `2,014.9 ms` | `1,609.1 ms` | `635.0 ms` | **`170.6 ms`** | `86.4 ms` | `15.0 ms` | `5,620.0 ms` |
+| `2026-12-23 22:38:40` | Empty DB (`0.00 MB`, outlier) | — | `158.1 ms` | `5,785.1 ms` | `4.3 ms` | `32,131.5 ms` | `9.0 ms` | `38,861.9 ms` |
+| `2026-12-24 05:33:33` | v0.44.0 dev (cold imports) | `2,399.8 ms` | `860.3 ms` | `662.1 ms` | `660.5 ms` | `87.7 ms` | `64.8 ms` | `5,893.7 ms` |
+| `2026-12-24 06:00:56` | v0.44.0 dev (warm) | `565.6 ms` | `1,498.0 ms` | `623.6 ms` | `457.1 ms` | `308.8 ms` | `59.9 ms` | `4,524.8 ms` |
+| **`2026-12-24 06:12:11`** | **v0.44.0 dev (warm)** | **`501.6 ms`** | **`470.0 ms`** | **`617.9 ms`** | `455.2 ms` | `309.6 ms` | `55.8 ms` | **`3,333.3 ms`** |
+| **`2026-12-24 06:22:32`** | **v0.44.0 dev (warm)** | **`500.7 ms`** | **`502.4 ms`** | `624.4 ms` | `449.1 ms` | `311.1 ms` | `56.9 ms` | **`3,353.3 ms`** |
+| `2026-12-24 18:16:03` | v0.44.0 (cold OS cache) | `1,920.6 ms` | `1,319.8 ms` | `660.6 ms` | `3,314.6 ms` | `2,423.9 ms` | `549.8 ms` | `11,700.6 ms` |
+| `2026-12-24 18:16:23` | v0.44.0 (warm relaunch +20s) | `513.5 ms` | `631.8 ms` | `631.2 ms` | `446.0 ms` | `1,593.6 ms` | `393.6 ms` | `5,224.9 ms` |
+| *Offscreen `defer=True`* | *v0.44.0 benchmark (warm)* | *`543.1 ms`* | *`286.7 ms`* | *`677.8 ms`* | *`599.8 ms`* | *`342.7 ms`* | *`92.3 ms`* | *`3,290.5 ms`* |
+
+### D. How v0.44.0 Is Doing vs. Past Versions & Top v0.45.0 Optimization Targets
+
+**Wins (kept or improved):**
+- **Populated-catalog RSS dropped** to **`476.7–478.0 MB`** (down **`~43 MB`** vs. `v0.35.0` and **`~27 MB`** vs. `v0.34.0`).
+- **Startup media query got faster:** single `query_media_records()` at boot dropped from `90.7–92.5 ms` (`v0.34–v0.35`) to **`66.4–67.6 ms`** (`v0.44.0`).
+- **View switching improved across People & Albums:** People Directory **`248.1 ms`** (`-18%` vs. `v0.35.0`), Person Grid `25k` photos **`209.0 ms`** (`6.9×` faster than `v0.28.0-dev`), Gallery → Albums **`102.5–114.1 ms`** (`-23%`).
+- **All 6 lazy secondary views stay `None` at boot**, and heavy CV/AI/RAW/WebEngine/ExifTool modules stay unloaded.
+
+**Regressions to fix in v0.45.0:**
+1. **Move Library Maintenance counts off synchronous startup (`~235–250 ms` regression):** `hydration_nav_done` jumped from **`162–171 ms`** on `2026-12-23` to **`446–457 ms`** on `2026-12-24` because `repo.get_library_maintenance_summaries()` runs synchronously inside `src/ui/left_nav_dock.py:2543` during boot hydration. Computing those 6 counts asynchronously (or caching them) recovers **`~250 ms`** on populated launches.
+2. **Audit `restore_pre_query` (`75–108 ms → 309–311 ms` warm, spiking to `1.59–2.42 s`):** `2026-12-24` warm runs consistently spend **`+220 ms`** more between `hydration_nav_done` and `restore_pre_query` than `2026-12-23` runs.
+3. **Break 2 eager dialog imports (`~76–100 ms` + cleaner module graph):** Lazy-import `src.ui.export_dialog` inside `src/ui/dialogs.py` (or use `__getattr__`), and move `_make_feature_icon` out of `src/ui/folder_manager_dialog.py` so `ribbon_toolbar.py` never imports Folder Manager at startup.
+4. **Trim `setStyleSheet` overhead (`974 ms` in `cProfile` vs. `392 ms` in `v0.35.0`):** `theme_ribbon_done` consistently costs **`618–669 ms`** on every launch and is the single biggest UI-construction block during cold boot.
+5. **Check warm `Albums → Gallery` return (`1.7 ms → 106.3 ms`)** and the occasional single-frame scroll hitch (`max: 55–81 ms` vs. `13.4 ms` in `v0.35.0`).
+
+---
+
+## 12. v0.45.0 Lazy Contextual Ribbon Tabs & Startup Recovery Benchmarks
+
+*Measured: 2026-12-25 (`QT_QPA_PLATFORM=offscreen`, clean second-run empty-DB subprocesses with `defer_initial_load=True`, real `550.66 MB` `db/catalog.db` with `defer=False` unprofiled, and live dev startup traces from [`logs/startup_timings.log`](../logs/startup_timings.log))*
+
+### A. Empty-DB Cold Boot (`defer_initial_load=True`) vs. v0.44.0 (§11)
+
+| Measurement | v0.44.0 (`wlpg_aero`) | v0.45.0 (`wlpg_aero`) | v0.44.0 (`dark_modern`) | v0.45.0 (`dark_modern`) | Delta (v0.45.0 vs. v0.44.0) |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`import main` + UI modules** | `499.6 ms` | **`406.1 ms`** | `555.5 ms` | **`457.4 ms`** | **`-93.5 ms`** (`wlpg_aero`) / **`-98.1 ms`** (`dark_modern`) |
+| **`create_app()`** | `38.8 ms` | **`33.5 ms`** | `44.1 ms` | **`42.3 ms`** | `-5.3 ms` / `-1.8 ms` |
+| **`DualDatabaseEngine` init (empty DB)** | `41.7 ms` | **`36.5 ms`** | `43.3 ms` | **`42.1 ms`** | `-5.2 ms` / `-1.2 ms` |
+| **`MainWindow(defer_initial_load=True).__init__`** | `1,275.3 ms` | **`1,220.7 ms`** | `1,494.0 ms` | **`1,157.5 ms`** | **`-54.6 ms`** (`wlpg_aero`) / **`-336.5 ms`** (`dark_modern`) |
+| **`show()` + initial events** | `258.7 ms` | **`167.3 ms`** | `320.1 ms` | **`184.7 ms`** | **`-91.4 ms`** (`wlpg_aero`) / **`-135.4 ms`** (`dark_modern`) |
+| **Full Cold Boot / Hydrated Total** | `2,114.1 / 2,125.1 ms` | **`1,866.3 / 1,876.1 ms`** | `2,456.9 / 2,469.2 ms` | **`1,887.3 / 1,899.1 ms`** | **`-249.0 ms`** (`wlpg_aero`) / **`-570.1 ms`** (`dark_modern`) |
+| **Working-Set RSS (empty DB)** | `172.8 MB` | **`156.2 MB`** | `195.0 MB` | **`155.9 MB`** | **`-16.6 MB`** (`wlpg_aero`) / **`-39.1 MB`** (`dark_modern`) |
+| **Heavy / Lazy Modules Loaded (`sys.modules`)** | `export_dialog`, `folder_manager_dialog` | **`[]` (0 leaked)** | same + `qtawesome` | **`[]` (0 leaked)** | Both eager dialog imports removed; `image_basket`, `cv2`, `skimage`, `onnxruntime`, `rawpy`, `PIL.ImageCms`, `exiftool_service`, `media_viewer`, `timeline_view`, and `qtawesome` remain unloaded |
+| **Contextual Ribbon Tabs Built at Boot** | 7 eager | **`[]` (0 built)** | 7 eager | **`[]` (0 built)** | All 7 (`Map`, `Compare`, `Duplicates`, `Batch People`, `Create Studio`, `Markup`, `Crop`) stay `None` until opened |
+
+### B. Populated Real-World Catalog Startup (`550.66 MB` `db/catalog.db`, Unprofiled)
+
+| Phase / Operation | v0.44.0 (`defer=False`) | v0.45.0 (`defer=False`) | Delta (v0.45.0 vs. v0.44.0) |
+| :--- | :---: | :---: | :--- |
+| **`import main` + UI modules** | `529.7 ms` | **`490.8 ms`** | **`-38.9 ms`** (`-7.3%`) |
+| **`create_app()`** | `32.1 ms` | `32.3 ms` | Flat |
+| **`DualDatabaseEngine` init** | `8.0 ms` | **`5.4 ms`** | `-2.6 ms` |
+| **`PhotoGalleryMainWindow.__init__()` (unprofiled)** | `2,750.0 ms` | **`1,867.0 ms`** | **`-883.0 ms`** (`-32.1%`) |
+| **`window.show()` + `processEvents()`** | `256.8 ms` | **`206.0 ms`** | **`-50.8 ms`** (`-19.8%`) |
+| **Unprofiled Startup Total (`import` → `show()`)** | `3,576.6 ms` | **`2,601.4 ms`** | **`-975.2 ms`** (`-27.3%`) |
+| **Working-Set RSS (populated catalog)** | `476.7–478.0 MB` | **`412.3 MB`** | **`-64.4 to -65.7 MB`** (`-13.5%`) |
+
+### C. Live Dev Startup Stage Trace (`logs/startup_timings.log`, `defer=True`, `550.66 MB` `catalog.db`)
+
+| Run Timestamp | Theme | `imports_done` | `ribbon_built` Δ | `theme_ribbon_done` Δ | `hydration_nav_done` Δ | `restore_pre_query` Δ | `restore_query_done` Δ | Total (`deferred_hydration_done`) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `2026-12-24 06:12:11` (v0.44.0 warm) | `wlpg_aero` | `501.6 ms` | `470.0 ms` | `617.9 ms` | `455.2 ms` | `309.6 ms` | `55.8 ms` | `3,333.3 ms` |
+| **`2026-12-24 18:43:26` (v0.45.0)** | **`dark_modern`** | **`384.0 ms`** | **`458.0 ms`** | **`260.5 ms`** | `388.7 ms` | **`102.2 ms`** | **`11.8 ms`** | **`2,713.7 ms`** |
+| **`2026-12-24 19:26:29` (v0.45.0 warm)** | **`wlpg_aero`** | **`383.8 ms`** | `619.7 ms` | **`154.7 ms`** | **`156.8 ms`** | **`27.5 ms`** | **`19.2 ms`** | **`2,357.3 ms`** |
+| **`2026-12-24 22:47:30` (v0.45.0 warm)** | **`wlpg_aero`** | **`374.7 ms`** | `514.7 ms` | **`157.7 ms`** | **`162.2 ms`** | **`32.2 ms`** | **`5.7 ms`** | **`2,305.7 ms`** |
+| `2026-12-25 02:59:32` (v0.45.0) | `wlpg_aero` | **`370.4 ms`** | **`459.3 ms`** | **`158.5 ms`** | `653.6 ms` | **`35.8 ms`** | **`6.1 ms`** | **`2,798.1 ms`** |
+
+> **Key Takeaways:**
+> - **Lazy contextual tabs cut `theme_ribbon_done` by ~75%** (`617.9–669.4 ms → 154.7–165.4 ms` on `wlpg_aero`, `260.5 ms` on `dark_modern`).
+> - **Populated `defer=False` startup dropped by `975.2 ms` (`-27.3%`)** and RSS dropped by **`~65 MB`** (`477 → 412 MB`).
+> - **Background `LibraryMaintenanceCountsWorker` restored warm `hydration_nav_done` to `156.8–162.2 ms`** (down from `446–457 ms` in v0.44.0).
+> - **Zero eager dialog or heavy-module leaks** at cold boot (`[]` loaded on both `wlpg_aero` and `dark_modern`).

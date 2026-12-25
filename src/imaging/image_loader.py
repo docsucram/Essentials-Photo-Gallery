@@ -11,8 +11,9 @@ import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import numpy as np
-from PIL import Image, ImageOps
+if TYPE_CHECKING:
+    import numpy as np
+    from PIL import Image
 
 warnings.filterwarnings("ignore", message=r".*AVIF support not installed.*", category=UserWarning)
 warnings.filterwarnings("ignore", message=r".*Corrupt EXIF data.*", category=UserWarning)
@@ -185,6 +186,9 @@ def normalize_pil_bit_depth(img: Image.Image) -> Image.Image:
         return img
 
     icc = img.info.get("icc_profile")
+    import numpy as np
+    from PIL import Image
+
     arr = np.asarray(img)
     if arr.dtype == np.uint8:
         return img
@@ -234,6 +238,8 @@ def convert_icc_to_srgb(img: Image.Image) -> Image.Image:
     cms = _get_image_cms()
     if cms is None:
         return img
+    from PIL import Image
+
     srgb_prof = _get_srgb_cms_profile()
     if srgb_prof is None:
         return img
@@ -298,6 +304,9 @@ def decode_pil_to_srgb_and_alpha(
       - `alpha`: contiguous `uint8` `(H, W)` array if the image has genuine non-opaque
         pixels (`min(alpha) < 255`), else `None`.
     """
+    import numpy as np
+    from PIL import ImageOps
+
     if is_pil_true_animation(img):
         try:
             img.seek(0)
@@ -345,6 +354,8 @@ def decode_wic_to_srgb(file_path: Path | str) -> np.ndarray | None:
 
     if sys.platform != "win32":
         return None
+    import numpy as np
+
     try:
         p = Path(file_path)
         if not p.is_file() or p.stat().st_size <= 0:
@@ -507,6 +518,8 @@ def extract_wic_thumbnail(file_path: Path | str, max_dim: int = 256) -> Any | No
             pil_jxr = decode_jxr_pil(p, max_dim=max_dim)
             if pil_jxr is None:
                 return None
+            import numpy as np
+
             arr = np.ascontiguousarray(np.array(pil_jxr.convert("RGB"), dtype=np.uint8))
         else:
             arr = decode_wic_to_srgb(file_path)
@@ -539,7 +552,9 @@ def decode_raw_embedded_preview_with_sensor_size(
     """
     sensor_size: tuple[int, int] | None = None
     try:
+        import numpy as np
         import rawpy
+        from PIL import Image, ImageOps
 
         with rawpy.imread(str(file_path)) as raw:
             try:
@@ -597,6 +612,7 @@ def decode_raw_embedded_preview(
 def decode_raw_to_srgb(file_path: Path | str) -> np.ndarray | None:
     """Demosaics a camera RAW file to sRGB 8-bit `(H, W, 3)` using camera WB with auto-WB and WIC fallbacks."""
     try:
+        import numpy as np
         import rawpy
 
         with rawpy.imread(str(file_path)) as raw:
@@ -627,6 +643,7 @@ def transform_alpha_for_recipe(
 ) -> np.ndarray:
     """Applies identical straighten + crop geometry as `render_adjusted_image` to an alpha channel."""
     import cv2
+    import numpy as np
 
     alpha = master_alpha
     if abs(recipe.straighten_deg) >= 0.05:
@@ -683,6 +700,8 @@ def build_save_pil_image(
     sfx = target_suffix.lower()
     if not sfx.startswith("."):
         sfx = f".{sfx}"
+    import numpy as np
+    from PIL import Image
     if alpha is None:
         return Image.fromarray(rgb, mode="RGB")
 
@@ -716,6 +735,7 @@ def is_animated_image_file(file_path: Path | str) -> bool:
     except Exception:
         pass
     try:
+        from PIL import Image
         with Image.open(p) as im:
             return bool(getattr(im, "is_animated", False) and int(getattr(im, "n_frames", 1)) > 1)
     except Exception:

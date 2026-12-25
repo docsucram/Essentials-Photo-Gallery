@@ -46,9 +46,10 @@ def parsed_query_to_smart_album_rules(
     """
     rules: list[dict[str, Any]] = []
 
-    # 1. People, Places, and Tags from tokens (preserving display names & negation)
+    # 1. People, Places, Folders, and Tags from tokens (preserving display names & negation)
     seen_people: set[tuple[str, str]] = set()
     seen_places: set[tuple[str, str]] = set()
+    seen_folders: set[tuple[str, str]] = set()
     seen_tags: set[tuple[str, str]] = set()
     for tok in parsed.tokens:
         if tok.kind == "dismissed":
@@ -65,6 +66,15 @@ def parsed_query_to_smart_album_rules(
             if (op, pl_name) not in seen_places:
                 seen_places.add((op, pl_name))
                 rules.append({"field": "place", "op": op, "value": pl_name})
+        elif tok.kind == "folder" and isinstance(tok.value, tuple) and len(tok.value) >= 2:
+            mode, fval = str(tok.value[0]), str(tok.value[1])
+            if tok.negated:
+                op = "not_equals" if mode == "exact" else "not_contains"
+            else:
+                op = "equals" if mode == "exact" else "contains"
+            if (op, fval) not in seen_folders:
+                seen_folders.add((op, fval))
+                rules.append({"field": "folder", "op": op, "value": fval})
         elif tok.kind == "tag" and isinstance(tok.value, tuple) and len(tok.value) >= 2:
             op = "excludes" if tok.negated else "includes"
             tname = str(tok.value[1])

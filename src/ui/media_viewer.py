@@ -6229,10 +6229,14 @@ class SingleMediaViewer(QWidget):
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         # Application-level Hold-Alt temporary Select handler (only active in Markup mode)
+        try:
+            gv_vp = self.graphics_view.viewport() if self.graphics_view is not None else None
+        except RuntimeError:
+            return False
         own_watched = (
             self,
             self.graphics_view,
-            self.graphics_view.viewport(),
+            gv_vp,
             getattr(self, "video_widget", None),
             getattr(self, "video_container", None),
             getattr(self, "slider_position", None),
@@ -7256,6 +7260,17 @@ class SingleMediaViewer(QWidget):
         add_album_menu = menu.addMenu(make_wlpg_icon("pictures_library", 16), "Add to Album")
         menu._add_album_menu = add_album_menu
         add_album_menu.setFont(QFont("Segoe UI", 9))
+        if is_mw and mid is not None and hasattr(mw, "toggle_selection_in_basket"):
+            ctrl_b = getattr(mw, "_image_basket_ctrl", None)
+            in_basket = ctrl_b is not None and ctrl_b.contains(int(mid))
+            b_icon = "image_basket_remove" if in_basket else "image_basket_add"
+            act_basket = menu.addAction(
+                make_wlpg_icon(b_icon, 16),
+                "Remove from Basket\tShift+B" if in_basket else "Add to Basket\tShift+B",
+            )
+            act_basket.triggered.connect(
+                lambda _c=False, target_id=int(mid): mw.toggle_selection_in_basket([target_id])
+            )
         repo = getattr(mw, "catalog_repo", None)
         if repo is not None and mid is not None:
             try:

@@ -44,8 +44,16 @@ from src.core.export_presets import (
     migrate_legacy_qsettings_presets,
     save_user_export_preset,
 )
+from src.core.filename_template import NamingRuleSet, render_filename_stem
+from src.ui.filename_template_widget import build_metadata_token_menu, insert_token_at_cursor
 from src.ui.icon_provider import make_wlpg_icon
-from src.ui.theme_tokens import build_combobox_qss, get_theme_tokens, is_dark_theme, scrollbar_qss
+from src.ui.theme_tokens import (
+    build_combobox_qss,
+    get_theme_tokens,
+    is_dark_theme,
+    resolve_chevron_svg_url,
+    scrollbar_qss,
+)
 
 _LEGACY_SETTINGS_KEY = "resize/custom_presets"
 _MIGRATED_FLAG_KEY = "resize/presets_migrated_v1"
@@ -164,6 +172,65 @@ def _resolve_output_format_and_ext(src_ext: str, out_format: str) -> tuple[str, 
     return "JPEG", ".jpg"
 
 
+def _fetch_catalog_metadata_map(
+    parent: QWidget | None,
+    file_paths: Sequence[Path],
+) -> dict[str, dict[str, Any]]:
+    """Batched folder-grouped catalog metadata lookup for exported files keyed by normalized path."""
+    repo = getattr(parent, "catalog_repo", None)
+    if repo is None or not file_paths:
+        return {}
+    meta_map: dict[str, dict[str, Any]] = {}
+    try:
+        conn = repo.engine.catalog_conn()
+        # Group requested files by lowercase parent directory.
+        by_folder: dict[str, list[Path]] = {}
+        for p in file_paths:
+            by_folder.setdefault(str(p.parent).lower(), []).append(p)
+
+        folder_keys = list(by_folder.keys())
+        folder_id_by_path: dict[str, int] = {}
+        for i in range(0, len(folder_keys), 500):
+            chunk = folder_keys[i : i + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT id, path FROM folders WHERE LOWER(path) IN ({placeholders});",
+                tuple(chunk),
+            ).fetchall()
+            for r in rows:
+                folder_id_by_path[str(r["path"]).lower()] = int(r["id"])
+
+        for fkey, paths_in_folder in by_folder.items():
+            fid = folder_id_by_path.get(fkey)
+            if fid is None:
+                continue
+            name_to_paths: dict[str, list[Path]] = {}
+            for p in paths_in_folder:
+                name_to_paths.setdefault(p.name.lower(), []).append(p)
+            fnames = [p.name for p in paths_in_folder]
+            for i in range(0, len(fnames), 500):
+                chunk = fnames[i : i + 500]
+                chunk_lower = [fn.lower() for fn in chunk]
+                placeholders = ",".join("?" for _ in chunk_lower)
+                rows = conn.execute(
+                    f"""
+                    SELECT m.*, f.path AS folder_path, f.name AS folder_name
+                    FROM media m
+                    JOIN folders f ON f.id = m.folder_id
+                    WHERE m.folder_id = ? AND LOWER(m.filename) IN ({placeholders});
+                    """,
+                    (fid, *chunk_lower),
+                ).fetchall()
+                for r in rows:
+                    row_dict = dict(r)
+                    fn_key = str(row_dict.get("filename") or "").lower()
+                    for orig_p in name_to_paths.get(fn_key, ()):
+                        meta_map[str(orig_p).lower()] = row_dict
+    except Exception:
+        return meta_map
+    return meta_map
+
+
 def _resolve_export_filename_stem(
     src: Path,
     *,
@@ -173,8 +240,16 @@ def _resolve_export_filename_stem(
     out_w: int = 0,
     out_h: int = 0,
     ext: str = ".jpg",
+    seq_index: int = 0,
+    file_meta: dict[str, Any] | None = None,
+    naming_case: str = "keep",
+    naming_spaces: str = "keep",
+    naming_find: str = "",
+    naming_replace: str = "",
+    naming_seq_start: int = 1,
+    naming_seq_digits: int = 3,
 ) -> str:
-    """Resolve the output filename stem for Export using friendly presets or custom tokens."""
+    """Resolve the output filename stem for Export via the shared naming engine."""
     stem = src.stem
     pat = (naming_pattern or "auto").strip()
     size_tag = (
@@ -184,25 +259,44 @@ def _resolve_export_filename_stem(
     )
     if pat in ("", "auto"):
         if resize_enabled:
-            return f"{stem}_{size_tag}"
-        src_ext = (src.suffix or "").lower()
-        return stem if src_ext != ext.lower() else f"{stem}_export"
+            effective_pat = f"{{stem}}_{size_tag}"
+        else:
+            src_ext = (src.suffix or "").lower()
+            effective_pat = "{stem}" if src_ext != ext.lower() else "{stem}_export"
+    elif "{" not in pat or "}" not in pat:
+        effective_pat = f"{{stem}}{pat}" if (pat.startswith("_") or pat.startswith("-")) else pat
+    else:
+        effective_pat = pat
 
-    if "{stem}" not in pat and "{size}" not in pat and "{w}" not in pat and "{h}" not in pat and "{date}" not in pat:
-        if pat.startswith("_") or pat.startswith("-"):
-            return f"{stem}{pat}"
-        return pat
+    meta: dict[str, Any] = dict(file_meta) if file_meta else {}
+    meta.setdefault("filename", src.name)
+    meta.setdefault("folder_path", str(src.parent))
+    meta.setdefault("folder_name", src.parent.name)
+    if not meta.get("date_taken") and not meta.get("mtime"):
+        try:
+            if src.exists():
+                meta["mtime"] = int(src.stat().st_mtime)
+        except OSError:
+            pass
 
-    date_str = time.strftime("%Y%m%d")
-    resolved = (
-        pat.replace("{stem}", stem)
-        .replace("{size}", size_tag)
-        .replace("{w}", str(out_w))
-        .replace("{h}", str(out_h))
-        .replace("{date}", date_str)
+    rules = NamingRuleSet(
+        template=effective_pat,
+        seq_start=max(0, int(naming_seq_start)),
+        seq_digits=max(1, min(8, int(naming_seq_digits))),
+        find_text=str(naming_find or ""),
+        replace_text=str(naming_replace or ""),
+        space_mode=str(naming_spaces or "keep"),
+        case_mode=str(naming_case or "keep"),
     )
-    for bad in '<>:"/\\|?*':
-        resolved = resolved.replace(bad, "_")
+    resolved = render_filename_stem(
+        meta,
+        rules,
+        seq_index=seq_index,
+        size_tag=size_tag,
+        out_w=out_w,
+        out_h=out_h,
+        sanitize_forbidden=True,
+    )
     return resolved.strip() or f"{stem}_export"
 
 
@@ -224,6 +318,14 @@ def _process_single_resize(
     strip_metadata: bool = False,
     naming_pattern: str = "auto",
     in_memory_image: Image.Image | None = None,
+    seq_index: int = 0,
+    file_meta: dict[str, Any] | None = None,
+    naming_case: str = "keep",
+    naming_spaces: str = "keep",
+    naming_find: str = "",
+    naming_replace: str = "",
+    naming_seq_start: int = 1,
+    naming_seq_digits: int = 3,
 ) -> Path | None:
     """Resize/export one image (or in-memory rendered image) and write a non-destructive copy."""
     from src.utils.paths import is_cloud_only_stat
@@ -286,6 +388,14 @@ def _process_single_resize(
         out_w=out_w,
         out_h=out_h,
         ext=ext,
+        seq_index=seq_index,
+        file_meta=file_meta,
+        naming_case=naming_case,
+        naming_spaces=naming_spaces,
+        naming_find=naming_find,
+        naming_replace=naming_replace,
+        naming_seq_start=naming_seq_start,
+        naming_seq_digits=naming_seq_digits,
     )
 
     target = out_dir / f"{base_target_stem}{ext}"
@@ -332,6 +442,13 @@ class _ResizeWorker(QThread):
         strip_metadata: bool = False,
         naming_pattern: str = "auto",
         in_memory_image: Image.Image | None = None,
+        metadata_map: dict[str, dict[str, Any]] | None = None,
+        naming_case: str = "keep",
+        naming_spaces: str = "keep",
+        naming_find: str = "",
+        naming_replace: str = "",
+        naming_seq_start: int = 1,
+        naming_seq_digits: int = 3,
     ) -> None:
         super().__init__(parent)
         self.file_paths = file_paths
@@ -350,6 +467,13 @@ class _ResizeWorker(QThread):
         self.strip_metadata = strip_metadata
         self.naming_pattern = naming_pattern
         self.in_memory_image = in_memory_image
+        self.metadata_map = metadata_map or {}
+        self.naming_case = naming_case
+        self.naming_spaces = naming_spaces
+        self.naming_find = naming_find
+        self.naming_replace = naming_replace
+        self.naming_seq_start = naming_seq_start
+        self.naming_seq_digits = naming_seq_digits
 
     def run(self) -> None:
         try:
@@ -378,6 +502,14 @@ class _ResizeWorker(QThread):
                     strip_metadata=self.strip_metadata,
                     naming_pattern=self.naming_pattern,
                     in_memory_image=mem_img,
+                    seq_index=i,
+                    file_meta=self.metadata_map.get(str(src).lower()),
+                    naming_case=self.naming_case,
+                    naming_spaces=self.naming_spaces,
+                    naming_find=self.naming_find,
+                    naming_replace=self.naming_replace,
+                    naming_seq_start=self.naming_seq_start,
+                    naming_seq_digits=self.naming_seq_digits,
                 )
                 if out_path is not None:
                     generated.append(out_path)
@@ -403,6 +535,7 @@ def _build_export_dialog_qss(tok: Any) -> str:
     inp_bg = tok.bg_card if tok.is_dark else "#FFFFFF"
     btn_bg = tok.bg_elevated if tok.is_dark else "#FFFFFF"
     radio_border = tok.border_strong or tok.border_subtle
+    chevron_url = resolve_chevron_svg_url(tok.is_dark)
     return (
         f"""
         QDialog#ResizePhotoDialog {{
@@ -496,6 +629,17 @@ def _build_export_dialog_qss(tok: Any) -> str:
             background-color: {tok.accent};
             color: {tok.text_on_accent};
             border-color: {tok.accent};
+        }}
+        QDialog#ResizePhotoDialog QPushButton#InsertMetaBtn {{
+            padding: 4px 20px 4px 10px;
+        }}
+        QDialog#ResizePhotoDialog QPushButton#InsertMetaBtn::menu-indicator {{
+            image: url({chevron_url});
+            subcontrol-origin: padding;
+            subcontrol-position: center right;
+            right: 6px;
+            width: 9px;
+            height: 9px;
         }}
         QDialog#ResizePhotoDialog QProgressBar {{
             border: 1px solid {tok.border_subtle};
@@ -611,6 +755,7 @@ class ResizePhotoDialog(QDialog):
         *,
         in_memory_image: Image.Image | None = None,
         presets_path: Path | str | None = None,
+        theme_name: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.file_paths = [Path(p) for p in file_paths]
@@ -650,9 +795,13 @@ class ResizePhotoDialog(QDialog):
                 break
 
         self._user_presets: list[ExportPreset] = load_user_export_presets(self._presets_path)
+        self._catalog_meta_map: dict[str, dict[str, Any]] = _fetch_catalog_metadata_map(parent, self.file_paths)
 
-        is_dark = _resolve_dialog_is_dark(parent)
-        tok = get_theme_tokens(getattr(parent, "current_theme", None), is_dark=is_dark)
+        if theme_name:
+            tok = get_theme_tokens(theme_name, is_dark=is_dark_theme(theme_name))
+        else:
+            is_dark = _resolve_dialog_is_dark(parent)
+            tok = get_theme_tokens(getattr(parent, "current_theme", None), is_dark=is_dark)
         self._is_dark = bool(tok.is_dark)
         self._tokens = tok
         self.setObjectName("ResizePhotoDialog")
@@ -850,10 +999,65 @@ class ResizePhotoDialog(QDialog):
 
         self.txt_naming_custom = QLineEdit(out_group)
         self.txt_naming_custom.setPlaceholderText("{stem}_{size}")
-        self.txt_naming_custom.setToolTip("Tokens: {stem}, {size}, {w}, {h}, {date}")
+        self.txt_naming_custom.setToolTip("Combine text with metadata tokens such as {stem}, {date}, {camera}, {city}, {seq}, {size}")
         self.txt_naming_custom.setVisible(False)
         name_row.addWidget(self.txt_naming_custom, 1)
         out_grid.addLayout(name_row, 2, 1, 1, 3)
+
+        # Custom naming controls (shown only when File name is set to Custom…)
+        self._custom_naming_panel = QWidget(out_group)
+        cn_grid = QGridLayout(self._custom_naming_panel)
+        cn_grid.setContentsMargins(0, 4, 0, 0)
+        cn_grid.setHorizontalSpacing(6)
+        cn_grid.setVerticalSpacing(5)
+
+        self.btn_insert_meta = QPushButton("+ Insert", self._custom_naming_panel)
+        self.btn_insert_meta.setObjectName("InsertMetaBtn")
+        self.btn_insert_meta.setCursor(Qt.PointingHandCursor)
+        self._meta_menu = build_metadata_token_menu(
+            self.btn_insert_meta,
+            lambda token: insert_token_at_cursor(self.txt_naming_custom, token),
+            include_export_tokens=True,
+            is_dark=self._is_dark,
+            theme_name=tok.name,
+        )
+        self.btn_insert_meta.setMenu(self._meta_menu)
+        cn_grid.addWidget(self.btn_insert_meta, 0, 0)
+
+        cn_grid.addWidget(QLabel("Case:", self._custom_naming_panel), 0, 1)
+        self.cmb_naming_case = QComboBox(self._custom_naming_panel)
+        self.cmb_naming_case.addItem("Keep", "keep")
+        self.cmb_naming_case.addItem("lowercase", "lower")
+        self.cmb_naming_case.addItem("UPPERCASE", "upper")
+        self.cmb_naming_case.addItem("Title Case", "title")
+        self.cmb_naming_case.addItem("Sentence case", "sentence")
+        cn_grid.addWidget(self.cmb_naming_case, 0, 2)
+
+        cn_grid.addWidget(QLabel("Spaces:", self._custom_naming_panel), 0, 3)
+        self.cmb_naming_spaces = QComboBox(self._custom_naming_panel)
+        self.cmb_naming_spaces.addItem("Keep", "keep")
+        self.cmb_naming_spaces.addItem("Replace with _", "underscore")
+        self.cmb_naming_spaces.addItem("Replace with -", "hyphen")
+        self.cmb_naming_spaces.addItem("Remove all", "remove")
+        self.cmb_naming_spaces.addItem("Collapse multiple", "collapse")
+        cn_grid.addWidget(self.cmb_naming_spaces, 0, 4)
+
+        fr_row = QHBoxLayout()
+        fr_row.setSpacing(6)
+        fr_row.addWidget(QLabel("Find:", self._custom_naming_panel))
+        self.txt_naming_find = QLineEdit(self._custom_naming_panel)
+        self.txt_naming_find.setPlaceholderText("Find text")
+        fr_row.addWidget(self.txt_naming_find, 1)
+        lbl_arrow = QLabel("→", self._custom_naming_panel)
+        lbl_arrow.setAlignment(Qt.AlignCenter)
+        fr_row.addWidget(lbl_arrow)
+        self.txt_naming_replace = QLineEdit(self._custom_naming_panel)
+        self.txt_naming_replace.setPlaceholderText("Replace with")
+        fr_row.addWidget(self.txt_naming_replace, 1)
+        cn_grid.addLayout(fr_row, 1, 0, 1, 5)
+
+        self._custom_naming_panel.setVisible(False)
+        out_grid.addWidget(self._custom_naming_panel, 3, 1, 1, 3)
 
         vbox.addWidget(out_group)
 
@@ -955,6 +1159,10 @@ class ResizePhotoDialog(QDialog):
         self.chk_strip_metadata.toggled.connect(self._on_user_tweaked_setting)
         self.cmb_naming.currentIndexChanged.connect(self._on_naming_combo_changed)
         self.txt_naming_custom.textChanged.connect(self._on_user_tweaked_setting)
+        self.cmb_naming_case.currentIndexChanged.connect(self._on_user_tweaked_setting)
+        self.cmb_naming_spaces.currentIndexChanged.connect(self._on_user_tweaked_setting)
+        self.txt_naming_find.textChanged.connect(self._on_user_tweaked_setting)
+        self.txt_naming_replace.textChanged.connect(self._on_user_tweaked_setting)
 
         self._restore_session_state()
         self._sync_mode_enabled_states()
@@ -1068,18 +1276,45 @@ class ResizePhotoDialog(QDialog):
             self.chk_strip_metadata.blockSignals(False)
 
             pat = str(preset.naming_pattern or "auto").strip() or "auto"
+            p_case = str(getattr(preset, "naming_case", "keep") or "keep")
+            p_spaces = str(getattr(preset, "naming_spaces", "keep") or "keep")
+            p_find = str(getattr(preset, "naming_find", "") or "")
+            p_replace = str(getattr(preset, "naming_replace", "") or "")
+            has_transforms = p_case != "keep" or p_spaces != "keep" or bool(p_find)
+
             n_idx = self.cmb_naming.findData(pat)
             self.cmb_naming.blockSignals(True)
-            if n_idx >= 0:
+            if n_idx >= 0 and not has_transforms:
                 self.cmb_naming.setCurrentIndex(n_idx)
                 self.txt_naming_custom.setVisible(False)
+                self._custom_naming_panel.setVisible(False)
             else:
                 cust_idx = self.cmb_naming.findData(_CUSTOM_SENTINEL)
                 if cust_idx >= 0:
                     self.cmb_naming.setCurrentIndex(cust_idx)
                 self.txt_naming_custom.setText(pat)
                 self.txt_naming_custom.setVisible(True)
+                self._custom_naming_panel.setVisible(True)
             self.cmb_naming.blockSignals(False)
+
+            nc_idx = self.cmb_naming_case.findData(p_case)
+            if nc_idx >= 0:
+                self.cmb_naming_case.blockSignals(True)
+                self.cmb_naming_case.setCurrentIndex(nc_idx)
+                self.cmb_naming_case.blockSignals(False)
+            ns_idx = self.cmb_naming_spaces.findData(p_spaces)
+            if ns_idx >= 0:
+                self.cmb_naming_spaces.blockSignals(True)
+                self.cmb_naming_spaces.setCurrentIndex(ns_idx)
+                self.cmb_naming_spaces.blockSignals(False)
+            self.txt_naming_find.blockSignals(True)
+            self.txt_naming_find.setText(p_find)
+            self.txt_naming_find.blockSignals(False)
+            self.txt_naming_replace.blockSignals(True)
+            self.txt_naming_replace.setText(p_replace)
+            self.txt_naming_replace.blockSignals(False)
+            self._naming_seq_start = int(getattr(preset, "naming_seq_start", 1) or 1)
+            self._naming_seq_digits = int(getattr(preset, "naming_seq_digits", 3) or 3)
 
             if preset.dest_folder and Path(preset.dest_folder).exists():
                 self.txt_save_path.setText(preset.dest_folder)
@@ -1124,6 +1359,12 @@ class ResizePhotoDialog(QDialog):
             strip_metadata=bool(cfg["strip_metadata"]),
             naming_pattern=str(cfg["naming_pattern"]),
             dest_folder=self.txt_save_path.text().strip() if include_dest_folder else "",
+            naming_case=str(cfg["naming_case"]),
+            naming_spaces=str(cfg["naming_spaces"]),
+            naming_find=str(cfg["naming_find"]),
+            naming_replace=str(cfg["naming_replace"]),
+            naming_seq_start=int(cfg["naming_seq_start"]),
+            naming_seq_digits=int(cfg["naming_seq_digits"]),
         )
         saved = save_user_export_preset(preset, presets_path=self._presets_path)
         self._rebuild_presets_combo(select_id=saved.id)
@@ -1273,10 +1514,12 @@ class ResizePhotoDialog(QDialog):
     def _on_naming_combo_changed(self) -> None:
         is_custom = str(self.cmb_naming.currentData() or "auto") == _CUSTOM_SENTINEL
         self.txt_naming_custom.setVisible(is_custom)
+        self._custom_naming_panel.setVisible(is_custom)
         if is_custom and not self.txt_naming_custom.text().strip():
             self.txt_naming_custom.setText("{stem}_{size}")
         self._mark_preset_custom()
         self._update_preview_summary()
+        self.adjustSize()
 
     def _effective_naming_pattern(self) -> str:
         val = str(self.cmb_naming.currentData() or "auto")
@@ -1358,7 +1601,19 @@ class ResizePhotoDialog(QDialog):
             if n_idx >= 0:
                 self.cmb_naming.setCurrentIndex(n_idx)
             self.txt_naming_custom.setText(str(st.get("naming_custom") or ""))
-            self.txt_naming_custom.setVisible(str(st.get("naming_data")) == _CUSTOM_SENTINEL)
+            is_cust = str(st.get("naming_data")) == _CUSTOM_SENTINEL
+            self.txt_naming_custom.setVisible(is_cust)
+            self._custom_naming_panel.setVisible(is_cust)
+            nc_idx = self.cmb_naming_case.findData(str(st.get("naming_case", "keep")))
+            if nc_idx >= 0:
+                self.cmb_naming_case.setCurrentIndex(nc_idx)
+            ns_idx = self.cmb_naming_spaces.findData(str(st.get("naming_spaces", "keep")))
+            if ns_idx >= 0:
+                self.cmb_naming_spaces.setCurrentIndex(ns_idx)
+            self.txt_naming_find.setText(str(st.get("naming_find") or ""))
+            self.txt_naming_replace.setText(str(st.get("naming_replace") or ""))
+            self._naming_seq_start = int(st.get("naming_seq_start", 1) or 1)
+            self._naming_seq_digits = int(st.get("naming_seq_digits", 3) or 3)
         finally:
             self._applying_preset = False
 
@@ -1366,6 +1621,10 @@ class ResizePhotoDialog(QDialog):
         dim_str = self.txt_dim.text().strip()
         w_str = self.txt_exact_w.text().strip()
         h_str = self.txt_exact_h.text().strip()
+        is_custom_naming = (
+            str(self.cmb_naming.currentData() or "auto") == _CUSTOM_SENTINEL
+            and not self._custom_naming_panel.isHidden()
+        )
         return {
             "resize_enabled": self.mode_group.isChecked(),
             "mode": self.active_mode(),
@@ -1380,6 +1639,12 @@ class ResizePhotoDialog(QDialog):
             "quality": int(self.slider_quality.value()),
             "strip_metadata": self.chk_strip_metadata.isChecked(),
             "naming_pattern": self._effective_naming_pattern(),
+            "naming_case": str(self.cmb_naming_case.currentData() or "keep") if is_custom_naming else "keep",
+            "naming_spaces": str(self.cmb_naming_spaces.currentData() or "keep") if is_custom_naming else "keep",
+            "naming_find": self.txt_naming_find.text() if is_custom_naming else "",
+            "naming_replace": self.txt_naming_replace.text() if is_custom_naming else "",
+            "naming_seq_start": int(getattr(self, "_naming_seq_start", 1)),
+            "naming_seq_digits": int(getattr(self, "_naming_seq_digits", 3)),
         }
 
     def _update_preview_summary(self) -> None:
@@ -1410,6 +1675,14 @@ class ResizePhotoDialog(QDialog):
                 out_w=ow,
                 out_h=oh,
                 ext=ext,
+                seq_index=0,
+                file_meta=self._catalog_meta_map.get(str(self.file_paths[0]).lower()),
+                naming_case=cfg["naming_case"],
+                naming_spaces=cfg["naming_spaces"],
+                naming_find=cfg["naming_find"],
+                naming_replace=cfg["naming_replace"],
+                naming_seq_start=cfg["naming_seq_start"],
+                naming_seq_digits=cfg["naming_seq_digits"],
             )
             est = _format_bytes_human(_estimate_resized_file_bytes(ow, oh, ext, cfg["quality"]))
             self.lbl_preview_summary.setText(f"Original: {sw} × {sh} px  →  Output: {ow} × {oh} px ({est})")
@@ -1440,6 +1713,14 @@ class ResizePhotoDialog(QDialog):
                     out_w=cfg["max_dim"] if cfg["mode"] == "long_edge" else cfg["target_w"],
                     out_h=cfg["max_dim"] if cfg["mode"] == "long_edge" else cfg["target_h"],
                     ext=s_ext,
+                    seq_index=0,
+                    file_meta=self._catalog_meta_map.get(str(self.file_paths[0]).lower()),
+                    naming_case=cfg["naming_case"],
+                    naming_spaces=cfg["naming_spaces"],
+                    naming_find=cfg["naming_find"],
+                    naming_replace=cfg["naming_replace"],
+                    naming_seq_start=cfg["naming_seq_start"],
+                    naming_seq_digits=cfg["naming_seq_digits"],
                 )
                 self.lbl_preview_filename.setText(f"Filename: {s_stem}{s_ext} (example)")
             else:
@@ -1482,9 +1763,20 @@ class ResizePhotoDialog(QDialog):
             strip_metadata=cfg["strip_metadata"],
             naming_pattern=cfg["naming_pattern"],
             in_memory_image=self._in_memory_image,
+            metadata_map=self._catalog_meta_map,
+            naming_case=cfg["naming_case"],
+            naming_spaces=cfg["naming_spaces"],
+            naming_find=cfg["naming_find"],
+            naming_replace=cfg["naming_replace"],
+            naming_seq_start=cfg["naming_seq_start"],
+            naming_seq_digits=cfg["naming_seq_digits"],
         )
-        self._worker.progress.connect(self._on_resize_progress)
-        self._worker.finished_batch.connect(self._on_resize_finished)
+        self._worker.progress.connect(
+            self._on_resize_progress, Qt.ConnectionType.QueuedConnection
+        )
+        self._worker.finished_batch.connect(
+            self._on_resize_finished, Qt.ConnectionType.QueuedConnection
+        )
         self._worker.start()
 
     def _on_resize_progress(self, current: int, total: int) -> None:
@@ -1546,6 +1838,14 @@ class ResizePhotoDialog(QDialog):
                     strip_metadata=cfg["strip_metadata"],
                     naming_pattern=cfg["naming_pattern"],
                     in_memory_image=mem_img,
+                    seq_index=i,
+                    file_meta=self._catalog_meta_map.get(str(src).lower()),
+                    naming_case=cfg["naming_case"],
+                    naming_spaces=cfg["naming_spaces"],
+                    naming_find=cfg["naming_find"],
+                    naming_replace=cfg["naming_replace"],
+                    naming_seq_start=cfg["naming_seq_start"],
+                    naming_seq_digits=cfg["naming_seq_digits"],
                 )
                 if out_path is not None:
                     generated.append(out_path)
@@ -1602,6 +1902,7 @@ def run_quick_export_preset(
     else:
         target_dir = Path(out_dir)
 
+    metadata_map = _fetch_catalog_metadata_map(parent, paths)
     worker = _ResizeWorker(
         paths,
         preset.max_dim,
@@ -1619,6 +1920,13 @@ def run_quick_export_preset(
         quality=preset.quality,
         strip_metadata=preset.strip_metadata,
         naming_pattern=preset.naming_pattern,
+        metadata_map=metadata_map,
+        naming_case=getattr(preset, "naming_case", "keep"),
+        naming_spaces=getattr(preset, "naming_spaces", "keep"),
+        naming_find=getattr(preset, "naming_find", ""),
+        naming_replace=getattr(preset, "naming_replace", ""),
+        naming_seq_start=int(getattr(preset, "naming_seq_start", 1) or 1),
+        naming_seq_digits=int(getattr(preset, "naming_seq_digits", 3) or 3),
     )
 
     def _finish(generated: list[Path]) -> None:
@@ -1627,14 +1935,17 @@ def run_quick_export_preset(
         elif hasattr(parent, "show_status_message"):
             parent.show_status_message(f"✓ Exported {len(generated)} photo(s) using '{preset.name}'", 5000)
 
-    worker.finished_batch.connect(_finish)
+    worker.finished_batch.connect(_finish, Qt.ConnectionType.QueuedConnection)
     # Keep a reference on parent so Python GC doesn't destroy the running QThread
     active = getattr(parent, "_quick_export_workers", None)
     if not isinstance(active, list):
         active = []
         setattr(parent, "_quick_export_workers", active)
     active.append(worker)
-    worker.finished_batch.connect(lambda _g, w=worker: active.remove(w) if w in active else None)
+    worker.finished_batch.connect(
+        lambda _g, w=worker: active.remove(w) if w in active else None,
+        Qt.ConnectionType.QueuedConnection,
+    )
     worker.finished.connect(worker.deleteLater)
     worker.start()
     return worker

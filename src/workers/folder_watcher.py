@@ -599,7 +599,7 @@ class StartupReconciliationWorker(QRunnable):
             conn = self.engine.catalog_conn()
             folder_rows = conn.execute(
                 """
-                SELECT id, path, name, parent_id, mtime
+                SELECT id, path, name, parent_id, mtime, COALESCE(volume_offline, 0) AS volume_offline
                 FROM folders
                 WHERE COALESCE(monitor_mode, 'always') = 'always'
                 ORDER BY path ASC;
@@ -632,9 +632,21 @@ class StartupReconciliationWorker(QRunnable):
                     os.path.normcase(os.path.normpath(str(m["path"])))
                     for m in missing_roots
                 }
+                offline_folder_ids: list[int] = []
                 for path_nc in list(db_folders.keys()):
                     if path_nc in missing_root_ncs or path_nc.startswith(missing_root_prefixes):
+                        offline_folder_ids.append(int(db_folders[path_nc]["id"]))
                         del db_folders[path_nc]
+                if offline_folder_ids:
+                    with self.engine.write_lock:
+                        for i in range(0, len(offline_folder_ids), 500):
+                            chunk = offline_folder_ids[i : i + 500]
+                            placeholders = ",".join("?" for _ in chunk)
+                            conn.execute(
+                                f"UPDATE folders SET volume_offline = 1 WHERE id IN ({placeholders}) AND COALESCE(volume_offline, 0) = 0;",
+                                chunk,
+                            )
+                        conn.commit()
 
             # 1b. Prune missing child subfolders whose root folder is still online
             for path_nc, f_data in list(db_folders.items()):
@@ -647,6 +659,24 @@ class StartupReconciliationWorker(QRunnable):
                     total_deleted += len(removed_mids)
                     folders_changed += 1
                     del db_folders[path_nc]
+
+            # 1c. Clear volume_offline = 0 for previously offline roots & descendants that reconnected
+            reconnected_folder_ids = [
+                int(f_data["id"])
+                for f_data in db_folders.values()
+                if int(f_data.get("volume_offline") or 0) == 1
+            ]
+            if reconnected_folder_ids:
+                with self.engine.write_lock:
+                    for i in range(0, len(reconnected_folder_ids), 500):
+                        chunk = reconnected_folder_ids[i : i + 500]
+                        placeholders = ",".join("?" for _ in chunk)
+                        conn.execute(
+                            f"UPDATE folders SET volume_offline = 0 WHERE id IN ({placeholders}) AND COALESCE(volume_offline, 0) = 1;",
+                            chunk,
+                        )
+                    conn.commit()
+                folders_changed += len(reconnected_folder_ids)
 
             excluded_paths = repo.get_excluded_folder_paths()
             # 2. Check ALL monitored folders (not just roots) for untracked child subdirectories on disk.

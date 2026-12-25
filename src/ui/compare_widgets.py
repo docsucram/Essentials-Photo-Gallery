@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Sequence
@@ -730,6 +731,14 @@ class _CompareThumbWorker(QRunnable):
                     blob = bytes(raw)
             except Exception:
                 blob = b""
+            finally:
+                if threading.current_thread() is not threading.main_thread():
+                    eng = getattr(self._thumb_repo, "engine", None)
+                    if eng is not None and hasattr(eng, "close_thread_connections"):
+                        try:
+                            eng.close_thread_connections()
+                        except Exception:
+                            pass
         if not blob and self._file_path and not _is_cloud_only_file(self._file_path):
             qimg = _decode_media_image(self._file_path, max_dim=240)
             if not qimg.isNull():

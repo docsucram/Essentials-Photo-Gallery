@@ -593,6 +593,7 @@ class MediaCardDelegate(QStyledItemDelegate):
         self._person_face_rects: dict[tuple[int, int], tuple[float, float, float, float]] = {}
         self._scaled_pixmap_cache = LruCache(max_size=512)
         self.cut_media_ids: set[int] = set()
+        self._basket_media_ids: set[int] = set()
         self._font_header_title = QFont("Segoe UI", 14, QFont.Normal)
         self._font_header_sub = QFont("Segoe UI", 9)
         self._font_caption_italic = QFont("Segoe UI", 9)
@@ -678,6 +679,32 @@ class MediaCardDelegate(QStyledItemDelegate):
             img_y = card_rect.top() + (card_rect.height() - thumb_side) // 2
             return QRect(img_x + 4, img_y + 4, 16, 16)
         return QRect(card_rect.left() + 6, card_rect.top() + 6, 16, 16)
+
+    def _paint_basket_badge(
+        self,
+        painter: QPainter,
+        card_rect: QRect,
+        media_id: int | None,
+        cb_visible: bool,
+    ) -> None:
+        if media_id is None or int(media_id) not in self._basket_media_ids:
+            return
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens("dark" if self.dark_mode else "wlpg_aero")
+        cb = self.checkbox_rect(card_rect)
+        bx = (cb.right() + 5) if cb_visible else cb.left()
+        by = cb.top() + 1
+        br = QRect(bx, by, 14, 14)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(QColor(255, 255, 255, 210), 1.0))
+        painter.setBrush(QColor(tok.accent))
+        painter.drawRoundedRect(br, 7, 7)
+        painter.setPen(QColor(tok.text_on_accent))
+        painter.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
+        painter.drawText(br, Qt.AlignmentFlag.AlignCenter, "B")
+        painter.restore()
 
     def _estimate_img_box(self, card_rect: QRect) -> QRect:
         """Deterministic image area matching paint() for badge placement & hit-testing."""
@@ -1423,6 +1450,7 @@ class MediaCardDelegate(QStyledItemDelegate):
                 painter.drawRoundedRect(cb_rect, 2, 2)
 
         self._paint_cull_and_status_badges(painter, card_rect, img_box, flag, is_hovered, index)
+        self._paint_basket_badge(painter, card_rect, media_id, is_selected or is_hovered)
 
         # 3. Text details on the right
         text_left = img_box.right() + 10
@@ -1790,6 +1818,8 @@ class MediaCardDelegate(QStyledItemDelegate):
                 painter.setBrush(QColor(35, 42, 52, 220) if self.dark_mode else QColor(255, 255, 255, 220))
                 painter.setPen(QPen(QColor("#60A5FA") if self.dark_mode else QColor("#7A9CC6"), 1.1))
                 painter.drawRoundedRect(cb_rect, 2, 2)
+
+        self._paint_basket_badge(painter, card_rect, media_id, is_selected or is_hovered)
 
         # 5. Top-Right Flag (Pick/Reject) + Heart (Favourite) + Live/Offline/Stack Badges
         rec_meta = index.data(CatalogRoles.RecordRole)
@@ -2837,6 +2867,10 @@ class ThumbnailGridView(QListView):
             if anchor_mid is not None:
                 self._restore_viewport_anchor(anchor_mid, anchor_rel_y)
             self._reposition_empty_state()
+            mw = self.window()
+            ctrl = getattr(mw, "_image_basket_ctrl", None)
+            if ctrl is not None and hasattr(ctrl, "reposition_pull_tab"):
+                ctrl.reposition_pull_tab()
             self._scroll_debounce.start()
         finally:
             self._in_resize_event = False
@@ -4363,6 +4397,15 @@ class ThumbnailGridView(QListView):
                     act_unf.triggered.connect(lambda: main_win.apply_flag_to_selection(0))
 
             self._append_album_menu_actions(menu, media_id, main_win)
+            if is_mw and target_mids:
+                ctrl_b = getattr(main_win, "_image_basket_ctrl", None)
+                all_in_basket = ctrl_b is not None and all(ctrl_b.contains(int(m)) for m in target_mids)
+                b_label = "Remove from Basket\tShift+B" if all_in_basket else "Add to Basket\tShift+B"
+                b_icon = "image_basket_remove" if all_in_basket else "image_basket_add"
+                act_basket = menu.addAction(make_wlpg_icon(b_icon, 16), b_label)
+                act_basket.triggered.connect(
+                    lambda _c=False, tids=list(target_mids): main_win.toggle_selection_in_basket(tids)
+                )
             self._add_stacks_submenu(menu, main_win)
 
             create_menu = menu.addMenu(make_wlpg_icon("collage", 16), "Create")
@@ -4940,6 +4983,15 @@ class ThumbnailGridView(QListView):
         if delegate is not None and hasattr(delegate, "cut_media_ids"):
             return set(delegate.cut_media_ids)
         return set()
+
+    def set_basket_media_ids(self, media_ids: set[int] | list[int] | tuple[int, ...]) -> None:
+        """Update top-left Image Basket badges on cards without rebuilding the model."""
+        new_set = {int(mid) for mid in media_ids}
+        delegate = self.itemDelegate()
+        if delegate is not None and hasattr(delegate, "_basket_media_ids"):
+            if new_set != delegate._basket_media_ids:
+                delegate._basket_media_ids = new_set
+                self.viewport().update()
 
     def selected_records(self) -> list[MediaItemRecord]:
         sel_model = self.selectionModel()

@@ -231,3 +231,16 @@ def restore_view_preferences(
     if hasattr(mw, "ribbon") and hasattr(mw.ribbon, "_sync_detail_buttons_for_layout"):
         mw.ribbon._sync_detail_buttons_for_layout()
         mw.ribbon.details_overlay_changed.emit(set(mw.ribbon._visible_details))
+
+
+def has_private_pin() -> bool:
+    """Return True when a private-folder PIN hash is configured in QSettings."""
+    return bool(str(get_app_settings().value("privacy/pin_hash", "") or "").strip())
+
+
+def get_private_auth_mode() -> str:
+    """Return private folder unlock mode: 'none', 'pin', or 'windows'."""
+    mode = str(get_app_settings().value("privacy/auth_mode", "") or "").strip().lower()
+    if mode in ("none", "pin", "windows"):
+        return mode
+    return "pin" if has_private_pin() else "none"

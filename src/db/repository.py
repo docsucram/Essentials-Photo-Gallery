@@ -22,7 +22,6 @@ from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
 
-from PIL import Image, ImageOps
 
 from src.db.connection import (
     DualDatabaseEngine,
@@ -4189,6 +4188,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             p = Path(file_path)
             if not p.exists() or not p.is_file() or is_cloud_only_file(p):
                 return None
+            from PIL import Image, ImageOps
+
             with Image.open(p) as raw_img:
                 disk_orient = 1
                 try:
@@ -5226,6 +5227,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 raw_w = None
                 raw_h = None
                 try:
+                    from PIL import Image
+
                     with Image.open(fpath) as img:
                         raw_w, raw_h = img.width, img.height
                         if orient in (5, 6, 7, 8):

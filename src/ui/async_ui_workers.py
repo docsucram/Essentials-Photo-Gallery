@@ -9,7 +9,7 @@ import os
 import threading
 from typing import Any
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal, Slot
 
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository
@@ -27,6 +27,7 @@ class SmartAlbumCountsWorker(QRunnable):
 
     def __init__(self, engine: DualDatabaseEngine, generation: int) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.generation = int(generation)
         self.signals = SmartAlbumCountsSignals()
@@ -37,6 +38,43 @@ class SmartAlbumCountsWorker(QRunnable):
             repo = CatalogRepository(self.engine)
             smart_albums = repo.get_smart_albums_with_counts()
             self.signals.ready.emit(self.generation, smart_albums)
+        except Exception:
+            pass
+        finally:
+            if threading.current_thread() is not threading.main_thread():
+                try:
+                    self.engine.close_thread_connections()
+                except Exception:
+                    pass
+            try:
+                self.signals.finished.emit()
+            except RuntimeError:
+                pass
+
+
+class LibraryMaintenanceCountsSignals(QObject):
+    """Signals emitted by LibraryMaintenanceCountsWorker."""
+
+    ready = Signal(int, list)  # generation, list[dict]
+    finished = Signal()
+
+
+class LibraryMaintenanceCountsWorker(QRunnable):
+    """Computes built-in Library Maintenance Smart Album counts on a worker thread."""
+
+    def __init__(self, engine: DualDatabaseEngine, generation: int) -> None:
+        super().__init__()
+        self.setAutoDelete(False)
+        self.engine = engine
+        self.generation = int(generation)
+        self.signals = LibraryMaintenanceCountsSignals()
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            repo = CatalogRepository(self.engine)
+            summaries = repo.get_library_maintenance_summaries()
+            self.signals.ready.emit(self.generation, list(summaries or []))
         except Exception:
             pass
         finally:
@@ -65,6 +103,7 @@ class SelectionSummaryWorker(QRunnable):
         self, engine: DualDatabaseEngine, media_ids: list[int], generation: int
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.media_ids = list(media_ids)
         self.generation = int(generation)
@@ -111,7 +150,11 @@ def bind_selection_summary_async(mw: Any, media_ids: list[int]) -> None:
     w.signals.ready.connect(
         lambda g, ids, s: mw.right_tag_dock.bind_selection(ids, s)
         if g == getattr(mw, "_sel_summary_gen", 0)
-        else None
+        else None,
+        Qt.ConnectionType.QueuedConnection,
     )
-    w.signals.finished.connect(lambda wk=w: mw._release_pool_worker(wk))
+    w.signals.finished.connect(
+        lambda wk=w: mw._release_pool_worker(wk),
+        Qt.ConnectionType.QueuedConnection,
+    )
     QThreadPool.globalInstance().start(w)

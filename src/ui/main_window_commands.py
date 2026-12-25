@@ -910,6 +910,7 @@ class _ReloadMetadataWorker(QRunnable):
 
     def __init__(self, repo: CatalogRepository, media_ids: Sequence[int]) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.repo = repo
         self.media_ids = list(media_ids)
         self.signals = _ReloadMetadataSignals()
@@ -918,12 +919,25 @@ class _ReloadMetadataWorker(QRunnable):
     def run(self) -> None:
         from src.core.metadata_reload import reload_metadata_from_disk
 
-        summary = reload_metadata_from_disk(
-            self.repo,
-            self.media_ids,
-            progress_cb=lambda cur, total, name: self.signals.progress.emit(cur, total, name),
-        )
-        self.signals.finished.emit(summary)
+        summary: dict[str, Any] = {}
+        try:
+            summary = reload_metadata_from_disk(
+                self.repo,
+                self.media_ids,
+                progress_cb=lambda cur, total, name: self.signals.progress.emit(cur, total, name),
+            )
+        finally:
+            if threading.current_thread() is not threading.main_thread():
+                eng = getattr(self.repo, "engine", None)
+                if eng is not None and hasattr(eng, "close_thread_connections"):
+                    try:
+                        eng.close_thread_connections()
+                    except Exception:
+                        pass
+        try:
+            self.signals.finished.emit(summary)
+        except RuntimeError:
+            pass
 
 
 def _confirm_dirty_metadata_reload(main_win: PhotoGalleryMainWindow, dirty_count: int) -> bool:
@@ -1093,13 +1107,37 @@ def reload_metadata_for_selection(
         main_win.show_status_message(f"Reloading metadata for {len(mids)} photos...", 0)
 
     worker = _ReloadMetadataWorker(main_win.catalog_repo, mids)
+    retain = getattr(main_win, "_retain_pool_worker", None)
+    release = getattr(main_win, "_release_pool_worker", None)
+    if callable(retain):
+        retain(worker)
+    else:
+        pool_set = getattr(main_win, "_active_reload_workers", None)
+        if pool_set is None:
+            pool_set = set()
+            main_win._active_reload_workers = pool_set
+        pool_set.add(worker)
+
+    def _on_reload_finished(summary: dict[str, Any], _w: Any = worker) -> None:
+        if callable(release):
+            release(_w)
+        else:
+            pool_set = getattr(main_win, "_active_reload_workers", None)
+            if pool_set is not None:
+                pool_set.discard(_w)
+        _finish_metadata_reload_ui(main_win, summary)
+
     worker.signals.progress.connect(
         lambda cur, total, name: main_win.show_status_message(
             f"Reloading metadata ({cur}/{total}): {name}", 0
         )
         if hasattr(main_win, "show_status_message")
-        else None
+        else None,
+        Qt.ConnectionType.QueuedConnection,
     )
-    worker.signals.finished.connect(lambda summary: _finish_metadata_reload_ui(main_win, summary))
+    worker.signals.finished.connect(
+        _on_reload_finished,
+        Qt.ConnectionType.QueuedConnection,
+    )
     QThreadPool.globalInstance().start(worker)
 

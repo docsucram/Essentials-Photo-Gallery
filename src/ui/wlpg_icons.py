@@ -3086,6 +3086,44 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
             p.setPen(QPen(QColor("#1D4ED8"), 0.8))
             p.drawRect(QRectF(s * rx, s * 0.65, s * 0.18, s * 0.15))
 
+    elif kind in ("image_basket", "image_basket_add", "image_basket_remove"):
+        # Trapezoidal blue-glass photo basket with angled handles + optional +/- badge
+        rim_y = s * 0.40
+        bot_y = s * 0.82
+        body = QPolygonF([
+            QPointF(s * 0.13, rim_y),
+            QPointF(s * 0.87, rim_y),
+            QPointF(s * 0.77, bot_y),
+            QPointF(s * 0.23, bot_y),
+        ])
+        bgrad = QLinearGradient(0, rim_y, 0, bot_y)
+        bgrad.setColorAt(0.0, QColor("#EBF5FF"))
+        bgrad.setColorAt(1.0, QColor("#A9CEF0"))
+        p.setPen(QPen(QColor("#2D6296"), max(1.1, s * 0.055), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(bgrad)
+        p.drawPolygon(body)
+        # Inner slats
+        p.setPen(QPen(QColor("#4A84BC"), max(0.9, s * 0.045), Qt.SolidLine, Qt.RoundCap))
+        for tx_top, tx_bot in ((0.33, 0.37), (0.50, 0.50), (0.67, 0.63)):
+            p.drawLine(QPointF(s * tx_top, s * 0.49), QPointF(s * tx_bot, s * 0.73))
+        # Handles & rim
+        p.setPen(QPen(QColor("#1E558A"), max(1.3, s * 0.065), Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(s * 0.31, rim_y), QPointF(s * 0.43, s * 0.17))
+        p.drawLine(QPointF(s * 0.69, rim_y), QPointF(s * 0.57, s * 0.17))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#2B6CB0"))
+        p.drawRoundedRect(QRectF(s * 0.09, s * 0.36, s * 0.82, s * 0.10), 2.0, 2.0)
+        if kind in ("image_basket_add", "image_basket_remove"):
+            badge_col = QColor("#15803D") if kind == "image_basket_add" else QColor("#DC2626")
+            cx, cy, r = s * 0.77, s * 0.73, s * 0.18
+            p.setPen(QPen(QColor("#FFFFFF"), max(1.0, s * 0.05)))
+            p.setBrush(badge_col)
+            p.drawEllipse(QPointF(cx, cy), r, r)
+            p.setPen(QPen(QColor("#FFFFFF"), max(1.4, s * 0.08), Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(cx - r * 0.52, cy), QPointF(cx + r * 0.52, cy))
+            if kind == "image_basket_add":
+                p.drawLine(QPointF(cx, cy - r * 0.52), QPointF(cx, cy + r * 0.52))
+
     elif kind == "add_region":
         # Dashed selection rectangle with green '+' badge
         p.setPen(QPen(QColor("#1E63B5"), max(1.4, s * 0.08), Qt.DashLine))
@@ -3614,5 +3652,82 @@ def make_person_avatar_pixmap(
 
     painter.end()
     return canvas
+
+
+_FEATURE_ICON_CACHE: dict[tuple[str, bool, int], QIcon] = {}
+
+
+def _make_feature_icon(kind: str, enabled: bool, size: int = 16) -> QIcon:
+    """Paint crisp HiDPI indicator icons for Faces, OCR, AI, and Private."""
+    key = (kind, bool(enabled), int(size))
+    cached = _FEATURE_ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
+    pm = QPixmap(size * 2, size * 2)
+    pm.setDevicePixelRatio(2.0)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.scale(size / 16.0, size / 16.0)
+
+    if kind == "private":
+        if enabled:
+            color = QColor("#D97706")
+            p.setPen(QPen(color, 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawArc(QRectF(5, 2, 6, 6), 0, 180 * 16)
+            p.setBrush(color)
+            p.drawRoundedRect(QRectF(3.5, 6.5, 9, 7.5), 1.5, 1.5)
+        else:
+            color = QColor("#94A3B8")
+            p.setPen(QPen(color, 1.3))
+            p.setBrush(Qt.NoBrush)
+            p.drawArc(QRectF(5.5, 1.5, 6, 6), 20 * 16, 160 * 16)
+            p.drawRoundedRect(QRectF(3.5, 7.0, 9, 7.0), 1.5, 1.5)
+    elif kind == "faces":
+        color = QColor("#2563EB") if enabled else QColor("#CBD5E1")
+        p.setPen(QPen(color, 1.5))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QRectF(5.0, 2.5, 6.0, 6.0))
+        p.drawArc(QRectF(2.5, 9.0, 11.0, 7.0), 0, 180 * 16)
+        if not enabled:
+            p.setPen(QPen(QColor("#94A3B8"), 1.5, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(3, 13, 13, 3)
+    elif kind == "ocr":
+        color = QColor("#0D9488") if enabled else QColor("#CBD5E1")
+        p.setPen(QPen(color, 1.4))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(QRectF(2.5, 2.0, 11.0, 12.0), 1.5, 1.5)
+        f = QFont()
+        f.setPixelSize(9)
+        f.setBold(True)
+        p.setFont(f)
+        p.drawText(QRectF(2.5, 2.0, 11.0, 12.0), Qt.AlignCenter, "T")
+        if not enabled:
+            p.setPen(QPen(QColor("#94A3B8"), 1.5, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(3, 13, 13, 3)
+    elif kind == "ai":
+        color = QColor("#7C3AED") if enabled else QColor("#CBD5E1")
+        p.setPen(QPen(color, 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(color if enabled else Qt.NoBrush)
+        spark = QPolygonF([
+            QPointF(8.0, 1.8),
+            QPointF(9.6, 6.4),
+            QPointF(14.2, 8.0),
+            QPointF(9.6, 9.6),
+            QPointF(8.0, 14.2),
+            QPointF(6.4, 9.6),
+            QPointF(1.8, 8.0),
+            QPointF(6.4, 6.4),
+        ])
+        p.drawPolygon(spark)
+        if not enabled:
+            p.setPen(QPen(QColor("#94A3B8"), 1.5, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(3, 13, 13, 3)
+    p.end()
+    icon = QIcon(pm)
+    _FEATURE_ICON_CACHE[key] = icon
+    return icon
+
 
 

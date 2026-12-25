@@ -2,13 +2,12 @@
 
 This document tracks **genuinely unbuilt future enhancements** for **Essentials Photo Gallery**, maintaining the classic Windows Live Photo Gallery (WLPG) ease-of-use, clean UI, and speed while expanding optional local AI, heritage migration, and enthusiast editing capabilities.
 
-> **Graduated Features:** Completed initiatives—including recent milestones **v0.43.0–v0.44.0** (100 built-in AI subjects, visual Places/Cameras/Subjects browsers, revamped **Export** dialog & 1-click presets, on-demand **Relink / Locate Folder**, **Library Maintenance** Smart Albums, and `main_window.py` / `media_viewer.py` modular splits), **v0.40.0–v0.42.0** (full-window Import Workspace with provider-grouped Cloud Drives, dimmed-by-default duplicates with `New Only` toggle, leaf-preserving destination path & comma-aware tag autocomplete; per-view scroll memory; Ignore JPEG Metadata duplicate matching; Reload Metadata from File; permanent `Date added` tracking & **Recently Added** card; unified Google Picasa importer with DB-backed tracking & quiet discovery banner; ribbon Light/Dark toggle & update pill; polished First-Run Setup Wizard; and the Astro GitHub Pages site), **v0.39.0** (Gallery-mode Quick Adjustments & live hover previews, unified 15-look Curated Film Looks catalog, custom user edit presets, and unified `EssentialsPhotoGallery` settings/AppData migration), and **v0.38.0** (photo-first Duplicate & Burst Finder overhaul, redesigned Smart Album Builder, collapsed-ribbon flyouts, and USB MTP/PTP import hardening)—are documented in [`RELEASES.md`](../RELEASES.md), [`docs/ARCHITECTURE.md`](ARCHITECTURE.md), and [`docs/editing_engine.md`](editing_engine.md).
+> **Graduated Features:** Completed initiatives—including recent milestones **v0.45.0** (Lazy Contextual Ribbon Tabs & startup recovery, **Image Basket** cross-folder holding tray, unified naming engine for **Batch Rename** & **Export**, and **Smart Search** leaf folder support), **v0.43.0–v0.44.0** (100 built-in AI subjects, visual Places/Cameras/Subjects browsers, revamped **Export** dialog & 1-click presets, on-demand **Relink / Locate Folder**, **Library Maintenance** Smart Albums, and `main_window.py` / `media_viewer.py` modular splits), **v0.40.0–v0.42.0** (full-window Import Workspace with provider-grouped Cloud Drives, dimmed-by-default duplicates with `New Only` toggle, leaf-preserving destination path & comma-aware tag autocomplete; per-view scroll memory; Ignore JPEG Metadata duplicate matching; Reload Metadata from File; permanent `Date added` tracking & **Recently Added** card; unified Google Picasa importer with DB-backed tracking & quiet discovery banner; ribbon Light/Dark toggle & update pill; polished First-Run Setup Wizard; and the Astro GitHub Pages site), **v0.39.0** (Gallery-mode Quick Adjustments & live hover previews, unified 15-look Curated Film Looks catalog, custom user edit presets, and unified `EssentialsPhotoGallery` settings/AppData migration), and **v0.38.0** (photo-first Duplicate & Burst Finder overhaul, redesigned Smart Album Builder, collapsed-ribbon flyouts, and USB MTP/PTP import hardening)—are documented in [`RELEASES.md`](../RELEASES.md), [`docs/ARCHITECTURE.md`](ARCHITECTURE.md), and [`docs/editing_engine.md`](editing_engine.md).
 
 ---
 
 ## Longer-Term / Unscheduled Ideas
 
-* **Image Basket (Temporary Cross-Folder Holding Tray):** Progressive-disclosure collapsible bottom tray (100% hidden until populated, reusing `BottomFilmstripDock` / `CompareFilmstripBar` visual grammar) for collecting photos across folders, dates, and searches without creating a permanent Album—with direct **Compare**, **Create ▸**, **Export / Resize…**, **Save as Album…**, and **Clear** actions.
 * **Portable Edition (`.zip`):** `portable.flag` / `--portable` mode storing `settings.ini`, `db/`, `addons/`, and `logs/` next to the `.exe`, published alongside the Inno Setup installer on GitHub Releases.
 * **Free Open-Source Code Signing (`SignPath.io`):** Removes the Windows SmartScreen "Unknown publisher" warning and can shave seconds off Windows Defender cold-boot scanning on the installed `.exe`.
 * **Winget & Scoop Package Manifests:** Submit `EssentialsPhotoGallery` to `winget` (installer) and `scoop` (once the portable `.zip` exists) for one-command installs and updates.
@@ -27,10 +26,8 @@ This document tracks **genuinely unbuilt future enhancements** for **Essentials 
 * **"On This Day" Memories & Automatic Smart Album Examples *(Low Priority)*:** Optional showcase inside **Smart Albums** view without cluttering the main Thumbnail Grid.
 * **Ultra HDR (Gain Map JPEG) Badge & Edit Warning:** MPF offset preservation during XMP write-back shipped in `v0.41.0`; remaining future work covers detecting ISO 21496-1 / Ultra HDR gain maps, showing a subtle HDR badge, and warning before SDR-flattening edits.
 * **Animated AVIF & APNG Playback:** Multi-frame playback in Single Image View via Pillow / `pillow-heif` frame iteration (low priority).
-
-### Maintenance / Performance Backlog
-
-* **Ribbon Split Part 2 (Lazy Contextual Tabs):** Lazy-build the 7 hidden contextual ribbon tabs to trim another ~300–500 ms off startup.
+**Copy Resized to Clipboard & Quick Tray + ZIP Export:**
+**True Offline / External Drive Browsing:**
 
 ---
 

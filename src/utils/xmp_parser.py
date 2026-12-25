@@ -13,7 +13,6 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
 
 
 def _parse_iso_or_exif_datetime(dt_str: str) -> int | None:
@@ -200,7 +199,9 @@ def parse_xmp_packet_bytes(
                         pass
 
         # Fallback for edited/exported JPEGs where DateTimeOriginal/CreateDate were stripped
-        # but xmp:MetadataDate or xmpMM:History stEvt:when preserves the original edit year/date.
+        # but xmpMM:History stEvt:when or xmp:ModifyDate preserves the original edit date.
+        # xmp:MetadataDate is intentionally excluded because tagging or rating a genuinely
+        # undated photo stamps xmp:MetadataDate = today and must not fabricate date_taken.
         if result["date_taken"] is None:
             hist_ts: list[int] = []
             for el in root.iter():
@@ -222,17 +223,6 @@ def parse_xmp_packet_bytes(
             mod_el = root.find(".//xmp:ModifyDate", _XMP_NS)
             if mod_el is not None and mod_el.text:
                 result["date_taken"] = _parse_iso_or_exif_datetime(mod_el.text.strip())
-        if result["date_taken"] is None:
-            for desc in root.findall(".//rdf:Description", _XMP_NS):
-                md_attr = desc.attrib.get(f"{{{_XMP_NS['xmp']}}}MetadataDate")
-                if md_attr:
-                    result["date_taken"] = _parse_iso_or_exif_datetime(md_attr)
-                    if result["date_taken"] is not None:
-                        break
-        if result["date_taken"] is None:
-            md_el = root.find(".//xmp:MetadataDate", _XMP_NS)
-            if md_el is not None and md_el.text:
-                result["date_taken"] = _parse_iso_or_exif_datetime(md_el.text.strip())
 
         # Caption (prefer dc:description, fallback to dc:title or photoshop:Headline)
         cap_el = root.find(".//dc:description/rdf:Alt/rdf:li", _XMP_NS)
@@ -598,6 +588,8 @@ def read_xmp_from_file(
     orientation: int | None = None,
 ) -> dict[str, Any]:
     """Reads XMP metadata from a JPEG, RAW sidecar, or header slice without loading full pixel data."""
+    from PIL import Image
+
     p = Path(file_path)
     # Check sidecars (<stem>.xmp and <filename>.xmp) using deterministic preference order
     primary_sc = find_existing_xmp_sidecar(p)
@@ -668,6 +660,7 @@ def read_xmp_from_file(
     # Fallback via Pillow metadata (covers HEIC/AVIF/JXL/TIFF container-embedded XMP)
     try:
         from PIL import Image
+
         with Image.open(p) as img:
             xmp_raw = img.info.get("xmp") or img.info.get("XML:com.adobe.xmp")
             if xmp_raw:

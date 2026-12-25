@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Any
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 
 
 def watcher_delta_affects_current_scope(
@@ -110,6 +110,14 @@ class _DirtyCountWorker(QRunnable):
             cnt = int(self._repo.count_dirty_media())
         except Exception:
             cnt = 0
+        finally:
+            if threading.current_thread() is not threading.main_thread():
+                eng = getattr(self._repo, "engine", None)
+                if eng is not None and hasattr(eng, "close_thread_connections"):
+                    try:
+                        eng.close_thread_connections()
+                    except Exception:
+                        pass
         try:
             self._sig.ready.emit(cnt)
         except RuntimeError:
@@ -163,7 +171,7 @@ def get_cached_dirty_media_count(
             win._cached_dirty_media_count = int(cnt)
             win._cached_dirty_media_ts = time.monotonic()
 
-        sig.ready.connect(_on_ready)
+        sig.ready.connect(_on_ready, Qt.ConnectionType.QueuedConnection)
         QThreadPool.globalInstance().start(worker)
     return int(cached or 0)
 

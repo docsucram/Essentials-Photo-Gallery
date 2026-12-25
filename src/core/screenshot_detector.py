@@ -12,7 +12,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-import numpy as np
 
 # Screenshot-specific filename tokens (screen captures, snips)
 SCREENSHOT_ONLY_FILENAME_TOKENS: tuple[str, ...] = (
@@ -138,6 +137,8 @@ def compute_doc_screen_score(arr: Any) -> float:
     """
     if arr is None:
         return 0.0
+    import numpy as np
+
     np_arr = np.asarray(arr)
     if np_arr.ndim != 3 or np_arr.shape[2] < 3:
         return 0.0
@@ -607,6 +608,17 @@ def should_bypass_hide_docs(
         raw_q = str(getattr(parsed_query, "raw_query", "") or "").lower()
         if any(w in raw_q for w in ("screenshot", "document", "receipt", "invoice")):
             return True
+        folder_vals: list[str] = [
+            str(fv or "")
+            for _m, fv in (getattr(parsed_query, "folder_filters", ()) or ())
+        ]
+        for grp in (getattr(parsed_query, "folder_or_groups", ()) or ()):
+            for _m, fv in grp:
+                folder_vals.append(str(fv or ""))
+        for fv in folder_vals:
+            fvl = fv.lower()
+            if any(w in fvl for w in ("screenshot", "document", "receipt", "scan")):
+                return True
 
     st = str(getattr(spec, "search_text", "") or "").lower()
     if st and any(w in st for w in ("screenshot", "document", "receipt", "invoice")):

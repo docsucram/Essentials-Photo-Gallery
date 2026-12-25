@@ -49,6 +49,12 @@ class ExportPreset:
     strip_metadata: bool = False
     naming_pattern: str = "auto"
     dest_folder: str = ""
+    naming_case: str = "keep"
+    naming_spaces: str = "keep"
+    naming_find: str = ""
+    naming_replace: str = ""
+    naming_seq_start: int = 1
+    naming_seq_digits: int = 3
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this preset to a plain JSON-compatible dictionary."""
@@ -177,6 +183,12 @@ def _preset_from_dict(item: dict[str, Any], *, force_user: bool = True) -> Expor
     quality = _coerce_int(item.get("quality", 90), 90, minimum=1, maximum=100)
     naming_pattern = str(item.get("naming_pattern") or "auto").strip() or "auto"
     dest_folder = str(item.get("dest_folder") or "").strip()
+    naming_case = str(item.get("naming_case") or "keep").strip() or "keep"
+    naming_spaces = str(item.get("naming_spaces") or "keep").strip() or "keep"
+    naming_find = str(item.get("naming_find") or "")
+    naming_replace = str(item.get("naming_replace") or "")
+    naming_seq_start = _coerce_int(item.get("naming_seq_start", 1), 1, minimum=0, maximum=999999)
+    naming_seq_digits = _coerce_int(item.get("naming_seq_digits", 3), 3, minimum=1, maximum=8)
     return ExportPreset(
         id=raw_id,
         name=name,
@@ -195,6 +207,12 @@ def _preset_from_dict(item: dict[str, Any], *, force_user: bool = True) -> Expor
         strip_metadata=bool(item.get("strip_metadata", False)),
         naming_pattern=naming_pattern,
         dest_folder=dest_folder,
+        naming_case=naming_case,
+        naming_spaces=naming_spaces,
+        naming_find=naming_find,
+        naming_replace=naming_replace,
+        naming_seq_start=naming_seq_start,
+        naming_seq_digits=naming_seq_digits,
     )
 
 
@@ -278,6 +296,12 @@ def save_user_export_preset(
         strip_metadata=bool(preset.strip_metadata),
         naming_pattern=str(preset.naming_pattern or "auto").strip() or "auto",
         dest_folder=str(preset.dest_folder or "").strip(),
+        naming_case=str(getattr(preset, "naming_case", "keep") or "keep"),
+        naming_spaces=str(getattr(preset, "naming_spaces", "keep") or "keep"),
+        naming_find=str(getattr(preset, "naming_find", "") or ""),
+        naming_replace=str(getattr(preset, "naming_replace", "") or ""),
+        naming_seq_start=_coerce_int(getattr(preset, "naming_seq_start", 1), 1, minimum=0, maximum=999999),
+        naming_seq_digits=_coerce_int(getattr(preset, "naming_seq_digits", 3), 3, minimum=1, maximum=8),
     )
 
     updated = False

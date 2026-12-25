@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from dataclasses import replace as _dc_replace
 from typing import TYPE_CHECKING, Any
 
@@ -60,6 +61,7 @@ _FLOOR_THRESHOLD = 0.16
 _TOKEN_ICONS: dict[str, str] = {
     "person": "👤",
     "place": "📍",
+    "folder": "📁",
     "tag": "🏷",
     "rating": "★",
     "flag": "⚑",
@@ -91,6 +93,7 @@ _TOKEN_ICONS: dict[str, str] = {
 _ALT_LABELS: dict[str, str] = {
     "person": "Person",
     "place": "Place",
+    "folder": "Folder",
     "tag": "Tag only",
     "smart": "Smart search",
     "visual": "Visual search",
@@ -137,7 +140,7 @@ class _SemanticEncodeRunnable(QRunnable):
         exclude_visual_queries: tuple[str, ...] = (),
     ) -> None:
         super().__init__()
-        self.setAutoDelete(True)
+        self.setAutoDelete(False)
         self.generation = int(generation)
         self.visual_query = str(visual_query)
         self.semantic_engine = semantic_engine
@@ -208,6 +211,14 @@ class _SemanticEncodeRunnable(QRunnable):
                         )
         except Exception as exc:
             logger.debug("Async CLIP encode_text failed: %s", exc)
+        finally:
+            if threading.current_thread() is not threading.main_thread():
+                eng = getattr(self.semantic_repo, "engine", None)
+                if eng is not None and hasattr(eng, "close_thread_connections"):
+                    try:
+                        eng.close_thread_connections()
+                    except Exception:
+                        pass
         try:
             self.signals.finished.emit(self.generation, self.visual_query, vec, floor_scored, float(min_t))
         except RuntimeError:
@@ -299,7 +310,7 @@ class _Stage1QueryRunnable(QRunnable):
         context: dict[str, Any],
     ) -> None:
         super().__init__()
-        self.setAutoDelete(True)
+        self.setAutoDelete(False)
         self.generation = int(generation)
         self.catalog_repo = catalog_repo
         self.context = context
@@ -320,6 +331,14 @@ class _Stage1QueryRunnable(QRunnable):
             )
         except Exception as exc:
             logger.warning("Async Stage 1 query failed: %s", exc)
+        finally:
+            if threading.current_thread() is not threading.main_thread():
+                eng = getattr(self.catalog_repo, "engine", None)
+                if eng is not None and hasattr(eng, "close_thread_connections"):
+                    try:
+                        eng.close_thread_connections()
+                    except Exception:
+                        pass
         try:
             self.signals.finished.emit(self.generation, self.context, res)
         except RuntimeError:
@@ -821,7 +840,7 @@ class QueryInterpretationBar(QFrame):
                 btn = QToolButton(self.pills_host)
                 dismiss_target = (
                     "literal"
-                    if tok_item.kind in ("person", "place", "tag", "month", "month_year", "day_of_week", "date_range")
+                    if tok_item.kind in ("person", "place", "folder", "tag", "month", "month_year", "day_of_week", "date_range")
                     else "dismissed"
                 )
                 btn.setText(f"{icon} {lbl_core} ×")
@@ -970,6 +989,7 @@ class HybridSearchController(QObject):
         self._stage1_pool = QThreadPool(self)
         self._stage1_pool.setMaxThreadCount(1)
         self._inflight_stage1_runnables: set[QRunnable] = set()
+        self._inflight_encode_runnables: set[QRunnable] = set()
 
         self._encoded_vec: Any = None
         self._encoded_query: str = ""
@@ -1229,7 +1249,14 @@ class HybridSearchController(QObject):
             visual_or_groups=vis_or,
             exclude_visual_queries=neg_vis,
         )
-        runnable.signals.finished.connect(self._on_encode_finished)
+        self._inflight_encode_runnables.add(runnable)
+        runnable.signals.finished.connect(
+            lambda gen, vq_s, vec, fl, ft, _r=runnable: (
+                self._inflight_encode_runnables.discard(_r),
+                self._on_encode_finished(gen, vq_s, vec, fl, ft),
+            ),
+            Qt.ConnectionType.QueuedConnection,
+        )
         QThreadPool.globalInstance().start(runnable)
 
     def _on_encode_finished(
@@ -1392,7 +1419,9 @@ class HybridSearchController(QObject):
         runnable = _Stage1QueryRunnable(gen, self._catalog_repo, ctx)
         ctx["_runnable"] = runnable
         self._inflight_stage1_runnables.add(runnable)
-        runnable.signals.finished.connect(self._on_stage1_finished)
+        runnable.signals.finished.connect(
+            self._on_stage1_finished, Qt.ConnectionType.QueuedConnection
+        )
         self._stage1_pool.start(runnable)
         return gen
 

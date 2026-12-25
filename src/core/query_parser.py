@@ -71,7 +71,21 @@ _COMMON_VISUAL_NOUNS: frozenset[str] = frozenset({
     "sky", "brook", "robin", "jay", "fox", "wolf", "bear", "stone", "rock", "lake", "river",
     "forest", "hill", "field", "ash", "olive", "hazel", "amber", "pearl", "ruby", "jade",
     "crystal", "star", "sunny", "rain", "snow", "grace", "hope", "faith", "joy",
+    "beach", "sunset", "sunrise", "mountain", "mountains", "ocean", "sea", "food",
+    "dog", "dogs", "cat", "cats", "bird", "birds", "flower", "flowers", "tree", "trees",
+    "clouds", "car", "cars",
 })
+
+_GENERIC_FOLDER_STOPWORDS: frozenset[str] = frozenset({
+    "photos", "pictures", "images", "videos", "movies", "camera", "camera roll",
+    "camera uploads", "dcim", "downloads", "desktop", "documents", "screenshots",
+    "imports", "export", "exports", "misc", "other", "new folder", "temp",
+    "backup", "backups", "originals",
+})
+
+_FOLDER_DATE_PREFIX_RE = re.compile(
+    r"^(?:\d{4}[-_.\s]\d{2}(?:[-_.\s]\d{2})?|\d{8})[-_.\s]+"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +101,8 @@ class CatalogEntityIndex:
     film_modes: dict[str, str] = field(default_factory=dict)
     camera_models: dict[str, str] = field(default_factory=dict)
     camera_makes: dict[str, str] = field(default_factory=dict)
+    folders: dict[str, tuple[tuple[int, ...], str]] = field(default_factory=dict)
+    folder_aliases: dict[str, tuple[tuple[int, ...], str]] = field(default_factory=dict)
 
     @classmethod
     def empty(cls) -> CatalogEntityIndex:
@@ -100,6 +116,8 @@ class CatalogEntityIndex:
             film_modes={},
             camera_models={},
             camera_makes={},
+            folders={},
+            folder_aliases={},
         )
 
 
@@ -169,6 +187,9 @@ class ParsedSearchQuery:
     camera_models: tuple[str, ...] = ()
     exclude_camera_models: tuple[str, ...] = ()
     camera_or_groups: tuple[tuple[str, ...], ...] = ()
+    folder_filters: tuple[tuple[str, str], ...] = ()
+    exclude_folder_filters: tuple[tuple[str, str], ...] = ()
+    folder_or_groups: tuple[tuple[tuple[str, str], ...], ...] = ()
     min_iso: int | None = None
     max_iso: int | None = None
     min_aperture: float | None = None
@@ -287,6 +308,56 @@ def build_catalog_entity_index(repo: CatalogRepository | None) -> CatalogEntityI
                 camera_makes.setdefault(mk.lower(), mk)
                 camera_models.setdefault(mk.lower(), mk)
 
+        folder_ids_by_low: dict[str, list[int]] = {}
+        folder_disp_by_low: dict[str, str] = {}
+        for row in conn.execute(
+            f"SELECT f.id, TRIM(f.name) FROM folders f "
+            f"WHERE COALESCE(f.monitor_mode, 'always') != 'excluded' "
+            f"AND LOWER(TRIM(COALESCE(f.name, ''))) NOT IN ('', '.originalfiles') "
+            f"AND {priv_clause} "
+            f"AND EXISTS ("
+            f"SELECT 1 FROM media m WHERE m.folder_id = f.id "
+            f"AND COALESCE(m.is_missing, 0) = 0 AND m.live_companion_for_id IS NULL"
+            f") ORDER BY TRIM(f.name) ASC, f.id ASC;"
+        ).fetchall():
+            fid = int(row[0])
+            fname = str(row[1] or "").strip()
+            if not fname:
+                continue
+            fkey = fname.lower()
+            folder_ids_by_low.setdefault(fkey, []).append(fid)
+            folder_disp_by_low.setdefault(fkey, fname)
+
+        folders: dict[str, tuple[tuple[int, ...], str]] = {
+            k: (tuple(ids), folder_disp_by_low[k])
+            for k, ids in folder_ids_by_low.items()
+        }
+
+        alias_ids_by_low: dict[str, list[int]] = {}
+        alias_disp_by_low: dict[str, str] = {}
+        for fkey, (fids, fdisp) in folders.items():
+            stripped = _FOLDER_DATE_PREFIX_RE.sub("", fdisp).strip()
+            akey = stripped.lower()
+            if (
+                not stripped
+                or akey == fkey
+                or len(akey) < 4
+                or akey in folders
+                or akey in _GENERIC_FOLDER_STOPWORDS
+                or akey in _COMMON_VISUAL_NOUNS
+            ):
+                continue
+            bucket = alias_ids_by_low.setdefault(akey, [])
+            for fid in fids:
+                if fid not in bucket:
+                    bucket.append(fid)
+            alias_disp_by_low.setdefault(akey, fdisp)
+
+        folder_aliases: dict[str, tuple[tuple[int, ...], str]] = {
+            k: (tuple(ids), alias_disp_by_low[k])
+            for k, ids in alias_ids_by_low.items()
+        }
+
         return CatalogEntityIndex(
             people=people,
             places=places,
@@ -297,6 +368,8 @@ def build_catalog_entity_index(repo: CatalogRepository | None) -> CatalogEntityI
             film_modes=film_modes,
             camera_models=camera_models,
             camera_makes=camera_makes,
+            folders=folders,
+            folder_aliases=folder_aliases,
         )
     except Exception:
         return CatalogEntityIndex.empty()
@@ -442,6 +515,8 @@ def parse_hybrid_query(
             film_modes=idx.film_modes,
             camera_models=idx.camera_models,
             camera_makes=idx.camera_makes,
+            folders=idx.folders,
+            folder_aliases=idx.folder_aliases,
         )
     ov_map = {str(k).lower().strip(): str(v).lower().strip() for k, v in (overrides or {}).items()}
     ref_day = today or date.today()
@@ -463,6 +538,8 @@ def parse_hybrid_query(
         s, e = m.span()
         if _span_overlaps(s, e, consumed_spans):
             continue
+        if s > 0 and re.search(r"\bfolder:$", raw[:s], re.IGNORECASE):
+            continue
         inner = m.group(2).strip()
         if not inner:
             continue
@@ -474,6 +551,33 @@ def parse_hybrid_query(
             _add_token(ParsedToken(key, span_txt, "dismissed", None, f'"{inner}"', s, e, negated=is_neg), consume=True)
         else:
             _add_token(ParsedToken(key, span_txt, "quoted_phrase", inner, f'"{inner}"', s, e, negated=is_neg))
+
+    # --- Pass 0b: Explicit folder: syntax ---
+    for m in re.finditer(r'(?:(\bNOT\s+|(?<!\S)-))?\bfolder:(?:"([^"]+)"|([^\s]+))', raw, re.IGNORECASE):
+        s, e = m.span()
+        if _span_overlaps(s, e, consumed_spans):
+            continue
+        raw_val = (m.group(2) if m.group(2) is not None else m.group(3) or "").strip()
+        if not raw_val:
+            continue
+        is_neg = bool(m.group(1))
+        span_txt = m.group(0)
+        val_low = raw_val.lower()
+        if val_low in idx.folders:
+            canon_disp = idx.folders[val_low][1]
+            val_pair: tuple[str, str] = ("exact", canon_disp)
+        else:
+            canon_disp = raw_val
+            val_pair = ("contains", raw_val)
+        key = f"not:folder:{val_low}" if is_neg else f"folder:{val_low}"
+        ov = _match_override(key, ov_map)
+        alts = (("folder", canon_disp), ("literal", span_txt))
+        if ov == "dismissed":
+            _add_token(ParsedToken(key, span_txt, "dismissed", None, canon_disp, s, e, alts, True, negated=is_neg), consume=True)
+        elif ov == "literal":
+            _add_token(ParsedToken(key, span_txt, "literal", span_txt, span_txt, s, e, alts, True), consume=False)
+        else:
+            _add_token(ParsedToken(key, span_txt, "folder", val_pair, canon_disp, s, e, alts, True, negated=is_neg))
 
     # --- Pass 1: Context-gated multi-word & deterministic rules ---
     # 1-size. File size filters (KB / MB / GB)
@@ -1385,6 +1489,8 @@ def parse_hybrid_query(
         | set(idx.film_modes.keys())
         | set(idx.lens_models.keys())
         | set(idx.camera_models.keys())
+        | set(idx.folders.keys())
+        | set(idx.folder_aliases.keys())
         | {k for k in _MONTH_NAME_MAP if k in ov_map},
         key=lambda k: (-len(k), k),
     )
@@ -1397,6 +1503,7 @@ def parse_hybrid_query(
             if _span_overlaps(s, e, consumed_spans):
                 continue
             span_txt = m.group(0)
+            folder_entry = idx.folders.get(dict_key) or idx.folder_aliases.get(dict_key)
             alts_cands: list[tuple[str, str]] = []
             if dict_key in idx.people:
                 alts_cands.append(("person", idx.people[dict_key][1]))
@@ -1408,6 +1515,8 @@ def parse_hybrid_query(
                 alts_cands.append(("lens_model", idx.lens_models[dict_key]))
             if dict_key in idx.camera_models:
                 alts_cands.append(("camera_model", idx.camera_models[dict_key]))
+            if folder_entry is not None:
+                alts_cands.append(("folder", folder_entry[1]))
             if dict_key in idx.tags:
                 alts_cands.append(("tag", idx.tags[dict_key][1]))
             if dict_key in _MONTH_NAME_MAP:
@@ -1422,22 +1531,36 @@ def parse_hybrid_query(
                 span_txt = raw[s:e]
             tok_key = f"not:{dict_key}" if is_neg else dict_key
             ov = _match_override(tok_key, ov_map)
-            # Never auto-peel bare Months OR Descriptive Tags unless explicitly requested via override;
-            # unambiguous People, Places, Film Modes, and Lens Models still auto-peel cleanly.
-            has_auto_entity = any(k in ("person", "place", "film_mode", "lens_model", "camera_model") for k, _ in alts_cands)
+            # Never auto-peel bare Months, Descriptive Tags, or generic/visual-noun folders
+            # unless explicitly requested via override.
+            folder_auto_ok = (
+                folder_entry is not None
+                and len(dict_key) >= 3
+                and dict_key not in _COMMON_VISUAL_NOUNS
+                and dict_key not in _GENERIC_FOLDER_STOPWORDS
+            )
+            has_auto_entity = (
+                any(k in ("person", "place", "film_mode", "lens_model", "camera_model") for k, _ in alts_cands)
+                or folder_auto_ok
+            )
             if ov == "smart":
                 continue
-            if not has_auto_entity and ov not in ("month", "tag"):
+            if not has_auto_entity and ov not in ("month", "tag", "folder"):
                 continue
 
             is_ambig = len(alts_cands) > 1
-            if chosen_tag_only := (ov == "tag" and dict_key in idx.tags and not has_auto_entity):
+            if ov == "tag" and dict_key in idx.tags and not has_auto_entity:
                 t_val = idx.tags[dict_key]
                 tag_alts = (("tag", t_val[1]), ("smart", span_txt), ("literal", span_txt))
                 _add_token(ParsedToken(tok_key, span_txt, "tag", t_val, t_val[1], s, e, tag_alts, True, negated=is_neg))
                 continue
 
-            full_alts = tuple(alts_cands + [("literal", span_txt)])
+            chosen_kind = ov if (ov and any(k == ov for k, _ in alts_cands)) else alts_cands[0][0]
+            if chosen_kind == "folder" and folder_entry is not None:
+                full_alts = tuple(alts_cands + [("smart", span_txt), ("literal", span_txt)])
+                is_ambig = True
+            else:
+                full_alts = tuple(alts_cands + [("literal", span_txt)])
 
             if ov == "dismissed":
                 _add_token(ParsedToken(tok_key, span_txt, "dismissed", None, span_txt, s, e, full_alts, is_ambig, negated=is_neg), consume=True)
@@ -1446,7 +1569,6 @@ def parse_hybrid_query(
                 _add_token(ParsedToken(tok_key, span_txt, "literal", span_txt, span_txt, s, e, full_alts, is_ambig), consume=False)
                 continue
 
-            chosen_kind = ov if (ov and any(k == ov for k, _ in alts_cands)) else alts_cands[0][0]
             if chosen_kind == "person":
                 val = idx.people[dict_key]
                 _add_token(ParsedToken(tok_key, span_txt, "person", val, val[1], s, e, full_alts, is_ambig, negated=is_neg))
@@ -1462,6 +1584,21 @@ def parse_hybrid_query(
             elif chosen_kind == "camera_model":
                 val_c = idx.camera_models[dict_key]
                 _add_token(ParsedToken(tok_key, span_txt, "camera_model", val_c, val_c, s, e, full_alts, is_ambig, negated=is_neg))
+            elif chosen_kind == "folder" and folder_entry is not None:
+                _add_token(
+                    ParsedToken(
+                        tok_key,
+                        span_txt,
+                        "folder",
+                        ("exact", folder_entry[1]),
+                        folder_entry[1],
+                        s,
+                        e,
+                        full_alts,
+                        is_ambig,
+                        negated=is_neg,
+                    )
+                )
             elif chosen_kind == "tag":
                 val = idx.tags[dict_key]
                 _add_token(ParsedToken(tok_key, span_txt, "tag", val, val[1], s, e, full_alts, is_ambig, negated=is_neg))
@@ -1795,7 +1932,7 @@ def parse_hybrid_query(
             gap = raw[t1.end:t2.start]
             if (
                 t1.kind == t2.kind
-                and t1.kind in ("person", "place", "media_type", "lens_model", "film_mode", "camera_model")
+                and t1.kind in ("person", "place", "media_type", "lens_model", "film_mode", "camera_model", "folder")
                 and re.fullmatch(r"\s+or\s+", gap, re.IGNORECASE)
             ):
                 or_connector_spans.append((t1.end, t2.start))
@@ -1942,6 +2079,8 @@ def parse_hybrid_query(
     ex_films_acc: list[str] = []
     cameras_acc: list[str] = []
     ex_cameras_acc: list[str] = []
+    folders_acc: list[tuple[str, str]] = []
+    ex_folders_acc: list[tuple[str, str]] = []
     min_iso: int | None = None
     max_iso: int | None = None
     min_aperture: float | None = None
@@ -1959,6 +2098,7 @@ def parse_hybrid_query(
     lens_or_grps: list[tuple[str, ...]] = []
     film_or_grps: list[tuple[str, ...]] = []
     camera_or_grps: list[tuple[str, ...]] = []
+    folder_or_grps: list[tuple[tuple[str, str], ...]] = []
     for grp in or_groups_idx:
         gk = grp[0].kind
         if gk == "person":
@@ -1973,6 +2113,8 @@ def parse_hybrid_query(
             film_or_grps.append(tuple(str(t.value) for t in grp))
         elif gk == "camera_model":
             camera_or_grps.append(tuple(str(t.value) for t in grp))
+        elif gk == "folder":
+            folder_or_grps.append(tuple((str(t.value[0]), str(t.value[1])) for t in grp))
 
     for tok in tokens:
         if tok.kind == "quoted_phrase":
@@ -2101,6 +2243,13 @@ def parse_hybrid_query(
                     ex_cameras_acc.append(cm_v)
             elif id(tok) not in or_member_ids and cm_v not in cameras_acc:
                 cameras_acc.append(cm_v)
+        elif tok.kind == "folder" and isinstance(tok.value, tuple) and len(tok.value) >= 2:
+            fp = (str(tok.value[0]), str(tok.value[1]))
+            if tok.negated:
+                if fp not in ex_folders_acc:
+                    ex_folders_acc.append(fp)
+            elif id(tok) not in or_member_ids and fp not in folders_acc:
+                folders_acc.append(fp)
         elif tok.kind == "iso":
             lo_v, hi_v = tok.value
             if lo_v is not None:
@@ -2173,6 +2322,9 @@ def parse_hybrid_query(
         camera_models=tuple(cameras_acc),
         exclude_camera_models=tuple(ex_cameras_acc),
         camera_or_groups=tuple(camera_or_grps),
+        folder_filters=tuple(folders_acc),
+        exclude_folder_filters=tuple(ex_folders_acc),
+        folder_or_groups=tuple(folder_or_grps),
         min_iso=min_iso,
         max_iso=max_iso,
         min_aperture=min_aperture,
@@ -2318,6 +2470,12 @@ def merge_parsed_query_into_spec(
         changes["exclude_camera_models"] = parsed.exclude_camera_models
     if parsed.camera_or_groups:
         changes["camera_or_groups"] = parsed.camera_or_groups
+    if parsed.folder_filters:
+        changes["folder_filters"] = parsed.folder_filters
+    if parsed.exclude_folder_filters:
+        changes["exclude_folder_filters"] = parsed.exclude_folder_filters
+    if parsed.folder_or_groups:
+        changes["folder_or_groups"] = parsed.folder_or_groups
     for _k in ("month_day_ranges", "exclude_month_day_ranges", "exclude_date_ranges", "min_iso", "max_iso", "min_aperture", "max_aperture", "min_focal_mm", "max_focal_mm", "min_megapixels", "max_megapixels"):
         _v = getattr(parsed, _k, None)
         if _v is not None:

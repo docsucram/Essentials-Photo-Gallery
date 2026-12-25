@@ -18,7 +18,6 @@ import struct
 from pathlib import Path
 from typing import Any
 
-from PIL import ExifTags, Image, IptcImagePlugin
 
 from src.utils.runtime_helpers import _to_degrees_from_exif_gps
 from src.utils.xmp_parser import (
@@ -68,6 +67,8 @@ def _ensure_heif_opener(file_path: Path | str) -> None:
 
 def _extract_exif_maps(exif_raw: Any) -> tuple[dict[Any, Any], dict[Any, Any]]:
     """Extracts top-level EXIF + Exif Sub-IFD (0x8769) under both tag names and numeric IDs."""
+    from PIL import ExifTags
+
     readable: dict[Any, Any] = {}
     sub: dict[Any, Any] = {}
     if not exif_raw:
@@ -204,6 +205,8 @@ def extract_focal_length_35mm_from_file(
     camera_model: str = "",
 ) -> float | None:
     """Zero-decode EXIF header reader returning 35mm-equivalent focal length (or None)."""
+    from PIL import Image
+
     try:
         _ensure_heif_opener(file_path)
         with Image.open(file_path) as img:
@@ -465,6 +468,8 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
     """
     Extracts EXIF, XMP, and video stream metadata from `file_path` without decoding full image pixels.
     """
+    from PIL import ExifTags, Image, IptcImagePlugin
+
     meta: dict[str, Any] = {
         "width": None,
         "height": None,

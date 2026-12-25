@@ -339,7 +339,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         record_startup_timing("rhi_anchor_done")
 
         # 1. Top Ribbon Toolbar spanning the full top width of the window
-        self.ribbon = RibbonToolbar(self, defer_stylesheet=True)
+        self.ribbon = RibbonToolbar(self, defer_stylesheet=True, embed_scope_bar=False)
         self.setMenuWidget(self.ribbon)
         self.undo_stack.canUndoChanged.connect(self.ribbon.set_undo_enabled)
         self.undo_stack.canRedoChanged.connect(self.ribbon.set_redo_enabled)
@@ -470,6 +470,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.bottom_dock.hide()
         record_startup_timing("docks_built")
         self._filmstrip_viewer_enabled: bool = False
+        self._image_basket_ctrl: Any = None
         self._active_create_workspace: Any = None
         self._create_ws_snapshot: dict[str, Any] | None = None
         self._active_subject_ids: list[int] | None = None
@@ -748,6 +749,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         removed_ids = self.catalog_repo.remove_folder_tree(folder_id)
         for mid in removed_ids:
             self.pixmap_cache.remove(mid)
+        if removed_ids and getattr(self, "_image_basket_ctrl", None) is not None:
+            self._image_basket_ctrl.remove_media_ids(removed_ids)
 
         # Clear left nav selection if removed folder was selected
         if self.left_nav_dock._folder_id == folder_id:
@@ -972,7 +975,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         """Show the File menu Unlock/Hide Private Folders item only when Private Folders are in use."""
         if not hasattr(self.ribbon, "act_show_private_folders"):
             return
-        from src.ui.folder_manager_dialog import get_private_auth_mode, has_private_pin
+        from src.ui.app_state_helper import get_private_auth_mode, has_private_pin
 
         has_private_folder = False
         try:
@@ -1048,6 +1051,8 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         if self.catalog_repo.has_private_folders():
             self._media_meta_lookup.clear()
+            if not enabled and getattr(self, "_image_basket_ctrl", None) is not None:
+                self._image_basket_ctrl.prune_missing_or_private()
             self.refresh_navigation_and_autocomplete()
             self.rebuild_and_run_query()
             self._refresh_subjects_nav_counts()
@@ -5536,6 +5541,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.right_tag_dock.set_video_mode(False)
         if hasattr(self, "bottom_dock") and self.bottom_dock is not None and getattr(self, "_active_create_workspace", None) is None:
             self.bottom_dock.hide()
+        if getattr(self, "_image_basket_ctrl", None) is not None:
+            self._image_basket_ctrl.sync_visibility_for_current_view()
         if hasattr(self, "right_tag_dock") and hasattr(self.right_tag_dock, "clear_mask_editing_session"):
             self.right_tag_dock.clear_mask_editing_session()
 
@@ -6404,6 +6411,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                 except Exception:
                     pass
             self.thumb_repo.invalidate(deleted_ids)
+            if getattr(self, "_image_basket_ctrl", None) is not None:
+                self._image_basket_ctrl.remove_media_ids(deleted_ids)
             del_set = set(deleted_ids)
             self._selected_ids = [m for m in self._selected_ids if m not in del_set]
             if self._lead_selected_id in del_set:
@@ -6651,9 +6660,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             return False
         return False
 
-    def rename_selection(self) -> None:
+    def rename_selection(self, media_ids: Sequence[int] | None = None) -> None:
         """Selects the filename field in the right Information panel (or prompts) for renaming."""
-        target_ids = list(self.get_active_target_ids())
+        target_ids = list(media_ids) if media_ids is not None else list(self.get_active_target_ids())
         if not target_ids:
             return
         if len(target_ids) == 1:
@@ -6705,10 +6714,28 @@ class PhotoGalleryMainWindow(QMainWindow):
                     {
                         "id": int(mid),
                         "folder_path": str(detail.get("folder_path") or ""),
+                        "folder_name": str(detail.get("folder_name") or ""),
                         "filename": str(detail.get("filename") or ""),
                         "date_taken": detail.get("date_taken"),
                         "mtime": detail.get("mtime"),
+                        "camera_make": detail.get("camera_make") or detail.get("make") or "",
                         "camera_model": detail.get("camera_model") or detail.get("model") or "",
+                        "lens_model": detail.get("lens_model") or "",
+                        "iso": detail.get("iso"),
+                        "focal_length": detail.get("focal_length"),
+                        "focal_length_35mm": detail.get("focal_length_35mm"),
+                        "f_number": detail.get("f_number"),
+                        "exposure_time": detail.get("exposure_time"),
+                        "film_mode": detail.get("film_mode") or "",
+                        "rating": detail.get("rating"),
+                        "location_city": detail.get("location_city") or "",
+                        "location_state": detail.get("location_state") or "",
+                        "location_country": detail.get("location_country") or "",
+                        "location_name": detail.get("location_name") or "",
+                        "author": detail.get("author") or "",
+                        "width": detail.get("width"),
+                        "height": detail.get("height"),
+                        "original_backup_path": detail.get("original_backup_path"),
                     }
                 )
             if not items:
@@ -6743,9 +6770,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             else:
                 self.show_status_message(f"✓ Renamed {renamed} file(s)", 4000)
 
-    def open_resize_dialog(self) -> ResizePhotoDialog | None:
+    def open_resize_dialog(self, media_ids: Sequence[int] | None = None) -> ResizePhotoDialog | None:
         """Opens the Resize dialog for selected image photos."""
-        target_ids = self.grid_view.selected_media_ids() or list(self._selected_ids)
+        target_ids = list(media_ids) if media_ids is not None else (self.grid_view.selected_media_ids() or list(self._selected_ids))
         if not target_ids:
             return None
         file_paths: list[Path] = []
@@ -6770,12 +6797,12 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.show_status_message(f"✓ Exported {len(dlg.generated_files)} photo(s)", 4000)
         return dlg
 
-    def run_export_preset(self, preset: Any, file_paths: list[Path] | None = None) -> None:
+    def run_export_preset(self, preset: Any, file_paths: list[Path] | None = None, *, media_ids: Sequence[int] | None = None) -> None:
         """Runs a 1-click export preset in the background for the current selection."""
         if file_paths is not None:
             paths = [Path(p) for p in file_paths if Path(p).exists()]
         else:
-            target_ids = self.grid_view.selected_media_ids() or list(self._selected_ids)
+            target_ids = list(media_ids) if media_ids is not None else (self.grid_view.selected_media_ids() or list(self._selected_ids))
             paths = [Path(d["folder_path"]) / str(d["filename"]) for mid in target_ids for d in [self.catalog_repo.get_media_detail(mid)] if d and not d.get("is_video")]
             paths = [p for p in paths if p.exists()]
         if not paths:
@@ -7431,12 +7458,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         dlg = PrintPicturesDialog(items_to_print, self)
         dlg.exec()
 
-    def _get_selected_photo_paths_and_details(self) -> tuple[list[Path], list[dict[str, Any]]]:
+    def _get_selected_photo_paths_and_details(self, media_ids: Sequence[int] | None = None) -> tuple[list[Path], list[dict[str, Any]]]:
         """Retrieves file paths and catalog metadata records for the active or selected photos."""
         paths: list[Path] = []
         details: list[dict[str, Any]] = []
 
-        if self._is_active_lazy_view("_media_viewer"):
+        if media_ids is None and self._is_active_lazy_view("_media_viewer"):
             if getattr(self.media_viewer, "current_is_video", False):
                 return [], []
             p = Path(self.media_viewer.current_file_path) if self.media_viewer.current_file_path else None
@@ -7481,7 +7508,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 d["image_bgr"] = bgr
             details.append(d)
         else:
-            target_ids = list(self._selected_ids)
+            target_ids = list(media_ids) if media_ids is not None else list(self._selected_ids)
             if not target_ids:
                 cur_id = getattr(self.grid_view, "_last_selected_id", None)
                 if cur_id:
@@ -7739,6 +7766,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.right_tag_dock.set_view_mode("grid")
             if hasattr(self, "btn_status_fit") and self.btn_status_fit is not None:
                 self.btn_status_fit.setVisible(False)
+            if getattr(self, "_image_basket_ctrl", None) is not None:
+                self._image_basket_ctrl.sync_visibility_for_current_view()
             prev_z = snap.get("zoom_slider_val")
             if prev_z is not None and hasattr(self, "slider_status_zoom"):
                 self.slider_status_zoom.blockSignals(True)
@@ -7800,11 +7829,11 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._on_creation_saved(Path(effective_saved), tool_label)
         return True
 
-    def open_panorama_dialog(self) -> None:
+    def open_panorama_dialog(self, media_ids: Sequence[int] | None = None) -> None:
         """Launches the integrated Microsoft ICE-Style Panorama Stitcher Workspace."""
         from src.ui.create_studio.panorama_workspace import PanoramaWorkspace
 
-        paths, _ = self._get_selected_photo_paths_and_details()
+        paths, _ = self._get_selected_photo_paths_and_details(media_ids=media_ids)
         if len(paths) < 2:
             QMessageBox.information(
                 self,
@@ -7816,11 +7845,11 @@ class PhotoGalleryMainWindow(QMainWindow):
         ws = PanoramaWorkspace(paths, self)
         self.open_create_workspace(ws)
 
-    def open_collage_dialog(self) -> None:
+    def open_collage_dialog(self, media_ids: Sequence[int] | None = None) -> None:
         """Launches the integrated Interactive Collage & 'Then & Now' Workspace."""
         from src.ui.create_studio.collage_workspace import CollageWorkspace
 
-        _, details = self._get_selected_photo_paths_and_details()
+        _, details = self._get_selected_photo_paths_and_details(media_ids=media_ids)
         if not details:
             QMessageBox.information(
                 self,
@@ -7840,11 +7869,11 @@ class PhotoGalleryMainWindow(QMainWindow):
         ws = CollageWorkspace(details, self)
         self.open_create_workspace(ws)
 
-    def open_photo_fuse_dialog(self) -> None:
+    def open_photo_fuse_dialog(self, media_ids: Sequence[int] | None = None) -> None:
         """Launches the integrated Photo Fuse Best-Face Group Shot Workspace."""
         from src.ui.create_studio.photo_fuse_workspace import PhotoFuseWorkspace
 
-        paths, _ = self._get_selected_photo_paths_and_details()
+        paths, _ = self._get_selected_photo_paths_and_details(media_ids=media_ids)
         if len(paths) < 2:
             QMessageBox.information(
                 self,
@@ -10037,6 +10066,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 getattr(self, "_import_workspace", None),
                 getattr(self, "_compare_view", None),
                 getattr(self, "_map_view", None),
+                getattr(self, "_image_basket_ctrl", None),
             ):
                 if w is not None:
                     if hasattr(w, "apply_theme_mode"):
@@ -10658,10 +10688,10 @@ class PhotoGalleryMainWindow(QMainWindow):
 
             # Restore un-pinned private folders visibility across restarts
             try:
-                from src.ui.folder_manager_dialog import get_private_auth_mode, has_private_pin
+                if bool(settings.value("ui/show_private_folders", False, type=bool)):
+                    from src.ui.app_state_helper import get_private_auth_mode, has_private_pin
 
-                if get_private_auth_mode() == "none" and not has_private_pin():
-                    if bool(settings.value("ui/show_private_folders", False, type=bool)):
+                    if get_private_auth_mode() == "none" and not has_private_pin():
                         self.set_show_private_folders(True)
             except Exception:
                 pass
@@ -11088,9 +11118,36 @@ class PhotoGalleryMainWindow(QMainWindow):
             if hasattr(self, "ribbon") and hasattr(self.ribbon, "update_window_controls"):
                 self.ribbon.update_window_controls()
 
+    def _ensure_image_basket(self) -> Any:
+        if getattr(self, "_image_basket_ctrl", None) is None:
+            from src.ui.image_basket import ImageBasketController
+
+            self._image_basket_ctrl = ImageBasketController(self)
+        return self._image_basket_ctrl
+
+    def add_to_image_basket(self, media_ids: Sequence[int]) -> int:
+        ids = [int(m) for m in media_ids if m is not None]
+        if not ids:
+            return 0
+        return int(self._ensure_image_basket().add_media_ids(ids))
+
+    def toggle_selection_in_basket(self, media_ids: Sequence[int] | None = None) -> None:
+        ids = list(media_ids) if media_ids is not None else list(self.get_active_target_ids())
+        if not ids:
+            return
+        ctrl = self._ensure_image_basket()
+        added = ctrl.toggle_media_ids(ids)
+        n = len(ids)
+        self.show_status_message(
+            f"{'Added' if added else 'Removed'} {n} item{'s' if n != 1 else ''} {'to' if added else 'from'} Basket",
+            2200,
+        )
+
     def _on_central_stack_changed(self, _index: int = -1) -> None:
         self._update_status_grid_button()
         self._sync_window_title_for_current_view()
+        if getattr(self, "_image_basket_ctrl", None) is not None:
+            self._image_basket_ctrl.sync_visibility_for_current_view()
 
     def _sync_window_title_for_current_view(self) -> None:
         ws = getattr(self, "_active_create_workspace", None)

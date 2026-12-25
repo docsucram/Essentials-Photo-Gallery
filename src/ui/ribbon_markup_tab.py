@@ -1125,9 +1125,13 @@ def _on_ribbon_mk_stamp_kind_chosen(rb: Any, stamp_kind: str) -> None:
 
 def set_markup_stamp_preview_text(rb: Any, text: str) -> None:
     """Populates the editable Stamp text box without overwriting saved watermark QSettings."""
+    val = str(text or "")
+    rb._pending_markup_stamp_text = val
+    if getattr(rb, "tab_markup", None) is None:
+        return
     if hasattr(rb, "txt_mk_watermark"):
         rb.txt_mk_watermark.blockSignals(True)
-        rb.txt_mk_watermark.setText(str(text or ""))
+        rb.txt_mk_watermark.setText(val)
         rb.txt_mk_watermark.blockSignals(False)
 
 
@@ -1546,7 +1550,7 @@ def _update_ribbon_mk_color_indicators(rb: Any) -> None:
 
 
 def _apply_markup_tab_theme(rb: Any, is_dark: bool) -> None:
-    if not hasattr(rb, "tab_markup"):
+    if getattr(rb, "tab_markup", None) is None:
         return
     icons_posix = get_icons_dir().as_posix()
     arrow_svg = (
@@ -1748,15 +1752,21 @@ def _apply_markup_tab_theme(rb: Any, is_dark: bool) -> None:
 def set_markup_selection_state(rb: Any, has_selection: bool, is_text: bool = False) -> None:
     """Enables/disables contextual Select Options actions based on active markup selection."""
     has_sel = bool(has_selection)
+    is_txt = bool(is_text)
+    rb._pending_markup_selection = (has_sel, is_txt)
+    if getattr(rb, "tab_markup", None) is None:
+        return
     for attr in ("btn_mk_sel_delete", "btn_mk_sel_dup", "btn_mk_sel_copy"):
         b = getattr(rb, attr, None)
         if b is not None:
             b.setEnabled(has_sel)
     if hasattr(rb, "btn_mk_sel_edit_text"):
-        rb.btn_mk_sel_edit_text.setEnabled(has_sel and bool(is_text))
+        rb.btn_mk_sel_edit_text.setEnabled(has_sel and is_txt)
 
 
 def flash_markup_saved(rb: Any) -> None:
+    if getattr(rb, "tab_markup", None) is None:
+        return
     if hasattr(rb, "btn_mk_save"):
         rb.btn_mk_save.setText("Saved!")
         QTimer.singleShot(
@@ -1790,6 +1800,35 @@ def sync_markup_state(
     rotation_deg: float | None = None,
 ) -> None:
     """Syncs contextual Markup Ribbon widgets and active option card from viewer/toolbar state."""
+    if getattr(rb, "tab_markup", None) is None:
+        stashed = dict(getattr(rb, "_pending_markup_sync", None) or {})
+        incoming = {
+            "active_tool": active_tool,
+            "active_shape": active_shape,
+            "active_sticker": active_sticker,
+            "stroke_width": stroke_width,
+            "primary_color": primary_color,
+            "secondary_color": secondary_color,
+            "font_family": font_family,
+            "is_bold": is_bold,
+            "is_italic": is_italic,
+            "text_style": text_style,
+            "text_align": text_align,
+            "opacity": opacity,
+            "bg_opacity": bg_opacity,
+            "shape_filled": shape_filled,
+            "line_style": line_style,
+            "obscure_mode": obscure_mode,
+            "obscure_strength": obscure_strength,
+            "magnifier_zoom": magnifier_zoom,
+            "can_undo": can_undo,
+            "rotation_deg": rotation_deg,
+        }
+        for k, v in incoming.items():
+            if v is not None:
+                stashed[k] = v
+        rb._pending_markup_sync = stashed
+        return
     from src.ui.markup_overlay import ALL_LINE_KINDS, ALL_SHAPE_KINDS, ALL_STICKER_IDS
 
     if active_sticker in ALL_STICKER_IDS:

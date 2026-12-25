@@ -97,20 +97,27 @@ def build_maintenance_filter_clause(
     key = spec["key"]
     a = alias
     fa = folder_alias
+    online_guard = (
+        f"NOT EXISTS (SELECT 1 FROM folders {fa}_om "
+        f"WHERE {fa}_om.id = {a}.folder_id AND COALESCE({fa}_om.volume_offline, 0) = 1)"
+    )
     if key == "ungeotagged":
         return (
-            f"(({a}.lat IS NULL OR {a}.lon IS NULL OR (ABS({a}.lat) < 1e-5 AND ABS({a}.lon) < 1e-5)) "
-            f"AND COALESCE(TRIM({a}.location_name), '') = '')",
+            f"((({a}.lat IS NULL OR {a}.lon IS NULL OR (ABS({a}.lat) < 1e-5 AND ABS({a}.lon) < 1e-5)) "
+            f"AND COALESCE(TRIM({a}.location_name), '') = '') AND {online_guard})",
             False,
         )
     if key == "missing_date":
-        return (f"({a}.date_taken IS NULL OR {a}.date_taken = 0)", False)
+        return (f"(({a}.date_taken IS NULL OR {a}.date_taken = 0) AND {online_guard})", False)
     if key == "unrated":
-        return (f"COALESCE({a}.rating, 0) = 0", False)
+        return (f"(COALESCE({a}.rating, 0) = 0 AND {online_guard})", False)
     if key == "untagged":
-        return (f"NOT EXISTS (SELECT 1 FROM media_tags mt WHERE mt.media_id = {a}.id)", False)
+        return (f"(NOT EXISTS (SELECT 1 FROM media_tags mt WHERE mt.media_id = {a}.id) AND {online_guard})", False)
     if key == "untagged_people":
-        return (f"EXISTS (SELECT 1 FROM media_people mp WHERE mp.media_id = {a}.id AND mp.state = 0)", False)
+        return (
+            f"(EXISTS (SELECT 1 FROM media_people mp WHERE mp.media_id = {a}.id AND mp.state = 0) AND {online_guard})",
+            False,
+        )
     if key == "offline_missing":
         return (
             f"(COALESCE({a}.is_missing, 0) = 1 OR EXISTS ("
@@ -138,7 +145,7 @@ def get_library_maintenance_summaries(
     if not include_private:
         vis_clauses.append("COALESCE(f.is_private, 0) = 0")
     vis_sql = " AND ".join(vis_clauses)
-    present_sql = f"{vis_sql} AND COALESCE(m.is_missing, 0) = 0"
+    present_sql = f"{vis_sql} AND COALESCE(m.is_missing, 0) = 0 AND COALESCE(f.volume_offline, 0) = 0"
 
     # Batch the 3 single-table present-item counts in one scan.
     agg_row = conn.execute(

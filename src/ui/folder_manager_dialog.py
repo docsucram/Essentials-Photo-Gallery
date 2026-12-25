@@ -45,15 +45,12 @@ from PySide6.QtWidgets import (
 )
 
 from src.db.repository import CatalogRepository
+from src.ui.app_state_helper import get_private_auth_mode, has_private_pin
 from src.ui.theme_tokens import set_ui_role
 
 
 def _privacy_settings() -> QSettings:
     return QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-
-
-def has_private_pin() -> bool:
-    return bool(str(_privacy_settings().value("privacy/pin_hash", "") or "").strip())
 
 
 def hash_private_pin(pin: str) -> str:
@@ -79,14 +76,6 @@ def get_private_auto_lock_minutes() -> int:
         return max(0, int(_privacy_settings().value("privacy/auto_lock_minutes", 0, type=int)))
     except Exception:
         return 0
-
-
-def get_private_auth_mode() -> str:
-    """Return private folder unlock mode: 'none', 'pin', or 'windows'."""
-    mode = str(_privacy_settings().value("privacy/auth_mode", "") or "").strip().lower()
-    if mode in ("none", "pin", "windows"):
-        return mode
-    return "pin" if has_private_pin() else "none"
 
 
 def verify_windows_login(message: str = "Unlock Private Folders in Essentials Photo Gallery") -> bool:
@@ -212,9 +201,10 @@ def _draw_status_pixmap(mode: str, size: int = 16) -> QPixmap:
     return pm
 
 
+from src.ui.wlpg_icons import _FEATURE_ICON_CACHE, _make_feature_icon
+
 _STATUS_ICON_CACHE: dict[tuple[str, int], QIcon] = {}
 _FOLDER_ROW_ICON_CACHE: dict[str, QIcon] = {}
-_FEATURE_ICON_CACHE: dict[tuple[str, bool, int], QIcon] = {}
 
 
 def _is_folder_offline(f: dict[str, Any]) -> bool:
@@ -262,81 +252,6 @@ def _make_folder_row_icon(mode: str) -> QIcon:
     p.end()
     icon = QIcon(pm)
     _FOLDER_ROW_ICON_CACHE[key] = icon
-    return icon
-
-
-def _make_feature_icon(kind: str, enabled: bool, size: int = 16) -> QIcon:
-    """Paint crisp HiDPI indicator icons for Faces, OCR, AI, and Private."""
-    key = (kind, bool(enabled), int(size))
-    cached = _FEATURE_ICON_CACHE.get(key)
-    if cached is not None:
-        return cached
-    pm = QPixmap(size * 2, size * 2)
-    pm.setDevicePixelRatio(2.0)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing, True)
-    p.scale(size / 16.0, size / 16.0)
-
-    if kind == "private":
-        if enabled:
-            color = QColor("#D97706")
-            p.setPen(QPen(color, 1.5))
-            p.setBrush(Qt.NoBrush)
-            p.drawArc(QRectF(5, 2, 6, 6), 0, 180 * 16)
-            p.setBrush(color)
-            p.drawRoundedRect(QRectF(3.5, 6.5, 9, 7.5), 1.5, 1.5)
-        else:
-            color = QColor("#94A3B8")
-            p.setPen(QPen(color, 1.3))
-            p.setBrush(Qt.NoBrush)
-            # Open shackle (shifted up & open on right)
-            p.drawArc(QRectF(5.5, 1.5, 6, 6), 20 * 16, 160 * 16)
-            p.drawRoundedRect(QRectF(3.5, 7.0, 9, 7.0), 1.5, 1.5)
-    elif kind == "faces":
-        color = QColor("#2563EB") if enabled else QColor("#CBD5E1")
-        p.setPen(QPen(color, 1.5))
-        p.setBrush(Qt.NoBrush)
-        p.drawEllipse(QRectF(5.0, 2.5, 6.0, 6.0))
-        p.drawArc(QRectF(2.5, 9.0, 11.0, 7.0), 0, 180 * 16)
-        if not enabled:
-            p.setPen(QPen(QColor("#94A3B8"), 1.5, Qt.SolidLine, Qt.RoundCap))
-            p.drawLine(3, 13, 13, 3)
-    elif kind == "ocr":
-        color = QColor("#0D9488") if enabled else QColor("#CBD5E1")
-        p.setPen(QPen(color, 1.4))
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(QRectF(2.5, 2.0, 11.0, 12.0), 1.5, 1.5)
-        f = QFont()
-        f.setPixelSize(9)
-        f.setBold(True)
-        p.setFont(f)
-        p.drawText(QRectF(2.5, 2.0, 11.0, 12.0), Qt.AlignCenter, "T")
-        if not enabled:
-            p.setPen(QPen(QColor("#94A3B8"), 1.5, Qt.SolidLine, Qt.RoundCap))
-            p.drawLine(3, 13, 13, 3)
-    elif kind == "ai":
-        color = QColor("#7C3AED") if enabled else QColor("#CBD5E1")
-        p.setPen(QPen(color, 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.setBrush(color if enabled else Qt.NoBrush)
-        # 4-point sparkle
-        spark = QPolygonF([
-            QPointF(8.0, 1.8),
-            QPointF(9.6, 6.4),
-            QPointF(14.2, 8.0),
-            QPointF(9.6, 9.6),
-            QPointF(8.0, 14.2),
-            QPointF(6.4, 9.6),
-            QPointF(1.8, 8.0),
-            QPointF(6.4, 6.4),
-        ])
-        p.drawPolygon(spark)
-        if not enabled:
-            p.setPen(QPen(QColor("#94A3B8"), 1.5, Qt.SolidLine, Qt.RoundCap))
-            p.drawLine(3, 13, 13, 3)
-    p.end()
-    icon = QIcon(pm)
-    _FEATURE_ICON_CACHE[key] = icon
     return icon
 
 

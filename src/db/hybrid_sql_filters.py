@@ -39,6 +39,9 @@ class HybridFilterSpecMixin:
     search_camera_models: tuple[str, ...] = ()
     exclude_camera_models: tuple[str, ...] = ()
     camera_or_groups: tuple[tuple[str, ...], ...] = ()
+    folder_filters: tuple[tuple[str, str], ...] = ()
+    exclude_folder_filters: tuple[tuple[str, str], ...] = ()
+    folder_or_groups: tuple[tuple[tuple[str, str], ...], ...] = ()
     lens_filter: str | None = None
     film_mode_filter: str | None = None
     month_day_ranges: tuple[tuple[str, str], ...] = ()
@@ -129,6 +132,18 @@ def _camera_match_clause(val: str, params: list[Any]) -> str:
         "OR LOWER(TRIM(COALESCE(m.camera_make, ''))) = LOWER(TRIM(?)) "
         "OR INSTR(LOWER(TRIM(COALESCE(m.camera_make, '') || ' ' || COALESCE(m.camera_model, ''))), LOWER(TRIM(?))) > 0)"
     )
+
+
+def _folder_name_clause(mode: str, val: str, params: list[Any]) -> str | None:
+    """Match a photo's direct leaf folder name (never ancestor paths or subfolders)."""
+    s = str(val or "").strip()
+    if not s:
+        return None
+    if mode == "exact":
+        params.append(s)
+        return "m.folder_id IN (SELECT _f.id FROM folders _f WHERE LOWER(TRIM(COALESCE(_f.name, ''))) = LOWER(TRIM(?)))"
+    params.append(f"%{_escape_like_term(s.lower())}%")
+    return "m.folder_id IN (SELECT _f.id FROM folders _f WHERE LOWER(COALESCE(_f.name, '')) LIKE ? ESCAPE '\\')"
 
 
 def _escape_like_term(val: str) -> str:
@@ -383,6 +398,25 @@ def append_hybrid_sql_filters(
         if vals:
             sub = " OR ".join(_camera_match_clause(v, params) for v in vals)
             where_clauses.append(f"({sub})")
+
+    for mode, fval in getattr(spec, "folder_filters", ()) or ():
+        cl = _folder_name_clause(str(mode), str(fval), params)
+        if cl:
+            where_clauses.append(cl)
+
+    for mode, fval in getattr(spec, "exclude_folder_filters", ()) or ():
+        cl = _folder_name_clause(str(mode), str(fval), params)
+        if cl:
+            where_clauses.append(f"NOT ({cl})")
+
+    for grp in getattr(spec, "folder_or_groups", ()) or ():
+        or_parts = []
+        for mode, fval in grp:
+            cl = _folder_name_clause(str(mode), str(fval), params)
+            if cl:
+                or_parts.append(cl)
+        if or_parts:
+            where_clauses.append(f"({' OR '.join(or_parts)})")
 
     # Unit-anchored EXIF & Megapixel numeric bounds
     min_iso, max_iso = getattr(spec, "min_iso", None), getattr(spec, "max_iso", None)

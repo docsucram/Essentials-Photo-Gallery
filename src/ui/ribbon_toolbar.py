@@ -88,6 +88,7 @@ from src.utils.paths import get_icons_dir
 
 import src.ui.icon_provider as icon_provider
 
+from src.ui import ribbon_context_tabs as _ctx_tabs
 from src.ui import ribbon_markup_tab as _markup_tab
 from src.ui.icon_provider import (
     ARROW_DROPDOWN_PATH,
@@ -283,10 +284,17 @@ class RibbonToolbar(QWidget):
     crop_cancel_requested = Signal()
     auto_adjust_options_changed = Signal(dict)
 
-    def __init__(self, parent: QWidget | None = None, *, defer_stylesheet: bool = False) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        defer_stylesheet: bool = False,
+        embed_scope_bar: bool = True,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("RibbonToolbar")
         self._defer_stylesheet = bool(defer_stylesheet)
+        self._embed_scope_bar = bool(embed_scope_bar)
         from src.ui.icon_provider import get_icon_theme
 
         self._init_icon_theme = get_icon_theme()
@@ -688,11 +696,10 @@ class RibbonToolbar(QWidget):
             self._file_menu_themed_actions.append((act, icon_kind))
             return act
 
-        self._apply_file_menu_stylesheet(False)
         _add_file_act("import", "Import photos and videos...", "import_media")
         _add_file_act("folder_add", "Add folder...", "add_folder")
         _add_file_act("folder_manager", "Folder manager...", "open_folder_manager")
-        from src.ui.folder_manager_dialog import _make_feature_icon
+        from src.ui.wlpg_icons import _make_feature_icon
 
         self.act_show_private_folders = QAction(_make_feature_icon("private", True, size=24), "Unlock private folders", self)
         self.act_show_private_folders.setCheckable(True)
@@ -716,41 +723,50 @@ class RibbonToolbar(QWidget):
         self.tab_find = self._build_find_tab()
         self.tab_create = self._build_create_tab()
         self.tab_view = self._build_view_tab()
-        self.tab_batch_people = self._build_batch_people_tab()
-        self.tab_map = self._build_map_tab()
-        self.tab_compare = self._build_compare_tab()
-        self.tab_duplicates = self._build_duplicates_tab()
-        self.tab_create_studio = self._build_create_studio_tab()
-        self.tab_markup = self._build_markup_tab()
-        self.tab_crop = self._build_crop_tab()
+        # Contextual tabs are built lazily on first entry via _ensure_*_tab().
+        self.tab_batch_people: QWidget | None = None
+        self.tab_map: QWidget | None = None
+        self.tab_compare: QWidget | None = None
+        self.tab_duplicates: QWidget | None = None
+        self.tab_create_studio: QWidget | None = None
+        self.tab_markup: QWidget | None = None
+        self.tab_crop: QWidget | None = None
+        self.tab_import: QWidget | None = None
+
+        # Stashed state for contextual tabs synced before first construction.
+        self._pending_map_pane_buttons: tuple[bool, bool] | None = None
+        self._pending_map_filters: tuple[list[int], list[dict[str, Any]]] | None = None
+        self._pending_map_scope: tuple[bool, int] | None = None
+        self._pending_map_style: str | None = None
+        self._map_filter_year: int | None = None
+        self._map_filter_person_id: int | None = None
+        self._map_filter_min_rating: int | None = None
+        self._map_people_names: dict[int, str] = {}
+        self._map_scope_count: int = 0
+        self._pending_dup_scope_label: str | None = None
+        self._pending_dup_view_mode: str | None = None
+        self._pending_dup_marked_count: int = 0
+        self._dup_scanning: bool = False
+        self._pending_batch_labels: tuple[str, str | None, str | None] | None = None
+        self._pending_crop_sync: dict[str, Any] = {}
+        self._pending_markup_sync: dict[str, Any] = {}
+        self._pending_markup_selection: tuple[bool, bool] | None = None
+        self._pending_markup_stamp_text: str | None = None
 
         self.tab_widget.addTab(self.tab_home, "Home")
         self.tab_widget.addTab(self.tab_edit, "Edit")
         self.tab_widget.addTab(self.tab_find, "Find")
         self.tab_widget.addTab(self.tab_create, "Create")
         self.tab_widget.addTab(self.tab_view, "View")
-        self.tab_widget.addTab(self.tab_batch_people, "Batch people tagging")
-        self.tab_widget.addTab(self.tab_map, "Map")
-        self.tab_widget.addTab(self.tab_compare, "Compare")
-        self.tab_widget.addTab(self.tab_duplicates, "Duplicates")
-        self.tab_widget.addTab(self.tab_create_studio, "Create Studio")
-        self.tab_widget.addTab(self.tab_markup, "Markup")
-        self.tab_widget.addTab(self.tab_crop, "Crop")
-        self.tab_widget.tabBar().setTabVisible(self.tab_widget.indexOf(self.tab_batch_people), False)
-        self.tab_widget.tabBar().setTabVisible(self.tab_widget.indexOf(self.tab_map), False)
-        self.tab_widget.tabBar().setTabVisible(self.tab_widget.indexOf(self.tab_compare), False)
-        self.tab_widget.tabBar().setTabVisible(self.tab_widget.indexOf(self.tab_duplicates), False)
-        self.tab_widget.tabBar().setTabVisible(self.tab_widget.indexOf(self.tab_create_studio), False)
-        self.tab_widget.tabBar().setTabVisible(self.tab_widget.indexOf(self.tab_markup), False)
-        self.tab_widget.tabBar().setTabVisible(self.tab_widget.indexOf(self.tab_crop), False)
 
         self.tab_widget.tabBarDoubleClicked.connect(self._on_tab_bar_double_clicked)
         self.tab_widget.tabBarClicked.connect(self._on_tab_bar_clicked)
         self.tab_widget.currentChanged.connect(
             lambda _idx: self._apply_responsive_layout(self.width()) if self.isVisible() else None
         )
-        self._apply_file_menu_stylesheet(getattr(self, "_dark_mode", False))
-        self._apply_crop_and_markup_theme(getattr(self, "_dark_mode", False))
+        if not self._defer_stylesheet:
+            self._apply_file_menu_stylesheet(getattr(self, "_dark_mode", False))
+            self._apply_crop_and_markup_theme(getattr(self, "_dark_mode", False))
 
         # Right Corner: Update badge, Light/Dark toggle, Help, Settings, Minimize Ribbon button
         right_corner = QWidget(self.tab_widget)
@@ -817,64 +833,65 @@ class RibbonToolbar(QWidget):
         self.below_ribbon_layout.addStretch(1)
         self.below_ribbon_bar.hide()
         main_vbox.addWidget(self.below_ribbon_bar)
-        self.scope_bar = QFrame(self)
-        self.scope_bar.setObjectName("SearchScopeBar")
-        self.scope_bar.setFixedHeight(30)
-        scope_hbox = QHBoxLayout(self.scope_bar)
-        scope_hbox.setContentsMargins(10, 2, 10, 2)
-        scope_hbox.setSpacing(8)
+        self.scope_bar: QFrame | None = None
+        if self._embed_scope_bar:
+            self.scope_bar = QFrame(self)
+            self.scope_bar.setObjectName("SearchScopeBar")
+            self.scope_bar.setFixedHeight(30)
+            scope_hbox = QHBoxLayout(self.scope_bar)
+            scope_hbox.setContentsMargins(10, 2, 10, 2)
+            scope_hbox.setSpacing(8)
 
-        lbl_prefix = QLabel("Search by:", self.scope_bar)
-        lbl_prefix.setStyleSheet(
-            "color: #55687C; font-weight: 600; font-family: 'Segoe UI'; font-size: 9pt;"
-        )
-        scope_hbox.addWidget(lbl_prefix)
+            lbl_prefix = QLabel("Search by:", self.scope_bar)
+            lbl_prefix.setStyleSheet(
+                "color: #55687C; font-weight: 600; font-family: 'Segoe UI'; font-size: 9pt;"
+            )
+            scope_hbox.addWidget(lbl_prefix)
 
-        self.lbl_scope = QLabel("All photos and videos", self.scope_bar)
-        self.lbl_scope.setStyleSheet(
-            "color: #1E395B; font-weight: 600; font-family: 'Segoe UI'; font-size: 9pt;"
-        )
-        scope_hbox.addWidget(self.lbl_scope)
+            self.lbl_scope = QLabel("All photos and videos", self.scope_bar)
+            self.lbl_scope.setStyleSheet(
+                "color: #1E395B; font-weight: 600; font-family: 'Segoe UI'; font-size: 9pt;"
+            )
+            scope_hbox.addWidget(self.lbl_scope)
 
-        self.btn_search_all = QPushButton("Search all", self.scope_bar)
-        self.btn_search_all.setFlat(True)
-        self.btn_search_all.setCursor(Qt.PointingHandCursor)
-        self.btn_search_all.setStyleSheet(
-            "color: #0066CC; text-decoration: underline; border: none; padding: 0 4px; font-family: 'Segoe UI'; font-size: 8.5pt;"
-        )
-        self.btn_search_all.clicked.connect(self.search_all_requested.emit)
-        scope_hbox.addWidget(self.btn_search_all)
+            self.btn_search_all = QPushButton("Search all", self.scope_bar)
+            self.btn_search_all.setFlat(True)
+            self.btn_search_all.setCursor(Qt.PointingHandCursor)
+            self.btn_search_all.setStyleSheet(
+                "color: #0066CC; text-decoration: underline; border: none; padding: 0 4px; font-family: 'Segoe UI'; font-size: 8.5pt;"
+            )
+            self.btn_search_all.clicked.connect(self.search_all_requested.emit)
+            scope_hbox.addWidget(self.btn_search_all)
 
-        scope_hbox.addStretch(1)
+            scope_hbox.addStretch(1)
 
-        self.lbl_search_tag = QLabel("Search:", self.scope_bar)
-        self.lbl_search_tag.setStyleSheet(
-            "color: #55687C; font-family: 'Segoe UI'; font-size: 9pt;"
-        )
-        scope_hbox.addWidget(self.lbl_search_tag)
+            self.lbl_search_tag = QLabel("Search:", self.scope_bar)
+            self.lbl_search_tag.setStyleSheet(
+                "color: #55687C; font-family: 'Segoe UI'; font-size: 9pt;"
+            )
+            scope_hbox.addWidget(self.lbl_search_tag)
 
-        self.txt_search = QLineEdit(self.scope_bar)
-        self.txt_search.setObjectName("ScopeSearchInput")
-        self.txt_search.setPlaceholderText("Search photos and videos...")
-        self.txt_search.setClearButtonEnabled(True)
-        self.txt_search.setFixedWidth(220)
-        self.txt_search.setFixedHeight(22)
-        self.txt_search.textChanged.connect(self._on_search_input_changed)
-        scope_hbox.addWidget(self.txt_search)
+            self.txt_search = QLineEdit(self.scope_bar)
+            self.txt_search.setObjectName("ScopeSearchInput")
+            self.txt_search.setPlaceholderText("Search photos and videos...")
+            self.txt_search.setClearButtonEnabled(True)
+            self.txt_search.setFixedWidth(220)
+            self.txt_search.setFixedHeight(22)
+            self.txt_search.textChanged.connect(self._on_search_input_changed)
+            scope_hbox.addWidget(self.txt_search)
 
-        self.btn_close_scope = QPushButton("✕", self.scope_bar)
-        self.btn_close_scope.setObjectName("ScopeCloseBtn")
-        self.btn_close_scope.setToolTip("Close search")
-        self.btn_close_scope.setFixedSize(22, 22)
-        self.btn_close_scope.setCursor(Qt.PointingHandCursor)
-        self.btn_close_scope.clicked.connect(self.hide_search_scope)
-        scope_hbox.addWidget(self.btn_close_scope)
+            self.btn_close_scope = QPushButton("✕", self.scope_bar)
+            self.btn_close_scope.setObjectName("ScopeCloseBtn")
+            self.btn_close_scope.setToolTip("Close search")
+            self.btn_close_scope.setFixedSize(22, 22)
+            self.btn_close_scope.setCursor(Qt.PointingHandCursor)
+            self.btn_close_scope.clicked.connect(self.hide_search_scope)
+            scope_hbox.addWidget(self.btn_close_scope)
 
-        main_vbox.addWidget(self.scope_bar)
+            main_vbox.addWidget(self.scope_bar)
 
         for w in (self, self.top_header, self.tab_widget, self.tab_widget.tabBar(), self.below_ribbon_bar,
-                  self.tab_home, self.tab_edit, self.tab_find, self.tab_create, self.tab_view, self.tab_batch_people,
-                  self.tab_map):
+                  self.tab_home, self.tab_edit, self.tab_find, self.tab_create, self.tab_view):
             w.installEventFilter(self)
 
         self._custom_qat_buttons: dict[str, QToolButton] = {}
@@ -2014,7 +2031,7 @@ class RibbonToolbar(QWidget):
                 pk = "play" if self.act_pause_write_back.isChecked() else "pause"
                 self.act_pause_write_back.setIcon(make_wlpg_icon(pk, 24))
             if hasattr(self, "act_show_private_folders"):
-                from src.ui.folder_manager_dialog import _make_feature_icon
+                from src.ui.wlpg_icons import _make_feature_icon
 
                 self.act_show_private_folders.setIcon(
                     _make_feature_icon("private", not self.act_show_private_folders.isChecked(), size=24)
@@ -2925,7 +2942,7 @@ class RibbonToolbar(QWidget):
     def set_private_folders_unlocked(self, unlocked: bool) -> None:
         if not hasattr(self, "act_show_private_folders"):
             return
-        from src.ui.folder_manager_dialog import _make_feature_icon
+        from src.ui.wlpg_icons import _make_feature_icon
 
         act = self.act_show_private_folders
         act.blockSignals(True)
@@ -2985,7 +3002,7 @@ class RibbonToolbar(QWidget):
                 self._apply_slideshow_menu_theme(m, theme_mode)
 
     def _build_slideshow_theme_menu(self) -> QMenu:
-        """Builds the 'Slide show themes' menu with 48x36 preview icons."""
+        """Builds the 'Slide show themes' menu, populating preview icons lazily on first open."""
         menu = QMenu(self)
         menu.setObjectName("SlideshowThemesMenu")
 
@@ -3001,33 +3018,36 @@ class RibbonToolbar(QWidget):
         menu.addAction(header_act)
         self._apply_slideshow_menu_theme(menu, getattr(self, "_current_theme_mode", "wlpg_aero"))
 
-        themes = [
-            ("static", "Static"),
-            ("pan_and_zoom", "Pan and Zoom"),
-            ("polaroid", "Polaroid"),
-            ("cinematic", "Cinematic"),
-            ("fade", "Fade"),
-            ("black_and_white", "Black and White"),
-            ("sepia", "Sepia"),
-        ]
+        def _populate_themes() -> None:
+            if getattr(menu, "_themes_populated", False):
+                return
+            menu._themes_populated = True  # type: ignore[attr-defined]
+            themes = [
+                ("static", "Static"),
+                ("pan_and_zoom", "Pan and Zoom"),
+                ("polaroid", "Polaroid"),
+                ("cinematic", "Cinematic"),
+                ("fade", "Fade"),
+                ("black_and_white", "Black and White"),
+                ("sepia", "Sepia"),
+            ]
+            grp = QActionGroup(menu)
+            grp.setExclusive(True)
+            from src.ui.slideshow_view import make_slideshow_theme_icon
 
-        grp = QActionGroup(menu)
-        grp.setExclusive(True)
+            for tid, label in themes:
+                act = menu.addAction(make_slideshow_theme_icon(tid), label)
+                act.setCheckable(True)
+                act.setData(tid)
+                grp.addAction(act)
+                if hasattr(self, "_slideshow_theme_actions"):
+                    self._slideshow_theme_actions.append(act)
+                if tid == self.current_slideshow_theme:
+                    act.setChecked(True)
+                act.triggered.connect(lambda _checked=False, t=tid: self._on_slideshow_menu_theme_selected(t))
+            self._apply_slideshow_menu_theme(menu, getattr(self, "_current_theme_mode", "wlpg_aero"))
 
-        from src.ui.slideshow_view import make_slideshow_theme_icon
-
-        for tid, label in themes:
-            icon = make_slideshow_theme_icon(tid)
-            act = menu.addAction(icon, label)
-            act.setCheckable(True)
-            act.setData(tid)
-            grp.addAction(act)
-            if hasattr(self, "_slideshow_theme_actions"):
-                self._slideshow_theme_actions.append(act)
-            if tid == self.current_slideshow_theme:
-                act.setChecked(True)
-            act.triggered.connect(lambda checked, t=tid: self._on_slideshow_menu_theme_selected(t))
-
+        menu.aboutToShow.connect(_populate_themes)
         return menu
 
     def _on_slideshow_menu_theme_selected(self, theme_id: str) -> None:
@@ -4987,93 +5007,180 @@ class RibbonToolbar(QWidget):
             except RuntimeError:
                 pass
 
+    def _finish_contextual_tab(
+        self,
+        tab: QWidget,
+        title: str,
+        *,
+        tab_kind: str = "",
+        install_event_filter: bool = False,
+    ) -> QWidget:
+        """Register a lazily built contextual tab, polish only its menus, and apply active theme."""
+        self.tab_widget.addTab(tab, title)
+        self._set_tab_visible(tab, False)
+        if install_event_filter:
+            tab.installEventFilter(self)
+        is_dark = bool(getattr(self, "_dark_mode", False))
+        theme_mode = getattr(self, "_current_theme_mode", "dark" if is_dark else "wlpg_aero")
+        # Polish only menus belonging to the newly built tab (avoid rescanning the entire ribbon).
+        for m in tab.findChildren(QMenu):
+            self._apply_menu_polish(m)
+        if tab_kind == "duplicates":
+            from src.ui.theme_tokens import get_theme_tokens
+
+            self._apply_duplicates_tab_theme(get_theme_tokens(theme_mode))
+        elif tab_kind == "map":
+            if (
+                hasattr(self, "map_search_box")
+                and self.map_search_box is not None
+                and hasattr(self.map_search_box, "apply_theme_mode")
+            ):
+                self.map_search_box.apply_theme_mode(theme_mode)
+        elif tab_kind in ("crop", "markup"):
+            self._apply_crop_and_markup_theme(is_dark)
+            if tab_kind == "markup":
+                self._apply_markup_tab_theme(is_dark)
+        return tab
+
+    def _ensure_batch_people_tab(self) -> QWidget:
+        if self.tab_batch_people is None:
+            self.tab_batch_people = _ctx_tabs.build_batch_people_tab(self)
+            self._finish_contextual_tab(
+                self.tab_batch_people,
+                "Batch people tagging",
+                tab_kind="batch_people",
+                install_event_filter=True,
+            )
+            if self._pending_batch_labels is not None:
+                m, swap_n, p_n = self._pending_batch_labels
+                self._pending_batch_labels = None
+                self.update_batch_action_labels(m, swap_n, p_n)
+        return self.tab_batch_people
+
+    def _ensure_compare_tab(self) -> QWidget:
+        if self.tab_compare is None:
+            self.tab_compare = _ctx_tabs.build_compare_tab(self)
+            self._finish_contextual_tab(
+                self.tab_compare,
+                "Compare",
+                tab_kind="compare",
+            )
+        return self.tab_compare
+
+    def _ensure_duplicates_tab(self) -> QWidget:
+        if self.tab_duplicates is None:
+            self.tab_duplicates = _ctx_tabs.build_duplicates_tab(self)
+            self._finish_contextual_tab(
+                self.tab_duplicates,
+                "Duplicates",
+                tab_kind="duplicates",
+            )
+            if self._pending_dup_scope_label is not None:
+                lbl = self._pending_dup_scope_label
+                self._pending_dup_scope_label = None
+                self.set_duplicates_scope_label(lbl)
+            if self._pending_dup_view_mode is not None:
+                vm = self._pending_dup_view_mode
+                self._pending_dup_view_mode = None
+                self.set_duplicates_view_mode(vm)
+            self.update_duplicates_state(
+                scanning=self._dup_scanning,
+                marked_count=self._pending_dup_marked_count,
+            )
+        return self.tab_duplicates
+
+    def _ensure_map_tab(self) -> QWidget:
+        if self.tab_map is None:
+            pending_filters = self._pending_map_filters
+            self._pending_map_filters = None
+            self.tab_map = _ctx_tabs.build_map_tab(self)
+            self._finish_contextual_tab(
+                self.tab_map,
+                "Map",
+                tab_kind="map",
+                install_event_filter=True,
+            )
+            if pending_filters is not None:
+                yrs, ppl = pending_filters
+                self.populate_map_filters(yrs, ppl)
+            else:
+                self.populate_map_filters([], [])
+            if self._pending_map_scope is not None:
+                cv, cnt = self._pending_map_scope
+                self._pending_map_scope = None
+                self.set_map_scope_ui(cv, cnt)
+            if self._pending_map_pane_buttons is not None:
+                nav_v, tag_v = self._pending_map_pane_buttons
+                self._pending_map_pane_buttons = None
+                self.sync_map_pane_buttons(nav_v, tag_v)
+            if self._pending_map_style is not None:
+                st = self._pending_map_style
+                self._pending_map_style = None
+                self.sync_map_style_button(st)
+        return self.tab_map
+
+    def _ensure_create_studio_tab(self) -> QWidget:
+        if self.tab_create_studio is None:
+            self.tab_create_studio = _ctx_tabs.build_create_studio_tab(self)
+            self._finish_contextual_tab(
+                self.tab_create_studio,
+                "Create Studio",
+                tab_kind="create_studio",
+            )
+        return self.tab_create_studio
+
+    def _ensure_crop_tab(self) -> QWidget:
+        if self.tab_crop is None:
+            self.tab_crop = _ctx_tabs.build_crop_tab(self)
+            self._finish_contextual_tab(
+                self.tab_crop,
+                "Crop",
+                tab_kind="crop",
+            )
+            if self._pending_crop_sync:
+                payload = dict(self._pending_crop_sync)
+                self._pending_crop_sync.clear()
+                self.sync_crop_state(**payload)
+        return self.tab_crop
+
+    def _ensure_markup_tab(self) -> QWidget:
+        if self.tab_markup is None:
+            self.tab_markup = self._build_markup_tab()
+            self._finish_contextual_tab(
+                self.tab_markup,
+                "Markup",
+                tab_kind="markup",
+            )
+            if self._pending_markup_sync:
+                payload = dict(self._pending_markup_sync)
+                self._pending_markup_sync.clear()
+                self.sync_markup_state(**payload)
+            if self._pending_markup_selection is not None:
+                has_sel, is_txt = self._pending_markup_selection
+                self._pending_markup_selection = None
+                self.set_markup_selection_state(has_sel, is_txt)
+            if self._pending_markup_stamp_text is not None:
+                txt = self._pending_markup_stamp_text
+                self._pending_markup_stamp_text = None
+                self.set_markup_stamp_preview_text(txt)
+        return self.tab_markup
+
+    def ensure_contextual_tab(self, mode: str) -> QWidget | None:
+        """Lazily build and return the contextual ribbon tab for *mode*."""
+        builders = {
+            "batch_people": self._ensure_batch_people_tab,
+            "map": self._ensure_map_tab,
+            "compare": self._ensure_compare_tab,
+            "duplicates": self._ensure_duplicates_tab,
+            "create_studio": self._ensure_create_studio_tab,
+            "markup": self._ensure_markup_tab,
+            "crop": self._ensure_crop_tab,
+        }
+        fn = builders.get(mode)
+        return fn() if fn is not None else None
+
     def _build_batch_people_tab(self) -> QWidget:
-        page = _RibbonPage()
-        hbox = QHBoxLayout(page)
-        hbox.setContentsMargins(4, 2, 4, 2)
-        hbox.setSpacing(4)
-
-        # ---------------------------------------------------------------------
-        # Group 1: Selection
-        # ---------------------------------------------------------------------
-        grp_sel = _RibbonGroupBox("Selection", page)
-        self.btn_batch_select_all = self._make_btn("Select all", "select_all", grp_sel, large=True)
-        self.btn_batch_select_all.setToolTip("Select all face suggestions (Ctrl+A)")
-        self.btn_batch_select_all.clicked.connect(lambda: self.action_triggered.emit("batch_select_all"))
-        grp_sel.content_layout.addWidget(self.btn_batch_select_all)
-        hbox.addWidget(grp_sel)
-
-        # ---------------------------------------------------------------------
-        # Group 2: Actions
-        # ---------------------------------------------------------------------
-        grp_act = _RibbonGroupBox("Actions", page)
-        self.btn_batch_confirm = self._make_btn("Confirm", "check", grp_act, large=True)
-        self.btn_batch_confirm.setToolTip("Confirm selected face tags (Enter)")
-        self.btn_batch_confirm.clicked.connect(lambda: self.action_triggered.emit("batch_confirm"))
-
-        self.btn_batch_reject = self._make_btn("Not this\nperson", "delete", grp_act, large=True)
-        self.btn_batch_reject.setToolTip("Reject suggestion / not this person (Del)")
-        self.btn_batch_reject.clicked.connect(lambda: self.action_triggered.emit("batch_reject"))
-
-        self.btn_batch_tag_as = self._make_btn("Tag as", "tag_as", grp_act, large=True)
-        self.btn_batch_tag_as.setToolTip("Tag selected face(s) as another person...")
-        self.btn_batch_tag_as.clicked.connect(lambda: self.action_triggered.emit("batch_tag_as"))
-
-        self.btn_batch_ignore = self._make_btn("Don't show\nagain", "person_none", grp_act, large=True)
-        self.btn_batch_ignore.setToolTip("Ignore / don't suggest this face again (I)")
-        self.btn_batch_ignore.clicked.connect(lambda: self.action_triggered.emit("batch_ignore"))
-
-        grp_act.content_layout.addWidget(self.btn_batch_confirm)
-        grp_act.content_layout.addWidget(self.btn_batch_reject)
-        grp_act.content_layout.addWidget(self.btn_batch_tag_as)
-        grp_act.content_layout.addWidget(self.btn_batch_ignore)
-        hbox.addWidget(grp_act)
-
-        # ---------------------------------------------------------------------
-        # Group 3: Health & Filter
-        # ---------------------------------------------------------------------
-        grp_health = _RibbonGroupBox("Health & Mode", page)
-        v_modes = QVBoxLayout()
-        v_modes.setContentsMargins(0, 0, 0, 0)
-        v_modes.setSpacing(1)
-
-        self.btn_batch_mode_sugg = self._make_btn("Suggestions", "batch_people", grp_health, large=False, checkable=True)
-        self.btn_batch_mode_sugg.setChecked(True)
-        self.btn_batch_mode_sugg.setToolTip("View pending face recognition suggestions")
-        self.btn_batch_mode_sugg.clicked.connect(lambda: self._on_batch_mode_clicked("suggestions"))
-
-        self.btn_batch_mode_outliers = self._make_btn("Review Outliers", "warning", grp_health, large=False, checkable=True)
-        self.btn_batch_mode_outliers.setToolTip("Review potential mis-tagged faces or visual outliers")
-        self.btn_batch_mode_outliers.clicked.connect(lambda: self._on_batch_mode_clicked("outliers"))
-
-        self.btn_batch_mode_boxless = self._make_btn("Missing Face Boxes", "tag", grp_health, large=False, checkable=True)
-        self.btn_batch_mode_boxless.setToolTip("Review photos with person tags missing face bounding boxes")
-        self.btn_batch_mode_boxless.clicked.connect(lambda: self._on_batch_mode_clicked("boxless"))
-
-        v_modes.addWidget(self.btn_batch_mode_sugg)
-        v_modes.addWidget(self.btn_batch_mode_outliers)
-        v_modes.addWidget(self.btn_batch_mode_boxless)
-        grp_health.content_layout.addLayout(v_modes)
-
-        self.btn_batch_options = self._make_btn("Face\nOptions...", "options", grp_health, large=True)
-        self.btn_batch_options.setToolTip("Configure face recognition models and rescan settings...")
-        self.btn_batch_options.clicked.connect(lambda: self.action_triggered.emit("batch_face_options"))
-        grp_health.content_layout.addWidget(self.btn_batch_options)
-        hbox.addWidget(grp_health)
-
-        # ---------------------------------------------------------------------
-        # Group 4: Close
-        # ---------------------------------------------------------------------
-        grp_close = _RibbonGroupBox("Close", page)
-        self.btn_batch_close = self._make_btn("Close", "cross", grp_close, large=True)
-        self.btn_batch_close.setToolTip("Return to Gallery view (Esc)")
-        self.btn_batch_close.clicked.connect(lambda: self.action_triggered.emit("batch_close"))
-        grp_close.content_layout.addWidget(self.btn_batch_close)
-        hbox.addWidget(grp_close)
-
-        hbox.addStretch(1)
-
-        return page
+        return self._ensure_batch_people_tab()
 
     def _on_batch_mode_clicked(self, mode: str) -> None:
         if hasattr(self, "btn_batch_mode_sugg"):
@@ -5092,7 +5199,8 @@ class RibbonToolbar(QWidget):
         person_name: str | None = None,
     ) -> None:
         """Dynamically update Batch People Tagging action button labels & visibility based on mode and selection."""
-        if not hasattr(self, "btn_batch_confirm"):
+        if self.tab_batch_people is None or not hasattr(self, "btn_batch_confirm"):
+            self._pending_batch_labels = (mode, swap_suggested_name, person_name)
             return
         if mode == "outliers":
             # Outlier mode: explicit actions
@@ -5129,623 +5237,32 @@ class RibbonToolbar(QWidget):
 
     @staticmethod
     def _make_compare_icon(kind: str, size: int = 32) -> QIcon:
-        pm = QPixmap(size, size)
-        pm.fill(Qt.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.Antialiasing, True)
-        pen = QPen(QColor("#1E3A5F"), 1.6)
-        fill = QColor("#DCEBFA")
-        p.setPen(pen)
-        p.setBrush(fill)
-        m = max(2, round(size * 4 / 32))
-        w = size - 2 * m
-        h = size - 2 * m
-        if kind == "compare_ab":
-            half = (w - 3) // 2
-            p.drawRoundedRect(m, m, half, h, 2, 2)
-            p.drawRoundedRect(m + half + 3, m, w - half - 3, h, 2, 2)
-            p.setPen(QPen(QColor("#0F6CBD"), 1.6))
-            p.drawLine(m + half + 1, m - 1, m + half + 1, m + h + 1)
-            f = QFont("Segoe UI", max(6, round(size * 8 / 32)), QFont.Weight.Bold)
-            p.setFont(f)
-            p.setPen(QColor("#1E3A5F"))
-            p.drawText(QRectF(m, m, half, h), Qt.AlignmentFlag.AlignCenter, "A")
-            p.drawText(QRectF(m + half + 3, m, w - half - 3, h), Qt.AlignmentFlag.AlignCenter, "B")
-        elif kind == "side_by_side":
-            half = (w - 2) // 2
-            p.drawRoundedRect(m, m, half, h, 2, 2)
-            p.drawRoundedRect(m + half + 2, m, w - half - 2, h, 2, 2)
-        elif kind == "top_bottom":
-            half = (h - 2) // 2
-            p.drawRoundedRect(m, m, w, half, 2, 2)
-            p.drawRoundedRect(m, m + half + 2, w, h - half - 2, 2, 2)
-        elif kind == "three_up":
-            col = (w - 4) // 3
-            p.drawRoundedRect(m, m, col, h, 2, 2)
-            p.drawRoundedRect(m + col + 2, m, col, h, 2, 2)
-            p.drawRoundedRect(m + 2 * (col + 2), m, w - 2 * (col + 2), h, 2, 2)
-        elif kind == "quad":
-            cw = (w - 2) // 2
-            ch = (h - 2) // 2
-            p.drawRoundedRect(m, m, cw, ch, 2, 2)
-            p.drawRoundedRect(m + cw + 2, m, w - cw - 2, ch, 2, 2)
-            p.drawRoundedRect(m, m + ch + 2, cw, h - ch - 2, 2, 2)
-            p.drawRoundedRect(m + cw + 2, m + ch + 2, w - cw - 2, h - ch - 2, 2, 2)
-        elif kind == "wipe":
-            p.drawRoundedRect(m, m, w, h, 2, 2)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#93C5FD"))
-            p.drawRect(m + 1, m + 1, w // 2 - 1, h - 2)
-            cx = m + w // 2
-            p.setPen(QPen(QColor("#0F6CBD"), 2.0))
-            p.drawLine(cx, m - 1, cx, m + h + 1)
-            p.setBrush(QColor("#0F6CBD"))
-            p.drawEllipse(QPointF(cx, m + h * 0.5), 3.5, 3.5)
-        elif kind == "lock_sync":
-            p.drawRoundedRect(4, 9, 11, 14, 2, 2)
-            p.drawRoundedRect(17, 9, 11, 14, 2, 2)
-            p.setPen(QPen(QColor("#0F6CBD"), 2.2))
-            p.drawLine(11, 16, 21, 16)
-        elif kind == "clipping":
-            p.drawRoundedRect(m, m, w, h, 3, 3)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#EF4444"))
-            p.drawEllipse(m + 3, m + 4, 8, 8)
-            p.setBrush(QColor("#2563EB"))
-            p.drawEllipse(m + w - 11, m + h - 12, 8, 8)
-        elif kind == "dark_backdrop":
-            # Half-black / half-white contrast circle
-            r = QRectF(m + 1, m + 1, w - 2, h - 2)
-            p.setPen(QPen(QColor("#334155"), 1.6))
-            p.setBrush(QColor("#FFFFFF"))
-            p.drawEllipse(r)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#111827"))
-            p.drawPie(r, 90 * 16, 180 * 16)
-            p.setPen(QPen(QColor("#334155"), 1.6))
-            p.setBrush(Qt.NoBrush)
-            p.drawEllipse(r)
-        elif kind == "auto_advance":
-            p.drawRoundedRect(m, m + 3, w - 7, h - 6, 2, 2)
-            p.setPen(QPen(QColor("#0F6CBD"), 2.0))
-            p.drawLine(m + 4, size // 2, m + w - 2, size // 2)
-            p.drawLine(m + w - 7, size // 2 - 4, m + w - 2, size // 2)
-            p.drawLine(m + w - 7, size // 2 + 4, m + w - 2, size // 2)
-            p.drawLine(m + w - 1, m + 5, m + w - 1, m + h - 5)
-        elif kind == "swap_panes":
-            p.setPen(QPen(QColor("#0F6CBD"), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            # Top arrow right ->
-            y1 = m + h * 0.34
-            p.drawLine(QPointF(m + 2, y1), QPointF(m + w - 2, y1))
-            p.drawLine(QPointF(m + w - 7, y1 - 4), QPointF(m + w - 2, y1))
-            p.drawLine(QPointF(m + w - 7, y1 + 4), QPointF(m + w - 2, y1))
-            # Bottom arrow left <-
-            y2 = m + h * 0.68
-            p.drawLine(QPointF(m + 2, y2), QPointF(m + w - 2, y2))
-            p.drawLine(QPointF(m + 7, y2 - 4), QPointF(m + 2, y2))
-            p.drawLine(QPointF(m + 7, y2 + 4), QPointF(m + 2, y2))
-        elif kind == "open_editor":
-            p.drawRoundedRect(m, m + 2, w, h - 4, 2, 2)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor("#60A5FA"))
-            p.drawEllipse(QPointF(m + w * 0.3, m + h * 0.42), 2.5, 2.5)
-            p.setBrush(QColor("#0F6CBD"))
-            p.drawPolygon(QPolygonF([
-                QPointF(m + 2, m + h - 3),
-                QPointF(m + w * 0.42, m + h * 0.52),
-                QPointF(m + w * 0.65, m + h * 0.70),
-                QPointF(m + w * 0.80, m + h * 0.48),
-                QPointF(m + w - 2, m + h - 3),
-            ]))
-        elif kind == "histogram":
-            p.drawRoundedRect(m, m + 2, w, h - 4, 2, 2)
-            base_y = m + h - 4
-            bars = [0.25, 0.55, 0.85, 0.70, 0.90, 0.45, 0.25]
-            bw = max(2.0, (w - 6.0) / len(bars))
-            cols = ("#EF4444", "#EF4444", "#22C55E", "#22C55E", "#3B82F6", "#3B82F6", "#94A3B8")
-            p.setPen(Qt.NoPen)
-            for idx_b, (bh_ratio, col_hex) in enumerate(zip(bars, cols)):
-                bh = max(2.0, (h - 9.0) * bh_ratio)
-                p.setBrush(QColor(col_hex))
-                p.drawRect(QRectF(m + 3 + idx_b * bw, base_y - bh, max(1.5, bw - 0.8), bh))
-        p.end()
-        return QIcon(pm)
+        return _ctx_tabs.make_compare_icon(kind, size)
 
     def _build_compare_tab(self) -> QWidget:
-        """Contextual 'Compare' Ribbon tab for Multi-Photo Light Table View."""
-        page = _RibbonPage()
-        hbox = QHBoxLayout(page)
-        hbox.setContentsMargins(4, 2, 4, 2)
-        hbox.setSpacing(4)
-
-        # Group 1: Layout
-        self.grp_cmp_layout = _RibbonGroupBox("Layout", page)
-        self.btn_cmp_side = self._make_btn("Side-by-Side", "layout_grid", self.grp_cmp_layout, large=True)
-        self.btn_cmp_side.setProperty("_compare_icon_kind", "side_by_side")
-        self.btn_cmp_side.setIcon(self._make_compare_icon("side_by_side"))
-        self.btn_cmp_side.setToolTip("Side-by-Side (2-Up)\nDisplay two photos next to each other in vertical split panes.")
-        self.btn_cmp_side.clicked.connect(lambda: self.action_triggered.emit("compare_layout_side"))
-
-        self.btn_cmp_top_bot = self._make_btn("Top / Bottom", "layout_grid", self.grp_cmp_layout, large=True)
-        self.btn_cmp_top_bot.setProperty("_compare_icon_kind", "top_bottom")
-        self.btn_cmp_top_bot.setIcon(self._make_compare_icon("top_bottom"))
-        self.btn_cmp_top_bot.setToolTip("Top / Bottom (2-Up)\nStack two photos vertically—ideal for wide panoramas or landscape shots.")
-        self.btn_cmp_top_bot.clicked.connect(lambda: self.action_triggered.emit("compare_layout_top_bottom"))
-
-        self.btn_cmp_3up = self._make_btn("3-Up", "layout_grid", self.grp_cmp_layout, large=True)
-        self.btn_cmp_3up.setProperty("_compare_icon_kind", "three_up")
-        self.btn_cmp_3up.setIcon(self._make_compare_icon("three_up"))
-        self.btn_cmp_3up.setToolTip("3-Up\nDisplay three photos side-by-side simultaneously.")
-        self.btn_cmp_3up.clicked.connect(lambda: self.action_triggered.emit("compare_layout_3up"))
-
-        self.btn_cmp_quad = self._make_btn("2x2 Quad", "layout_grid", self.grp_cmp_layout, large=True)
-        self.btn_cmp_quad.setProperty("_compare_icon_kind", "quad")
-        self.btn_cmp_quad.setIcon(self._make_compare_icon("quad"))
-        self.btn_cmp_quad.setToolTip("2×2 Quad (4-Up)\nDisplay up to four photos in a 2×2 light-table grid.")
-        self.btn_cmp_quad.clicked.connect(lambda: self.action_triggered.emit("compare_layout_quad"))
-
-        self.btn_cmp_wipe = self._make_btn("Wipe\nSlider", "layout_grid", self.grp_cmp_layout, large=True)
-        self.btn_cmp_wipe.setProperty("_compare_icon_kind", "wipe")
-        self.btn_cmp_wipe.setIcon(self._make_compare_icon("wipe"))
-        self.btn_cmp_wipe.setToolTip(
-            "Before / After Wipe Slider\nOverlay Slot A and Slot B with a draggable curtain divider (double-click to reset to 50%)."
-        )
-        self.btn_cmp_wipe.clicked.connect(lambda: self.action_triggered.emit("compare_layout_wipe"))
-
-        self.btn_cmp_swap = self._make_btn("Swap\nPanes", "rotate_cw", self.grp_cmp_layout, large=True)
-        self.btn_cmp_swap.setProperty("_compare_icon_kind", "swap_panes")
-        self.btn_cmp_swap.setIcon(self._make_compare_icon("swap_panes"))
-        self.btn_cmp_swap.setToolTip("Swap Panes\nSwap the photos in the active panes (A ↔ B, or focused ↔ next in 3-Up/Quad).")
-        self.btn_cmp_swap.clicked.connect(lambda: self.action_triggered.emit("compare_swap_panes"))
-
-        for b in (
-            self.btn_cmp_side,
-            self.btn_cmp_top_bot,
-            self.btn_cmp_3up,
-            self.btn_cmp_quad,
-            self.btn_cmp_wipe,
-            self.btn_cmp_swap,
-        ):
-            self.grp_cmp_layout.content_layout.addWidget(b)
-        self.grp_cmp_layout.adjust_to_content()
-        hbox.addWidget(self.grp_cmp_layout)
-
-        # Group 2: Inspect & Sync
-        self.grp_cmp_inspect = _RibbonGroupBox("Inspect & Sync", page)
-        self.btn_cmp_lock_sync = self._make_btn("Lock Pan\n& Zoom", "fit_window", self.grp_cmp_inspect, large=True, checkable=True)
-        self.btn_cmp_lock_sync.setProperty("_compare_icon_kind", "lock_sync")
-        self.btn_cmp_lock_sync.setIcon(self._make_compare_icon("lock_sync"))
-        self.btn_cmp_lock_sync.setChecked(True)
-        self.btn_cmp_lock_sync.setToolTip(
-            "Lock Pan & Zoom\nWhen enabled, zooming and panning one pane moves all panes together using normalized coordinates.\n"
-            "Tip: Hold Shift while dragging or scrolling to nudge a single pane independently."
-        )
-        self.btn_cmp_lock_sync.clicked.connect(
-            lambda checked: self.action_triggered.emit(f"compare_lock_sync:{1 if checked else 0}")
-        )
-
-        self.btn_cmp_zoom_face = self._make_btn("Zoom to\nFace (Shift+F)", "people_tag", self.grp_cmp_inspect, large=True)
-        self.btn_cmp_zoom_face.setToolTip(
-            "Zoom to Face (Shift+F)\nZoom all panes onto the primary detected face (~45% viewport height).\n"
-            "Press Shift+F again to cycle through multiple detected faces."
-        )
-        self.btn_cmp_zoom_face.clicked.connect(lambda: self.action_triggered.emit("compare_zoom_face"))
-
-        self.btn_cmp_1to1 = self._make_btn("1:1\n(100%)", "actual_size", self.grp_cmp_inspect, large=True)
-        self.btn_cmp_1to1.setToolTip("1:1 Actual Pixels (100%)\nZoom all panes to 100% pixel resolution to check critical focus and noise.")
-        self.btn_cmp_1to1.clicked.connect(lambda: self.action_triggered.emit("compare_zoom_1to1"))
-
-        self.btn_cmp_fit = self._make_btn("Fit to\nPane", "fit_window", self.grp_cmp_inspect, large=True)
-        self.btn_cmp_fit.setToolTip("Fit to Pane\nReset zoom so the entire photo fits inside each pane.")
-        self.btn_cmp_fit.clicked.connect(lambda: self.action_triggered.emit("compare_zoom_fit"))
-
-        self.btn_cmp_peaking = self._make_btn("Focus\nPeaking", "auto_adjust", self.grp_cmp_inspect, large=True, checkable=True)
-        self.btn_cmp_peaking.setToolTip(
-            "Focus Peaking\nOverlay bright green edge-contrast highlights on sharp, in-focus details across all panes."
-        )
-        self.btn_cmp_peaking.clicked.connect(
-            lambda checked: self.action_triggered.emit(f"compare_focus_peaking:{1 if checked else 0}")
-        )
-
-        self.btn_cmp_af_points = self._make_btn("AF Focus\nPoints", "camera", self.grp_cmp_inspect, large=True, checkable=True)
-        self.btn_cmp_af_points.setToolTip(
-            "Show Camera AF Focus Points\nOverlay DSLR / mirrorless MakerNote autofocus boxes on photos that contain camera AF metadata."
-        )
-        self.btn_cmp_af_points.clicked.connect(
-            lambda checked: self.action_triggered.emit(f"compare_af_points:{1 if checked else 0}")
-        )
-
-        self.btn_cmp_clipping = self._make_btn("Clipping\nWarnings", "auto_adjust", self.grp_cmp_inspect, large=True, checkable=True)
-        self.btn_cmp_clipping.setProperty("_compare_icon_kind", "clipping")
-        self.btn_cmp_clipping.setIcon(self._make_compare_icon("clipping"))
-        self.btn_cmp_clipping.setToolTip(
-            "Highlight & Shadow Clipping Warnings\nHighlight blown-out highlights in red and crushed black shadows in blue."
-        )
-        self.btn_cmp_clipping.clicked.connect(
-            lambda checked: self.action_triggered.emit(f"compare_clipping_warnings:{1 if checked else 0}")
-        )
-
-        self.btn_cmp_histogram = self._make_btn("Histogram", "auto_adjust", self.grp_cmp_inspect, large=True, checkable=True)
-        self.btn_cmp_histogram.setProperty("_compare_icon_kind", "histogram")
-        self.btn_cmp_histogram.setIcon(self._make_compare_icon("histogram"))
-        self.btn_cmp_histogram.setToolTip(
-            "Mini RGB Histogram\nShow a compact translucent RGB histogram in the bottom-left corner of each pane."
-        )
-        self.btn_cmp_histogram.clicked.connect(
-            lambda checked: self.action_triggered.emit(f"compare_histogram:{1 if checked else 0}")
-        )
-
-        for b in (
-            self.btn_cmp_lock_sync,
-            self.btn_cmp_zoom_face,
-            self.btn_cmp_1to1,
-            self.btn_cmp_fit,
-            self.btn_cmp_peaking,
-            self.btn_cmp_af_points,
-            self.btn_cmp_clipping,
-            self.btn_cmp_histogram,
-        ):
-            self.grp_cmp_inspect.content_layout.addWidget(b)
-        self.grp_cmp_inspect.adjust_to_content()
-        hbox.addWidget(self.grp_cmp_inspect)
-
-        # Group 3: Select & Cull
-        self.grp_cmp_cull = _RibbonGroupBox("Select & Cull", page)
-        self.btn_cmp_auto_advance = self._make_btn("Auto-\nAdvance", "next", self.grp_cmp_cull, large=True, checkable=True)
-        self.btn_cmp_auto_advance.setProperty("_compare_icon_kind", "auto_advance")
-        self.btn_cmp_auto_advance.setIcon(self._make_compare_icon("auto_advance"))
-        self.btn_cmp_auto_advance.setToolTip(
-            "Auto-Advance Challenger\nWhen a pane is Pinned, rating (1-5) or flagging (Z/X) the other pane automatically advances it to the next candidate."
-        )
-        self.btn_cmp_auto_advance.clicked.connect(
-            lambda checked: self.action_triggered.emit(f"compare_auto_advance:{1 if checked else 0}")
-        )
-
-        self.btn_cmp_edit = self._make_btn("Open Selected\nin Editor", "fine_tune", self.grp_cmp_cull, large=True)
-        self.btn_cmp_edit.setProperty("_compare_icon_kind", "open_editor")
-        self.btn_cmp_edit.setIcon(self._make_compare_icon("open_editor"))
-        self.btn_cmp_edit.setToolTip("Open Selected in Editor\nOpen the focused (or pinned) photo directly in the Photo Editor.")
-        self.btn_cmp_edit.clicked.connect(lambda: self.action_triggered.emit("compare_open_editor"))
-
-        self.btn_cmp_tag_pane = self._make_btn("Tag &\nCaption", "tag_caption_pane", self.grp_cmp_cull, large=True, checkable=True)
-        self.btn_cmp_tag_pane.setChecked(False)
-        self.btn_cmp_tag_pane.setToolTip("Show Tag & Caption Pane\nInspect and edit tags, people, ratings, and captions for the highlighted photo.")
-        self.btn_cmp_tag_pane.toggled.connect(
-            lambda checked: self.action_triggered.emit(f"compare_toggle_tag_pane:{1 if checked else 0}")
-        )
-
-        self.btn_cmp_dark_bg = self._make_btn("Dark\nBackdrop", "fit_window", self.grp_cmp_cull, large=True, checkable=True)
-        self.btn_cmp_dark_bg.setProperty("_compare_icon_kind", "dark_backdrop")
-        self.btn_cmp_dark_bg.setIcon(self._make_compare_icon("dark_backdrop"))
-        self.btn_cmp_dark_bg.setToolTip(
-            "Dark Backdrop (Compare Only)\nToggle a neutral dark studio backdrop for Compare mode without changing the rest of the app's theme."
-        )
-        self.btn_cmp_dark_bg.clicked.connect(
-            lambda checked: self.action_triggered.emit(f"compare_dark_backdrop:{1 if checked else 0}")
-        )
-
-        for b in (self.btn_cmp_auto_advance, self.btn_cmp_edit, self.btn_cmp_tag_pane, self.btn_cmp_dark_bg):
-            self.grp_cmp_cull.content_layout.addWidget(b)
-        self.grp_cmp_cull.adjust_to_content()
-        hbox.addWidget(self.grp_cmp_cull)
-
-        # Group 4: Close (directly to the right, not far right)
-        self.grp_cmp_close = _RibbonGroupBox("Close", page)
-        self.btn_cmp_close = self._make_btn("Close\nCompare (Esc)", "close_file", self.grp_cmp_close, large=True)
-        self.btn_cmp_close.setToolTip("Close Compare (Esc)\nExit Compare mode and return to the gallery.")
-        self.btn_cmp_close.clicked.connect(lambda: self.action_triggered.emit("compare_close"))
-        self.grp_cmp_close.content_layout.addWidget(self.btn_cmp_close)
-        self.grp_cmp_close.adjust_to_content()
-        hbox.addWidget(self.grp_cmp_close)
-
-        hbox.addStretch(1)
-
-        return page
+        return self._ensure_compare_tab()
 
     def _build_duplicates_tab(self) -> QWidget:
-        """Contextual 'Duplicates' Ribbon tab for Find Duplicates & Similar Photos."""
-        from PySide6.QtCore import QSettings
-        from PySide6.QtWidgets import QCheckBox
-        from src.ui.theme_tokens import get_theme_tokens
-
-        tok = get_theme_tokens(getattr(self, "_current_theme_mode", "wlpg_aero"))
-        page = _RibbonPage()
-        hbox = QHBoxLayout(page)
-        hbox.setContentsMargins(2, 2, 2, 2)
-        hbox.setSpacing(2)
-
-        # Group 1: Scan
-        self.grp_dup_scan = _RibbonGroupBox("Scan", page)
-        self._dup_scanning = False
-
-        self.btn_dup_scope = self._make_btn("Scope:\nAll Photos ▾", "folder", self.grp_dup_scan, large=True)
-        self.btn_dup_scope._orig_min_w = 96
-        self.btn_dup_scope.setFixedWidth(96)
-        self.btn_dup_scope.setToolTip("Scan Scope\nChoose which photos, folders, or albums to scan.")
-        self.btn_dup_scope.clicked.connect(lambda: self.action_triggered.emit("dup_open_scope_menu"))
-        self.grp_dup_scan.content_layout.addWidget(self.btn_dup_scope)
-
-        checks_col = QWidget(self.grp_dup_scan)
-        checks_v = QVBoxLayout(checks_col)
-        checks_v.setContentsMargins(4, 2, 4, 2)
-        checks_v.setSpacing(2)
-
-        self.btn_dup_exact = QCheckBox("Exact", checks_col)
-        self.btn_dup_exact.setChecked(True)
-        self.btn_dup_exact.setToolTip("Include Exact Copies in Scan\nDetect bit-identical files using size and SHA-256 hash.")
-        self.btn_dup_exact.toggled.connect(lambda c: self.action_triggered.emit(f"dup_toggle_exact:{1 if c else 0}"))
-
-        self.btn_dup_visual = QCheckBox("Similar", checks_col)
-        self.btn_dup_visual.setChecked(True)
-        self.btn_dup_visual.setToolTip(
-            "Include Visually Similar Pairs in Scan\n"
-            "Detect resized, re-compressed, or slightly cropped versions of the same photo."
-        )
-        self.btn_dup_visual.toggled.connect(lambda c: self.action_triggered.emit(f"dup_toggle_visual:{1 if c else 0}"))
-
-        self.btn_dup_bursts = QCheckBox("Bursts", checks_col)
-        self.btn_dup_bursts.setChecked(False)
-        self.btn_dup_bursts.setToolTip("Include Burst Sequences in Scan\nGroup rapid-fire burst shots captured within 2–3 seconds.")
-        self.btn_dup_bursts.toggled.connect(lambda c: self.action_triggered.emit(f"dup_toggle_bursts:{1 if c else 0}"))
-        self.btn_dup_ignore_meta = QCheckBox("Ignore JPEG meta", checks_col)
-        self.btn_dup_ignore_meta.setToolTip("Ignore JPEG EXIF/XMP/IPTC/comment metadata when matching exact copies.")
-        self.btn_dup_ignore_meta.toggled.connect(lambda c: self.action_triggered.emit(f"dup_toggle_ignore_jpeg_meta:{1 if c else 0}"))
-        self.btn_dup_exact.toggled.connect(self.btn_dup_ignore_meta.setEnabled)
-
-        checks_v.addStretch(1)
-        checks_v.addWidget(self.btn_dup_exact)
-        checks_v.addWidget(self.btn_dup_ignore_meta)
-        checks_v.addWidget(self.btn_dup_visual)
-        checks_v.addWidget(self.btn_dup_bursts)
-        checks_v.addStretch(1)
-        self.grp_dup_scan.content_layout.addWidget(checks_col)
-
-        sim_col = QWidget(self.grp_dup_scan)
-        sim_v = QVBoxLayout(sim_col)
-        sim_v.setContentsMargins(6, 2, 6, 2)
-        sim_v.setSpacing(2)
-        sim_v.addStretch(1)
-        self.lbl_dup_sim = QLabel("Similarity: 96%", sim_col)
-        self.lbl_dup_sim.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_dup_sim.setStyleSheet("font-size: 11px; font-weight: 600;")
-        self.slider_dup_sim = QSlider(Qt.Orientation.Horizontal, sim_col)
-        self.slider_dup_sim.setCursor(Qt.SizeHorCursor)
-        self.slider_dup_sim.setRange(65, 98)
-        self.slider_dup_sim.setValue(96)
-        self.slider_dup_sim.setFixedWidth(104)
-        self.slider_dup_sim.setToolTip("Visual Similarity Threshold (65%–98%)\nHigher values require closer visual matches.")
-        self.slider_dup_sim.valueChanged.connect(self._on_dup_similarity_changed)
-        sim_hints = QHBoxLayout()
-        sim_hints.setContentsMargins(0, 0, 0, 0)
-        lbl_loose = QLabel("65%", sim_col)
-        lbl_strict = QLabel("98%", sim_col)
-        sim_hints.addWidget(lbl_loose)
-        sim_hints.addStretch(1)
-        sim_hints.addWidget(lbl_strict)
-        sim_v.addWidget(self.lbl_dup_sim)
-        sim_v.addWidget(self.slider_dup_sim)
-        sim_v.addLayout(sim_hints)
-        sim_v.addStretch(1)
-        self.grp_dup_scan.content_layout.addWidget(sim_col)
-
-        scan_col = QWidget(self.grp_dup_scan)
-        scan_v = QVBoxLayout(scan_col)
-        scan_v.setContentsMargins(4, 2, 4, 2)
-        scan_v.addStretch(1)
-        self.btn_dup_scan = self._make_btn("Scan Now", "duplicates", scan_col, large=False)
-        self.btn_dup_scan.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.btn_dup_scan.setFixedSize(112, 40)
-        self.btn_dup_scan.setIconSize(QSize(24, 24))
-        self.btn_dup_scan.setToolTip("Scan for Duplicates\nRun exact, visual similarity, and burst detection across the selected scope.")
-        self.btn_dup_scan.clicked.connect(self._on_dup_scan_clicked)
-        scan_v.addWidget(self.btn_dup_scan)
-        scan_v.addStretch(1)
-        self.grp_dup_scan.content_layout.addWidget(scan_col)
-
-        # Hidden compatibility attribute for any legacy callers/tests
-        self.btn_dup_stop = self._make_btn("Stop\nScan", "reject", self.grp_dup_scan, large=True)
-        self.btn_dup_stop.setEnabled(False)
-        self.btn_dup_stop.setVisible(False)
-        self.btn_dup_stop.clicked.connect(lambda: self.action_triggered.emit("dup_stop"))
-
-        self.grp_dup_scan.adjust_to_content()
-        hbox.addWidget(self.grp_dup_scan)
-
-        # Group 2: View
-        self.grp_dup_view = _RibbonGroupBox("View", page)
-        self._dup_mode_group = QButtonGroup(self.grp_dup_view)
-        self._dup_mode_group.setExclusive(True)
-
-        self.btn_dup_mode_focus = self._make_btn("Side-by-\nSide", "compare", self.grp_dup_view, large=True, checkable=True)
-        self.btn_dup_mode_focus.setToolTip("Side-by-Side Mode\nInspect one duplicate group at a time with synchronized zoom and pan.")
-        self.btn_dup_mode_focus.setChecked(True)
-        self.btn_dup_mode_focus.clicked.connect(lambda: self.action_triggered.emit("dup_mode:focus"))
-        self._dup_mode_group.addButton(self.btn_dup_mode_focus)
-
-        self.btn_dup_mode_all = self._make_btn("Grid", "layout_grid", self.grp_dup_view, large=True, checkable=True)
-        self.btn_dup_mode_all.setToolTip("Grid Mode\nBrowse all duplicate and burst groups together in a scrolling grid.")
-        self.btn_dup_mode_all.clicked.connect(lambda: self.action_triggered.emit("dup_mode:all"))
-        self._dup_mode_group.addButton(self.btn_dup_mode_all)
-
-        # Hidden compatibility attribute (Compare remains accessible via 'C', triage bar, and context menu)
-        self.btn_dup_compare = self._make_btn("Compare", "compare", self.grp_dup_view, large=True)
-        self.btn_dup_compare.setVisible(False)
-        self.btn_dup_compare.clicked.connect(lambda: self.action_triggered.emit("dup_compare_selected"))
-
-        self.btn_dup_tag_pane = self._make_btn("Info\nPane", "tag_caption_pane", self.grp_dup_view, large=True, checkable=True)
-        self.btn_dup_tag_pane.setChecked(False)
-        self.btn_dup_tag_pane.setToolTip("Show Info Pane\nInspect and edit tags, people, ratings, and captions for the selected duplicate.")
-        self.btn_dup_tag_pane.toggled.connect(
-            lambda checked: self.action_triggered.emit(f"dup_toggle_tag_pane:{1 if checked else 0}")
-        )
-
-        for b in (self.btn_dup_mode_focus, self.btn_dup_mode_all, self.btn_dup_tag_pane):
-            self.grp_dup_view.content_layout.addWidget(b)
-        self.grp_dup_view.adjust_to_content()
-        hbox.addWidget(self.grp_dup_view)
-
-        # Group 3: Organize
-        self.grp_dup_sort = _RibbonGroupBox("Organize", page)
-        self.btn_dup_sort_group = self._make_btn("Sort &\nGroup ▾", "sort", self.grp_dup_sort, large=True)
-        self.btn_dup_sort_group.setMinimumWidth(68)
-        self.btn_dup_sort_group.setToolTip("Sort & Group\nOrganize and sort duplicate groups (also available via right-click in the workspace).")
-        sg_menu = QMenu(self.btn_dup_sort_group)
-        grp_sub = sg_menu.addMenu("Group by")
-        self._dup_group_actions: dict[str, Any] = {}
-        for g_lbl, g_key in (
-            ("None (Flat Feed)", "none"),
-            ("Match Type", "match_type"),
-            ("Folder", "folder"),
-            ("Month taken", "month"),
-        ):
-            act = grp_sub.addAction(g_lbl)
-            act.setCheckable(True)
-            act.setChecked(g_key == "none")
-            act.triggered.connect(lambda _=False, k=g_key: self._on_dup_group_selected(k))
-            self._dup_group_actions[g_key] = act
-
-        sort_sub = sg_menu.addMenu("Sort by")
-        self._dup_sort_actions: dict[str, Any] = {}
-        for s_lbl, s_key in (
-            ("Recoverable Space", "reclaimable"),
-            ("Similarity %", "similarity"),
-            ("Photo Count", "count"),
-            ("Newest Date", "date_desc"),
-            ("Oldest Date", "date_asc"),
-            ("Folder (A–Z)", "folder"),
-        ):
-            act = sort_sub.addAction(s_lbl)
-            act.setCheckable(True)
-            act.setChecked(s_key == "reclaimable")
-            act.triggered.connect(lambda _=False, k=s_key: self._on_dup_sort_selected(k))
-            self._dup_sort_actions[s_key] = act
-
-        sg_menu.addSeparator()
-        act_refresh = sg_menu.addAction("Refresh Scan")
-        act_refresh.triggered.connect(lambda: self.action_triggered.emit("dup_scan"))
-        self.btn_dup_sort_group.clicked.connect(
-            lambda: sg_menu.exec(self.btn_dup_sort_group.mapToGlobal(QPoint(0, self.btn_dup_sort_group.height())))
-        )
-        self.grp_dup_sort.content_layout.addWidget(self.btn_dup_sort_group)
-        self.grp_dup_sort.adjust_to_content()
-        hbox.addWidget(self.grp_dup_sort)
-
-        # Group 4: Clean Up
-        self.grp_dup_clean = _RibbonGroupBox("Clean Up", page)
-        self._dup_rule_short_labels = {
-            "Highest Resolution": "Highest Res",
-            "Largest File": "Largest File",
-            "Oldest Date": "Oldest Date",
-            "Most Metadata": "Most Metadata",
-            "Best Sharpness": "Best Sharpness",
-            "Original Filename": "Original Name",
-        }
-        pick_col = QWidget(self.grp_dup_clean)
-        pick_grid = QGridLayout(pick_col)
-        pick_grid.setContentsMargins(4, 2, 4, 2)
-        pick_grid.setHorizontalSpacing(6)
-        pick_grid.setVerticalSpacing(4)
-
-        lbl_ap = QLabel("Auto-Select:", pick_col)
-        self.btn_dup_autopick = self._make_btn("Select Duplicates", "star", pick_col, large=False)
-        self.btn_dup_autopick.setFixedWidth(142)
-        self.btn_dup_autopick.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.btn_dup_autopick.setToolTip("Auto-Select Duplicates\nTick duplicate copies in the currently visible groups while keeping the best copy.")
-        autopick_menu = QMenu(self.btn_dup_autopick)
-        for rule_label in ("Highest Resolution", "Largest File", "Oldest Date", "Most Metadata", "Best Sharpness", "Original Filename"):
-            act = autopick_menu.addAction(f"Keep {rule_label}")
-            act.triggered.connect(lambda _=False, r=rule_label: self._on_dup_autopick_selected(r))
-        autopick_menu.addSeparator()
-        act_unmark = autopick_menu.addAction("Clear Selection")
-        act_unmark.triggered.connect(lambda: self.action_triggered.emit("dup_unmark_all"))
-        self.btn_dup_autopick.setMenu(autopick_menu)
-
-        saved_meta_mode = str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/dup_metadata_mode", "ask") or "ask")
-        self._dup_meta_short_labels = {
-            "ask": "Ask on Delete",
-            "always": "Auto-Merge",
-            "never": "Don't Merge",
-        }
-        lbl_mm = QLabel("Metadata:", pick_col)
-        self.btn_dup_meta_mode = self._make_btn(
-            self._dup_meta_short_labels.get(saved_meta_mode, "Ask on Delete"),
-            "tag",
-            pick_col,
-            large=False,
-        )
-        self.btn_dup_meta_mode.setFixedWidth(142)
-        self.btn_dup_meta_mode.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.btn_dup_meta_mode.setToolTip(
-            "Metadata Merge Policy\n"
-            "Choose whether unique tags, people, captions, and higher star ratings "
-            "from deleted duplicates are copied onto kept photos."
-        )
-        meta_menu = QMenu(self.btn_dup_meta_mode)
-        for m_lbl, m_key in (
-            ("Ask in Confirmation", "ask"),
-            ("Always Auto-Merge", "always"),
-            ("Do Not Merge", "never"),
-        ):
-            act = meta_menu.addAction(m_lbl)
-            act.triggered.connect(lambda _=False, m=m_key: self._on_dup_meta_mode_selected(m))
-        self.btn_dup_meta_mode.setMenu(meta_menu)
-
-        pick_grid.addWidget(lbl_ap, 0, 0)
-        pick_grid.addWidget(self.btn_dup_autopick, 0, 1)
-        pick_grid.addWidget(lbl_mm, 1, 0)
-        pick_grid.addWidget(self.btn_dup_meta_mode, 1, 1)
-
-        self.btn_dup_backup = self._make_btn("Move\nSelected…", "folder_open", self.grp_dup_clean, large=True)
-        self.btn_dup_backup.setEnabled(False)
-        self.btn_dup_backup.setToolTip(
-            "Move Selected Photos to Folder\n"
-            "Archive all selected duplicate photos to a folder outside your library and remove them from the catalog."
-        )
-        self.btn_dup_backup.clicked.connect(lambda: self.action_triggered.emit("dup_backup"))
-
-        self.btn_dup_recycle = self._make_btn("Delete\nSelected", "recycle_bin", self.grp_dup_clean, large=True)
-        self.btn_dup_recycle.setEnabled(False)
-        self.btn_dup_recycle.setToolTip(
-            "Delete Selected Duplicates\n"
-            "Move all selected duplicate photos to the Windows Recycle Bin while keeping your best originals."
-        )
-        self.btn_dup_recycle.clicked.connect(lambda: self.action_triggered.emit("dup_recycle"))
-
-        for b in (pick_col, self.btn_dup_backup, self.btn_dup_recycle):
-            self.grp_dup_clean.content_layout.addWidget(b)
-        self.grp_dup_clean.adjust_to_content()
-        hbox.addWidget(self.grp_dup_clean)
-
-        # Group 5: Close
-        self.grp_dup_close = _RibbonGroupBox("Close", page)
-        self.btn_dup_close = self._make_btn("Close\nView", "close_file", self.grp_dup_close, large=True)
-        self.btn_dup_close.setToolTip("Close Duplicate Finder (Esc)\nReturn to the photo gallery.")
-        self.btn_dup_close.clicked.connect(lambda: self.action_triggered.emit("dup_close"))
-        self.grp_dup_close.content_layout.addWidget(self.btn_dup_close)
-        self.grp_dup_close.adjust_to_content()
-        hbox.addWidget(self.grp_dup_close)
-
-        self._dup_hint_labels = (lbl_loose, lbl_strict)
-        self._dup_field_labels = (lbl_ap, lbl_mm)
-        self._apply_duplicates_tab_theme(tok)
-        self.update_duplicates_state(scanning=False, marked_count=0)
-
-        hbox.addStretch(1)
-        return page
+        return self._ensure_duplicates_tab()
 
     def _on_dup_scan_clicked(self) -> None:
         self.action_triggered.emit("dup_stop" if getattr(self, "_dup_scanning", False) else "dup_scan")
 
     def set_duplicates_scope_label(self, label: str) -> None:
-        if hasattr(self, "btn_dup_scope"):
-            short = (label or "All Photos").strip()
-            if len(short) > 14:
-                short = short[:13] + "…"
-            self.btn_dup_scope.setText(f"Scope:\n{short} ▾")
-            self.btn_dup_scope._orig_min_w = 96
-            self.btn_dup_scope.setFixedWidth(96)
+        if self.tab_duplicates is None or not hasattr(self, "btn_dup_scope"):
+            self._pending_dup_scope_label = label
+            return
+        short = (label or "All Photos").strip()
+        if len(short) > 14:
+            short = short[:13] + "…"
+        self.btn_dup_scope.setText(f"Scope:\n{short} ▾")
+        self.btn_dup_scope._orig_min_w = 96
+        self.btn_dup_scope.setFixedWidth(96)
 
     def set_duplicates_view_mode(self, mode: str) -> None:
+        if self.tab_duplicates is None:
+            self._pending_dup_view_mode = mode
+            return
         is_all = (mode == "all")
         if hasattr(self, "btn_dup_mode_focus"):
             self.btn_dup_mode_focus.blockSignals(True)
@@ -5757,6 +5274,8 @@ class RibbonToolbar(QWidget):
             self.btn_dup_mode_all.blockSignals(False)
 
     def _apply_duplicates_tab_theme(self, tok: Any) -> None:
+        if self.tab_duplicates is None:
+            return
         for lbl in getattr(self, "_dup_hint_labels", ()):
             lbl.setStyleSheet(f"font-size: 9px; color: {tok.text_secondary}; background: transparent;")
         for lbl in getattr(self, "_dup_field_labels", ()):
@@ -5820,6 +5339,9 @@ class RibbonToolbar(QWidget):
     def update_duplicates_state(self, *, scanning: bool, marked_count: int = 0) -> None:
         """Synchronize contextual Duplicates Ribbon buttons with DuplicateFinderView state."""
         self._dup_scanning = bool(scanning)
+        self._pending_dup_marked_count = int(marked_count)
+        if self.tab_duplicates is None:
+            return
         self._style_dup_scan_button(self._dup_scanning)
         if hasattr(self, "btn_dup_stop"):
             self.btn_dup_stop.setEnabled(self._dup_scanning)
@@ -5832,227 +5354,7 @@ class RibbonToolbar(QWidget):
             self.btn_dup_backup.setEnabled(marked_count > 0)
 
     def _build_map_tab(self) -> QWidget:
-        from src.ui.map_view import _MapLocationSearchBox
-
-        page = _RibbonPage()
-        hbox = QHBoxLayout(page)
-        hbox.setContentsMargins(4, 2, 4, 2)
-        hbox.setSpacing(4)
-
-        # ---------------------------------------------------------------------
-        # Group 1: Location Search
-        # ---------------------------------------------------------------------
-        self.grp_map_location = _RibbonGroupBox("Location Search", page)
-        loc_holder = QWidget(self.grp_map_location)
-        loc_layout = QHBoxLayout(loc_holder)
-        loc_layout.setContentsMargins(4, 0, 4, 0)
-        loc_layout.setSpacing(4)
-
-        self.map_search_box = _MapLocationSearchBox(loc_holder)
-        self.map_search_box.location_chosen.connect(self.map_location_chosen.emit)
-        loc_layout.addWidget(self.map_search_box)
-
-        self.btn_map_search_go = QPushButton("Go", loc_holder)
-        self.btn_map_search_go.setFixedHeight(26)
-        self.btn_map_search_go.setCursor(Qt.PointingHandCursor)
-        self.btn_map_search_go.setToolTip("Search location and fly map there")
-        self.btn_map_search_go.setStyleSheet(
-            "QPushButton { background-color: #0066CC; color: #FFFFFF; border: 1px solid #0055AA; "
-            "border-radius: 3px; padding: 2px 10px; font-family: 'Segoe UI', sans-serif; font-size: 9pt; font-weight: 600; } "
-            "QPushButton:hover { background-color: #004D99; }"
-        )
-        self.btn_map_search_go.clicked.connect(self._on_map_search_go_clicked)
-        loc_layout.addWidget(self.btn_map_search_go)
-
-        self.grp_map_location.content_layout.addWidget(loc_holder, 0, Qt.AlignVCenter)
-        self.grp_map_location.adjust_to_content()
-        hbox.addWidget(self.grp_map_location)
-
-        # ---------------------------------------------------------------------
-        # Group 2: Map Style
-        # ---------------------------------------------------------------------
-        self.grp_map_style = _RibbonGroupBox("Map Style", page)
-        self.map_style_btn_group = QButtonGroup(self)
-        self.map_style_btn_group.setExclusive(True)
-
-        self.btn_map_style_light = self._make_btn(
-            "Clean\n(Light)", "map_light", self.grp_map_style, large=True, checkable=True
-        )
-        self.btn_map_style_light.setChecked(True)
-        self.btn_map_style_light.setToolTip("Clean light road map style")
-        self.btn_map_style_light.clicked.connect(
-            lambda: self.action_triggered.emit("map_style_light")
-        )
-
-        self.btn_map_style_street = self._make_btn(
-            "Street\n(OSM)", "map_street", self.grp_map_style, large=True, checkable=True
-        )
-        self.btn_map_style_street.setToolTip("OpenStreetMap street map layer")
-        self.btn_map_style_street.clicked.connect(
-            lambda: self.action_triggered.emit("map_style_street")
-        )
-
-        self.btn_map_style_satellite = self._make_btn(
-            "Satellite", "map_satellite", self.grp_map_style, large=True, checkable=True
-        )
-        self.btn_map_style_satellite.setToolTip("Satellite aerial imagery layer")
-        self.btn_map_style_satellite.clicked.connect(
-            lambda: self.action_triggered.emit("map_style_satellite")
-        )
-
-        self.btn_map_style_dark = self._make_btn(
-            "Dark", "map_dark", self.grp_map_style, large=True, checkable=True
-        )
-        self.btn_map_style_dark.setToolTip("Dark map style (Carto DarkMatter)")
-        self.btn_map_style_dark.clicked.connect(
-            lambda: self.action_triggered.emit("map_style_dark")
-        )
-
-        for btn in (
-            self.btn_map_style_light,
-            self.btn_map_style_street,
-            self.btn_map_style_satellite,
-            self.btn_map_style_dark,
-        ):
-            self.map_style_btn_group.addButton(btn)
-            self.grp_map_style.content_layout.addWidget(btn)
-        hbox.addWidget(self.grp_map_style)
-
-        # ---------------------------------------------------------------------
-        # Group 3: Map Filter
-        # ---------------------------------------------------------------------
-        self.grp_map_filter = _RibbonGroupBox("Map Filter", page)
-
-        self.btn_map_fit_photos = self._make_btn(
-            "Fit to\nphotos", "fit_photos", self.grp_map_filter, large=True
-        )
-        self.btn_map_fit_photos.setToolTip("Zoom the map to fit plotted photos")
-        self.btn_map_fit_photos.clicked.connect(
-            lambda: self.action_triggered.emit("map_fit_photos")
-        )
-        self.grp_map_filter.content_layout.addWidget(self.btn_map_fit_photos)
-
-        self.btn_map_view_grid = self._make_btn(
-            "View area\nin grid", "view_area_grid", self.grp_map_filter, large=True
-        )
-        self.btn_map_view_grid.setToolTip("Filter the gallery grid to the currently visible map area")
-        self.btn_map_view_grid.clicked.connect(
-            lambda: self.action_triggered.emit("map_view_area_in_grid")
-        )
-        self.grp_map_filter.content_layout.addWidget(self.btn_map_view_grid)
-
-        self._map_filter_year: int | None = None
-        self._map_filter_person_id: int | None = None
-        self._map_filter_min_rating: int | None = None
-        self._map_people_names: dict[int, str] = {}
-
-        map_filter_col = QVBoxLayout()
-        map_filter_col.setContentsMargins(2, 1, 2, 1)
-        map_filter_col.setSpacing(2)
-
-        self.btn_map_filter_year = self._make_tool_btn(
-            "Year: All", "years", self.grp_map_filter, large=False
-        )
-        self.btn_map_filter_year.setCheckable(True)
-        self.btn_map_filter_year.setFixedHeight(22)
-        self.btn_map_filter_year.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.btn_map_filter_year.setMinimumWidth(115)
-        self.btn_map_filter_year.setToolTip("Filter map pins by photo year")
-        self.menu_map_filter_year = QMenu(self.btn_map_filter_year)
-        self.btn_map_filter_year.setMenu(self.menu_map_filter_year)
-        map_filter_col.addWidget(self.btn_map_filter_year)
-
-        self.btn_map_filter_person = self._make_tool_btn(
-            "Person: All", "person", self.grp_map_filter, large=False
-        )
-        self.btn_map_filter_person.setCheckable(True)
-        self.btn_map_filter_person.setFixedHeight(22)
-        self.btn_map_filter_person.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.btn_map_filter_person.setMinimumWidth(115)
-        self.btn_map_filter_person.setToolTip("Filter map pins by tagged person")
-        self.menu_map_filter_person = QMenu(self.btn_map_filter_person)
-        self.btn_map_filter_person.setMenu(self.menu_map_filter_person)
-        map_filter_col.addWidget(self.btn_map_filter_person)
-
-        self.btn_map_filter_rating = self._make_tool_btn(
-            "Rating: Any", "rating", self.grp_map_filter, large=False
-        )
-        self.btn_map_filter_rating.setCheckable(True)
-        self.btn_map_filter_rating.setFixedHeight(22)
-        self.btn_map_filter_rating.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
-        self.btn_map_filter_rating.setMinimumWidth(115)
-        self.btn_map_filter_rating.setToolTip("Filter map pins by star rating")
-        self.menu_map_filter_rating = QMenu(self.btn_map_filter_rating)
-        self.btn_map_filter_rating.setMenu(self.menu_map_filter_rating)
-        map_filter_col.addWidget(self.btn_map_filter_rating)
-
-        self.grp_map_filter.content_layout.addLayout(map_filter_col)
-
-        self.btn_map_scope = self._make_btn(
-            "Entire\nlibrary", "world_map", self.grp_map_filter, large=True, checkable=True
-        )
-        self.btn_map_scope.setToolTip(
-            "Toggle between mapping only the active Grid view (Folder / Album / Search) or the Entire Library"
-        )
-        self.btn_map_scope.toggled.connect(self._on_map_scope_toggled)
-        self.grp_map_filter.content_layout.addWidget(self.btn_map_scope)
-
-        self.btn_map_clear_filters = self._make_btn(
-            "Clear\nfilters", "clear_filters", self.grp_map_filter, large=True
-        )
-        self.btn_map_clear_filters.setToolTip(
-            "Clear active Year, Person, Rating, and Current view filters on the map"
-        )
-        self.btn_map_clear_filters.setEnabled(False)
-        self.btn_map_clear_filters.clicked.connect(self.clear_map_filters)
-        self.grp_map_filter.content_layout.addWidget(self.btn_map_clear_filters)
-
-        self.populate_map_filters([], [])
-        self.grp_map_filter.adjust_to_content()
-        hbox.addWidget(self.grp_map_filter)
-
-        # ---------------------------------------------------------------------
-        # Group 4: Panes
-        # ---------------------------------------------------------------------
-        self.grp_map_panes = _RibbonGroupBox("Panes", page)
-
-        self.btn_map_nav_pane = self._make_btn(
-            "Navigation\npane", "pane_left", self.grp_map_panes, large=True, checkable=True
-        )
-        self.btn_map_nav_pane.setToolTip("Show or hide the Navigation pane (Ctrl+N)")
-        self.btn_map_nav_pane.clicked.connect(
-            lambda: self.action_triggered.emit("toggle_nav_pane")
-        )
-        self.grp_map_panes.content_layout.addWidget(self.btn_map_nav_pane)
-
-        self.btn_map_tag_pane = self._make_btn(
-            "Tag and\ncaption pane", "pane_right", self.grp_map_panes, large=True, checkable=True
-        )
-        self.btn_map_tag_pane.setToolTip("Show or hide the Tag and caption pane (Ctrl+I)")
-        self.btn_map_tag_pane.clicked.connect(
-            lambda: self.action_triggered.emit("toggle_tag_pane")
-        )
-        self.grp_map_panes.content_layout.addWidget(self.btn_map_tag_pane)
-        self.grp_map_panes.adjust_to_content()
-        hbox.addWidget(self.grp_map_panes)
-
-        # ---------------------------------------------------------------------
-        # Group 5: Close (last item, matching Single Image View's Close file)
-        # ---------------------------------------------------------------------
-        self.grp_map_close = _RibbonGroupBox("Close", page)
-        self.btn_map_close = self._make_btn(
-            "Close\nmap", "close_file", self.grp_map_close, large=True
-        )
-        self.btn_map_close.setToolTip("Close World Map and return to Gallery (Esc)")
-        self.btn_map_close.clicked.connect(
-            lambda: self.action_triggered.emit("close_map")
-        )
-        self.grp_map_close.content_layout.addWidget(self.btn_map_close)
-        hbox.addWidget(self.grp_map_close)
-
-        hbox.addStretch(1)
-
-        return page
+        return self._ensure_map_tab()
 
     def _on_map_search_go_clicked(self) -> None:
         if not hasattr(self, "map_search_box"):
@@ -6064,6 +5366,9 @@ class RibbonToolbar(QWidget):
                 self.map_location_search_requested.emit(text)
 
     def sync_map_pane_buttons(self, nav_visible: bool, tag_visible: bool) -> None:
+        if self.tab_map is None:
+            self._pending_map_pane_buttons = (bool(nav_visible), bool(tag_visible))
+            return
         if hasattr(self, "btn_map_nav_pane"):
             self.btn_map_nav_pane.setChecked(bool(nav_visible))
         if hasattr(self, "btn_map_tag_pane"):
@@ -6073,6 +5378,14 @@ class RibbonToolbar(QWidget):
         self, years: list[int], people: list[dict[str, Any]]
     ) -> None:
         """Populate the Map ribbon's Year, Person, and Rating filter menus."""
+        if self.tab_map is None:
+            self._pending_map_filters = (list(years or []), list(people or []))
+            self._map_people_names = {
+                int(p["id"]): str(p["name"]).strip()
+                for p in (people or [])
+                if p.get("id") is not None and (p.get("name") or "").strip()
+            }
+            return
         if hasattr(self, "menu_map_filter_year"):
             self.menu_map_filter_year.clear()
             act_all_years = self.menu_map_filter_year.addAction("All years")
@@ -6176,7 +5489,8 @@ class RibbonToolbar(QWidget):
     def set_map_scope_ui(self, current_view: bool, count: int = 0) -> None:
         """Synchronize the Map Scope toggle button without emitting map_scope_changed."""
         self._map_scope_count = int(count or 0)
-        if not hasattr(self, "btn_map_scope"):
+        if self.tab_map is None or not hasattr(self, "btn_map_scope"):
+            self._pending_map_scope = (bool(current_view), self._map_scope_count)
             return
         self.btn_map_scope.blockSignals(True)
         self.btn_map_scope.setChecked(bool(current_view))
@@ -6188,6 +5502,12 @@ class RibbonToolbar(QWidget):
         """Reset all Map ribbon filters (Year, Person, Rating, and Current view scope)."""
         self.set_map_filter_ui(None, None, None)
         self.map_filters_changed.emit(None, None, None)
+        if self.tab_map is None:
+            if self._pending_map_scope and self._pending_map_scope[0]:
+                self._pending_map_scope = (False, 0)
+                self._map_scope_count = 0
+                self.map_scope_changed.emit(False)
+            return
         if hasattr(self, "btn_map_scope") and self.btn_map_scope.isChecked():
             self.set_map_scope_ui(False, 0)
             self.map_scope_changed.emit(False)
@@ -6204,6 +5524,8 @@ class RibbonToolbar(QWidget):
         self._map_filter_year = int(year) if year is not None else None
         self._map_filter_person_id = int(person_id) if person_id is not None else None
         self._map_filter_min_rating = int(min_rating) if min_rating is not None else None
+        if self.tab_map is None:
+            return
 
         if hasattr(self, "btn_map_filter_year"):
             self.btn_map_filter_year.setText(
@@ -6253,6 +5575,9 @@ class RibbonToolbar(QWidget):
             self.grp_map_filter.adjust_to_content()
 
     def sync_map_style_button(self, style_name: str) -> None:
+        if self.tab_map is None:
+            self._pending_map_style = str(style_name or "")
+            return
         mapping = {
             "clean": getattr(self, "btn_map_style_light", None),
             "light": getattr(self, "btn_map_style_light", None),
@@ -6282,20 +5607,13 @@ class RibbonToolbar(QWidget):
             self.tab_widget.tabBar().setTabVisible(idx, visible)
 
     def _build_create_studio_tab(self) -> QWidget:
-        """Contextual Ribbon tab dynamically populated for active Create Studio workspaces."""
-        page = _RibbonPage()
-        self._create_studio_hbox = QHBoxLayout(page)
-        self._create_studio_hbox.setContentsMargins(4, 2, 4, 2)
-        self._create_studio_hbox.setSpacing(4)
-        self._create_studio_buttons: list[QToolButton] = []
-        self._create_studio_action_btns: dict[str, QToolButton] = {}
-        self._create_studio_groups: list[QWidget] = []
-        return page
+        return self._ensure_create_studio_tab()
 
     def configure_create_studio_tab(
         self, title: str, actions: Sequence[Any], *, include_save: bool = True, cancel_label: str = "Cancel"
     ) -> None:
         """Populate contextual Create Studio tab with Close (Save/Cancel) and tool action groups."""
+        self._ensure_create_studio_tab()
         idx = self.tab_widget.indexOf(self.tab_create_studio)
         if idx >= 0:
             self.tab_widget.setTabText(idx, title or "Create Studio")
@@ -6373,6 +5691,8 @@ class RibbonToolbar(QWidget):
 
     def sync_create_studio_action_states(self, states: dict[str, dict[str, Any]]) -> None:
         """Synchronize enabled/checked/text state of contextual Create Studio ribbon buttons."""
+        if self.tab_create_studio is None:
+            return
         for aid, st in (states or {}).items():
             btn = self._create_studio_action_btns.get(aid)
             if btn is None:
@@ -6392,304 +5712,7 @@ class RibbonToolbar(QWidget):
                 btn.setIcon(make_wlpg_icon(kind, size))
 
     def _build_crop_tab(self) -> QWidget:
-        """Builds the contextual Crop & Perspective Ribbon tab (Aspect Ratio | Orientation | Straighten & Perspective | Fill | Close)."""
-        from PySide6.QtWidgets import QDoubleSpinBox
-        from src.ui.crop_tool import CropRatioComboBox
-
-        tab = _RibbonPage()
-        h = QHBoxLayout(tab)
-        h.setContentsMargins(4, 2, 4, 2)
-        h.setSpacing(4)
-
-        self._crop_syncing: bool = False
-
-        self._crop_small_themed_buttons: list[tuple[QToolButton, int]] = []
-
-        def _mk_small_btn(label: str, icon_kind: str, tip: str, parent_w: QWidget, *, right_pad: int = 6) -> QToolButton:
-            btn = QToolButton(parent_w)
-            btn.setObjectName("RibbonSmallBtn")
-            btn.setText(label)
-            btn.setIcon(make_wlpg_icon(icon_kind, 16))
-            btn.setIconSize(QSize(16, 16))
-            btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-            btn.setAutoRaise(True)
-            btn.setFixedHeight(22)
-            btn.setToolTip(tip)
-            btn.setProperty("_icon_kind", icon_kind)
-            btn.setProperty("_icon_size", 16)
-            self._all_themed_buttons.append(btn)
-            self._crop_small_themed_buttons.append((btn, right_pad))
-            return btn
-
-        # ── Group 1: Aspect Ratio ────────────────────────────────────────────
-        grp_ratio = _RibbonGroupBox("Aspect Ratio", tab)
-        ratio_w = QWidget(grp_ratio)
-        ratio_v = QVBoxLayout(ratio_w)
-        ratio_v.setContentsMargins(2, 3, 2, 2)
-        ratio_v.setSpacing(6)
-
-        row_r1 = QHBoxLayout()
-        row_r1.setContentsMargins(0, 0, 0, 0)
-        row_r1.setSpacing(4)
-        self.combo_ribbon_crop_ratio = CropRatioComboBox(ratio_w)
-        self.combo_ribbon_crop_ratio.setFixedHeight(24)
-        self.combo_ribbon_crop_ratio.setMinimumWidth(132)
-        self.combo_ribbon_crop_ratio.setMaximumWidth(148)
-        self.combo_ribbon_crop_ratio.setStyleSheet(
-            "QComboBox { background: #FFFFFF; color: #1E293B; border: 1px solid #B8C4D4; "
-            "border-radius: 4px; padding: 1px 22px 1px 7px; font-family: 'Segoe UI'; font-size: 8.5pt; }"
-            "QComboBox:hover { border-color: #60A5FA; }"
-            "QComboBox::drop-down { border: none; width: 18px; }"
-        )
-        self.combo_ribbon_crop_ratio.setToolTip("Crop aspect ratio preset")
-        self.combo_ribbon_crop_ratio.currentTextChanged.connect(
-            lambda txt: self.crop_ratio_text_changed.emit(txt) if not self._crop_syncing else None
-        )
-        row_r1.addWidget(self.combo_ribbon_crop_ratio)
-
-        self.btn_ribbon_crop_del_ratio = QToolButton(ratio_w)
-        self.btn_ribbon_crop_del_ratio.setIcon(make_wlpg_icon("delete", 14))
-        self.btn_ribbon_crop_del_ratio.setIconSize(QSize(14, 14))
-        self.btn_ribbon_crop_del_ratio.setFixedSize(24, 24)
-        self.btn_ribbon_crop_del_ratio.setAutoRaise(True)
-        self.btn_ribbon_crop_del_ratio.setToolTip("Delete selected custom aspect ratio")
-        self.btn_ribbon_crop_del_ratio.setVisible(False)
-        self.btn_ribbon_crop_del_ratio.clicked.connect(self.crop_delete_ratio_requested.emit)
-        row_r1.addWidget(self.btn_ribbon_crop_del_ratio)
-        ratio_v.addLayout(row_r1)
-
-        # Row 2: Swap Aspect button (or Custom W x H spinboxes when Custom is selected)
-        row_r2 = QHBoxLayout()
-        row_r2.setContentsMargins(0, 0, 0, 0)
-        row_r2.setSpacing(4)
-        self.btn_ribbon_crop_swap = _mk_small_btn(
-            "Swap Aspect", "swap_ratio",
-            "Swap crop box orientation between Portrait and Landscape (X)",
-            ratio_w,
-        )
-        self.btn_ribbon_crop_swap.setFixedHeight(24)
-        self.btn_ribbon_crop_swap.clicked.connect(self.crop_swap_ratio_requested.emit)
-        row_r2.addWidget(self.btn_ribbon_crop_swap)
-
-        self.ribbon_crop_custom_wrap = QWidget(ratio_w)
-        cw_h = QHBoxLayout(self.ribbon_crop_custom_wrap)
-        cw_h.setContentsMargins(0, 0, 0, 0)
-        cw_h.setSpacing(3)
-        self.spin_ribbon_crop_w = QDoubleSpinBox(self.ribbon_crop_custom_wrap)
-        self.spin_ribbon_crop_w.setRange(0.1, 999.0)
-        self.spin_ribbon_crop_w.setDecimals(1)
-        self.spin_ribbon_crop_w.setValue(4.0)
-        self.spin_ribbon_crop_w.setFixedSize(56, 22)
-        self.spin_ribbon_crop_h = QDoubleSpinBox(self.ribbon_crop_custom_wrap)
-        self.spin_ribbon_crop_h.setRange(0.1, 999.0)
-        self.spin_ribbon_crop_h.setDecimals(1)
-        self.spin_ribbon_crop_h.setValue(3.0)
-        self.spin_ribbon_crop_h.setFixedSize(56, 22)
-        cw_h.addWidget(QLabel("W:", self.ribbon_crop_custom_wrap))
-        cw_h.addWidget(self.spin_ribbon_crop_w)
-        cw_h.addWidget(QLabel("× H:", self.ribbon_crop_custom_wrap))
-        cw_h.addWidget(self.spin_ribbon_crop_h)
-        self.spin_ribbon_crop_w.valueChanged.connect(
-            lambda _v: self.crop_custom_ratio_changed.emit(self.spin_ribbon_crop_w.value(), self.spin_ribbon_crop_h.value())
-            if not self._crop_syncing else None
-        )
-        self.spin_ribbon_crop_h.valueChanged.connect(
-            lambda _v: self.crop_custom_ratio_changed.emit(self.spin_ribbon_crop_w.value(), self.spin_ribbon_crop_h.value())
-            if not self._crop_syncing else None
-        )
-        self.ribbon_crop_custom_wrap.setVisible(False)
-        row_r2.addWidget(self.ribbon_crop_custom_wrap)
-        row_r2.addStretch(1)
-        ratio_v.addLayout(row_r2)
-
-        grp_ratio.content_layout.addWidget(ratio_w)
-        h.addWidget(grp_ratio)
-
-        # ── Group 2: Orientation & Grid ──────────────────────────────────────
-        grp_orient = _RibbonGroupBox("Orientation", tab)
-        ori_col = QWidget(grp_orient)
-        ori_v = QVBoxLayout(ori_col)
-        ori_v.setContentsMargins(2, 1, 2, 1)
-        ori_v.setSpacing(2)
-
-        self.btn_ribbon_crop_flip_h = _mk_small_btn("Flip horizontal", "flip_h", "Mirror photo left-to-right", ori_col)
-        self.btn_ribbon_crop_flip_h.setCheckable(True)
-        self.btn_ribbon_crop_flip_h.toggled.connect(
-            lambda c: self.crop_flip_h_toggled.emit(c) if not self._crop_syncing else None
-        )
-        self.btn_ribbon_crop_flip_v = _mk_small_btn("Flip vertical", "flip_v", "Mirror photo top-to-bottom", ori_col)
-        self.btn_ribbon_crop_flip_v.setCheckable(True)
-        self.btn_ribbon_crop_flip_v.toggled.connect(
-            lambda c: self.crop_flip_v_toggled.emit(c) if not self._crop_syncing else None
-        )
-
-        self.btn_ribbon_crop_grid = _mk_small_btn(
-            "Grid: 3×3", "crop_grid", "Choose composition & alignment grid (G)", ori_col, right_pad=18
-        )
-        self.btn_ribbon_crop_grid.setPopupMode(QToolButton.InstantPopup)
-        grid_menu = QMenu(self.btn_ribbon_crop_grid)
-        self._ribbon_crop_grid_actions: dict[str, QAction] = {}
-        for mode_id, label in (
-            ("thirds", "Rule of Thirds (3×3)"),
-            ("fine", "Fine Grid (9×9)"),
-            ("golden", "Golden Ratio"),
-            ("diagonals", "Diagonals"),
-            ("crosshair", "Center Crosshair"),
-            ("none", "No Grid"),
-        ):
-            act = grid_menu.addAction(label)
-            act.setCheckable(True)
-            act.setChecked(mode_id == "thirds")
-            act.triggered.connect(lambda _checked=False, m=mode_id: self.crop_grid_mode_changed.emit(m))
-            self._ribbon_crop_grid_actions[mode_id] = act
-        self.btn_ribbon_crop_grid.setMenu(grid_menu)
-        self._apply_menu_polish(grid_menu)
-
-        ori_v.addWidget(self.btn_ribbon_crop_flip_h, 0, Qt.AlignLeft)
-        ori_v.addWidget(self.btn_ribbon_crop_flip_v, 0, Qt.AlignLeft)
-        ori_v.addWidget(self.btn_ribbon_crop_grid, 0, Qt.AlignLeft)
-        grp_orient.content_layout.addWidget(ori_col)
-        h.addWidget(grp_orient)
-
-        # ── Group 3: Straighten & Perspective ────────────────────────────────
-        grp_geo = _RibbonGroupBox("Straighten & Perspective", tab)
-        geo_w = QWidget(grp_geo)
-        geo_grid = QGridLayout(geo_w)
-        geo_grid.setContentsMargins(4, 0, 4, 0)
-        geo_grid.setHorizontalSpacing(6)
-        geo_grid.setVerticalSpacing(2)
-
-        def _make_geo_slider(min_v: int, max_v: int, tip: str, on_val, on_start, on_end) -> tuple[QSlider, QLabel]:
-            sl = QSlider(Qt.Horizontal, geo_w)
-            sl.setRange(min_v, max_v)
-            sl.setValue(0)
-            sl.setFixedWidth(124)
-            sl.setFixedHeight(20)
-            sl.setCursor(Qt.SizeHorCursor)
-            sl.setToolTip(tip)
-            sl.valueChanged.connect(lambda v: on_val(v) if not self._crop_syncing else None)
-            sl.sliderPressed.connect(on_start)
-            sl.sliderReleased.connect(on_end)
-            lbl = QLabel("0", geo_w)
-            lbl.setFixedWidth(38)
-            lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            return sl, lbl
-
-        # Row 0: Straighten
-        lbl_str = QLabel("Straighten:", geo_w)
-        self.sl_ribbon_straighten, self.lbl_ribbon_straighten = _make_geo_slider(
-            -150, 150,
-            "Rotate photo (-15° to +15°). Double-click to reset to 0°.",
-            lambda v: (self.lbl_ribbon_straighten.setText(f"{v / 10.0:.1f}°"), self.crop_straighten_changed.emit(v / 10.0)),
-            self.crop_straighten_drag_started.emit,
-            self.crop_straighten_drag_ended.emit,
-        )
-        self.lbl_ribbon_straighten.setText("0.0°")
-        self.btn_ribbon_straighten_line = _mk_small_btn(
-            "Line", "straighten_line", "Draw a line along a horizon or vertical edge to level", geo_w, right_pad=6
-        )
-        self.btn_ribbon_straighten_line.setCheckable(True)
-        self.btn_ribbon_straighten_line.toggled.connect(
-            lambda c: self.crop_straighten_line_toggled.emit(c) if not self._crop_syncing else None
-        )
-        geo_grid.addWidget(lbl_str, 0, 0)
-        geo_grid.addWidget(self.sl_ribbon_straighten, 0, 1)
-        geo_grid.addWidget(self.lbl_ribbon_straighten, 0, 2)
-        geo_grid.addWidget(self.btn_ribbon_straighten_line, 0, 3, Qt.AlignLeft)
-
-        # Row 1: Vertical Perspective
-        lbl_pv = QLabel("Vertical:", geo_w)
-        self.sl_ribbon_persp_v, self.lbl_ribbon_persp_v = _make_geo_slider(
-            -100, 100,
-            "Vertical perspective / keystone correction (-100 to +100). Double-click to reset.",
-            lambda v: (self.lbl_ribbon_persp_v.setText(f"{v:+d}" if v != 0 else "0"), self.crop_perspective_v_changed.emit(float(v))),
-            self.crop_perspective_drag_started.emit,
-            self.crop_perspective_drag_ended.emit,
-        )
-        self.btn_ribbon_persp_auto = _mk_small_btn(
-            "Auto", "perspective_auto", "Auto-level horizon & converging verticals (click arrow for modes)", geo_w, right_pad=18
-        )
-        self.btn_ribbon_persp_auto.setPopupMode(QToolButton.MenuButtonPopup)
-        self.btn_ribbon_persp_auto.clicked.connect(lambda: self.crop_auto_perspective_requested.emit("vertical"))
-        auto_menu = QMenu(self.btn_ribbon_persp_auto)
-        auto_menu.addAction("Auto Vertical + Horizon", lambda: self.crop_auto_perspective_requested.emit("vertical"))
-        auto_menu.addAction("Auto Straighten Only", lambda: self.crop_auto_perspective_requested.emit("straighten"))
-        auto_menu.addAction("Auto Full Perspective", lambda: self.crop_auto_perspective_requested.emit("full"))
-        self.btn_ribbon_persp_auto.setMenu(auto_menu)
-        self._apply_menu_polish(auto_menu)
-        geo_grid.addWidget(lbl_pv, 1, 0)
-        geo_grid.addWidget(self.sl_ribbon_persp_v, 1, 1)
-        geo_grid.addWidget(self.lbl_ribbon_persp_v, 1, 2)
-        geo_grid.addWidget(self.btn_ribbon_persp_auto, 1, 3, Qt.AlignLeft)
-
-        # Row 2: Horizontal Perspective
-        lbl_ph = QLabel("Horizontal:", geo_w)
-        self.sl_ribbon_persp_h, self.lbl_ribbon_persp_h = _make_geo_slider(
-            -100, 100,
-            "Horizontal perspective correction (-100 to +100). Double-click to reset.",
-            lambda v: (self.lbl_ribbon_persp_h.setText(f"{v:+d}" if v != 0 else "0"), self.crop_perspective_h_changed.emit(float(v))),
-            self.crop_perspective_drag_started.emit,
-            self.crop_perspective_drag_ended.emit,
-        )
-        self.btn_ribbon_guided_upright = _mk_small_btn(
-            "Guided", "straighten_line", "Guided Upright: drag 2-4 vertical or horizontal lines along edges", geo_w, right_pad=6
-        )
-        self.btn_ribbon_guided_upright.setCheckable(True)
-        self.btn_ribbon_guided_upright.toggled.connect(
-            lambda c: self.crop_guided_upright_toggled.emit(c) if not self._crop_syncing else None
-        )
-        self.btn_ribbon_geo_reset = _mk_small_btn(
-            "Reset", "crop_reset", "Reset Straighten, Perspective, and Flip to neutral", geo_w, right_pad=6
-        )
-        self.btn_ribbon_geo_reset.clicked.connect(self.crop_reset_geometry_requested.emit)
-        row2_btns = QHBoxLayout()
-        row2_btns.setContentsMargins(0, 0, 0, 0)
-        row2_btns.setSpacing(3)
-        row2_btns.addWidget(self.btn_ribbon_guided_upright)
-        row2_btns.addWidget(self.btn_ribbon_geo_reset)
-        geo_grid.addWidget(lbl_ph, 2, 0)
-        geo_grid.addWidget(self.sl_ribbon_persp_h, 2, 1)
-        geo_grid.addWidget(self.lbl_ribbon_persp_h, 2, 2)
-        geo_grid.addLayout(row2_btns, 2, 3, Qt.AlignLeft)
-
-        # Double-click individual sliders or readouts to reset that slider to 0
-        for w_dbl in (
-            self.sl_ribbon_straighten, self.lbl_ribbon_straighten,
-            self.sl_ribbon_persp_v, self.lbl_ribbon_persp_v,
-            self.sl_ribbon_persp_h, self.lbl_ribbon_persp_h,
-        ):
-            w_dbl.installEventFilter(self)
-
-        grp_geo.content_layout.addWidget(geo_w)
-        h.addWidget(grp_geo)
-
-        # ── Group 4: Fill ────────────────────────────────────────────────────
-        grp_fill = _RibbonGroupBox("Fill", tab)
-        self.btn_ribbon_crop_ai_expand = self._make_btn("AI\nExpand", "ai_expand", grp_fill, large=True)
-        self.btn_ribbon_crop_ai_expand.setToolTip(
-            "Fill empty rotated/perspective wedges or expanded margins using LaMa AI"
-        )
-        self.btn_ribbon_crop_ai_expand.setCheckable(True)
-        self.btn_ribbon_crop_ai_expand.toggled.connect(
-            lambda c: self.crop_ai_expand_toggled.emit(c) if not self._crop_syncing else None
-        )
-        grp_fill.content_layout.addWidget(self.btn_ribbon_crop_ai_expand)
-        h.addWidget(grp_fill)
-
-        # ── Group 5: Close ───────────────────────────────────────────────────
-        grp_close = _RibbonGroupBox("Close", tab)
-        self.btn_ribbon_crop_apply = self._make_btn("Apply\ncrop", "crop_apply", grp_close, large=True)
-        self.btn_ribbon_crop_apply.setToolTip("Apply crop, straighten & perspective (Enter)")
-        self.btn_ribbon_crop_apply.clicked.connect(self.crop_apply_requested.emit)
-        self.btn_ribbon_crop_cancel = self._make_btn("Cancel\ncrop", "close_file", grp_close, large=True)
-        self.btn_ribbon_crop_cancel.setToolTip("Cancel crop & perspective changes (Esc)")
-        self.btn_ribbon_crop_cancel.clicked.connect(self.crop_cancel_requested.emit)
-        grp_close.content_layout.addWidget(self.btn_ribbon_crop_apply)
-        grp_close.content_layout.addWidget(self.btn_ribbon_crop_cancel)
-        h.addWidget(grp_close)
-
-        h.addStretch(1)
-        return tab
+        return self._ensure_crop_tab()
 
     def sync_crop_state(
         self,
@@ -6713,7 +5736,29 @@ class RibbonToolbar(QWidget):
         will_fill: bool | None = None,
     ) -> None:
         """Synchronizes contextual Crop Ribbon controls from SingleMediaViewer without feedback loops."""
-        if not hasattr(self, "tab_crop"):
+        if self.tab_crop is None:
+            incoming = {
+                "ratio_items": ratio_items,
+                "ratio_text": ratio_text,
+                "show_delete_ratio": show_delete_ratio,
+                "show_custom_ratio": show_custom_ratio,
+                "custom_w": custom_w,
+                "custom_h": custom_h,
+                "dims_text": dims_text,
+                "flip_h": flip_h,
+                "flip_v": flip_v,
+                "grid_mode": grid_mode,
+                "straighten_deg": straighten_deg,
+                "straighten_line_checked": straighten_line_checked,
+                "guided_upright_checked": guided_upright_checked,
+                "perspective_v": perspective_v,
+                "perspective_h": perspective_h,
+                "ai_expand": ai_expand,
+                "will_fill": will_fill,
+            }
+            for k, v in incoming.items():
+                if v is not None:
+                    self._pending_crop_sync[k] = v
             return
         self._crop_syncing = True
         try:
@@ -6952,14 +5997,14 @@ class RibbonToolbar(QWidget):
             return
 
         if mode == "crop":
+            tab_crop = self._ensure_crop_tab()
             # Keep Single Image View tabs (Edit | Create | View) alongside contextual Crop tab
             self._set_tab_visible(self.tab_edit, True)
             self._set_tab_visible(self.tab_create, True)
             self._set_tab_visible(self.tab_view, True)
             self._set_tab_visible(tab_crop, True)
             self._set_edit_tab_mode("viewer")
-            if tab_crop is not None:
-                self.tab_widget.setCurrentWidget(tab_crop)
+            self.tab_widget.setCurrentWidget(tab_crop)
             for tab in (self.tab_home, self.tab_find, tab_map, tab_batch, tab_compare, tab_duplicates, tab_studio, tab_markup):
                 self._set_tab_visible(tab, False)
             if hasattr(self, "scope_bar") and self.scope_bar is not None:
@@ -6991,14 +6036,14 @@ class RibbonToolbar(QWidget):
             return
 
         if mode == "markup":
+            tab_markup = self._ensure_markup_tab()
             # Keep Single Image View tabs (Edit | Create | View) alongside contextual Markup tab
             self._set_tab_visible(self.tab_edit, True)
             self._set_tab_visible(self.tab_create, True)
             self._set_tab_visible(self.tab_view, True)
             self._set_tab_visible(tab_markup, True)
             self._set_edit_tab_mode("viewer")
-            if tab_markup is not None:
-                self.tab_widget.setCurrentWidget(tab_markup)
+            self.tab_widget.setCurrentWidget(tab_markup)
             for tab in (self.tab_home, self.tab_find, tab_map, tab_batch, tab_compare, tab_duplicates, tab_studio, tab_crop):
                 self._set_tab_visible(tab, False)
             if hasattr(self, "scope_bar") and self.scope_bar is not None:
@@ -7032,9 +6077,9 @@ class RibbonToolbar(QWidget):
             return
 
         if mode == "create_studio":
+            tab_studio = self._ensure_create_studio_tab()
             self._set_tab_visible(tab_studio, True)
-            if tab_studio is not None:
-                self.tab_widget.setCurrentWidget(tab_studio)
+            self.tab_widget.setCurrentWidget(tab_studio)
             for tab in (self.tab_home, self.tab_edit, self.tab_find, self.tab_create, self.tab_view, tab_map, tab_batch, tab_compare, tab_duplicates, tab_markup, tab_crop):
                 self._set_tab_visible(tab, False)
             if hasattr(self, "scope_bar") and self.scope_bar is not None:
@@ -7046,9 +6091,9 @@ class RibbonToolbar(QWidget):
             return
 
         if mode == "duplicates":
+            tab_duplicates = self._ensure_duplicates_tab()
             self._set_tab_visible(tab_duplicates, True)
-            if tab_duplicates is not None:
-                self.tab_widget.setCurrentWidget(tab_duplicates)
+            self.tab_widget.setCurrentWidget(tab_duplicates)
             for tab in (self.tab_home, self.tab_edit, self.tab_find, self.tab_create, self.tab_view, tab_map, tab_batch, tab_compare, tab_studio, tab_markup, tab_crop):
                 self._set_tab_visible(tab, False)
             if hasattr(self, "scope_bar") and self.scope_bar is not None:
@@ -7058,9 +6103,9 @@ class RibbonToolbar(QWidget):
             return
 
         if mode == "compare":
+            tab_compare = self._ensure_compare_tab()
             self._set_tab_visible(tab_compare, True)
-            if tab_compare is not None:
-                self.tab_widget.setCurrentWidget(tab_compare)
+            self.tab_widget.setCurrentWidget(tab_compare)
             for tab in (self.tab_home, self.tab_edit, self.tab_find, self.tab_create, self.tab_view, tab_map, tab_batch, tab_duplicates, tab_studio, tab_markup, tab_crop):
                 self._set_tab_visible(tab, False)
             if hasattr(self, "scope_bar") and self.scope_bar is not None:
@@ -7070,9 +6115,9 @@ class RibbonToolbar(QWidget):
             return
 
         if mode == "batch_people":
+            tab_batch = self._ensure_batch_people_tab()
             self._set_tab_visible(tab_batch, True)
-            if tab_batch is not None:
-                self.tab_widget.setCurrentWidget(tab_batch)
+            self.tab_widget.setCurrentWidget(tab_batch)
             for tab in (self.tab_home, self.tab_edit, self.tab_find, self.tab_create, self.tab_view, tab_map, tab_compare, tab_duplicates, tab_studio, tab_markup, tab_crop):
                 self._set_tab_visible(tab, False)
             if hasattr(self, "scope_bar") and self.scope_bar is not None:
@@ -7082,9 +6127,9 @@ class RibbonToolbar(QWidget):
             return
 
         if mode == "map":
+            tab_map = self._ensure_map_tab()
             self._set_tab_visible(tab_map, True)
-            if tab_map is not None:
-                self.tab_widget.setCurrentWidget(tab_map)
+            self.tab_widget.setCurrentWidget(tab_map)
             for tab in (self.tab_home, self.tab_edit, self.tab_find, self.tab_create, self.tab_view, tab_batch, tab_compare, tab_duplicates, tab_studio, tab_markup, tab_crop):
                 self._set_tab_visible(tab, False)
             self.set_active_view_button("map")
@@ -7295,13 +6340,12 @@ class RibbonToolbar(QWidget):
             if hasattr(btn, "_theme_mode"):
                 btn._theme_mode = "aero"
             btn.update()
+        self._apply_crop_and_markup_theme(False)
         self._apply_markup_tab_theme(False)
-        if hasattr(self, "_flyout"):
-            self._flyout.apply_theme("wlpg_aero")
         self._apply_file_menu_stylesheet(False)
         self._apply_popup_themes(getattr(self, "_current_theme_mode", "wlpg_aero"))
         if hasattr(self, "_flyout"):
-            self._flyout.apply_theme("modern")
+            self._flyout.apply_theme("wlpg_aero")
 
     def _apply_corner_buttons_theme(self, is_dark: bool) -> None:
         """Keep ribbon corner buttons transparent at rest with crisp high-contrast cog, help (?) & chevron."""
@@ -7556,9 +6600,9 @@ class RibbonToolbar(QWidget):
         self._has_applied_theme_once = True
         if hasattr(self, "tab_widget") and self.tab_widget.tabBar():
             self.tab_widget.tabBar().update()
-        if hasattr(self, "map_search_box") and hasattr(self.map_search_box, "apply_theme_mode"):
+        if hasattr(self, "map_search_box") and self.map_search_box is not None and hasattr(self.map_search_box, "apply_theme_mode"):
             self.map_search_box.apply_theme_mode(tok.name)
-        if hasattr(self, "_apply_duplicates_tab_theme"):
+        if self.tab_duplicates is not None and hasattr(self, "_apply_duplicates_tab_theme"):
             self._apply_duplicates_tab_theme(tok)
         if hasattr(self, "_flyout"):
             self._flyout.apply_theme(tok.name)
@@ -7588,11 +6632,10 @@ class RibbonToolbar(QWidget):
             if hasattr(btn, "_theme_mode"):
                 btn._theme_mode = "modern"
             btn.update()
+        self._apply_crop_and_markup_theme(False)
         self._apply_markup_tab_theme(False)
-        if hasattr(self, "_flyout"):
-            self._flyout.apply_theme("wlpg_aero")
         self._apply_file_menu_stylesheet(False)
-        self._apply_popup_themes(getattr(self, "_current_theme_mode", "wlpg_aero"))
+        self._apply_popup_themes(getattr(self, "_current_theme_mode", "modern"))
         if hasattr(self, "_flyout"):
             self._flyout.apply_theme("modern")
 

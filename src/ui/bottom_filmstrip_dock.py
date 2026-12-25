@@ -502,6 +502,7 @@ class BottomFilmstripDock(QDockWidget):
         self._pixmap_cache: dict[int, QPixmap] | None = None
         self._thumb_repo: Any = None
         self._hosted_tray: QWidget | None = None
+        self._hosted_basket: QWidget | None = None
         self._syncing_selection = False
         self._active_media_id: int | None = None
         self._last_viewport_width: int = 0
@@ -652,8 +653,17 @@ class BottomFilmstripDock(QDockWidget):
         self.tray_layout.setContentsMargins(6, 2, 6, 4)
         self.tray_layout.setSpacing(0)
 
+        # Page 2: Image Basket Host (mounted lazily by ImageBasketController)
+        self.page_basket = QWidget(self.stack)
+        self.page_basket.setObjectName("BottomBasketHost")
+        self.page_basket.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.basket_layout = QVBoxLayout(self.page_basket)
+        self.basket_layout.setContentsMargins(0, 0, 0, 0)
+        self.basket_layout.setSpacing(0)
+
         self.stack.addWidget(self.page_filmstrip)
         self.stack.addWidget(self.page_tray)
+        self.stack.addWidget(self.page_basket)
 
         self.setWidget(self.container)
         self.setMinimumHeight(92)
@@ -1180,6 +1190,38 @@ class BottomFilmstripDock(QDockWidget):
             self._hosted_tray.setParent(None)
             self._hosted_tray = None
 
+    def set_basket_widget(self, widget: QWidget | None) -> None:
+        """Mount or replace the Page 2 Image Basket widget without touching Pages 0/1."""
+        if widget is self._hosted_basket:
+            return
+        if self._hosted_basket is not None:
+            self.basket_layout.removeWidget(self._hosted_basket)
+            self._hosted_basket.setParent(None)
+            self._hosted_basket = None
+        if widget is None:
+            return
+        self._hosted_basket = widget
+        widget.setParent(self.page_basket)
+        self.basket_layout.addWidget(widget)
+        if hasattr(widget, "apply_theme_mode"):
+            widget.apply_theme_mode(self._theme_name)
+
+    def set_basket_mode(self, height: int = 112) -> None:
+        """Switch bottom dock to Page 2 (Image Basket) with slim bounds."""
+        from PySide6.QtWidgets import QMainWindow
+
+        self.stack.setCurrentIndex(2)
+        if hasattr(self, "_header"):
+            self._header.setVisible(False)
+        self.btn_scroll_left.hide()
+        self.btn_scroll_right.hide()
+        target_h = max(104, min(160, int(height)))
+        self.setMinimumHeight(104)
+        self.setMaximumHeight(160)
+        mw = self.parentWidget()
+        if isinstance(mw, QMainWindow):
+            mw.resizeDocks([self], [target_h], Qt.Orientation.Vertical)
+
     def set_dark_mode(self, is_dark: bool) -> None:
         self.apply_theme_mode("dark" if is_dark else "wlpg_aero")
 
@@ -1226,7 +1268,12 @@ class BottomFilmstripDock(QDockWidget):
             QWidget#BottomTrayHost {{
                 background-color: {tok.bg_surface};
             }}
+            QWidget#BottomBasketHost {{
+                background-color: {tok.bg_surface};
+            }}
             """
         )
         self.lbl_count.setStyleSheet(f"color: {tok.text_secondary}; background: transparent;")
+        if self._hosted_basket is not None and hasattr(self._hosted_basket, "apply_theme_mode"):
+            self._hosted_basket.apply_theme_mode(self._theme_name)
         self.filmstrip_view.viewport().update()

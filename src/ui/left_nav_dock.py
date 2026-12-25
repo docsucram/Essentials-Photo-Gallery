@@ -87,7 +87,6 @@ from PySide6.QtWidgets import (
 
 from src.db.repository import ArrangeMode, CatalogRepository, FilterQuerySpec
 from src.ui import icon_provider
-from src.ui.dialogs import TagMergeConfirmDialog
 from src.ui.icon_provider import make_person_avatar_pixmap, make_wlpg_icon
 from src.ui.theme_tokens import ThemeTokens, get_theme_tokens, left_nav_qss, menu_stylesheet
 
@@ -1185,6 +1184,11 @@ class LeftNavigationDock(QDockWidget):
         self._smart_album_count_cache: dict[int, int] = {}
         self._smart_album_count_gen: int = 0
         self._active_smart_count_workers: set[Any] = set()
+        self._maint_items: dict[str, QTreeWidgetItem] = {}
+        self._maint_count_cache: dict[str, int] = {}
+        self._maint_count_gen: int = 0
+        self._active_maint_count_workers: set[Any] = set()
+        self._async_maintenance_counts: bool | None = None
         self._folder_items: dict[int, QTreeWidgetItem] = {}
         self._tag_items: dict[int, QTreeWidgetItem] = {}
         self._person_items: dict[int, QTreeWidgetItem] = {}
@@ -2539,20 +2543,62 @@ class LeftNavigationDock(QDockWidget):
             maint_group.setData(0, _NODE_PAYLOAD_ROLE, "maintenance_group")
             tok = get_theme_tokens(getattr(self, "_current_theme_mode", "wlpg_aero"))
             maint_group.setIcon(0, _make_maint_icon("broom", 16, color_hex=tok.text_secondary))
-            try:
-                m_summaries = {s["key"]: int(s.get("item_count", 0)) for s in repo.get_library_maintenance_summaries()}
-            except Exception:
-                m_summaries = {}
-            for mdef in enabled_maint:
-                mkey = mdef["key"]
-                mcnt = m_summaries.get(mkey, 0)
-                m_item = QTreeWidgetItem([f"{mdef['name']} ({mcnt})"])
-                m_item.setData(0, _NODE_TYPE_ROLE, "smart_maintenance")
-                m_item.setData(0, _NODE_PAYLOAD_ROLE, mkey)
-                m_item.setIcon(0, _make_maint_icon(mkey, 16, color_hex=tok.text_secondary))
-                if mdef.get("description"):
-                    m_item.setToolTip(0, mdef["description"])
-                maint_group.addChild(m_item)
+            self._maint_items.clear()
+            force_async_maint = getattr(self, "_async_maintenance_counts", None)
+            use_sync_maint = (
+                ("PYTEST_CURRENT_TEST" in os.environ)
+                if force_async_maint is None
+                else (not bool(force_async_maint))
+            )
+            if use_sync_maint:
+                try:
+                    m_summaries = {s["key"]: int(s.get("item_count", 0)) for s in repo.get_library_maintenance_summaries()}
+                except Exception:
+                    m_summaries = {}
+                for mdef in enabled_maint:
+                    mkey = mdef["key"]
+                    mcnt = m_summaries.get(mkey, 0)
+                    self._maint_count_cache[mkey] = mcnt
+                    m_item = QTreeWidgetItem([f"{mdef['name']} ({mcnt})"])
+                    m_item.setData(0, _NODE_TYPE_ROLE, "smart_maintenance")
+                    m_item.setData(0, _NODE_PAYLOAD_ROLE, mkey)
+                    m_item.setIcon(0, _make_maint_icon(mkey, 16, color_hex=tok.text_secondary))
+                    if mdef.get("description"):
+                        m_item.setToolTip(0, mdef["description"])
+                    maint_group.addChild(m_item)
+                    self._maint_items[mkey] = m_item
+            else:
+                for mdef in enabled_maint:
+                    mkey = mdef["key"]
+                    cached_mcnt = self._maint_count_cache.get(mkey)
+                    label = f"{mdef['name']} ({cached_mcnt})" if cached_mcnt is not None else mdef["name"]
+                    m_item = QTreeWidgetItem([label])
+                    m_item.setData(0, _NODE_TYPE_ROLE, "smart_maintenance")
+                    m_item.setData(0, _NODE_PAYLOAD_ROLE, mkey)
+                    m_item.setIcon(0, _make_maint_icon(mkey, 16, color_hex=tok.text_secondary))
+                    if mdef.get("description"):
+                        m_item.setToolTip(0, mdef["description"])
+                    maint_group.addChild(m_item)
+                    self._maint_items[mkey] = m_item
+                if getattr(repo, "engine", None) is not None:
+                    from PySide6.QtCore import QThreadPool
+                    from src.ui.async_ui_workers import LibraryMaintenanceCountsWorker
+
+                    self._maint_count_gen += 1
+                    mgen = self._maint_count_gen
+                    mworker = LibraryMaintenanceCountsWorker(repo.engine, mgen)
+                    mworker.setAutoDelete(False)
+                    mworker.signals.setParent(self)
+                    self._active_maint_count_workers.add(mworker)
+                    mworker.signals.ready.connect(
+                        self._on_maint_counts_ready,
+                        Qt.ConnectionType.QueuedConnection,
+                    )
+                    mworker.signals.finished.connect(
+                        lambda w=mworker: self._retire_maint_count_worker(w),
+                        Qt.ConnectionType.QueuedConnection,
+                    )
+                    QThreadPool.globalInstance().start(mworker)
             self.root_smart_albums.addChild(maint_group)
             maint_group.setExpanded(bool(prev_exp))
             self._maint_group_item = maint_group
@@ -2666,9 +2712,13 @@ class LeftNavigationDock(QDockWidget):
                 worker.setAutoDelete(False)
                 worker.signals.setParent(self)
                 self._active_smart_count_workers.add(worker)
-                worker.signals.ready.connect(self._on_smart_album_counts_ready)
+                worker.signals.ready.connect(
+                    self._on_smart_album_counts_ready,
+                    Qt.ConnectionType.QueuedConnection,
+                )
                 worker.signals.finished.connect(
-                    lambda w=worker: self._retire_smart_count_worker(w)
+                    lambda w=worker: self._retire_smart_count_worker(w),
+                    Qt.ConnectionType.QueuedConnection,
                 )
                 QThreadPool.globalInstance().start(worker)
 
@@ -2692,6 +2742,38 @@ class LeftNavigationDock(QDockWidget):
 
     def _retire_smart_count_worker(self, worker: Any) -> None:
         self._active_smart_count_workers.discard(worker)
+        sig = getattr(worker, "signals", None)
+        if sig is not None:
+            try:
+                sig.deleteLater()
+            except RuntimeError:
+                pass
+
+    def _on_maint_counts_ready(self, generation: int, summaries: list[dict[str, Any]]) -> None:
+        if generation != getattr(self, "_maint_count_gen", 0):
+            return
+        self._updating_tree = True
+        self.tree.blockSignals(True)
+        try:
+            for s in summaries or []:
+                mkey = str(s.get("key") or "")
+                if not mkey:
+                    continue
+                cnt = int(s.get("item_count", 0))
+                self._maint_count_cache[mkey] = cnt
+                item = self._maint_items.get(mkey)
+                if item is not None:
+                    name = str(s.get("name") or item.text(0))
+                    try:
+                        item.setText(0, f"{name} ({cnt})")
+                    except RuntimeError:
+                        pass
+        finally:
+            self.tree.blockSignals(False)
+            self._updating_tree = False
+
+    def _retire_maint_count_worker(self, worker: Any) -> None:
+        self._active_maint_count_workers.discard(worker)
         sig = getattr(worker, "signals", None)
         if sig is not None:
             try:
@@ -2729,22 +2811,31 @@ class LeftNavigationDock(QDockWidget):
         maintenance: dict[str, bool] | None = None,
         emit_signal: bool = True,
     ) -> None:
-        if favourites is not None:
+        changed = False
+        if favourites is not None and bool(favourites) != getattr(self, "_show_smart_favourites", True):
             self._show_smart_favourites = bool(favourites)
-        if picked is not None:
+            changed = True
+        if picked is not None and bool(picked) != getattr(self, "_show_smart_picked", True):
             self._show_smart_picked = bool(picked)
-        if rejected is not None:
+            changed = True
+        if rejected is not None and bool(rejected) != getattr(self, "_show_smart_rejected", True):
             self._show_smart_rejected = bool(rejected)
-        if unflagged is not None:
+            changed = True
+        if unflagged is not None and bool(unflagged) != getattr(self, "_show_smart_unflagged", False):
             self._show_smart_unflagged = bool(unflagged)
-        if recently_added is not None:
+            changed = True
+        if recently_added is not None and bool(recently_added) != getattr(self, "_show_smart_recently_added", True):
             self._show_smart_recently_added = bool(recently_added)
+            changed = True
         if maintenance is not None:
             cur_m = dict(getattr(self, "_show_smart_maint", {}) or {})
             for k, v in maintenance.items():
-                cur_m[str(k)] = bool(v)
+                sk, bv = str(k), bool(v)
+                if cur_m.get(sk) != bv:
+                    cur_m[sk] = bv
+                    changed = True
             self._show_smart_maint = cur_m
-        if getattr(self, "_repo", None) is not None:
+        if changed and getattr(self, "_repo", None) is not None:
             self.refresh_albums_only(self._repo)
         if emit_signal:
             self.builtin_smart_albums_changed.emit()
@@ -4593,6 +4684,8 @@ class LeftNavigationDock(QDockWidget):
             suppress = settings.value("suppress_tag_merge_warning", False, type=bool)
 
             if not suppress:
+                from src.ui.dialogs import TagMergeConfirmDialog
+
                 dlg = TagMergeConfirmDialog(self)
                 if getattr(self, "_auto_tag_merge_decision", None) is not None:
                     res = QDialog.Accepted if self._auto_tag_merge_decision else QDialog.Rejected

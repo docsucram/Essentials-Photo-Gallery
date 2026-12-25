@@ -8,14 +8,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.core.face_matcher import (
-    FaceMatchSuggestion,
-    FaceVectorMatcher,
-    cosine_similarity,
-    deserialize_embedding,
-    normalize_vector,
-    serialize_embedding,
-)
+_FACE_MATCHER_EXPORTS = frozenset({
+    "FaceMatchSuggestion",
+    "FaceVectorMatcher",
+    "cosine_similarity",
+    "deserialize_embedding",
+    "normalize_vector",
+    "serialize_embedding",
+})
 
 __all__ = [
     "FaceMatchSuggestion",
@@ -30,7 +30,11 @@ __all__ = [
 
 
 def __getattr__(name: str) -> Any:
-    """Defer importing heavy OpenCV/skimage-backed FaceEngine until accessed."""
+    """Defer importing heavy NumPy/OpenCV/skimage-backed engines until accessed."""
+    if name in _FACE_MATCHER_EXPORTS:
+        from src.core import face_matcher
+
+        return getattr(face_matcher, name)
     if name in ("DetectedFace", "FaceEngine"):
         from src.core import face_engine
 

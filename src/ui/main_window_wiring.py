@@ -691,6 +691,16 @@ def connect_signals(mw: Any) -> None:
         else None
     )
 
+    mw.sc_basket_toggle = QShortcut(QKeySequence("Shift+B"), mw)
+    mw.sc_basket_toggle.setContext(Qt.ShortcutContext.WindowShortcut)
+    def _on_basket_toggle_shortcut() -> None:
+        from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit)):
+            return
+        mw.toggle_selection_in_basket()
+    mw.sc_basket_toggle.activated.connect(_on_basket_toggle_shortcut)
+
     mw.sc_properties_ret = QShortcut(QKeySequence("Alt+Return"), mw)
     mw.sc_properties_ret.activated.connect(mw.open_file_properties)
     mw.sc_properties_enter = QShortcut(QKeySequence("Alt+Enter"), mw)

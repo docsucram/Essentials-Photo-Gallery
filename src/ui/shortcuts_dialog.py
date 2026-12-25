@@ -62,6 +62,7 @@ SHORTCUT_CATALOG: list[tuple[str, str, str]] = [
     ("Photo Grouping & Organization", "Alt+1 – Alt+9", "Apply assigned Quick-Tag hotkey to selection"),
     ("Photo Grouping & Organization", "F2", "Rename selected file / Batch Rename multi-selection"),
     ("Photo Grouping & Organization", "C", "Open Compare Light Table for selected photos or collapsed photo group"),
+    ("Photo Grouping & Organization", "Shift+B", "Add or remove selected photo(s) from the Image Basket"),
     ("Compare Light Table", "Z / X / F / 0–5", "Pick / Reject / Toggle Favourite / Rate focused pane"),
     ("Compare Light Table", "Shift+F", "Zoom to Face (cycles detected faces)"),
     ("Compare Light Table", "Space / Double-Click Header", "Toggle Solo / Maximize focused pane"),

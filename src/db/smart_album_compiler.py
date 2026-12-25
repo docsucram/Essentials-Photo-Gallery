@@ -374,11 +374,11 @@ def _compile_single_smart_rule(
         col = "lens_model" if raw_field in ("lens", "lens_model") else "film_mode"
         return compile_smart_text_column_rule(alias, col, op, val_str)
 
-    # 17. Folder (recursive subtree by ID, or folder name/path match)
+    # 17. Folder (recursive subtree by ID, leaf folder name match, or folder name/path match)
     if raw_field == "folder":
         if not val_str:
             return None
-        neg = op in ("not_in_folder", "excludes", "is_not")
+        neg = op in ("not_in_folder", "excludes", "is_not", "not_equals", "not_contains")
         if isinstance(val, int) or val_str.isdigit():
             fid = int(val_str)
             sub = (
@@ -389,6 +389,19 @@ def _compile_single_smart_rule(
                 ") SELECT id FROM subfolder_tree)"
             )
             return (f"NOT ({sub})" if neg else sub), [fid]
+        if op in ("equals", "eq", "is", "not_equals", "is_not"):
+            sub = (
+                f"{alias}.folder_id IN ("
+                "SELECT id FROM folders WHERE LOWER(TRIM(COALESCE(name, ''))) = LOWER(TRIM(?)))"
+            )
+            return (f"NOT ({sub})" if neg else sub), [val_str]
+        if op in ("contains", "not_contains"):
+            pat = f"%{_escape_like_term(val_str.lower())}%"
+            sub = (
+                f"{alias}.folder_id IN ("
+                "SELECT id FROM folders WHERE LOWER(COALESCE(name, '')) LIKE ? ESCAPE '\\')"
+            )
+            return (f"NOT ({sub})" if neg else sub), [pat]
         pat = f"%{_escape_like_term(val_str.lower())}%"
         sub = (
             f"{alias}.folder_id IN ("

@@ -2321,19 +2321,19 @@ class AppSettingsDialog(QDialog):
         )
 
 
-# Export dialog and resize helpers live in src/ui/export_dialog.py (re-exported for compatibility).
-from src.ui.export_dialog import (
-    ExportDialog,
-    ResizePhotoDialog,
-    _ResizeWorker,
-    _estimate_resized_file_bytes,
-    _format_bytes_human,
-    _process_single_resize,
-    _resolve_export_filename_stem,
-    _resolve_output_format_and_ext,
-    compute_resize_target,
-    populate_export_menu,
-)
+# Export dialog and resize helpers live in src/ui/export_dialog.py (lazy PEP 562 re-exports).
+_EXPORT_DIALOG_REEXPORTS = frozenset({
+    "ExportDialog",
+    "ResizePhotoDialog",
+    "_ResizeWorker",
+    "_estimate_resized_file_bytes",
+    "_format_bytes_human",
+    "_process_single_resize",
+    "_resolve_export_filename_stem",
+    "_resolve_output_format_and_ext",
+    "compute_resize_target",
+    "populate_export_menu",
+})
 
 
 class UpdateAvailableDialog(QDialog):
@@ -3867,5 +3867,13 @@ def prompt_and_download_semantic_addon(
         QMessageBox.warning(parent, "Download Failed", "Could not download MobileCLIP2-S2 models." + detail)
         return False
     return bool(get_semantic_addon_status().get("installed", False))
+
+
+def __getattr__(name: str) -> Any:
+    if name in _EXPORT_DIALOG_REEXPORTS:
+        from src.ui import export_dialog
+
+        return getattr(export_dialog, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
