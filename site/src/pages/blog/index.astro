@@ -2,44 +2,95 @@
 import { getCollection } from 'astro:content';
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import { withBase } from '../../utils/paths';
+import { estimateReadingTime } from '../../utils/readingTime';
 
 const posts = (
   await getCollection('blog', ({ data }) => data.published && !data.draft)
 ).sort((a, b) => a.data.order - b.data.order);
+
+const featuredPost = posts.find((post) => post.data.featured) ?? posts[0];
+const gridPosts = featuredPost
+  ? posts.filter((post) => post.id !== featuredPost.id)
+  : [];
 ---
 
 <BaseLayout
   title="Blog: Guides & Explainers | Essentials Photo Gallery"
-  description="The founder story and practical guides on migrating from WLPG or Picasa, metadata safety and backups, Quick Preview culling, Smart Search, and optional offline AI add-ons."
+  description="The story behind Essentials Photo Gallery, plus plain-English guides on migrating your archive, metadata safety, search, culling, and optional local add-ons."
   currentPath="/blog/"
 >
   <section class="page-header">
     <div class="container">
       <h1>Blog &amp; Guides</h1>
       <p>
-        The founder story alongside plain-English guides and explainers covering migration from
-        classic Windows photo managers, metadata safety, Quick Preview culling, search syntax, and
-        optional local add-ons.
+        The story behind Essentials Photo Gallery, plus plain-English guides on migrating your
+        archive, metadata safety, search, culling, and optional local add-ons.
       </p>
     </div>
   </section>
 
-  <section class="section">
+  <section class="section section-subtle">
     <div class="container">
-      <div class="card-grid-2">
-        {posts.map((post) => (
-          <article class="blog-card blog-card-subtle">
-            <span class="category-pill">{post.data.category}</span>
-            <h2 class="blog-card-title">
-              <a href={withBase(`/blog/${post.id}/`)}>{post.data.title}</a>
+      {featuredPost && (
+        <article class="blog-featured">
+          <div class="blog-featured-body">
+            <div class="blog-card-meta">
+              <span class="category-pill">Start here · {featuredPost.data.category}</span>
+              <span class="blog-read-time">{estimateReadingTime(featuredPost.body)}</span>
+            </div>
+            <h2 class="blog-featured-title">
+              <a class="blog-card-stretched-link" href={withBase(`/blog/${featuredPost.id}/`)}>
+                {featuredPost.data.title}
+              </a>
             </h2>
-            <p class="blog-card-desc">{post.data.description}</p>
-            <a class="blog-card-link" href={withBase(`/blog/${post.id}/`)}>
-              Read article →
-            </a>
-          </article>
-        ))}
-      </div>
+            <p class="blog-featured-desc">{featuredPost.data.description}</p>
+            <span class="blog-card-link" aria-hidden="true">Read the story →</span>
+          </div>
+          {featuredPost.data.coverImage && (
+            <div class="blog-featured-media">
+              <img
+                src={withBase(featuredPost.data.coverImage)}
+                alt={featuredPost.data.coverAlt || featuredPost.data.title}
+                style={`object-position: ${featuredPost.data.coverPosition}`}
+              />
+            </div>
+          )}
+        </article>
+      )}
+
+      {gridPosts.length > 0 && (
+        <div>
+          <h2 class="blog-grid-heading">Guides &amp; Explainers</h2>
+          <div class="blog-grid-visual">
+            {gridPosts.map((post) => (
+              <article class="blog-card-visual">
+                {post.data.coverImage && (
+                  <div class="blog-card-thumb">
+                    <img
+                      src={withBase(post.data.coverImage)}
+                      alt={post.data.coverAlt || post.data.title}
+                      loading="lazy"
+                      style={`object-position: ${post.data.coverPosition}`}
+                    />
+                  </div>
+                )}
+                <div class="blog-card-visual-body">
+                  <div class="blog-card-meta">
+                    <span class="category-pill">{post.data.category}</span>
+                    <span class="blog-read-time">{estimateReadingTime(post.body)}</span>
+                  </div>
+                  <h3 class="blog-card-title">
+                    <a class="blog-card-stretched-link" href={withBase(`/blog/${post.id}/`)}>
+                      {post.data.title}
+                    </a>
+                  </h3>
+                  <p class="blog-card-desc blog-card-desc-clamp-3">{post.data.description}</p>
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   </section>
 </BaseLayout>

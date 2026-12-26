@@ -12,6 +12,10 @@ const blog = defineCollection({
     published: z.boolean().default(true),
     draft: z.boolean().default(false),
     ogImage: z.string().optional(),
+    coverImage: z.string().optional(),
+    coverAlt: z.string().optional(),
+    coverPosition: z.string().default('center'),
+    featured: z.boolean().default(false),
   }),
 });
 

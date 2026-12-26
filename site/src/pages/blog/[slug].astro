@@ -3,6 +3,7 @@ import { getCollection, render, type CollectionEntry } from 'astro:content';
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import { withBase } from '../../utils/paths';
 import { getLatestRelease } from '../../utils/releases';
+import { estimateReadingTime } from '../../utils/readingTime';
 
 export async function getStaticPaths() {
   const posts = (
@@ -27,6 +28,7 @@ const { post, relatedPosts } = Astro.props;
 const { Content, headings } = await render(post);
 const tocHeadings = headings.filter((h) => h.depth === 2 || h.depth === 3);
 const latestRelease = getLatestRelease();
+const readingTime = estimateReadingTime(post.body);
 
 const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest';
 ---
@@ -46,7 +48,7 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
           <span aria-hidden="true">/</span>
           <span>{post.data.title}</span>
         </nav>
-        <div class="post-category-label">{post.data.category}</div>
+        <div class="post-category-label">{post.data.category} · {readingTime}</div>
         <h1>{post.data.title}</h1>
         <p style="color: var(--ink-secondary); max-width: var(--prose-max); margin-bottom: 0;">
           {post.data.description}

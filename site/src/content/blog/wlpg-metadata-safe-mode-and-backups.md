@@ -6,6 +6,9 @@ order: 2
 published: true
 draft: false
 ogImage: "images/blog/options-save-and-originals.png"
+coverImage: "images/blog/options-save-and-originals.png"
+coverAlt: "Options Save and Originals tab showing the centralised Original Images folder"
+coverPosition: "top center"
 ---
 
 Before trusting any photo manager with a decades-old archive, it helps to know two things: *when does it actually modify files on disk?* and *how easy is it to undo changes or move to another app later?*

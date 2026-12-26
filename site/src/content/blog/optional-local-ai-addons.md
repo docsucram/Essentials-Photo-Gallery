@@ -6,6 +6,9 @@ order: 4
 published: true
 draft: false
 ogImage: "images/blog/options-addons-tab.png"
+coverImage: "images/blog/options-addons-tab.png"
+coverAlt: "Options Add-ons tab listing optional offline AI and ExifTool downloads"
+coverPosition: "top center"
 ---
 
 Not everyone wants gigabytes of AI models bundled into a photo gallery. Essentials Photo Gallery installs lean by default: folder browsing, Visual Timeline, Albums & Smart Albums, World Map, Quick Preview, Compare Mode, the Import Workspace, Duplicate Finder, Gallery Quick Adjustments & Film Looks, non-destructive editing, and Create Studio all work without downloading any extra add-ons.

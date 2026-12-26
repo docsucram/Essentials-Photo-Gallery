@@ -6,6 +6,9 @@ order: 1
 published: true
 draft: false
 ogImage: "images/blog/migration-picasa-import.png"
+coverImage: "images/blog/migration-picasa-import.png"
+coverAlt: "Unified Import from Google Picasa dialog showing discovered folders"
+coverPosition: "top center"
 ---
 
 Switching photo managers when you have years of family photos is stressful, mostly because nobody wants an app reorganising folders, duplicating gigabytes of files, or throwing away old tags and face names.

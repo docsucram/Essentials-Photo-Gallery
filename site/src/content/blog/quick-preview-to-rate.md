@@ -6,6 +6,9 @@ order: 5
 published: true
 draft: false
 ogImage: "images/blog/quick-preview-fullscreen.jpg"
+coverImage: "images/blog/quick-preview-fullscreen.jpg"
+coverAlt: "Fullscreen Quick Preview with top star rating bar and bottom shortcut strip"
+coverPosition: "center"
 ---
 
 Coming back from a trip or event with hundreds of shots can make sorting feel like a chore. Essentials Photo Gallery gives you a few simple ways to rate, flag, and narrow down a folder, starting with mouse clicks and scaling up to a fast fullscreen keyboard workflow.

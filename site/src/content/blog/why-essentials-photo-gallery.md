@@ -6,6 +6,10 @@ order: 0
 published: true
 draft: false
 ogImage: "images/gallery_light_mosaic.jpg"
+featured: true
+coverImage: "images/gallery_light_mosaic.jpg"
+coverAlt: "Essentials Photo Gallery main window in Light Aero theme"
+coverPosition: "top left"
 ---
 
 **Essentials Photo Gallery** is a free, open-source, 64-bit local photo manager for Windows. I built it to bridge the gap left by classics like **Windows Live Photo Gallery (WLPG)** and **Google Picasa**, bringing that straightforward, folder-first workflow up to date for modern libraries and modern hardware.
@@ -16,9 +20,9 @@ Both WLPG and Picasa have been discontinued for a long time, and keeping them li
 
 ![Main Gallery — Light Aero](../../../../docs/images/gallery_light_mosaic.jpg)
 
-## The Gap in Local Photo Software
+## The Gap in Free Local Photo Software
 
-Plenty of people still want their photo archive kept locally, under their own control, without paying a monthly fee to keep their own memories in someone else's cloud. On Windows today, though, every option comes with a noticeable catch:
+Plenty of people still want their photo archive kept locally, under their own control, without paying a monthly fee to keep their own memories in someone else's cloud. On Windows today, though, the **free** local options all come with a noticeable catch:
 
 - **The built-in Microsoft Photos app** is what eventually replaced WLPG, and for opening a single picture it does the job. As a photo manager, however, it has always felt like a major step backwards. Even though Windows File Explorer still exposes star ratings and tags, the Photos app itself lacks proper hierarchical tagging, ratings, local face recognition, serious metadata control, and fast library-wide search. It leans heavily toward OneDrive and basic browsing rather than helping you organise a massive local folder tree.
 - **Self-hosted servers** like **[Immich](https://immich.app/)** are fantastic if you want a Google Photos–style experience across your phone and browser and do not mind running a server. Even so, a web app talking to a server still feels different from a native desktop program reading straight off your local drives.

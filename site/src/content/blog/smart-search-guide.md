@@ -6,6 +6,9 @@ order: 3
 published: true
 draft: false
 ogImage: "images/blog/search-bar-smart-pills.png"
+coverImage: "images/blog/search-bar-smart-pills.png"
+coverAlt: "Smart Search bar with parsed filter pills above the Gallery"
+coverPosition: "top left"
 ---
 
 When a library grows to tens of thousands of photos, scrolling through folders only gets you so far. Essentials Photo Gallery puts plain-English search, structured filters, and a visual date heatmap in one place so you can narrow down a huge archive in seconds.
