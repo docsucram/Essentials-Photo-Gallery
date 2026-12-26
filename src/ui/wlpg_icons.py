@@ -2430,6 +2430,44 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.drawRoundedRect(QRectF(s * 0.28, s * 0.12, s * 0.56, s * 0.60), 1.5, 1.5)
         p.drawRoundedRect(QRectF(s * 0.16, s * 0.28, s * 0.56, s * 0.60), 1.5, 1.5)
 
+    elif kind == "export_html_story":
+        # Glossy Aero browser/story card with play triangle and </> HTML badge
+        p.setPen(QPen(QColor("#35618C"), 1.0))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(QRectF(s * 0.10, s * 0.14, s * 0.72, s * 0.62), 2.0, 2.0)
+        hdr_grad = QLinearGradient(0, s * 0.14, 0, s * 0.30)
+        hdr_grad.setColorAt(0.0, QColor("#5BA4F2"))
+        hdr_grad.setColorAt(1.0, QColor("#1D64B8"))
+        p.setPen(Qt.NoPen)
+        p.setBrush(hdr_grad)
+        p.drawRoundedRect(QRectF(s * 0.10, s * 0.14, s * 0.72, s * 0.16), 2.0, 2.0)
+        p.drawRect(QRectF(s * 0.10, s * 0.22, s * 0.72, s * 0.08))
+        p.setBrush(QColor("#FFFFFF"))
+        dr = max(0.8, s * 0.026)
+        for dx in (0.19, 0.27, 0.35):
+            p.drawEllipse(QPointF(s * dx, s * 0.22), dr, dr)
+        play_grad = QLinearGradient(s * 0.38, s * 0.38, s * 0.58, s * 0.62)
+        play_grad.setColorAt(0.0, QColor("#FB7185"))
+        play_grad.setColorAt(1.0, QColor("#E11D64"))
+        p.setBrush(play_grad)
+        p.drawPolygon(QPolygonF([
+            QPointF(s * 0.38, s * 0.39),
+            QPointF(s * 0.38, s * 0.63),
+            QPointF(s * 0.58, s * 0.51),
+        ]))
+        badge_grad = QLinearGradient(0, s * 0.60, 0, s * 0.88)
+        badge_grad.setColorAt(0.0, QColor("#2563EB"))
+        badge_grad.setColorAt(1.0, QColor("#1E40AF"))
+        p.setPen(QPen(QColor("#FFFFFF"), 1.1))
+        p.setBrush(badge_grad)
+        p.drawRoundedRect(QRectF(s * 0.46, s * 0.60, s * 0.46, s * 0.28), 2.0, 2.0)
+        p.setPen(QPen(QColor("#FFFFFF"), max(1.1, s * 0.055), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawLine(QPointF(s * 0.60, s * 0.68), QPointF(s * 0.53, s * 0.74))
+        p.drawLine(QPointF(s * 0.53, s * 0.74), QPointF(s * 0.60, s * 0.80))
+        p.drawLine(QPointF(s * 0.71, s * 0.66), QPointF(s * 0.67, s * 0.82))
+        p.drawLine(QPointF(s * 0.78, s * 0.68), QPointF(s * 0.85, s * 0.74))
+        p.drawLine(QPointF(s * 0.85, s * 0.74), QPointF(s * 0.78, s * 0.80))
+
     elif kind == "export_all_slides":
         # Stacked photo slides with clean export arrow badge
         p.setPen(QPen(QColor("#6B8EAD"), 1.0))

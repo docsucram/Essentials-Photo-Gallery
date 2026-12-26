@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-APP_VERSION = "0.45.0"
+APP_VERSION = "0.46.0"
 APP_NAME = "Essentials Photo Gallery"
 APP_MUTEX_NAME = "EssentialsPhotoGallery_Mutex"
 GITHUB_RELEASES_API = "https://api.github.com/repos/docsucram/Essentials-Photo-Gallery/releases/latest"
@@ -24,6 +24,7 @@ AUTO_UPDATE_SKIPPED_VER_KEY = "updates/skipped_version"
 
 DEFAULT_UPDATE_FREQUENCY = "weekly"
 UPDATE_FREQUENCY_SECONDS: dict[str, int] = {
+    "startup": 0,
     "daily": 86400,
     "weekly": 604800,
     "monthly": 2592000,
@@ -122,7 +123,7 @@ def load_local_release_notes(
 
 
 def get_update_check_frequency() -> str:
-    """Return the configured startup update check cadence ('daily', 'weekly', or 'monthly')."""
+    """Return the configured startup update check cadence ('startup', 'daily', 'weekly', or 'monthly')."""
     try:
         from PySide6.QtCore import QSettings
 
@@ -165,6 +166,8 @@ def should_run_auto_update_check(
         effective_cooldown = (
             get_update_cooldown_seconds() if cooldown_seconds is None else max(0, int(cooldown_seconds))
         )
+        if effective_cooldown <= 0:
+            return True
         if now_ts is None:
             import time
             now_ts = int(time.time())

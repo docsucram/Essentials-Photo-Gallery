@@ -240,6 +240,7 @@ class ImageBasketWidget(QWidget):
     compare_requested = Signal()
     create_requested = Signal(str)          # "collage" | "panorama" | "photo_fuse" | "slideshow"
     export_dialog_requested = Signal()
+    export_zip_requested = Signal()
     export_preset_requested = Signal(object)
     save_album_requested = Signal()
     batch_rename_requested = Signal()
@@ -427,6 +428,7 @@ class ImageBasketWidget(QWidget):
             menu,
             on_open_dialog=self.export_dialog_requested.emit,
             on_run_preset=lambda preset: self.export_preset_requested.emit(preset),
+            on_export_zip=self.export_zip_requested.emit,
         )
         if not self._suppress_menu_exec:
             pos = self.btn_export.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 2))
@@ -693,6 +695,7 @@ class ImageBasketController(QObject):
         self.widget.compare_requested.connect(self._on_compare_requested)
         self.widget.create_requested.connect(self._on_create_requested)
         self.widget.export_dialog_requested.connect(self._on_export_dialog_requested)
+        self.widget.export_zip_requested.connect(self._on_export_zip_requested)
         self.widget.export_preset_requested.connect(self._on_export_preset_requested)
         self.widget.save_album_requested.connect(self._on_save_album_requested)
         self.widget.batch_rename_requested.connect(self._on_batch_rename_requested)
@@ -967,6 +970,11 @@ class ImageBasketController(QObject):
         ids = self.media_ids()
         if ids and hasattr(self._mw, "open_resize_dialog"):
             self._mw.open_resize_dialog(media_ids=ids)
+
+    def _on_export_zip_requested(self) -> None:
+        ids = self.media_ids()
+        if ids and hasattr(self._mw, "open_resize_dialog"):
+            self._mw.open_resize_dialog(media_ids=ids, zip_output=True)
 
     def _on_export_preset_requested(self, preset: Any) -> None:
         ids = self.media_ids()

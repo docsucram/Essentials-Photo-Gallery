@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPalette, QPen, QPixmap, QPolygonF
+
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QPointF, QRectF
@@ -132,6 +135,24 @@ def tag_someone_popup_qss(tok: ThemeTokens) -> dict[str, str]:
         ),
         "container": f"background: {tok.bg_elevated};",
     }
+
+
+def video_volume_hud_qss(tok: ThemeTokens) -> str:
+    """Return ThemeTokens-styled QSS for the translucent video volume HUD pill."""
+    bg = "rgba(28, 32, 38, 215)" if tok.is_dark else "rgba(245, 249, 255, 232)"
+    border = tok.border_strong or tok.border_subtle
+    return (
+        f"QLabel#VideoVolumeHud {{"
+        f"  background-color: {bg};"
+        f"  color: {tok.text_primary};"
+        f"  border: 1px solid {border};"
+        f"  border-radius: 12px;"
+        f"  padding: 5px 14px;"
+        f"  font-family: 'Segoe UI';"
+        f"  font-size: 10pt;"
+        f"  font-weight: 600;"
+        f"}}"
+    )
 
 
 def video_transport_qss(tok: ThemeTokens) -> tuple[str, str]:
@@ -347,9 +368,24 @@ def floating_toolbar_qss(tok: ThemeTokens) -> dict[str, str]:
             border-color: {tok.danger_hover};
         }}
     """
+    apply_btn = f"""
+        QPushButton {{
+            background: {tok.accent};
+            color: {tok.text_on_accent};
+            font-weight: bold;
+            border: 1px solid {tok.accent_hover};
+            border-radius: {tok.radius_sm + 1}px;
+            padding: 3px 10px;
+            font-size: 11px;
+        }}
+        QPushButton:hover {{
+            background: {tok.accent_hover};
+        }}
+    """
     return {
         "toolbar": toolbar,
         "spot_btn": spot_btn,
+        "apply_btn": apply_btn,
         "delete_ratio": delete_ratio,
         "sep": f"color: {tok.border_subtle}; margin: 2px 2px;",
         "combo_text_color": tok.text_primary,
@@ -385,3 +421,245 @@ def build_af_bracket_path(img_rect: QRectF, area: Any) -> QPainterPath:
     path.lineTo(QPointF(x2, y2))
     path.lineTo(QPointF(x2, y2 - leg_y))
     return path
+
+# Consolidated offline pill, floating toolbar theme, checkerboard & HUD builders
+
+def _make_checkerboard_brush(dark_mode: bool) -> QBrush:
+    tile = QPixmap(16, 16)
+    c1 = QColor("#1E222A") if dark_mode else QColor("#FFFFFF")
+    c2 = QColor("#2A303B") if dark_mode else QColor("#E6E9EE")
+    tile.fill(c1)
+    painter = QPainter(tile)
+    painter.fillRect(0, 0, 8, 8, c2)
+    painter.fillRect(8, 8, 8, 8, c2)
+    painter.end()
+    return QBrush(tile)
+
+
+def _update_cull_hud(self) -> None:
+    hud = getattr(self, "cull_hud", None)
+    if hud is None:
+        return
+    vp = self.graphics_view.viewport()
+    in_canvas_tool = bool(
+        getattr(self, "is_crop_mode", False)
+        or getattr(self, "is_retouch_mode", False)
+        or getattr(self, "is_red_eye_mode", False)
+        or getattr(self, "is_straighten_active", False)
+        or getattr(self, "is_markup_mode", False)
+    )
+    if (
+        self.current_media_id is None
+        or in_canvas_tool
+        or self.media_stack.currentWidget() != self.graphics_view
+        or vp is None
+        or vp.width() < 160
+    ):
+        hud.hide()
+        return
+    is_fav, flag = self._get_current_cull_state()
+    hud_key = (bool(is_fav), int(flag))
+    if getattr(self, "_cull_hud_style_key", None) != hud_key:
+        self._cull_hud_style_key = hud_key
+
+        def _make_hud_icon(kind: str, color_hex: str, filled: bool = False) -> QIcon:
+            pm = QPixmap(32, 32)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            col = QColor(color_hex)
+            pen = QPen(col, 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            p.setPen(pen)
+            p.setBrush(QBrush(col) if filled else Qt.NoBrush)
+            if kind == "heart":
+                path = QPainterPath()
+                path.moveTo(16.0, 26.0)
+                path.cubicTo(6.0, 19.5, 4.5, 11.5, 9.0, 7.5)
+                path.cubicTo(12.2, 4.8, 15.0, 6.8, 16.0, 9.2)
+                path.cubicTo(17.0, 6.8, 19.8, 4.8, 23.0, 7.5)
+                path.cubicTo(27.5, 11.5, 26.0, 19.5, 16.0, 26.0)
+                p.drawPath(path)
+            elif kind == "flag":
+                p.drawLine(8, 5, 8, 27)
+                poly = QPolygonF([QPointF(8, 6), QPointF(25, 10.5), QPointF(8, 16)])
+                p.drawPolygon(poly)
+            elif kind == "flag_rejected":
+                p.setPen(QPen(QColor("#CBD5E1"), 2.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.setBrush(Qt.NoBrush)
+                p.drawLine(8, 5, 8, 27)
+                poly = QPolygonF([QPointF(8, 6), QPointF(25, 10.5), QPointF(8, 16)])
+                p.drawPolygon(poly)
+                slash_pen = QPen(QColor("#EF4444"), 3.0, Qt.SolidLine, Qt.RoundCap)
+                p.setPen(slash_pen)
+                p.drawLine(5, 25, 27, 6)
+            p.end()
+            pm.setDevicePixelRatio(2.0)
+            return QIcon(pm)
+
+        self.btn_hud_fav.setVisible(True)
+        self.btn_hud_fav.setIcon(_make_hud_icon("heart", "#F43F5E" if is_fav else "#CBD5E1", filled=is_fav))
+        if flag == 1:
+            self.btn_hud_flag.setIcon(_make_hud_icon("flag", "#E81123", filled=True))
+            flag_bg = "rgba(232, 17, 35, 48)"
+        elif flag == -1:
+            self.btn_hud_flag.setIcon(_make_hud_icon("flag_rejected", "#CBD5E1", filled=False))
+            flag_bg = "rgba(239, 68, 68, 42)"
+        else:
+            self.btn_hud_flag.setIcon(_make_hud_icon("flag", "#CBD5E1", filled=False))
+            flag_bg = "transparent"
+
+        for btn, active_bg in (
+            (self.btn_hud_fav, "rgba(244, 63, 94, 48)" if is_fav else "transparent"),
+            (self.btn_hud_flag, flag_bg),
+        ):
+            btn.setStyleSheet(
+                f"QPushButton {{ background: {active_bg}; border: none; border-radius: 14px; }}"
+                "QPushButton:hover { background: rgba(255, 255, 255, 36); }"
+            )
+        hud.adjustSize()
+    hud.move(max(14, vp.width() - hud.width() - 14), 14)
+    hud.show()
+    hud.raise_()
+    self._update_filmstrip_toggle()
+
+
+def _update_filmstrip_toggle(self) -> None:
+    mw = getattr(self, "main_window", None) or self.window()
+    enabled = bool(getattr(mw, "_filmstrip_viewer_enabled", False))
+    vbtn = getattr(self, "btn_video_filmstrip", None)
+    if vbtn is not None:
+        vbtn.blockSignals(True)
+        vbtn.setChecked(enabled)
+        vbtn.setToolTip("Hide filmstrip (Ctrl+Shift+F)" if enabled else "Show filmstrip (Ctrl+Shift+F)")
+        vbtn.blockSignals(False)
+    btn = getattr(self, "btn_filmstrip_toggle", None)
+    if btn is None:
+        return
+    vp = self.graphics_view.viewport()
+    in_viewer = (
+        self.isVisible()
+        and self.current_media_id is not None
+        and not self.is_in_edit_mode()
+        and not getattr(self, "_is_playing_live_motion", False)
+        and self.media_stack.currentWidget() == self.graphics_view
+        and vp is not None
+        and vp.width() >= 160
+        and vp.height() >= 120
+    )
+    if not in_viewer:
+        btn.hide()
+        return
+
+    # Attached pull-tab welded flush onto the top of the filmstrip (bridging any QMainWindow dock separator)
+    target_parent = mw if (mw is not None and mw is not self) else vp
+    if btn.parentWidget() is not target_parent:
+        btn.setParent(target_parent)
+
+    from src.ui.theme_tokens import is_dark_theme as _is_dark_theme
+    is_dark = _is_dark_theme(getattr(mw, "current_theme", "dark"))
+    style_key = (is_dark, enabled)
+    if getattr(self, "_filmstrip_toggle_style_key", None) != style_key:
+        self._filmstrip_toggle_style_key = style_key
+        if is_dark:
+            btn.setStyleSheet(
+                "QPushButton { background-color: rgba(27, 30, 36, 240); "
+                "border: 1px solid rgba(100, 116, 139, 110); border-bottom: none; "
+                "border-top-left-radius: 7px; border-top-right-radius: 7px; "
+                "border-bottom-left-radius: 0px; border-bottom-right-radius: 0px; }"
+                "QPushButton:hover { background-color: rgba(42, 48, 60, 252); "
+                "border-color: rgba(148, 163, 184, 180); }"
+            )
+            col = QColor("#E2E8F0")
+        else:
+            btn.setStyleSheet(
+                "QPushButton { background-color: rgba(241, 245, 249, 242); "
+                "border: 1px solid rgba(148, 163, 184, 150); border-bottom: none; "
+                "border-top-left-radius: 7px; border-top-right-radius: 7px; "
+                "border-bottom-left-radius: 0px; border-bottom-right-radius: 0px; }"
+                "QPushButton:hover { background-color: rgba(226, 232, 240, 252); "
+                "border-color: rgba(100, 116, 139, 200); }"
+            )
+            col = QColor("#334155")
+
+        pm = QPixmap(36, 24)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(QPen(col, 2.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        if enabled:
+            # Filmstrip open -> downward collapse chevron (hide)
+            p.drawPolyline([QPointF(11.0, 9.0), QPointF(18.0, 15.5), QPointF(25.0, 9.0)])
+        else:
+            # Filmstrip hidden -> upward expand chevron (show)
+            p.drawPolyline([QPointF(11.0, 15.5), QPointF(18.0, 9.0), QPointF(25.0, 15.5)])
+        p.end()
+        pm.setDevicePixelRatio(2.0)
+
+        btn.blockSignals(True)
+        btn.setChecked(enabled)
+        btn.setIcon(QIcon(pm))
+        btn.setToolTip("Hide filmstrip (Ctrl+Shift+F)" if enabled else "Show filmstrip (Ctrl+Shift+F)")
+        btn.blockSignals(False)
+    if target_parent is mw:
+        vp_bl = vp.mapTo(mw, QPoint(10, vp.height()))
+        dock = getattr(mw, "bottom_dock", None)
+        if dock is not None and dock.isVisible() and dock.height() > 0:
+            dock_top_y = dock.mapTo(mw, QPoint(0, 0)).y()
+            y_pos = max(0, dock_top_y - btn.height() + 1)
+        else:
+            y_pos = max(0, vp_bl.y() - btn.height())
+        btn.move(vp_bl.x(), y_pos)
+    else:
+        btn.move(10, max(0, vp.height() - btn.height()))
+    btn.show()
+    btn.raise_()
+
+
+def _style_offline_pill(self, tok: Any) -> None:
+    bg = tok.banner_info_bg or tok.bg_card
+    border = tok.banner_info_border or tok.warning
+    fg = tok.banner_info_text or tok.text_primary
+    self._offline_pill.setStyleSheet(
+        f"QLabel#ViewerOfflinePreviewPill {{"
+        f"  background-color: {bg}; color: {fg};"
+        f"  border: 1px solid {border}; border-radius: 12px;"
+        f"  padding: 5px 14px; font-size: 9pt; font-weight: 600;"
+        f"}}"
+    )
+
+
+def _apply_floating_toolbar_theme(self, is_dark: bool, theme_name: str | None = None) -> None:
+    from src.ui.media_viewer_theme import floating_toolbar_qss
+    from src.ui.theme_tokens import get_theme_tokens
+
+    tok = get_theme_tokens(theme_name or getattr(self, "_theme_name", None), is_dark=bool(is_dark))
+    theme_key = (tok.name, tok.is_dark)
+    if getattr(self, "_applied_toolbar_theme_key", None) == theme_key:
+        return
+    self._applied_toolbar_theme_key = theme_key
+    styles = floating_toolbar_qss(tok)
+    tb_style = styles["toolbar"]
+    spot_btn_style = styles["spot_btn"]
+    delete_ratio_style = styles["delete_ratio"]
+    sep_style = styles["sep"]
+    combo_text_color = QColor(styles["combo_text_color"])
+
+    if hasattr(self, "crop_toolbar"):
+        self.crop_toolbar.setStyleSheet(tb_style)
+    if hasattr(self, "combo_crop_ratio"):
+        pal = self.combo_crop_ratio.palette()
+        pal.setColor(QPalette.ColorRole.Text, combo_text_color)
+        self.combo_crop_ratio.setPalette(pal)
+    if hasattr(self, "btn_crop_delete_ratio"):
+        self.btn_crop_delete_ratio.setStyleSheet(delete_ratio_style)
+    if hasattr(self, "btn_crop_toolbar_apply") and "apply_btn" in styles:
+        self.btn_crop_toolbar_apply.setStyleSheet(styles["apply_btn"])
+    for sep_w in getattr(self, "_crop_seps", ()):
+        sep_w.setStyleSheet(sep_style)
+    if hasattr(self, "retouch_toolbar"):
+        self.retouch_toolbar.setStyleSheet(tb_style)
+    for b_name in ("btn_spot_retouch", "btn_spot_erase", "btn_spot_red_eye"):
+        btn = getattr(self, b_name, None)
+        if btn is not None:
+            btn.setStyleSheet(spot_btn_style)

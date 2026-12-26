@@ -1148,8 +1148,10 @@ def _sync_single_media_item(
     """
     from src.core.exiftool_service import EXIFTOOL_WRITABLE_EXTS, ExifToolService, get_exiftool_service
 
-    # Never write back un-enriched Stage-1 photo stubs before Step 4b reads disk EXIF/XMP.
+    # Never write back un-enriched Stage-1 photo stubs or offline/missing rows.
     if int(media_detail.get("is_video") or 0) == 0 and media_detail.get("width") is None:
+        return None
+    if int(media_detail.get("is_missing") or 0) == 1 or int(media_detail.get("volume_offline") or 0) == 1:
         return None
     folder_path = media_detail.get("folder_path")
     filename = media_detail.get("filename")
@@ -1463,6 +1465,8 @@ class _AsyncFlushWorker(QRunnable):
                     break
                 mid = int(item["id"])
                 if int(item.get("is_video") or 0) == 0 and item.get("width") is None:
+                    continue
+                if int(item.get("is_missing") or 0) == 1 or int(item.get("volume_offline") or 0) == 1:
                     continue
                 with _TRANSIENT_FAILURE_LOCK:
                     if _TRANSIENT_FAILURE_COUNTS.get(mid, 0) >= _MAX_TRANSIENT_RETRIES:

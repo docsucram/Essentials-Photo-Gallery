@@ -5,6 +5,9 @@ handlers extracted from src/ui/media_viewer.py for Essentials Photo Gallery.
 
 from __future__ import annotations
 
+from PySide6.QtWidgets import QInputDialog
+from src.ui.tag_someone_dialog import TagSomeoneDialog
+
 from typing import Any
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, QStringListModel, Qt, QTimer, Signal
@@ -1709,3 +1712,226 @@ def _position_adjust_toolbar(viewer: Any) -> None:
         top_center_vp = viewer.graphics_view.mapFromScene(QPointF(r.center().x(), r.top()))
         py = max(8, int(top_center_vp.y() - th - 8))
     viewer._adjust_toolbar.move(px, py)
+
+# Consolidated remaining face overlay & retagging handlers
+
+def temporarily_show_face_overlays(self, duration_ms: int = 6000) -> None:
+    """Reveals all face boxes and badges temporarily (e.g. after rescan or tag someone mode)."""
+    if self.is_in_edit_mode():
+        return
+    for item in getattr(self, "_face_overlay_items", []):
+        if not isinstance(item, _FaceHoverRegionItem):
+            item.setVisible(True)
+    if not hasattr(self, "_temp_faces_timer"):
+        self._temp_faces_timer = QTimer(self)
+        self._temp_faces_timer.setSingleShot(True)
+        self._temp_faces_timer.timeout.connect(self._hide_temp_face_overlays)
+    self._temp_faces_timer.start(duration_ms)
+
+
+def _hide_temp_face_overlays(self) -> None:
+    if self.is_in_edit_mode():
+        return
+    if getattr(self, "is_face_tag_mode", False) or getattr(self, "is_face_adjust_mode", False):
+        return
+    popup = getattr(self, "_inline_name_popup", None)
+    if popup is not None and popup.isVisible():
+        return
+    for item in getattr(self, "_face_overlay_items", []):
+        if not isinstance(item, _FaceHoverRegionItem):
+            fid = item.data(1)
+            pid = item.data(0)
+            is_highlighted = (
+                (pid is not None and getattr(self, "_highlighted_person_id", None) == pid)
+                or (fid is not None and getattr(self, "_highlighted_region_id", None) == fid)
+            )
+            if not is_highlighted:
+                item.setVisible(False)
+
+
+def tag_selected_crop_as_face(self, person_name: str | None = None) -> bool:
+    """
+    Converts the current face target box (or drawn crop rectangle) on a static image
+    into normalized [0..1] MP:RegionInfo coordinates and emits face_region_tagged.
+    """
+    if self.current_is_video or self.current_pil_image is None or self.current_media_id is None:
+        return False
+
+    rect: QRectF | None = None
+    if self._face_target_item is not None:
+        rect = self._face_target_item.rect()
+    else:
+        rect = self.scene.get_crop_rect()
+
+    if rect is None or rect.width() < 4 or rect.height() < 4:
+        return False
+
+    w, h = self.current_pil_image.size
+    if w <= 0 or h <= 0:
+        return False
+
+    if person_name is None:
+        name, ok = QInputDialog.getText(self, "Tag a Person", "Enter person's name:")
+        if not ok or not name.strip():
+            return False
+        person_name = name.strip()
+
+    rx = max(0.0, min(1.0, rect.left() / w))
+    ry = max(0.0, min(1.0, rect.top() / h))
+    rw = max(0.0, min(1.0 - rx, rect.width() / w))
+    rh = max(0.0, min(1.0 - ry, rect.height() / h))
+
+    replace_pid = self._face_tag_replace_person_id
+    self.stop_face_tagging_mode()
+    self.scene.clear_crop_rect()
+
+    if replace_pid is not None:
+        mw = getattr(self, "main_window", None) or self.window()
+        repo = getattr(mw, "repo", None)
+        if repo is not None and hasattr(repo, "remove_person_from_media"):
+            try:
+                repo.remove_person_from_media(int(self.current_media_id), int(replace_pid))
+            except Exception:
+                pass
+
+    self.face_region_tagged.emit(int(self.current_media_id), person_name, rx, ry, rw, rh)
+    return True
+
+
+def _on_face_region_dismiss(self, face_id: int) -> None:
+    mw = getattr(self, "main_window", None) or self.window()
+    if hasattr(mw, "_on_dismiss_face_requested"):
+        mw._on_dismiss_face_requested(face_id)
+    elif hasattr(mw, "catalog_repo") and self.current_media_id is not None:
+        mw.catalog_repo.dismiss_face_region(face_id)
+        detail = mw.catalog_repo.get_media_detail(int(self.current_media_id))
+        self.render_face_regions(detail.get("face_regions") or detail.get("people", []))
+    if hasattr(mw, "invalidate_face_crop_ui") and self.current_media_id is not None:
+        mw.invalidate_face_crop_ui(media_id=int(self.current_media_id))
+
+
+def _on_face_region_tag_as_someone_else(
+    self,
+    region_data: dict,
+    person_id: int | None,
+    face_id: int | None = None,
+    screen_pos: QPoint | None = None,
+) -> None:
+    mw = getattr(self, "main_window", None) or self.window()
+    if not hasattr(mw, "catalog_repo") or self.current_media_id is None:
+        return
+    fid = int(face_id or region_data.get("face_id") or region_data.get("region_id") or 0)
+    if not fid and person_id is not None:
+        row = mw.catalog_repo.engine.catalog_conn().execute(
+            "SELECT id FROM media_people WHERE media_id = ? AND (person_id = ? OR suggested_person_id = ?) LIMIT 1;",
+            (int(self.current_media_id), int(person_id), int(person_id)),
+        ).fetchone()
+        if row:
+            fid = int(row["id"])
+
+    people_rows = mw.catalog_repo.get_people_list()
+    tagged_rows = mw.catalog_repo.engine.catalog_conn().execute(
+        "SELECT DISTINCT person_id FROM media_people WHERE media_id = ? AND state = 1 AND person_id IS NOT NULL;",
+        (int(self.current_media_id),),
+    ).fetchall()
+    already_tagged = {int(r["person_id"]) for r in tagged_rows if int(r["person_id"]) != int(person_id or 0)}
+    new_name, new_pid = TagSomeoneDialog.prompt(
+        people_rows, self, pos=screen_pos, title="Tag someone", already_tagged_ids=already_tagged
+    )
+    if not new_name or not new_name.strip():
+        return
+    new_name_clean = new_name.strip()
+    if new_pid is None or new_pid < 0:
+        new_pid = mw.catalog_repo.upsert_person(new_name_clean)
+    rx = float(region_data.get("rect_x") or 0.0)
+    ry = float(region_data.get("rect_y") or 0.0)
+    rw = float(region_data.get("rect_w") or 0.0)
+    rh = float(region_data.get("rect_h") or 0.0)
+    rect = (rx, ry, rw, rh) if rw > 0 and rh > 0 else None
+    if fid > 0:
+        mw.catalog_repo.assign_person_to_face(fid, new_pid)
+    else:
+        if person_id:
+            mw.catalog_repo.remove_person_tag(int(self.current_media_id), int(person_id))
+        mw.catalog_repo.assign_person(int(self.current_media_id), new_name_clean, rect)
+    if hasattr(mw, "invalidate_face_crop_ui"):
+        affected_pids = [int(p) for p in (person_id, new_pid) if p is not None and int(p) > 0]
+        mw.invalidate_face_crop_ui(media_id=int(self.current_media_id), person_ids=affected_pids)
+    mw.refresh_navigation_and_autocomplete()
+    detail = mw.catalog_repo.get_media_detail(int(self.current_media_id))
+    self.render_face_regions(detail.get("people", []))
+    summary = mw.catalog_repo.get_selection_summary([int(self.current_media_id)])
+    mw.right_tag_dock.bind_selection([int(self.current_media_id)], summary)
+    mw.lbl_sync_status.setText(f"✓ Retagged face to '{new_name_clean}'")
+    for it in getattr(self, "_face_overlay_items", []):
+        if it.data(1) == fid:
+            it.setVisible(True)
+
+
+def _on_face_region_not_this_person(self, region_data: dict, person_id: int, face_id: int) -> None:
+    mw = getattr(self, "main_window", None) or self.window()
+    if not hasattr(mw, "catalog_repo") or self.current_media_id is None:
+        return
+    fid = int(face_id or region_data.get("face_id") or region_data.get("region_id") or 0)
+    if not fid and person_id is not None:
+        row = mw.catalog_repo.engine.catalog_conn().execute(
+            "SELECT id FROM media_people WHERE media_id = ? AND (person_id = ? OR suggested_person_id = ?) LIMIT 1;",
+            (int(self.current_media_id), int(person_id), int(person_id)),
+        ).fetchone()
+        if row:
+            fid = int(row["id"])
+    if fid > 0:
+        mw.catalog_repo.unassign_face_person(fid, person_id)
+    else:
+        mw.catalog_repo.remove_person_tag(int(self.current_media_id), person_id)
+    if hasattr(mw, "invalidate_face_crop_ui"):
+        pids = [int(person_id)] if person_id else []
+        mw.invalidate_face_crop_ui(media_id=int(self.current_media_id), person_ids=pids)
+    mw.refresh_navigation_and_autocomplete()
+    detail = mw.catalog_repo.get_media_detail(int(self.current_media_id))
+    self.render_face_regions(detail.get("people", []))
+    summary = mw.catalog_repo.get_selection_summary([int(self.current_media_id)])
+    mw.right_tag_dock.bind_selection([int(self.current_media_id)], summary)
+    mw.lbl_sync_status.setText("✓ Removed person from face (box kept as 'Who is this?')")
+    # Ensure the unassigned face box and 'Who is this?' badge stay visible:
+    for it in getattr(self, "_face_overlay_items", []):
+        if it.data(1) == fid:
+            it.setVisible(True)
+
+
+def _on_face_region_not_a_face(self, region_data: dict, person_id: int | None, face_id: int) -> None:
+    mw = getattr(self, "main_window", None) or self.window()
+    if not hasattr(mw, "catalog_repo") or self.current_media_id is None:
+        return
+    if face_id > 0:
+        mw.catalog_repo.mark_not_a_face(face_id)
+        if person_id:
+            with mw.catalog_repo.engine.write_lock:
+                conn = mw.catalog_repo.engine.catalog_conn()
+                conn.execute(
+                    """
+                    UPDATE people
+                    SET confirmed_count = (
+                        SELECT COUNT(*) FROM media_people WHERE person_id = people.id AND state = 1
+                    )
+                    WHERE id = ?;
+                    """,
+                    (person_id,),
+                )
+                conn.commit()
+    if hasattr(mw, "invalidate_face_crop_ui"):
+        pids = [int(person_id)] if person_id else []
+        mw.invalidate_face_crop_ui(media_id=int(self.current_media_id), person_ids=pids)
+    mw.refresh_navigation_and_autocomplete()
+    detail = mw.catalog_repo.get_media_detail(int(self.current_media_id))
+    self.render_face_regions(detail.get("people", []))
+    summary = mw.catalog_repo.get_selection_summary([int(self.current_media_id)])
+    mw.right_tag_dock.bind_selection([int(self.current_media_id)], summary)
+    mw.lbl_sync_status.setText("✓ Marked region as 'Not a face'")
+
+
+def _on_face_region_set_display_pic(self, person_id: int, face_id: int) -> None:
+    mw = getattr(self, "main_window", None) or self.window()
+    if not hasattr(mw, "catalog_repo") or self.current_media_id is None:
+        return
+    mw._on_face_crop_set_display_pic(int(self.current_media_id), int(person_id), face_id=face_id)

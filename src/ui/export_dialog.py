@@ -5,16 +5,24 @@ for Essentials Photo Gallery.
 
 from __future__ import annotations
 
+import datetime
 import json
+import os
+import re
+import shutil
+import tempfile
 import time
+import uuid
+import zipfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageOps
 from PySide6.QtCore import QObject, QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QFont, QIntValidator
+from PySide6.QtGui import QFont, QImage, QIntValidator
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -57,8 +65,270 @@ from src.ui.theme_tokens import (
 
 _LEGACY_SETTINGS_KEY = "resize/custom_presets"
 _MIGRATED_FLAG_KEY = "resize/presets_migrated_v1"
+CLIPBOARD_MAX_DIM_KEY = "export/clipboard_max_dim"
 _CUSTOM_SENTINEL = "__custom__"
 _QUICK_EDGE_PILLS = (1024, 1920, 3840)
+_ZIP_STORED_EXTS = frozenset({".jpg", ".jpeg", ".webp"})
+
+
+def get_clipboard_max_dim() -> int:
+    """Read the default longest-edge cap for Copy Resized to Clipboard (clamped 256..4096)."""
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
+    try:
+        raw = int(settings.value(CLIPBOARD_MAX_DIM_KEY, 1920))
+    except (TypeError, ValueError):
+        raw = 1920
+    return max(256, min(4096, raw))
+
+
+def copy_resized_image_to_clipboard(
+    file_path: Path | str,
+    *,
+    max_dim: int | None = None,
+    in_memory_image: Image.Image | None = None,
+) -> tuple[int, int] | None:
+    """Resize an image (EXIF-transposed, metadata-stripped, never upscaled) onto the clipboard.
+
+    Returns ``(out_w, out_h)`` on success, or ``None`` if the file is missing, unreadable,
+    or a OneDrive cloud-only placeholder (without hydrating it).
+    """
+    from src.utils.paths import is_cloud_only_stat
+
+    cap = get_clipboard_max_dim() if max_dim is None else max(256, min(4096, int(max_dim)))
+    if in_memory_image is not None:
+        img = in_memory_image.copy()
+    else:
+        src = Path(file_path)
+        if not src.exists():
+            return None
+        try:
+            if is_cloud_only_stat(src.stat()):
+                return None
+        except OSError:
+            return None
+        try:
+            with Image.open(src) as opened:
+                img = ImageOps.exif_transpose(opened).copy()
+        except Exception:
+            return None
+
+    has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+    target_mode = "RGBA" if has_alpha else "RGB"
+    if img.mode != target_mode:
+        img = img.convert(target_mode)
+
+    src_w, src_h = img.size
+    out_w, out_h, _ = compute_resize_target(
+        src_w, src_h, mode="long_edge", max_dim=cap, no_upscale=True
+    )
+    if (out_w, out_h) != (src_w, src_h):
+        img = img.resize((out_w, out_h), Image.Resampling.LANCZOS)
+
+    data = img.tobytes("raw", target_mode)
+    qfmt = QImage.Format.Format_RGBA8888 if target_mode == "RGBA" else QImage.Format.Format_RGB888
+    bpl = out_w * (4 if target_mode == "RGBA" else 3)
+    qimg = QImage(data, out_w, out_h, bpl, qfmt).copy()
+    if qimg.isNull():
+        return None
+    cb = QApplication.clipboard()
+    if cb is None:
+        return None
+    cb.setImage(qimg)
+    return (out_w, out_h)
+
+
+def copy_selection_resized_to_clipboard(
+    mw: Any,
+    media_ids: Sequence[int] | None = None,
+    *,
+    in_memory_image: Image.Image | None = None,
+) -> tuple[int, int] | None:
+    """Validate selection on *mw*, copy resized photo to clipboard, and show status feedback."""
+    from src.utils.paths import is_cloud_only_stat
+
+    def _notify(msg: str, ms: int = 4000) -> None:
+        if hasattr(mw, "show_status_message"):
+            mw.show_status_message(msg, ms)
+
+    target_ids = list(media_ids) if media_ids is not None else []
+    if not target_ids and hasattr(mw, "_is_active_lazy_view") and mw._is_active_lazy_view("_media_viewer"):
+        cur_mid = getattr(mw.media_viewer, "current_media_id", None)
+        if cur_mid is not None:
+            target_ids = [int(cur_mid)]
+        if in_memory_image is None and getattr(mw.media_viewer, "is_dirty", False):
+            in_memory_image = getattr(mw.media_viewer, "current_pil_image", None)
+    if not target_ids:
+        target_ids = list(mw.grid_view.selected_media_ids() or getattr(mw, "_selected_ids", ()))
+    if len(target_ids) != 1:
+        _notify("Select a single photo to copy resized to clipboard.")
+        return None
+    detail = mw.catalog_repo.get_media_detail(int(target_ids[0])) if getattr(mw, "catalog_repo", None) else None
+    if not detail:
+        _notify("Photo details unavailable.")
+        return None
+    if bool(detail.get("is_video")):
+        _notify("Copy resized to clipboard is only available for photos, not videos.")
+        return None
+    fpath = Path(detail["folder_path"]) / str(detail["filename"])
+    if not fpath.exists():
+        _notify("Photo is offline or missing on disk.")
+        return None
+    if in_memory_image is None:
+        try:
+            if is_cloud_only_stat(fpath.stat()):
+                _notify("Photo is cloud-only (OneDrive placeholder) — download it first.")
+                return None
+        except OSError:
+            _notify("Photo is offline or inaccessible.")
+            return None
+    dims = copy_resized_image_to_clipboard(fpath, in_memory_image=in_memory_image)
+    if dims is None:
+        _notify("Could not copy resized photo to clipboard.")
+        return None
+    _notify(f"✓ Copied resized photo to clipboard ({dims[0]} × {dims[1]})")
+    return dims
+
+
+def _default_zip_name() -> str:
+    return f"Export_{datetime.date.today().isoformat()}.zip"
+
+
+def _sanitize_zip_filename(raw_name: str) -> str:
+    name = (raw_name or "").strip()
+    if not name:
+        name = _default_zip_name()
+    name = re.sub(r'[<>:"/\\|?*]+', "_", name).strip(" .")
+    if not name:
+        name = _default_zip_name()
+    if not name.lower().endswith(".zip"):
+        name = f"{name}.zip"
+    return name
+
+
+def _resolve_unique_zip_path(out_dir: Path, zip_name: str) -> Path:
+    clean = _sanitize_zip_filename(zip_name)
+    base_stem = clean[:-4] if clean.lower().endswith(".zip") else clean
+    target = out_dir / f"{base_stem}.zip"
+    if not target.exists():
+        return target
+    idx = 2
+    while (out_dir / f"{base_stem}_{idx}.zip").exists():
+        idx += 1
+    return out_dir / f"{base_stem}_{idx}.zip"
+
+
+def _package_files_into_zip(files: Sequence[Path], out_dir: Path, zip_name: str) -> Path:
+    """Atomically write *files* into a unique ``.zip`` archive inside *out_dir*."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = _resolve_unique_zip_path(out_dir, zip_name)
+    tmp_path = out_dir / f".__epg_zip_{os.getpid()}_{uuid.uuid4().hex[:8]}.zip.tmp"
+    try:
+        with zipfile.ZipFile(tmp_path, mode="w") as zf:
+            for fpath in files:
+                if not fpath.is_file():
+                    continue
+                comp = (
+                    zipfile.ZIP_STORED
+                    if fpath.suffix.lower() in _ZIP_STORED_EXTS
+                    else zipfile.ZIP_DEFLATED
+                )
+                zf.write(fpath, arcname=fpath.name, compress_type=comp)
+        os.replace(tmp_path, target)
+        return target
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _export_batch_with_optional_zip(
+    file_paths: Sequence[Path],
+    out_dir: Path,
+    *,
+    zip_output: bool = False,
+    zip_name: str = "",
+    progress_cb: Callable[[int, int], None] | None = None,
+    resize_enabled: bool = True,
+    mode: str = "long_edge",
+    max_dim: int = 1024,
+    target_w: int = 1024,
+    target_h: int = 768,
+    percent: int = 50,
+    lock_aspect: bool = True,
+    center_crop: bool = False,
+    no_upscale: bool = True,
+    out_format: str = "same",
+    quality: int = 88,
+    strip_metadata: bool = False,
+    naming_pattern: str = "auto",
+    in_memory_image: Image.Image | None = None,
+    metadata_map: dict[str, dict[str, Any]] | None = None,
+    naming_case: str = "keep",
+    naming_spaces: str = "keep",
+    naming_find: str = "",
+    naming_replace: str = "",
+    naming_seq_start: int = 1,
+    naming_seq_digits: int = 3,
+) -> list[Path]:
+    """Run batch export into *out_dir*, optionally staging and packing into a ``.zip`` archive."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    staging_dir: Path | None = None
+    work_dir = out_dir
+    if zip_output:
+        staging_dir = Path(tempfile.mkdtemp(prefix=".__epg_zip_", dir=str(out_dir)))
+        work_dir = staging_dir
+
+    meta_map = metadata_map or {}
+    generated: list[Path] = []
+    total = len(file_paths)
+    try:
+        for i, src in enumerate(file_paths):
+            try:
+                mem_img = in_memory_image if (i == 0 and total == 1) else None
+                out_path = _process_single_resize(
+                    src,
+                    work_dir,
+                    resize_enabled=resize_enabled,
+                    mode=mode,
+                    max_dim=max_dim,
+                    target_w=target_w,
+                    target_h=target_h,
+                    percent=percent,
+                    lock_aspect=lock_aspect,
+                    center_crop=center_crop,
+                    no_upscale=no_upscale,
+                    out_format=out_format,
+                    quality=quality,
+                    strip_metadata=strip_metadata,
+                    naming_pattern=naming_pattern,
+                    in_memory_image=mem_img,
+                    seq_index=i,
+                    file_meta=meta_map.get(str(src).lower()),
+                    naming_case=naming_case,
+                    naming_spaces=naming_spaces,
+                    naming_find=naming_find,
+                    naming_replace=naming_replace,
+                    naming_seq_start=naming_seq_start,
+                    naming_seq_digits=naming_seq_digits,
+                )
+                if out_path is not None:
+                    generated.append(out_path)
+            except Exception:
+                pass
+            if progress_cb is not None:
+                progress_cb(i + 1, total)
+
+        if zip_output:
+            if not generated:
+                return []
+            return [_package_files_into_zip(generated, out_dir, zip_name)]
+        return generated
+    finally:
+        if staging_dir is not None:
+            shutil.rmtree(staging_dir, ignore_errors=True)
 
 
 def _resolve_dialog_is_dark(parent: QWidget | None = None, is_dark: bool | None = None) -> bool:
@@ -449,6 +719,8 @@ class _ResizeWorker(QThread):
         naming_replace: str = "",
         naming_seq_start: int = 1,
         naming_seq_digits: int = 3,
+        zip_output: bool = False,
+        zip_name: str = "",
     ) -> None:
         super().__init__(parent)
         self.file_paths = file_paths
@@ -474,49 +746,41 @@ class _ResizeWorker(QThread):
         self.naming_replace = naming_replace
         self.naming_seq_start = naming_seq_start
         self.naming_seq_digits = naming_seq_digits
+        self.zip_output = bool(zip_output)
+        self.zip_name = str(zip_name or "")
 
     def run(self) -> None:
         try:
-            self.out_dir.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
-        generated: list[Path] = []
-        total = len(self.file_paths)
-        for i, src in enumerate(self.file_paths):
-            try:
-                mem_img = self.in_memory_image if (i == 0 and total == 1) else None
-                out_path = _process_single_resize(
-                    src,
-                    self.out_dir,
-                    resize_enabled=self.resize_enabled,
-                    mode=self.mode,
-                    max_dim=self.max_dim,
-                    target_w=self.target_w,
-                    target_h=self.target_h,
-                    percent=self.percent,
-                    lock_aspect=self.lock_aspect,
-                    center_crop=self.center_crop,
-                    no_upscale=self.no_upscale,
-                    out_format=self.out_format,
-                    quality=self.quality,
-                    strip_metadata=self.strip_metadata,
-                    naming_pattern=self.naming_pattern,
-                    in_memory_image=mem_img,
-                    seq_index=i,
-                    file_meta=self.metadata_map.get(str(src).lower()),
-                    naming_case=self.naming_case,
-                    naming_spaces=self.naming_spaces,
-                    naming_find=self.naming_find,
-                    naming_replace=self.naming_replace,
-                    naming_seq_start=self.naming_seq_start,
-                    naming_seq_digits=self.naming_seq_digits,
-                )
-                if out_path is not None:
-                    generated.append(out_path)
-            except Exception:
-                pass
-            self.progress.emit(i + 1, total)
-
+            generated = _export_batch_with_optional_zip(
+                self.file_paths,
+                self.out_dir,
+                zip_output=self.zip_output,
+                zip_name=self.zip_name,
+                progress_cb=lambda cur, tot: self.progress.emit(cur, tot),
+                resize_enabled=self.resize_enabled,
+                mode=self.mode,
+                max_dim=self.max_dim,
+                target_w=self.target_w,
+                target_h=self.target_h,
+                percent=self.percent,
+                lock_aspect=self.lock_aspect,
+                center_crop=self.center_crop,
+                no_upscale=self.no_upscale,
+                out_format=self.out_format,
+                quality=self.quality,
+                strip_metadata=self.strip_metadata,
+                naming_pattern=self.naming_pattern,
+                in_memory_image=self.in_memory_image,
+                metadata_map=self.metadata_map,
+                naming_case=self.naming_case,
+                naming_spaces=self.naming_spaces,
+                naming_find=self.naming_find,
+                naming_replace=self.naming_replace,
+                naming_seq_start=self.naming_seq_start,
+                naming_seq_digits=self.naming_seq_digits,
+            )
+        except Exception:
+            generated = []
         self.finished_batch.emit(generated)
 
 
@@ -756,11 +1020,13 @@ class ResizePhotoDialog(QDialog):
         in_memory_image: Image.Image | None = None,
         presets_path: Path | str | None = None,
         theme_name: str | None = None,
+        zip_output: bool | None = None,
     ) -> None:
         super().__init__(parent)
         self.file_paths = [Path(p) for p in file_paths]
         self._in_memory_image = in_memory_image
         self._presets_path = Path(presets_path) if presets_path is not None else None
+        self._explicit_zip_output = zip_output
         self.generated_files: list[Path] = []
         self._updating_exact_inputs = False
         self._applying_preset = False
@@ -983,6 +1249,21 @@ class ResizePhotoDialog(QDialog):
         self.chk_strip_metadata.setChecked(False)
         out_grid.addWidget(self.chk_strip_metadata, 1, 0, 1, 4)
 
+        self.chk_zip_output = QCheckBox("Package into a .zip archive", out_group)
+        self.chk_zip_output.setChecked(bool(self._explicit_zip_output) if self._explicit_zip_output is not None else False)
+        out_grid.addWidget(self.chk_zip_output, 4, 0, 1, 4)
+
+        self._zip_name_row = QWidget(out_group)
+        zip_lay = QHBoxLayout(self._zip_name_row)
+        zip_lay.setContentsMargins(20, 0, 0, 0)
+        zip_lay.setSpacing(6)
+        zip_lay.addWidget(QLabel("Archive name:", self._zip_name_row))
+        self.txt_zip_name = QLineEdit(_default_zip_name(), self._zip_name_row)
+        self.txt_zip_name.setPlaceholderText(_default_zip_name())
+        zip_lay.addWidget(self.txt_zip_name, 1)
+        self._zip_name_row.setVisible(self.chk_zip_output.isChecked())
+        out_grid.addWidget(self._zip_name_row, 5, 0, 1, 4)
+
         out_grid.addWidget(QLabel("File name:", out_group), 2, 0)
         name_row = QHBoxLayout()
         name_row.setSpacing(6)
@@ -1157,6 +1438,8 @@ class ResizePhotoDialog(QDialog):
         self.cmb_format.currentIndexChanged.connect(self._on_format_or_quality_changed)
         self.slider_quality.valueChanged.connect(self._on_format_or_quality_changed)
         self.chk_strip_metadata.toggled.connect(self._on_user_tweaked_setting)
+        self.chk_zip_output.toggled.connect(self._on_zip_output_toggled)
+        self.txt_zip_name.textChanged.connect(self._on_user_tweaked_setting)
         self.cmb_naming.currentIndexChanged.connect(self._on_naming_combo_changed)
         self.txt_naming_custom.textChanged.connect(self._on_user_tweaked_setting)
         self.cmb_naming_case.currentIndexChanged.connect(self._on_user_tweaked_setting)
@@ -1165,6 +1448,11 @@ class ResizePhotoDialog(QDialog):
         self.txt_naming_replace.textChanged.connect(self._on_user_tweaked_setting)
 
         self._restore_session_state()
+        if self._explicit_zip_output is not None:
+            self.chk_zip_output.blockSignals(True)
+            self.chk_zip_output.setChecked(bool(self._explicit_zip_output))
+            self.chk_zip_output.blockSignals(False)
+            self._zip_name_row.setVisible(bool(self._explicit_zip_output))
         self._sync_mode_enabled_states()
         self._sync_edge_pill_styles()
         self._on_format_or_quality_changed(mark_custom=False)
@@ -1275,6 +1563,12 @@ class ResizePhotoDialog(QDialog):
             self.chk_strip_metadata.setChecked(bool(preset.strip_metadata))
             self.chk_strip_metadata.blockSignals(False)
 
+            p_zip = bool(getattr(preset, "zip_output", False))
+            self.chk_zip_output.blockSignals(True)
+            self.chk_zip_output.setChecked(p_zip)
+            self.chk_zip_output.blockSignals(False)
+            self._zip_name_row.setVisible(p_zip)
+
             pat = str(preset.naming_pattern or "auto").strip() or "auto"
             p_case = str(getattr(preset, "naming_case", "keep") or "keep")
             p_spaces = str(getattr(preset, "naming_spaces", "keep") or "keep")
@@ -1365,6 +1659,7 @@ class ResizePhotoDialog(QDialog):
             naming_replace=str(cfg["naming_replace"]),
             naming_seq_start=int(cfg["naming_seq_start"]),
             naming_seq_digits=int(cfg["naming_seq_digits"]),
+            zip_output=bool(cfg["zip_output"]),
         )
         saved = save_user_export_preset(preset, presets_path=self._presets_path)
         self._rebuild_presets_combo(select_id=saved.id)
@@ -1495,6 +1790,12 @@ class ResizePhotoDialog(QDialog):
             self.chk_center_crop.setChecked(False)
         self._mark_preset_custom()
         self._update_preview_summary()
+
+    def _on_zip_output_toggled(self, checked: bool) -> None:
+        self._zip_name_row.setVisible(bool(checked))
+        self._mark_preset_custom()
+        self._update_preview_summary()
+        self.adjustSize()
 
     def _on_user_tweaked_setting(self) -> None:
         self._mark_preset_custom()
@@ -1645,6 +1946,8 @@ class ResizePhotoDialog(QDialog):
             "naming_replace": self.txt_naming_replace.text() if is_custom_naming else "",
             "naming_seq_start": int(getattr(self, "_naming_seq_start", 1)),
             "naming_seq_digits": int(getattr(self, "_naming_seq_digits", 3)),
+            "zip_output": self.chk_zip_output.isChecked(),
+            "zip_name": self.txt_zip_name.text().strip() or _default_zip_name(),
         }
 
     def _update_preview_summary(self) -> None:
@@ -1686,7 +1989,11 @@ class ResizePhotoDialog(QDialog):
             )
             est = _format_bytes_human(_estimate_resized_file_bytes(ow, oh, ext, cfg["quality"]))
             self.lbl_preview_summary.setText(f"Original: {sw} × {sh} px  →  Output: {ow} × {oh} px ({est})")
-            self.lbl_preview_filename.setText(f"Filename: {out_stem}{ext}")
+            if cfg["zip_output"]:
+                zname = _sanitize_zip_filename(cfg["zip_name"])
+                self.lbl_preview_filename.setText(f"Archive: {zname} (1 file)")
+            else:
+                self.lbl_preview_filename.setText(f"Filename: {out_stem}{ext}")
         else:
             count = len(self.file_paths)
             if not cfg["resize_enabled"]:
@@ -1703,7 +2010,10 @@ class ResizePhotoDialog(QDialog):
             else:
                 detail = f"Scaled to {cfg['percent']}%"
             self.lbl_preview_summary.setText(f"{count} photos selected • {detail}")
-            if self.file_paths:
+            if cfg["zip_output"]:
+                zname = _sanitize_zip_filename(cfg["zip_name"])
+                self.lbl_preview_filename.setText(f"Archive: {zname} ({count} {'file' if count == 1 else 'files'})")
+            elif self.file_paths:
                 _, s_ext = _resolve_output_format_and_ext(self.file_paths[0].suffix or ".jpg", cfg["out_format"])
                 s_stem = _resolve_export_filename_stem(
                     self.file_paths[0],
@@ -1770,6 +2080,8 @@ class ResizePhotoDialog(QDialog):
             naming_replace=cfg["naming_replace"],
             naming_seq_start=cfg["naming_seq_start"],
             naming_seq_digits=cfg["naming_seq_digits"],
+            zip_output=cfg["zip_output"],
+            zip_name=cfg["zip_name"],
         )
         self._worker.progress.connect(
             self._on_resize_progress, Qt.ConnectionType.QueuedConnection
@@ -1811,47 +2123,33 @@ class ResizePhotoDialog(QDialog):
         self._save_session_state()
         cfg = self._current_resize_config()
         out_dir = Path(self.txt_save_path.text().strip() or ".")
-        try:
-            out_dir.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
-
-        generated: list[Path] = []
-        total = len(self.file_paths)
-        for i, src in enumerate(self.file_paths):
-            try:
-                mem_img = self._in_memory_image if (i == 0 and total == 1) else None
-                out_path = _process_single_resize(
-                    src,
-                    out_dir,
-                    resize_enabled=cfg["resize_enabled"],
-                    mode=cfg["mode"],
-                    max_dim=cfg["max_dim"],
-                    target_w=cfg["target_w"],
-                    target_h=cfg["target_h"],
-                    percent=cfg["percent"],
-                    lock_aspect=cfg["lock_aspect"],
-                    center_crop=cfg["center_crop"],
-                    no_upscale=cfg["no_upscale"],
-                    out_format=cfg["out_format"],
-                    quality=cfg["quality"],
-                    strip_metadata=cfg["strip_metadata"],
-                    naming_pattern=cfg["naming_pattern"],
-                    in_memory_image=mem_img,
-                    seq_index=i,
-                    file_meta=self._catalog_meta_map.get(str(src).lower()),
-                    naming_case=cfg["naming_case"],
-                    naming_spaces=cfg["naming_spaces"],
-                    naming_find=cfg["naming_find"],
-                    naming_replace=cfg["naming_replace"],
-                    naming_seq_start=cfg["naming_seq_start"],
-                    naming_seq_digits=cfg["naming_seq_digits"],
-                )
-                if out_path is not None:
-                    generated.append(out_path)
-            except Exception:
-                pass
-
+        generated = _export_batch_with_optional_zip(
+            self.file_paths,
+            out_dir,
+            zip_output=cfg["zip_output"],
+            zip_name=cfg["zip_name"],
+            resize_enabled=cfg["resize_enabled"],
+            mode=cfg["mode"],
+            max_dim=cfg["max_dim"],
+            target_w=cfg["target_w"],
+            target_h=cfg["target_h"],
+            percent=cfg["percent"],
+            lock_aspect=cfg["lock_aspect"],
+            center_crop=cfg["center_crop"],
+            no_upscale=cfg["no_upscale"],
+            out_format=cfg["out_format"],
+            quality=cfg["quality"],
+            strip_metadata=cfg["strip_metadata"],
+            naming_pattern=cfg["naming_pattern"],
+            in_memory_image=self._in_memory_image,
+            metadata_map=self._catalog_meta_map,
+            naming_case=cfg["naming_case"],
+            naming_spaces=cfg["naming_spaces"],
+            naming_find=cfg["naming_find"],
+            naming_replace=cfg["naming_replace"],
+            naming_seq_start=cfg["naming_seq_start"],
+            naming_seq_digits=cfg["naming_seq_digits"],
+        )
         self.generated_files = generated
         return generated
 
@@ -1865,12 +2163,26 @@ def populate_export_menu(
     on_run_preset: Callable[[ExportPreset], Any] | None,
     *,
     presets_path: Path | str | None = None,
+    on_export_zip: Callable[[], Any] | None = None,
+    on_copy_resized: Callable[[], Any] | None = None,
+    copy_resized_enabled: bool = True,
 ) -> QMenu:
-    """Populate an ``Export ▸`` submenu with ``Export…`` and all built-in + user presets."""
+    """Populate an ``Export ▸`` submenu with ``Export…``, optional zip/copy actions, and presets."""
     _maybe_migrate_legacy_presets(presets_path)
     act_open = menu.addAction(make_wlpg_icon("make_copy", 16), "Export…")
     if on_open_dialog is not None:
         act_open.triggered.connect(lambda _checked=False: on_open_dialog())
+
+    if on_export_zip is not None:
+        act_zip = menu.addAction(make_wlpg_icon("folder", 16), "Export to .zip…")
+        act_zip.triggered.connect(lambda _checked=False: on_export_zip())
+
+    if on_copy_resized is not None:
+        act_copy_res = menu.addAction(
+            make_wlpg_icon("copy", 16), "Copy resized to clipboard\tCtrl+Shift+Alt+C"
+        )
+        act_copy_res.setEnabled(bool(copy_resized_enabled))
+        act_copy_res.triggered.connect(lambda _checked=False: on_copy_resized())
 
     menu.addSeparator()
     for preset in get_all_export_presets(presets_path):

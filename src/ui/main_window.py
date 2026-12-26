@@ -22,14 +22,12 @@ from typing import TYPE_CHECKING, Any, Literal
 logger = logging.getLogger(__name__)
 
 from PySide6.QtCore import (
-    Q_ARG,
     QBuffer,
     QByteArray,
     QEvent,
     QIODevice,
     QLoggingCategory,
     QMetaObject,
-    QMimeData,
     QObject,
     QRunnable,
     QPoint,
@@ -50,18 +48,14 @@ QLoggingCategory.setFilterRules(
 )
 from PySide6.QtGui import (
     QColor,
-    QCursor,
     QFont,
     QImage,
     QKeyEvent,
-    QKeySequence,
     QMouseEvent,
     QPalette,
     QPixmap,
-    QShortcut,
     QShowEvent,
     QTransform,
-    QUndoCommand,
     QUndoStack,
 )
 from PySide6.QtWidgets import (
@@ -69,7 +63,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
-    QHBoxLayout,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -77,9 +70,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
-    QPushButton,
-    QSizePolicy,
-    QSlider,
     QStackedWidget,
     QTextEdit,
     QToolTip,
@@ -88,7 +78,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.utils.runtime_helpers import CancellationFlag, LruCache
-from src.core.originals_vault import (ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL, delete_original_backup, get_originals_vault_dir, prune_expired_originals, resolve_db_dir_from_repo, resolve_original_backup_path, stash_original_before_edit, sync_backup_after_move_or_rename)
+from src.core.originals_vault import (ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL, get_originals_vault_dir, prune_expired_originals, resolve_db_dir_from_repo, stash_original_before_edit, sync_backup_after_move_or_rename)
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import (
     ArrangeMode,
@@ -146,8 +136,6 @@ from src.ui.main_window_commands import (
     _AvatarBackfillWorker,
     _BatchGpsMatchUndoCommand,
     _CaptionUndoCommand,
-    _FaceCropPreloadSignals,
-    _FaceCropPreloadWorker,
     _FavouriteUndoCommand,
     _FlagUndoCommand,
     _FramelessResizeFilter,
@@ -157,8 +145,6 @@ from src.ui.main_window_commands import (
     _MoveFilesUndoCommand,
     _RatingUndoCommand,
     _RotateUndoCommand,
-    _StackMutationUndoCommand,
-    _SubjectsCountSignals,
     _SubjectsCountWorker,
 )
 
@@ -308,7 +294,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.folder_watcher.delta_completed.connect(self._on_folder_watcher_delta)
         self.folder_watcher.reconciliation_completed.connect(self._on_startup_reconciliation_completed)
         self.folder_watcher.missing_roots_detected.connect(self._on_missing_root_folders_detected)
+        self.folder_watcher.volumes_reconnected.connect(self._on_volumes_reconnected)
+        self.folder_watcher.mass_missing_detected.connect(self._on_mass_missing_detected)
         self._missing_roots_prompted: set[int] = set()
+        self._library_alert_banner: Any = None
+        self._library_alert_toolbar: Any = None
+        self._watcher_burst_start_ts: float = 0.0
         from src.utils.scan_logger import record_startup_timing
 
         if "PYTEST_CURRENT_TEST" in os.environ or not self._defer_initial_load:
@@ -596,35 +587,12 @@ class PhotoGalleryMainWindow(QMainWindow):
             app.installEventFilter(self)
 
     def _init_folder_watcher_paths(self) -> None:
-        if getattr(self, "_is_shutting_down", False):
-            return
-        self.folder_watcher.update_watched_paths()
-        from src.utils.scan_logger import record_startup_timing
-
-        record_startup_timing("folder_watcher_init")
+        from src.ui.main_window_workers_controller import _init_folder_watcher_paths
+        return _init_folder_watcher_paths(self)
 
     def _run_startup_db_housekeeping(self) -> None:
-        if getattr(self, "_is_shutting_down", False):
-            return
-        eng = self.engine
-
-        class _HousekeepingWorker(QRunnable):
-            def run(self) -> None:
-                try:
-                    ThumbnailRepository(eng).purge_mismatched_orientation_thumbnails()
-                except Exception:
-                    pass
-                try:
-                    CatalogRepository(eng).deduplicate_slash_folders()
-                except Exception:
-                    pass
-                finally:
-                    try:
-                        eng.close_thread_connections()
-                    except Exception:
-                        pass
-
-        QThreadPool.globalInstance().start(_HousekeepingWorker())
+        from src.ui.main_window_workers_controller import _run_startup_db_housekeeping
+        return _run_startup_db_housekeeping(self)
 
     def _hydrate_pending_nav_sections(self, sections: set[str]) -> None:
         if getattr(self, "_is_shutting_down", False):
@@ -722,84 +690,27 @@ class PhotoGalleryMainWindow(QMainWindow):
         from src.ui.secondary_view_factory import open_import_workspace
         open_import_workspace(self, initial_source=source_path)
 
-    def _on_import_wizard_completed(self, created_folders: list[Path]) -> None:
-        """Triggered after wizard copies files and creates destination folders."""
-        for folder_path in created_folders:
-            self.scan_folder(folder_path, include_subfolders=False)
-        self.refresh_navigation_and_autocomplete()
-        self.rebuild_and_run_query()
-        self.show_status_message(f"✓ Imported to {len(created_folders)} folder(s)", 4000)
-
     def _on_remove_folder_from_library(
         self, folder_id: int, folder_path: str, folder_name: str
     ) -> None:
-        display_name = folder_name or Path(folder_path).name or f"Folder {folder_id}"
-        reply = QMessageBox.question(
-            self,
-            "Remove Folder from Gallery",
-            f"Are you sure you want to remove '{display_name}' and its subfolders from the gallery?\n\n"
-            "This will remove the items from the Photo Gallery database and thumbnail cache.\n"
-            "(Your original files and folders on disk will NOT be deleted).",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if reply != QMessageBox.Yes:
-            return
-
-        removed_ids = self.catalog_repo.remove_folder_tree(folder_id)
-        for mid in removed_ids:
-            self.pixmap_cache.remove(mid)
-        if removed_ids and getattr(self, "_image_basket_ctrl", None) is not None:
-            self._image_basket_ctrl.remove_media_ids(removed_ids)
-
-        # Clear left nav selection if removed folder was selected
-        if self.left_nav_dock._folder_id == folder_id:
-            self.left_nav_dock._folder_id = None
-            self.left_nav_dock._folder_name = "All folders"
-
-        self.refresh_navigation_and_autocomplete()
-        self.rebuild_and_run_query()
-        self.folder_watcher.update_watched_paths()
-        self.statusBar().showMessage(
-            f"Removed '{display_name}' and its subfolders from gallery.", 5000
-        )
+        from src.ui.main_window_workers_controller import _on_remove_folder_from_library
+        return _on_remove_folder_from_library(self, folder_id, folder_path, folder_name)
 
     def _on_folder_about_to_rename(self, old_path: str) -> None:
-        """Releases QFileSystemWatcher directory handles before os.rename() on Windows."""
-        if hasattr(self, "folder_watcher") and self.folder_watcher is not None:
-            self.folder_watcher.release_watched_subtree(old_path)
+        from src.ui.main_window_workers_controller import _on_folder_about_to_rename
+        return _on_folder_about_to_rename(self, old_path)
 
     def _on_folder_renamed(self, old_path: str, new_path: str, new_name: str) -> None:
-        """Handles inline folder renaming: updates catalog.db, watcher, and UI state."""
-        self.catalog_repo.rename_folder(old_path, new_path, new_name)
-        self._media_meta_lookup.clear()
-        if hasattr(self, "folder_watcher") and self.folder_watcher is not None:
-            self.folder_watcher.update_watched_paths()
-        if getattr(self.left_nav_dock, "_folder_name", "") == Path(old_path).name:
-            self.left_nav_dock._folder_name = new_name
-        self.refresh_navigation_and_autocomplete({"folders"})
-        self.rebuild_and_run_query()
-        self.statusBar().showMessage(f"Renamed folder to '{new_name}'.", 4000)
+        from src.ui.main_window_workers_controller import _on_folder_renamed
+        return _on_folder_renamed(self, old_path, new_path, new_name)
 
     def _on_folder_created(self, new_dir_str: str) -> None:
-        """Handles newly created folders."""
-        if hasattr(self, "folder_watcher") and self.folder_watcher is not None:
-            self.folder_watcher.update_watched_paths()
-        self.refresh_navigation_and_autocomplete({"folders"})
-        self.statusBar().showMessage(f"Created new folder '{Path(new_dir_str).name}'.", 4000)
+        from src.ui.main_window_workers_controller import _on_folder_created
+        return _on_folder_created(self, new_dir_str)
 
     def _on_folder_deleted(self, folder_id: int, folder_path: str) -> None:
-        """Handles folder deletion moved to Recycle Bin."""
-        if folder_id:
-            removed_ids = self.catalog_repo.remove_folder_tree(folder_id)
-            for mid in removed_ids:
-                self.pixmap_cache.remove(mid)
-        self._media_meta_lookup.clear()
-        if hasattr(self, "folder_watcher") and self.folder_watcher is not None:
-            self.folder_watcher.update_watched_paths()
-        self.refresh_navigation_and_autocomplete()
-        self.rebuild_and_run_query()
-        self.statusBar().showMessage("Moved folder to Recycle Bin.", 4000)
+        from src.ui.main_window_workers_controller import _on_folder_deleted
+        return _on_folder_deleted(self, folder_id, folder_path)
 
     def _on_folder_dropped_on_folder(
         self,
@@ -809,16 +720,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         target_folder_path: str,
         is_copy: bool = False,
     ) -> bool:
-        from src.ui.folder_clipboard_ops import handle_folder_dropped_on_folder
-
-        return handle_folder_dropped_on_folder(
-            self,
-            source_folder_id,
-            source_folder_path,
-            target_folder_id,
-            target_folder_path,
-            is_copy=is_copy,
-        )
+        from src.ui.main_window_workers_controller import _on_folder_dropped_on_folder
+        return _on_folder_dropped_on_folder(self, source_folder_id, source_folder_path, target_folder_id, target_folder_path, is_copy)
 
     def _on_files_dropped_on_folder(
         self,
@@ -827,16 +730,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         file_paths: list[str],
         is_copy: bool = False,
     ) -> None:
-        from src.ui.folder_clipboard_ops import handle_files_dropped_on_folder
-
-        handle_files_dropped_on_folder(
-            self,
-            target_folder_id,
-            target_folder_path,
-            file_paths,
-            is_copy=is_copy,
-            move_cmd_cls=_MoveFilesUndoCommand,
-        )
+        from src.ui.main_window_workers_controller import _on_files_dropped_on_folder
+        return _on_files_dropped_on_folder(self, target_folder_id, target_folder_path, file_paths, is_copy)
 
     def scan_folder(
         self,
@@ -844,956 +739,124 @@ class PhotoGalleryMainWindow(QMainWindow):
         include_subfolders: bool = True,
         blocking: bool = False,
     ) -> None:
-        root_p = Path(folder_path).resolve()
-        # Immediately register the root folder (and immediate subfolders) so it appears in the Navigation Pane with 0ms delay
-        if root_p.exists() and root_p.is_dir():
-            try:
-                st = root_p.stat()
-                root_fid = self.catalog_repo.upsert_folder(
-                    path=str(root_p),
-                    name=root_p.name or str(root_p),
-                    parent_id=None,
-                    mtime=int(st.st_mtime),
-                )
-                if include_subfolders:
-                    from src.workers.scanner_thumb_worker import IGNORED_DIR_NAMES
-                    with os.scandir(root_p) as it:
-                        for entry in it:
-                            if entry.is_dir(follow_symlinks=False) and entry.name.lower() not in IGNORED_DIR_NAMES:
-                                try:
-                                    sub_st = entry.stat(follow_symlinks=False)
-                                    self.catalog_repo.upsert_folder(
-                                        path=str(Path(entry.path)),
-                                        name=entry.name,
-                                        parent_id=root_fid,
-                                        mtime=int(sub_st.st_mtime),
-                                    )
-                                except OSError:
-                                    pass
-                if include_subfolders:
-                    self.refresh_navigation_and_autocomplete()
-            except Exception:
-                pass
-
-        self._scanner_cancel.set()
-        self._scanner_cancel = CancellationFlag()
-        self._scanner_status_text = "Scanning: Active"
-        self._last_scanned_root = root_p
-        self._update_worker_monitor()
-        worker = FolderSyncWorker(
-            self.engine,
-            root_p,
-            include_subfolders=include_subfolders,
-            cancel_flag=self._scanner_cancel,
-        )
-        self._last_sync_worker = worker
-        worker.signals.progress.connect(self.on_sync_progress)
-        worker.signals.stage1_completed.connect(self._on_sync_stage1_completed)
-        worker.signals.finished.connect(self.on_sync_finished)
-        worker.signals.error.connect(self.on_worker_error)
-        if blocking:
-            worker.run()
-        else:
-            self._retain_pool_worker(worker)
-            worker.signals.finished.connect(
-                lambda *_args, w=worker: self._release_pool_worker(w)
-            )
-            self.scanner_pool.start(worker, -1)
+        from src.ui.main_window_workers_controller import scan_folder
+        return scan_folder(self, folder_path, include_subfolders, blocking)
 
     def _on_sync_stage1_completed(self, discovered_count: int) -> None:
-        """Refreshes navigation tree and grid immediately after fast Stage 1 os.scandir walk completes."""
-        self._media_meta_lookup.clear()
-        self.refresh_navigation_and_autocomplete()
-        self.rebuild_and_run_query()
-        if hasattr(self, "folder_watcher"):
-            self.folder_watcher.update_watched_paths()
+        from src.ui.main_window_workers_controller import _on_sync_stage1_completed
+        return _on_sync_stage1_completed(self, discovered_count)
 
     def open_folder_manager(self, folder_id: int | None = None) -> None:
-        """Open the Picasa-style Folder Manager Dialog."""
-        from src.ui.folder_manager_dialog import FolderManagerDialog
-
-        dlg = FolderManagerDialog(
-            self.repo, self, initial_folder_id=folder_id,
-            is_dark=_is_dark_theme(self.current_theme), theme_name=self.current_theme,
-        )
-
-        policies_dirty = False
-
-        def _apply_policies_changed() -> None:
-            if hasattr(self, "folder_watcher") and self.folder_watcher is not None:
-                self.folder_watcher.update_watched_paths()
-            self._media_meta_lookup.clear()
-            self.refresh_navigation_and_autocomplete()
-            self.rebuild_and_run_query()
-
-        def _on_policies_changed() -> None:
-            nonlocal policies_dirty
-            policies_dirty = True
-
-        def _on_open_ocr_options() -> None:
-            self._open_settings_dialog(initial_tab="Add-ons")
-            dlg._refresh_ocr_backend_label()
-
-        def _on_add_folder_from_manager(folder_path: str) -> None:
-            self.scan_folder(folder_path, include_subfolders=True)
-            if hasattr(self, "folder_watcher") and self.folder_watcher is not None:
-                self.folder_watcher.update_watched_paths()
-
-        def _on_folder_removed_from_manager(removed_ids: list[int]) -> None:
-            for mid in removed_ids:
-                self.pixmap_cache.pop(mid, None)
-                self._media_meta_lookup.pop(mid, None)
-
-        def _on_folder_scan_ocr_requested(folder_id: int) -> None:
-            from src.core.ocr_engine import has_configured_ocr_engine
-            from src.ui.dialogs import prompt_and_download_rapidocr_addon
-
-            if not has_configured_ocr_engine():
-                if not prompt_and_download_rapidocr_addon(self, engine=self.engine):
-                    return
-            self._start_ocr_worker(folder_id=folder_id)
-
-        def _on_folder_relocated(_fid: int, old_path: str, _new_path: str) -> None:
-            nonlocal policies_dirty
-            if getattr(self, "folder_watcher", None) is not None and old_path:
-                self.folder_watcher.release_watched_subtree(old_path)
-            self._media_meta_lookup.clear()
-            getattr(self, "_folder_path_cache", {}).clear()
-            policies_dirty = True
-
-        dlg.policies_changed.connect(_on_policies_changed)
-        dlg.scan_ocr_requested.connect(_on_folder_scan_ocr_requested)
-        dlg.open_ocr_options_requested.connect(_on_open_ocr_options)
-        dlg.folder_add_requested.connect(_on_add_folder_from_manager)
-        dlg.folder_removed.connect(_on_folder_removed_from_manager)
-        dlg.folder_relocated.connect(_on_folder_relocated)
-        dlg.exec()
-        if policies_dirty:
-            _apply_policies_changed()
+        from src.ui.main_window_settings_controller import open_folder_manager
+        return open_folder_manager(self, folder_id)
 
     def _update_private_menu_visibility(self) -> None:
-        """Show the File menu Unlock/Hide Private Folders item only when Private Folders are in use."""
-        if not hasattr(self.ribbon, "act_show_private_folders"):
-            return
-        from src.ui.app_state_helper import get_private_auth_mode, has_private_pin
-
-        has_private_folder = False
-        try:
-            has_private_folder = bool(self.repo.has_private_folders())
-        except Exception:
-            has_private_folder = False
-        in_use = (
-            has_private_folder
-            or bool(getattr(self.repo, "include_private", False))
-            or has_private_pin()
-            or get_private_auth_mode() != "none"
-        )
-        self.ribbon.act_show_private_folders.setVisible(in_use)
+        from src.ui.main_window_settings_controller import _update_private_menu_visibility
+        return _update_private_menu_visibility(self)
 
     def set_show_private_folders(self, enabled: bool) -> None:
-        """Toggle Private Mode session isolation across catalog queries, dock trees, and grid."""
-        from PySide6.QtWidgets import QInputDialog, QLineEdit, QMessageBox
-        from src.ui.folder_manager_dialog import (
-            get_private_auth_mode,
-            get_private_auto_lock_minutes,
-            has_private_pin,
-            verify_private_pin,
-            verify_windows_login,
-        )
-
-        enabled = bool(enabled)
-        auth_mode = get_private_auth_mode()
-        if enabled:
-            if auth_mode == "windows":
-                if not verify_windows_login():
-                    enabled = False
-            elif auth_mode == "pin" or has_private_pin():
-                pin, ok = QInputDialog.getText(
-                    self,
-                    "Unlock Private Folders",
-                    "Enter Private Mode PIN / Passcode:",
-                    QLineEdit.Password,
-                )
-                if not ok or not verify_private_pin(pin):
-                    if ok:
-                        QMessageBox.warning(self, "Incorrect PIN", "The PIN / Passcode you entered is incorrect.")
-                    enabled = False
-
-        self.repo.set_include_private(enabled)
-        if getattr(self, "_batch_people_view", None) is not None:
-            self.batch_people_view.repo.set_include_private(enabled)
-        pdv = getattr(self, "_people_directory_view", None)
-        if pdv is not None:
-            pdv.repo.set_include_private(enabled)
-            pdv.mark_dirty()
-        if getattr(self, "_timeline_view", None) is not None: self._timeline_view.mark_dirty()
-        if hasattr(self, "left_nav_dock"):
-            self.left_nav_dock.set_private_mode_state(enabled)
-        if hasattr(self.ribbon, "set_private_folders_unlocked"):
-            self.ribbon.set_private_folders_unlocked(enabled)
-        elif hasattr(self.ribbon, "act_show_private_folders"):
-            act = self.ribbon.act_show_private_folders
-            act.blockSignals(True)
-            act.setChecked(enabled)
-            act.setText("Lock private folders" if enabled else "Unlock private folders")
-            act.blockSignals(False)
-
-        if getattr(self, "_private_auto_lock_timer", None) is None:
-            self._private_auto_lock_timer = QTimer(self)
-            self._private_auto_lock_timer.setSingleShot(True)
-            self._private_auto_lock_timer.timeout.connect(lambda: self.set_show_private_folders(False))
-
-        auto_mins = get_private_auto_lock_minutes()
-        if enabled and auto_mins > 0:
-            self._private_auto_lock_timer.start(auto_mins * 60_000)
-        else:
-            self._private_auto_lock_timer.stop()
-
-        if self.catalog_repo.has_private_folders():
-            self._media_meta_lookup.clear()
-            if not enabled and getattr(self, "_image_basket_ctrl", None) is not None:
-                self._image_basket_ctrl.prune_missing_or_private()
-            self.refresh_navigation_and_autocomplete()
-            self.rebuild_and_run_query()
-            self._refresh_subjects_nav_counts()
-            if getattr(self, "_batch_people_view", None) is not None:
-                if self._is_active_lazy_view("_batch_people_view"):
-                    self.batch_people_view.refresh_suggestions()
-                else:
-                    self.batch_people_view._needs_external_refresh = True
-            if pdv is not None and self.central_stack.currentWidget() == pdv:
-                pdv.refresh_directory(force=True)
-        try:
-            persist_priv = bool(enabled) if (auth_mode == "none" and not has_private_pin()) else False
-            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("ui/show_private_folders", persist_priv)
-        except Exception:
-            pass
-        self.statusBar().showMessage(
-            "Private Folders unlocked (🔒) for this session." if enabled else "Private Folders locked and hidden.",
-            4000,
-        )
+        from src.ui.main_window_settings_controller import set_show_private_folders
+        return set_show_private_folders(self, enabled)
 
     def scan_ocr_for_selection(self, media_ids: Sequence[int] | None = None) -> None:
-        """On-demand OCR scan for selected/active photos, even if folder scan_ocr is disabled."""
-        target_ids = [int(m) for m in media_ids] if media_ids else list(self.get_active_target_ids())
-        if not target_ids:
-            return
-        from src.core.ocr_engine import has_configured_ocr_engine
-        from src.ui.dialogs import prompt_and_download_rapidocr_addon
-
-        if not has_configured_ocr_engine():
-            self._pending_ocr_media_ids = list(target_ids)
-            if not prompt_and_download_rapidocr_addon(self, engine=self.engine):
-                if self.get_active_addon_download("rapidocr") is None:
-                    self._pending_ocr_media_ids = None
-                return
-            self._pending_ocr_media_ids = None
-        self._start_ocr_worker(media_ids=target_ids)
+        from src.ui.main_window_workers_controller import scan_ocr_for_selection
+        return scan_ocr_for_selection(self, media_ids)
 
     def _start_ocr_worker(
         self,
         folder_id: int | None = None,
         media_ids: Sequence[int] | None = None,
     ) -> None:
-        """Launch background OCR indexing for unread photos (or forced on-demand media_ids)."""
-        if getattr(self, "_workers_paused", False) and not media_ids:
-            return
-        if not media_ids:
-            from src.core.ocr_engine import OcrEngine
-
-            if OcrEngine.peek_available_backend() in ("stub", "windows_media_ocr"):
-                return
-        from src.workers.ocr_worker import OcrScanWorker
-
-        if getattr(self, "_active_ocr_worker", None) is not None:
-            self._active_ocr_worker.cancel()
-        worker = OcrScanWorker(self.engine, folder_id=folder_id, media_ids=media_ids)
-        self._ocr_status_text = "OCR: Starting..."
-        self._update_worker_monitor()
-
-        def _on_ocr_progressed(cur: int, total: int) -> None:
-            if getattr(self, "_active_ocr_worker", None) is worker:
-                self._ocr_status_text = f"OCR: {cur:,} / {total:,}"
-                self._update_worker_monitor()
-
-        def _on_ocr_media_updated(mid: int) -> None:
-            self._media_meta_lookup.pop(int(mid), None)
-            active_ids = self.get_active_target_ids()
-            if active_ids and int(active_ids[0]) == int(mid) and hasattr(self, "right_tag_dock"):
-                summary = self.catalog_repo.get_selection_summary([int(mid)])
-                self.right_tag_dock.bind_selection([int(mid)], summary)
-
-        def _on_ocr_finished(count: int) -> None:
-            if getattr(self, "_active_ocr_worker", None) is worker:
-                self._active_ocr_worker = None
-                self._ocr_status_text = "OCR: Idle"
-                self._update_worker_monitor()
-            if count > 0:
-                self.statusBar().showMessage(
-                    f"✓ OCR text indexing finished ({count:,} photo(s) indexed).", 4000
-                )
-
-        def _on_ocr_error(_err: str) -> None:
-            if getattr(self, "_active_ocr_worker", None) is worker:
-                self._active_ocr_worker = None
-                self._ocr_status_text = "OCR: Idle"
-                self._update_worker_monitor()
-
-        worker.signals.status_message.connect(
-            lambda msg: self.statusBar().showMessage(msg, 4000)
-        )
-        worker.signals.progressed.connect(_on_ocr_progressed)
-        worker.signals.media_updated.connect(_on_ocr_media_updated)
-        worker.signals.finished.connect(_on_ocr_finished)
-        worker.signals.error.connect(_on_ocr_error)
-        self._active_ocr_worker = worker
-        self._retain_pool_worker(worker)
-        worker.signals.finished.connect(
-            lambda *_args, w=worker: self._release_pool_worker(w)
-        )
-        QThreadPool.globalInstance().start(worker)
+        from src.ui.main_window_workers_controller import _start_ocr_worker
+        return _start_ocr_worker(self, folder_id, media_ids)
 
     def _visible_non_private_media_ids(self) -> set[int] | None:
-        """
-        Return all non-missing, non-private media IDs when Private Mode is locked and private
-        folders exist; return None when no privacy restriction is active.
-        """
-        try:
-            if bool(getattr(self.catalog_repo, "include_private", False)):
-                return None
-            if not self.catalog_repo.has_private_folders():
-                return None
-            rows = self.engine.catalog_conn().execute(
-                """
-                SELECT m.id
-                FROM media m
-                JOIN folders f ON f.id = m.folder_id
-                WHERE m.is_missing = 0 AND f.is_private = 0;
-                """
-            ).fetchall()
-            return {int(r[0]) for r in rows}
-        except Exception:
-            return None
-
-    def cancel_background_semantic_download(self) -> None:
-        dl = getattr(self, "_semantic_dl_thread", None)
-        if dl is not None and dl.isRunning():
-            dl.cancel()
+        from src.ui.main_window_workers_controller import _visible_non_private_media_ids
+        return _visible_non_private_media_ids(self)
 
     def start_background_semantic_download(self, *, upgrading: bool = False) -> Any:
-        """Start or return an active non-blocking background MobileCLIP2-S2 download thread."""
-        existing = getattr(self, "_semantic_dl_thread", None)
-        if existing is not None and existing.isRunning():
-            return existing
-        from src.workers.semantic_worker import SemanticDownloadThread
-
-        dl = SemanticDownloadThread(self, upgrading=bool(upgrading))
-        self._semantic_dl_thread = dl
-        self._semantic_status_text = "Semantic AI: Connecting..."
-        self._update_worker_monitor()
-
-        def _on_prog(d: int, tot: int) -> None:
-            if tot > 0:
-                pct = int(min(99, (d * 100) // tot))
-                mb_d, mb_t = d / (1024 * 1024), tot / (1024 * 1024)
-                self._semantic_status_text = f"Semantic AI: Downloading {pct}% ({mb_d:.1f}/{mb_t:.0f} MB)"
-            else:
-                self._semantic_status_text = f"Semantic AI: Downloading ({d / (1024 * 1024):.1f} MB)"
-            self._update_worker_monitor()
-
-        def _on_status(msg: str) -> None:
-            self._semantic_status_text = f"Semantic AI: {msg}"
-            self._update_worker_monitor()
-
-        def _on_done(ok: bool, cancelled: bool, err_msg: str) -> None:
-            self._semantic_dl_thread = None
-            if ok:
-                self._semantic_status_text = "Semantic AI: Ready — starting index..."
-                self._update_worker_monitor()
-                self._on_semantic_addon_updated()
-                self.show_status_message("✓ MobileCLIP2-S2 installed — indexing thumbnails in background", 5000)
-            elif cancelled:
-                self._semantic_status_text = "Semantic AI: Idle"
-                self._update_worker_monitor()
-                self.show_status_message("MobileCLIP2-S2 download paused (partial files kept to resume later)", 4500)
-            else:
-                self._semantic_status_text = "Semantic AI: Idle"
-                self._update_worker_monitor()
-                detail = f"\n\nDetails: {err_msg}" if err_msg else ""
-                QMessageBox.warning(
-                    self,
-                    "MobileCLIP2-S2 Download Failed",
-                    "Could not finish downloading MobileCLIP2-S2 models.\n"
-                    "Any already-downloaded files are preserved and will resume on retry."
-                    + detail,
-                )
-
-        dl.progress.connect(_on_prog)
-        dl.status_changed.connect(_on_status)
-        dl.finished_result.connect(_on_done)
-        dl.start()
-        return dl
+        from src.ui.main_window_workers_controller import start_background_semantic_download
+        return start_background_semantic_download(self, upgrading=upgrading)
 
     def get_active_addon_download(self, addon_id: str) -> Any | None:
-        threads = getattr(self, "_addon_dl_threads", None)
-        if not isinstance(threads, dict):
-            return None
-        w = threads.get(str(addon_id).strip().lower())
-        return w if (w is not None and w.isRunning()) else None
-
-    def cancel_background_addon_download(self, addon_id: str) -> None:
-        w = self.get_active_addon_download(addon_id)
-        if w is not None:
-            w.cancel()
+        from src.ui.main_window_workers_controller import get_active_addon_download
+        return get_active_addon_download(self, addon_id)
 
     def start_background_addon_download(self, addon_id: str, *, force_reinstall: bool = False) -> Any:
-        """Start or return an active non-blocking background download thread for an add-on."""
-        key = str(addon_id).strip().lower()
-        existing = self.get_active_addon_download(key)
-        if existing is not None:
-            return existing
-        from src.workers.addon_download_worker import ADDON_DISPLAY_NAMES, AddonDownloadThread
-
-        threads = getattr(self, "_addon_dl_threads", None)
-        if not isinstance(threads, dict):
-            threads = {}
-            self._addon_dl_threads = threads
-
-        label = ADDON_DISPLAY_NAMES.get(key, key)
-        dl = AddonDownloadThread(key, self, force_reinstall=bool(force_reinstall))
-        threads[key] = dl
-        self._addon_dl_status_text = f"{label}: Connecting..."
-        self._update_worker_monitor()
-        self.show_status_message(f"Downloading {label} in the background — you can keep browsing", 4500)
-
-        def _on_prog(d: int, tot: int) -> None:
-            if tot > 0:
-                pct = int(min(99, (d * 100) // tot))
-                mb_d, mb_t = d / (1024 * 1024), tot / (1024 * 1024)
-                self._addon_dl_status_text = f"{label}: {pct}% ({mb_d:.1f}/{mb_t:.0f} MB)"
-            else:
-                self._addon_dl_status_text = f"{label}: {d / (1024 * 1024):.1f} MB"
-            self._update_worker_monitor()
-
-        def _on_status(msg: str) -> None:
-            self._addon_dl_status_text = f"{label}: {msg}"
-            self._update_worker_monitor()
-
-        def _on_done(ok: bool, cancelled: bool, err_msg: str) -> None:
-            threads.pop(key, None)
-            self._addon_dl_status_text = ""
-            self._update_worker_monitor()
-            if ok:
-                if key == "lama":
-                    mv = getattr(self, "_media_viewer", None)
-                    if mv is not None and hasattr(mv, "_refresh_lama_model_button"):
-                        mv._refresh_lama_model_button()
-                    self.show_status_message("AI Object Eraser (LaMa) installed and ready.", 5000)
-                elif key == "rapidocr":
-                    pending = getattr(self, "_pending_ocr_media_ids", None)
-                    self._pending_ocr_media_ids = None
-                    self.show_status_message("RapidOCR installed and ready.", 5000)
-                    if pending:
-                        self._start_ocr_worker(media_ids=pending)
-                elif key == "face":
-                    pv = getattr(self, "_people_directory_view", None)
-                    if pv is not None and hasattr(pv, "_update_face_model_banner"):
-                        pv._update_face_model_banner()
-                    self.show_status_message("Face recognition models ready — starting background face scan.", 5000)
-                    self._maybe_start_startup_face_scan()
-                elif key == "exiftool":
-                    self.show_status_message("ExifTool installed and ready.", 5000)
-            elif cancelled:
-                self.show_status_message(f"{label} download paused (partial files kept to resume later).", 4500)
-            else:
-                detail = f"\n\nDetails: {err_msg}" if err_msg else ""
-                QMessageBox.warning(
-                    self,
-                    f"{label} Download Failed",
-                    f"Could not finish downloading {label}.\n"
-                    "Partial files are kept so retrying can resume from where it stopped."
-                    + detail,
-                )
-
-        dl.progress.connect(_on_prog)
-        dl.status_changed.connect(_on_status)
-        dl.finished_result.connect(_on_done)
-        dl.start()
-        return dl
+        from src.ui.main_window_workers_controller import start_background_addon_download
+        return start_background_addon_download(self, addon_id, force_reinstall=force_reinstall)
 
     def _on_semantic_addon_updated(self) -> None:
-        """Reload ONNX sessions, isolate DB vector space, sync slider bounds, and re-index thumbnails cleanly."""
-        eng = getattr(self, "semantic_engine", None)
-        rep = getattr(self, "semantic_repo", None)
-        if eng is not None and hasattr(eng, "reload"):
-            eng.reload()
-        if hasattr(self, "_hybrid_search") and hasattr(self._hybrid_search, "sync_model_bounds"):
-            self._hybrid_search.sync_model_bounds()
-        if eng is not None and rep is not None and hasattr(eng, "active_model_id"):
-            active_id = eng.active_model_id()
-            if active_id and hasattr(rep, "is_model_compatible") and not rep.is_model_compatible(active_id):
-                rep.reset_for_model_upgrade(active_id)
-        self._start_semantic_worker(force=True)
-        self._refresh_subjects_nav_counts()
+        from src.ui.main_window_workers_controller import _on_semantic_addon_updated
+        return _on_semantic_addon_updated(self)
 
     def _start_semantic_worker(self, *, force: bool = False) -> None:
-        """Launch background MobileCLIP-S1 semantic indexing from cached thumbnails.db BLOBs."""
-        if getattr(self, "_is_shutting_down", False):
-            return
-        if getattr(self, "_workers_paused", False) and not force:
-            return
-        if (
-            getattr(self, "semantic_repo", None) is None
-            or getattr(self, "semantic_engine", None) is None
-            or not self.semantic_engine.is_available()
-        ):
-            if force:
-                self.show_status_message(
-                    "Semantic Search add-on is not installed — install it in Options → Add-ons.",
-                    6000,
-                )
-            return
-        from src.utils.runtime_helpers import CancellationFlag
-        from src.workers.semantic_worker import SemanticIndexWorker
-
-        if getattr(self, "_semantic_cancel", None) is not None:
-            try:
-                self._semantic_cancel.set()
-            except Exception:
-                pass
-        dl_thread = getattr(self, "_semantic_dl_thread", None)
-        if dl_thread is not None and dl_thread.isRunning():
-            try:
-                dl_thread.cancel()
-                dl_thread.wait(2000)
-            except Exception:
-                pass
-
-        flag = CancellationFlag()
-        self._semantic_cancel = flag
-        worker = SemanticIndexWorker(
-            self.engine,
-            self.semantic_repo,
-            self.semantic_engine,
-            candidates=None,
-            cancel_flag=flag,
-            is_paused_cb=lambda: bool(getattr(self, "_workers_paused", False)),
-        )
-        self._semantic_status_text = "Semantic AI: Starting..."
-        self._update_worker_monitor()
-
-        def _on_sem_prog(done: int, total: int, _msg: str) -> None:
-            if getattr(self, "_active_semantic_worker", None) is worker:
-                if total > 0:
-                    self._semantic_status_text = f"Semantic AI: {done:,} / {total:,}"
-                else:
-                    self._semantic_status_text = "Semantic AI: Idle"
-                self._update_worker_monitor()
-
-        def _on_sem_finished(indexed_now: int, total_indexed: int) -> None:
-            if getattr(self, "_active_semantic_worker", None) is worker:
-                self._active_semantic_worker = None
-                self._semantic_status_text = "Semantic AI: Idle"
-                self._update_worker_monitor()
-            self._refresh_subjects_nav_counts()
-            if indexed_now > 0:
-                self.statusBar().showMessage(
-                    f"✓ Semantic AI indexed {indexed_now:,} photo(s) ({total_indexed:,} total).",
-                    4000,
-                )
-
-        def _on_sem_error(_err: str) -> None:
-            if getattr(self, "_active_semantic_worker", None) is worker:
-                self._active_semantic_worker = None
-                self._semantic_status_text = "Semantic AI: Idle"
-                self._update_worker_monitor()
-
-        worker.signals.progress.connect(_on_sem_prog)
-        worker.signals.finished_stats.connect(_on_sem_finished)
-        worker.signals.error.connect(_on_sem_error)
-        self._active_semantic_worker = worker
-        self._retain_pool_worker(worker)
-        worker.signals.finished_stats.connect(
-            lambda *_args, w=worker: self._release_pool_worker(w)
-        )
-        worker.signals.error.connect(
-            lambda *_args, w=worker: self._release_pool_worker(w)
-        )
-        QThreadPool.globalInstance().start(worker)
+        from src.ui.main_window_workers_controller import _start_semantic_worker
+        return _start_semantic_worker(self, force=force)
 
     def _start_signature_backfill_worker(self) -> None:
-        """Start the very-low-priority visual-signature backfill worker.
-
-        Reads only already-cached thumbnails from thumbnails.db (zero disk/OneDrive
-        reads) to pre-populate `media_signatures` so Find Similar Photos is instant.
-        """
-        if getattr(self, "_workers_paused", False):
-            return
-        if getattr(self, "_active_sig_backfill_worker", None) is not None:
-            return
-        if not getattr(self, "engine", None):
-            return
-        import threading
-        from src.workers.signature_backfill_worker import SignatureBackfillWorker
-
-        if getattr(self, "_sig_backfill_cancel", None) is not None:
-            try:
-                self._sig_backfill_cancel.set()
-            except Exception:
-                pass
-
-        flag = threading.Event()
-        self._sig_backfill_cancel = flag
-        worker = SignatureBackfillWorker(
-            engine=self.engine,
-            cancel_flag=flag,
-            is_paused_cb=lambda: bool(getattr(self, "_workers_paused", False)),
-            chunk_size=50,
-            chunk_sleep_sec=0.06,
-        )
-
-        def _on_sig_prog(done: int, total: int) -> None:
-            if getattr(self, "_active_sig_backfill_worker", None) is worker:
-                if total > 0:
-                    self._sig_backfill_status_text = f"Visual Signatures: {done:,}/{total:,}"
-                else:
-                    self._sig_backfill_status_text = "Visual Signatures: Idle"
-                self._update_worker_monitor()
-
-        def _on_sig_finished(_computed: int) -> None:
-            if getattr(self, "_active_sig_backfill_worker", None) is worker:
-                self._active_sig_backfill_worker = None
-                self._sig_backfill_status_text = "Visual Signatures: Idle"
-                self._update_worker_monitor()
-
-        def _on_sig_error(_err: str) -> None:
-            if getattr(self, "_active_sig_backfill_worker", None) is worker:
-                self._active_sig_backfill_worker = None
-                self._sig_backfill_status_text = "Visual Signatures: Idle"
-                self._update_worker_monitor()
-
-        worker.signals.progress.connect(_on_sig_prog)
-        worker.signals.finished_stats.connect(_on_sig_finished)
-        worker.signals.error.connect(_on_sig_error)
-        self._active_sig_backfill_worker = worker
-        self._retain_pool_worker(worker)
-        worker.signals.finished_stats.connect(
-            lambda *_args, w=worker: self._release_pool_worker(w)
-        )
-        worker.signals.error.connect(
-            lambda *_args, w=worker: self._release_pool_worker(w)
-        )
-        QThreadPool.globalInstance().start(worker)
+        from src.ui.main_window_workers_controller import _start_signature_backfill_worker
+        return _start_signature_backfill_worker(self)
 
     def _start_focal35_backfill_worker(self) -> None:
-        """Start low-priority zero-decode EXIF backfill for `focal_length_35mm`."""
-        if getattr(self, "_workers_paused", False) or getattr(self, "_active_focal35_backfill_worker", None) is not None:
-            return
-        if not getattr(self, "engine", None):
-            return
-        import threading
-        from src.workers.focal35_backfill_worker import Focal35BackfillWorker
-
-        flag = threading.Event()
-        self._focal35_backfill_cancel = flag
-        self._focal35_status_text = "Focal 35mm: Starting..."
-        worker = Focal35BackfillWorker(self.engine, flag, lambda: bool(getattr(self, "_workers_paused", False)))
-
-        def _on_f35_prog(done: int, total: int, w=worker) -> None:
-            if getattr(self, "_active_focal35_backfill_worker", None) is w:
-                self._focal35_status_text = f"Focal 35mm: {done:,}/{total:,}" if total > 0 else "Focal 35mm: Idle"
-                self._update_worker_monitor()
-
-        def _on_f35_done(updated: int = 0, w=worker) -> None:
-            if getattr(self, "_active_focal35_backfill_worker", None) is w:
-                self._active_focal35_backfill_worker = None
-                self._focal35_status_text = "Focal 35mm: Idle"
-                self._update_worker_monitor()
-            self._release_pool_worker(w)
-            if updated > 0:
-                self._media_meta_lookup.clear()
-                if hasattr(self, "left_nav_dock"):
-                    self.left_nav_dock.refresh_albums_only(self.catalog_repo)
-                if getattr(self, "central_stack", None) is not None and self.central_stack.currentWidget() is getattr(self, "_albums_view", None) and getattr(self, "_albums_view", None) is not None:
-                    self._albums_view.refresh()
-                st = self.left_nav_dock.current_filter_state() if hasattr(self, "left_nav_dock") else {}
-                if getattr(self, "_group_by", "") in ("focal_length", "focal") or st.get("focal_bucket") or st.get("smart_album_rules"):
-                    self.rebuild_and_run_query()
-
-        worker.signals.progress.connect(_on_f35_prog)
-        worker.signals.finished_stats.connect(_on_f35_done)
-        worker.signals.error.connect(lambda *_a, w=worker: _on_f35_done(0, w))
-        self._active_focal35_backfill_worker = worker
-        self._retain_pool_worker(worker)
-        QThreadPool.globalInstance().start(worker)
+        from src.ui.main_window_workers_controller import _start_focal35_backfill_worker
+        return _start_focal35_backfill_worker(self)
 
     def on_sync_progress(self, count: int, folder_name: str) -> None:
-        self._scanner_status_text = f"Scanning: {count:,} files"
-        self._update_worker_monitor()
+        from src.ui.main_window_workers_controller import on_sync_progress
+        return on_sync_progress(self, count, folder_name)
 
     def on_sync_finished(self, upserted_count: int, was_completed: bool) -> None:
-        self._scanner_status_text = "Scanning: Idle"
-        self._update_worker_monitor()
-        if upserted_count > 0:
-            self.statusBar().showMessage(f"✓ Synced {upserted_count:,} items", 4000)
-        elif not was_completed:
-            self.statusBar().showMessage("Scan cancelled", 3000)
-        if upserted_count > 0 or was_completed:
-            self._media_meta_lookup.clear()
-        if was_completed and upserted_count > 0:
-            scope_fids = self._current_stack_scope_folder_ids()
-            if getattr(self, "auto_group_raw_jpeg", False):
-                try:
-                    self.catalog_repo.auto_stack_raw_jpeg_pairs(folder_ids=scope_fids)
-                except Exception:
-                    pass
-            if getattr(self, "auto_group_bursts", False):
-                try:
-                    self.catalog_repo.auto_stack_bursts(
-                        max_gap_sec=2.0, folder_ids=scope_fids, thumb_repo=self.thumb_repo
-                    )
-                except Exception:
-                    pass
-        self.refresh_navigation_and_autocomplete()
-        self.rebuild_and_run_query()
-        if upserted_count > 0 or was_completed:
-            QTimer.singleShot(400, self._start_async_avatar_backfill)
-        if hasattr(self, "folder_watcher"):
-            self.folder_watcher.update_watched_paths()
-        if was_completed and getattr(self, "_last_scanned_root", None) is not None:
-            _rp = self._last_scanned_root
-            _lw = getattr(self, "_last_sync_worker", None)
-            _dirs = list(_lw.discovered_picasa_dirs) if _lw is not None else []
-            self._last_scanned_root = None
-            self._last_sync_worker = None
-            if _dirs:
-                QTimer.singleShot(250, lambda p=_rp, d=_dirs: self._maybe_prompt_picasa_import(p, discovered_dirs=d))
-        if (
-            was_completed
-            and upserted_count > 0
-            and getattr(self, "find_people_enabled", True)
-            and self._are_face_models_installed()
-        ):
-            self.start_face_detection()
-        if was_completed and upserted_count > 0:
-            self._start_ocr_worker()
-            self._start_semantic_worker()
-            self._start_signature_backfill_worker()
-            self._start_focal35_backfill_worker()
-            from src.ui.exiftool_enrichment_helper import enqueue_new_media_exiftool_enrichment
-            enqueue_new_media_exiftool_enrichment(self)
+        from src.ui.main_window_workers_controller import on_sync_finished
+        return on_sync_finished(self, upserted_count, was_completed)
 
     def _on_folder_watcher_delta(
         self, folder_path: str, added: int, modified: int, deleted: int, folders_changed: int = 0
     ) -> None:
-        if added > 0 or modified > 0 or deleted > 0 or folders_changed > 0:
-            self._media_meta_lookup.clear()
-            pend = self._pending_watcher_delta
-            pend["added"] += int(added)
-            pend["modified"] += int(modified)
-            pend["deleted"] += int(deleted)
-            pend["folders_changed"] += int(folders_changed)
-            if folder_path and folder_path not in pend["folders"]:
-                pend["folders"].append(folder_path)
-            self._watcher_delta_timer.start(1800)
+        from src.ui.main_window_workers_controller import _on_folder_watcher_delta
+        return _on_folder_watcher_delta(self, folder_path, added, modified, deleted, folders_changed)
 
     def _watcher_delta_affects_current_scope(self, folders: list[str], *, modify_only: bool = False) -> bool:
-        from src.ui.main_window_nav_helpers import watcher_delta_affects_current_scope
-        return watcher_delta_affects_current_scope(self, folders, modify_only=modify_only)
+        from src.ui.main_window_workers_controller import _watcher_delta_affects_current_scope
+        return _watcher_delta_affects_current_scope(self, folders, modify_only=modify_only)
 
     def _flush_folder_watcher_delta(self) -> None:
-        if getattr(self, "_is_shutting_down", False):
-            return
-        # Never block an open modal dialog (e.g. Tag Hierarchy / Options) with a full nav+grid refresh
-        if QApplication.activeModalWidget() is not None:
-            self._watcher_delta_timer.start(1500)
-            return
-        # Coalesce watcher refreshes while XMP write-back daemon is actively draining batches to disk
-        if getattr(getattr(self, "xmp_daemon", None), "_is_flushing", False):
-            self._watcher_delta_timer.start(3000)
-            return
-        # Rate-limit heavy full nav+grid refreshes to at most once every 2s during sustained bursts
-        import time
-        now = time.monotonic()
-        last_flush = getattr(self, "_last_watcher_delta_flush_ts", 0.0)
-        if last_flush > 0.0 and (now - last_flush) < 2.0 and "PYTEST_CURRENT_TEST" not in os.environ:
-            remaining_ms = max(600, int((2.0 - (now - last_flush)) * 1000))
-            self._watcher_delta_timer.start(remaining_ms)
-            return
-
-        pend = self._pending_watcher_delta
-        added = int(pend["added"])
-        modified = int(pend["modified"])
-        deleted = int(pend["deleted"])
-        folders_changed = int(pend["folders_changed"])
-        folders = list(pend["folders"])
-        pend["added"] = 0
-        pend["modified"] = 0
-        pend["deleted"] = 0
-        pend["folders_changed"] = 0
-        pend["folders"].clear()
-
-        if added <= 0 and modified <= 0 and deleted <= 0 and folders_changed <= 0:
-            return
-
-        self._last_watcher_delta_flush_ts = now
-        self._media_meta_lookup.clear()
-        modify_only = (added <= 0 and deleted <= 0 and folders_changed <= 0)
-        affects_scope = self._watcher_delta_affects_current_scope(folders, modify_only=modify_only)
-        if not modify_only:
-            if hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden():
-                self._mark_nav_dirty({"folders", "dates", "albums"})
-            else:
-                self.refresh_navigation_and_autocomplete()
-        if affects_scope:
-            if self.central_stack.currentWidget() is not self.grid_view:
-                self._grid_query_dirty = True
-            else:
-                self.rebuild_and_run_query()
-        if len(folders) == 1:
-            fname = os.path.basename(folders[0]) or folders[0]
-            target_label = f"'{fname}'"
-        elif folders:
-            target_label = f"{len(folders)} folders"
-        else:
-            target_label = "library"
-        parts: list[str] = []
-        if added > 0:
-            parts.append(f"+{added}")
-        if modified > 0:
-            parts.append(f"~{modified}")
-        if deleted > 0:
-            parts.append(f"-{deleted}")
-        if folders_changed > 0:
-            parts.append(f"{folders_changed} folder(s)")
-        summary = ", ".join(parts) if parts else "updated"
-        self.statusBar().showMessage(f"✓ Synced {target_label}: {summary}", 4000)
-        if added > 0 or folders_changed > 0:
-            for p in folders[:4]:
-                QTimer.singleShot(250, lambda path=p: self._maybe_prompt_picasa_import(path))
-        if (
-            added > 0
-            and getattr(self, "find_people_enabled", True)
-            and self._are_face_models_installed()
-        ):
-            self.start_face_detection()
-        if added > 0:
-            self._start_ocr_worker()
-            self._start_semantic_worker()
-            self._start_signature_backfill_worker()
-            self._start_focal35_backfill_worker()
-            from src.ui.exiftool_enrichment_helper import enqueue_new_media_exiftool_enrichment
-            enqueue_new_media_exiftool_enrichment(self)
+        from src.ui.main_window_workers_controller import _flush_folder_watcher_delta
+        return _flush_folder_watcher_delta(self)
 
     def _on_startup_reconciliation_completed(
         self, added: int, modified: int, deleted: int, folders_changed: int
     ) -> None:
-        import time
+        from src.ui.portable_drive_controller import _on_startup_reconciliation_completed
+        return _on_startup_reconciliation_completed(self, added, modified, deleted, folders_changed)
 
-        media_changed = (added > 0 or modified > 0 or deleted > 0)
-        if media_changed or folders_changed > 0:
-            self._media_meta_lookup.clear()
-            modify_only = (added <= 0 and deleted <= 0 and folders_changed <= 0)
-            affects_scope = self._watcher_delta_affects_current_scope([], modify_only=modify_only)
-            if media_changed and not modify_only:
-                # Stagger scoped nav updates across event-loop ticks so startup never stalls the GUI
-                self.refresh_navigation_and_autocomplete({"folders", "dates", "albums"})
-                QTimer.singleShot(
-                    250,
-                    lambda: self.refresh_navigation_and_autocomplete({"tags", "people", "ratings"}),
-                )
-                QTimer.singleShot(
-                    600,
-                    lambda: self.refresh_navigation_and_autocomplete({"places", "cameras"}),
-                )
-            elif folders_changed > 0:
-                # Only folder metadata changed (0 added/deleted media): refresh folders only
-                self.refresh_navigation_and_autocomplete({"folders"})
-            if affects_scope and (not modify_only or folders_changed > 0):
-                self.rebuild_and_run_query()
-            self._last_watcher_delta_flush_ts = time.monotonic()
-            if hasattr(self, "_pending_watcher_delta"):
-                pend = self._pending_watcher_delta
-                pend["added"] = 0
-                pend["modified"] = 0
-                pend["deleted"] = 0
-                pend["folders_changed"] = 0
-                pend["folders"].clear()
-            if hasattr(self, "_watcher_delta_timer") and self._watcher_delta_timer.isActive():
-                self._watcher_delta_timer.stop()
-            parts: list[str] = []
-            if added > 0:
-                parts.append(f"+{added} item(s)")
-            if modified > 0:
-                parts.append(f"~{modified} item(s)")
-            if deleted > 0:
-                parts.append(f"-{deleted} item(s)")
-            if folders_changed > 0:
-                parts.append(f"{folders_changed} folder(s)")
-            self.statusBar().showMessage(f"✓ Startup sync: {', '.join(parts)}", 4000)
-            if (
-                added > 0
-                and getattr(self, "find_people_enabled", True)
-                and self._are_face_models_installed()
-            ):
-                self.start_face_detection()
-        QTimer.singleShot(3500, self._start_ocr_worker)
-        QTimer.singleShot(4500, self._start_semantic_worker)
-        QTimer.singleShot(9500, self._maybe_start_startup_face_scan)
-        QTimer.singleShot(10000, self._start_signature_backfill_worker)
-        QTimer.singleShot(14000, self._start_focal35_backfill_worker)
+    def _ensure_library_alert_banner(self) -> Any:
+        from src.ui.portable_drive_controller import _ensure_library_alert_banner
+        return _ensure_library_alert_banner(self)
+
+    def _on_alert_locate_folder(self, folder_id: int, folder_path: str) -> None:
+        from src.ui.portable_drive_controller import _on_alert_locate_folder
+        return _on_alert_locate_folder(self, folder_id, folder_path)
+
+    def _on_alert_review_offline_missing(self) -> None:
+        from src.ui.portable_drive_controller import _on_alert_review_offline_missing
+        return _on_alert_review_offline_missing(self)
 
     def _on_missing_root_folders_detected(self, missing_roots: list[dict[str, object]]) -> None:
-        """Prompts the user when a monitored root folder is missing on disk (moved or disconnected)."""
-        if not missing_roots or not self.isVisible():
-            return
-        changed = False
-        for item in missing_roots:
-            fid = int(item.get("id", 0) or 0)
-            f_path = str(item.get("path", "") or "")
-            if not fid or fid in self._missing_roots_prompted:
-                continue
-            self._missing_roots_prompted.add(fid)
+        from src.ui.portable_drive_controller import _on_missing_root_folders_detected
+        return _on_missing_root_folders_detected(self, missing_roots)
 
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Warning)
-            box.setWindowTitle("Missing Library Folder")
-            box.setText(f"The monitored folder could not be found:\n\n{f_path}")
-            box.setInformativeText(
-                "It may have been moved, renamed, or stored on a disconnected drive. "
-                "Would you like to locate its new folder, remove it from the catalog, "
-                "or keep it offline for now?"
-            )
-            btn_locate = box.addButton("Locate Folder...", QMessageBox.AcceptRole)
-            btn_remove = box.addButton("Remove from Catalog", QMessageBox.DestructiveRole)
-            box.addButton("Keep Offline", QMessageBox.RejectRole)
-            box.exec()
+    def _on_mass_missing_detected(self, items: list[dict[str, object]]) -> None:
+        from src.ui.portable_drive_controller import _on_mass_missing_detected
+        return _on_mass_missing_detected(self, items)
 
-            clicked = box.clickedButton()
-            if clicked == btn_locate:
-                chosen = QFileDialog.getExistingDirectory(
-                    self,
-                    f"Locate Missing Folder ({os.path.basename(f_path) or f_path})",
-                    os.path.dirname(f_path) if os.path.dirname(f_path) else "",
-                )
-                if chosen and os.path.isdir(chosen):
-                    self.catalog_repo.relocate_folder_tree(fid, chosen)
-                    self.folder_watcher.update_watched_paths()
-                    self.scan_folder(chosen, include_subfolders=True)
-                    self.statusBar().showMessage(f"Relocated library folder to {chosen}", 4000)
-                    changed = True
-            elif clicked == btn_remove:
-                removed_mids = self.catalog_repo.remove_folder_tree(fid)
-                if removed_mids:
-                    self.thumb_repo.invalidate(removed_mids)
-                self.folder_watcher.update_watched_paths()
-                self.statusBar().showMessage(f"Removed missing folder from catalog: {f_path}", 4000)
-                changed = True
+    def _on_volumes_reconnected(self, events: list[dict[str, object]]) -> None:
+        from src.ui.portable_drive_controller import _on_volumes_reconnected
+        return _on_volumes_reconnected(self, events)
 
-        if changed:
-            self._media_meta_lookup.clear()
-            self.refresh_navigation_and_autocomplete()
-            self.rebuild_and_run_query()
+    def _on_win32_volume_event(self, event_kind: str, drives: list[str]) -> None:
+        from src.ui.portable_drive_controller import _on_win32_volume_event
+        return _on_win32_volume_event(self, event_kind, drives)
 
     def on_worker_error(self, err_msg: str) -> None:
         self.show_status_message(f"⚠ {err_msg}", 4500)
@@ -1837,58 +900,12 @@ class PhotoGalleryMainWindow(QMainWindow):
     # Sub-10ms Query Execution & Viewport Thumbnail Prefetching
     # -------------------------------------------------------------------------
     def _load_saved_mru_tags(self) -> list[str]:
-        """Loads persisted most-recently-used descriptive tags from QSettings / settings.json."""
-        try:
-            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-            raw = settings.value("recent_descriptive_tags")
-            if isinstance(raw, str) and raw.strip():
-                parsed = json.loads(raw)
-                if isinstance(parsed, list):
-                    return [str(x).strip() for x in parsed if str(x).strip()][:15]
-            elif isinstance(raw, list):
-                return [str(x).strip() for x in raw if str(x).strip()][:15]
-        except Exception:
-            pass
-        try:
-            from src.utils.paths import get_app_data_dir
-            s_path = get_app_data_dir() / "settings.json"
-            if s_path.exists():
-                data = json.loads(s_path.read_text(encoding="utf-8"))
-                parsed = data.get("recent_descriptive_tags")
-                if isinstance(parsed, list):
-                    return [str(x).strip() for x in parsed if str(x).strip()][:15]
-        except Exception:
-            pass
-        return []
+        from src.ui.app_state_helper import _load_saved_mru_tags
+        return _load_saved_mru_tags(self)
 
     def _record_mru_descriptive_tag(self, tag_path: str) -> None:
-        """Promotes tag_path to the front of the MRU list and persists it."""
-        clean = str(tag_path).strip()
-        if not clean:
-            return
-        cur = getattr(self, "_mru_descriptive_tags", [])
-        self._mru_descriptive_tags = [
-            clean,
-            *[t for t in cur if t.lower() != clean.lower()],
-        ][:15]
-        try:
-            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-            settings.setValue("recent_descriptive_tags", json.dumps(self._mru_descriptive_tags))
-        except Exception:
-            pass
-        try:
-            from src.utils.paths import get_app_data_dir
-            s_path = get_app_data_dir() / "settings.json"
-            pref_data: dict[str, Any] = {}
-            if s_path.exists():
-                try:
-                    pref_data = json.loads(s_path.read_text(encoding="utf-8"))
-                except Exception:
-                    pref_data = {}
-            pref_data["recent_descriptive_tags"] = list(self._mru_descriptive_tags)
-            s_path.write_text(json.dumps(pref_data, indent=2), encoding="utf-8")
-        except Exception:
-            pass
+        from src.ui.app_state_helper import _record_mru_descriptive_tag
+        return _record_mru_descriptive_tag(self, tag_path)
 
     def refresh_navigation_and_autocomplete(
         self,
@@ -2000,51 +1017,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         navigate_to_catalog_folder(self, folder_path)
 
     def _has_active_filter_facets(self) -> bool:
-        state = self.left_nav_dock.current_filter_state()
-        m_type = str(state.get("media_type") or "").lower().strip()
-        has_media_filter = bool(m_type and m_type not in ("all", "none"))
-        o_filt = str(state.get("orientation_filter") or "").lower().strip()
-        has_orientation_filter = bool(o_filt and o_filt not in ("all", "none"))
-        return bool(
-            state.get("person_ids")
-            or state.get("include_tag_ids")
-            or state.get("exclude_tag_ids")
-            or state.get("untagged_only")
-            or state.get("ratings")
-            or state.get("flagged_only")
-            or state.get("flag_filter") is not None
-            or state.get("edited_only")
-            or state.get("edited_filter") is not None or bool(state.get("maintenance_filter"))
-            or getattr(self, "_favourites_only", False)
-            or getattr(self, "_stacks_only", False)
-            or has_media_filter
-            or has_orientation_filter
-            or bool(state.get("dates"))
-            or state.get("date_year") is not None
-            or state.get("date_month") is not None
-            or state.get("date_day") is not None
-            or self._active_date_range is not None
-            or getattr(self, "_active_date_audit_filter", None) is not None
-            or self._search_text
-            or self._active_bbox is not None
-            or self._active_map_media_ids is not None
-            or self._active_map_location_label is not None
-            or getattr(self, "_active_similar_seed_id", None) is not None
-            or getattr(self, "_active_similar_order", None) is not None
-            or bool(state.get("locations"))
-            or state.get("location_country") is not None
-            or state.get("location_state") is not None
-            or state.get("location_city") is not None
-            or bool(state.get("camera_models"))
-            or state.get("camera_model") is not None
-            or state.get("lens_filter") is not None
-            or state.get("film_mode_filter") is not None
-            or bool(state.get("active_subject_keys"))
-            or bool(getattr(self, "_active_subject_label", ""))
-            or (getattr(self, "_active_subject_ids", None) is not None)
-            or getattr(self, "_active_special_people_filter", None) is not None
-            or self._search_scope_bar_explicitly_opened
-        )
+        from src.ui.main_window_nav_helpers import _has_active_filter_facets
+        return _has_active_filter_facets(self)
 
     def _mark_nav_dirty(self, sections: set[str] | None = None) -> None:
         from src.ui.main_window_nav_helpers import mark_nav_dirty
@@ -2072,289 +1046,40 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._flush_nav_dirty_if_needed()
 
     def _active_scope_label(self, state: dict[str, Any]) -> str | None:
-        aids = list(state.get("album_ids") or ())
-        if len(aids) > 1:
-            return f"Albums: {len(aids)}"
-        if state.get("album_id") is not None:
-            return f"Album: {state.get('album_name') or state.get('album_id')}"
-        sids = list(state.get("smart_album_ids") or ())
-        if len(sids) > 1:
-            return f"Smart Albums: {len(sids)}"
-        if state.get("smart_album_id") is not None:
-            return f"Smart Album: {state.get('smart_album_name') or state.get('smart_album_id')}"
-        folder_name = self.left_nav_dock.selected_folder_name()
-        if folder_name:
-            return f"Folder: {folder_name}"
-        cams = list(state.get("camera_models") or ())
-        if cams:
-            if len(cams) == 1:
-                c = cams[0]
-                return f"Camera: {'No Camera Recorded' if c == '__NO_CAMERA__' else c}"
-            return f"Cameras: {len(cams)} selected"
-        cam = state.get("camera_model")
-        if cam:
-            return f"Camera: {'No Camera Recorded' if cam == '__NO_CAMERA__' else cam}"
-        return None
+        from src.ui.main_window_nav_helpers import _active_scope_label
+        return _active_scope_label(self, state)
 
     def _active_place_chip_label(self, state: dict[str, Any]) -> str | None:
-        if self._active_map_location_label:
-            return self._active_map_location_label
-        locs = list(state.get("locations") or ())
-        if len(locs) > 1:
-            labels = [", ".join(p for p in (ci, s, c) if p) for c, s, ci in locs]
-            labels = [lbl for lbl in labels if lbl]
-            if labels:
-                return f"📍 {' + '.join(labels)}"
-        parts = [
-            p
-            for p in (
-                state.get("location_city"),
-                state.get("location_state"),
-                state.get("location_country"),
-            )
-            if p
-        ]
-        if parts:
-            return f"📍 {', '.join(parts)}"
-        return None
+        from src.ui.main_window_nav_helpers import _active_place_chip_label
+        return _active_place_chip_label(self, state)
 
     def _on_clear_subject_filter(self) -> None:
-        self.left_nav_dock.set_active_subject(None)
-        self._active_subject_ids = None
-        self._active_subject_label = ""
-        if hasattr(self, "_sync_subjects_menus"):
-            self._sync_subjects_menus()
-        self._update_scope_bar_visibility()
-        self.rebuild_and_run_query()
+        from src.ui.main_window_nav_helpers import _on_clear_subject_filter
+        return _on_clear_subject_filter(self)
 
     def _update_scope_bar_visibility(self) -> None:
-        state = dict(self.left_nav_dock.current_filter_state())
-        state["favourites_only"] = bool(getattr(self, "_favourites_only", False))
-        if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_find_favourites_checked"):
-            self.ribbon.set_find_favourites_checked(state["favourites_only"])
-        state["stacks_only"] = bool(getattr(self, "_stacks_only", False))
-        state["best_shots_only"] = bool(hasattr(self, "_best_shots_ctrl") and self._best_shots_ctrl.active)
-        self.scope_bar.set_scope_label(self._active_scope_label(state))
-
-        self.scope_bar.update_active_filter_chips(
-            state,
-            self.catalog_repo,
-            location_label=getattr(self, "_active_similar_label", None) or self._active_place_chip_label(state),
-            special_people_label=getattr(self, "_active_special_people_label", None),
-            date_label=getattr(self, "_active_date_label", None),
-            subject_label=getattr(self, "_active_subject_label", None) or None,
-        )
-        qf_key = (
-            "best_shots" if bool(hasattr(self, "_best_shots_ctrl") and self._best_shots_ctrl.active)
-            else "favourites" if bool(getattr(self, "_favourites_only", False))
-            else "flag_picked" if state.get("flag_filter") == 1
-            else "flag_rejected" if state.get("flag_filter") == -1
-            else str(state.get("media_type") or "all")
-            if str(state.get("media_type") or "all") in ("image", "video", "raw", "docs_screenshots", "documents", "screenshots", "hide_screenshots")
-            else "all"
-        )
-        self.scope_bar.sync_quick_filter_state(qf_key, hide_docs=bool(getattr(self, "_hide_docs_screenshots", False)))
-        is_best = bool(getattr(self, "_hybrid_search", None) and self._hybrid_search.is_best_match())
-        disp_sort = "relevance" if is_best else getattr(self, "_sort_by", "date")
-        disp_group = "none" if is_best else getattr(self, "_group_by", "month")
-        self.scope_bar.sync_quick_sort_state(disp_sort, bool(getattr(self, "_sort_reverse", False)))
-        self.scope_bar.sync_quick_group_state(disp_group, bool(getattr(self, "_group_reverse", False)))
-        if (
-            self.scope_bar.is_pinned()
-            or self._has_active_filter_facets()
-            or getattr(self, "_active_similar_label", None)
-            or bool(getattr(self, "_active_subject_label", ""))
-            or bool(state.get("camera_models") or state.get("camera_model"))
-            or bool(state.get("iso_bucket") or state.get("focal_bucket") or state.get("aperture_bucket"))
-            or bool(state.get("lens_model") or state.get("color_ids"))
-            or bool(hasattr(self, "_best_shots_ctrl") and self._best_shots_ctrl.is_active())
-        ):
-            self.scope_bar.show()
-        else:
-            self.scope_bar.hide()
+        from src.ui.main_window_nav_helpers import _update_scope_bar_visibility
+        return _update_scope_bar_visibility(self)
 
     def _on_search_all_requested(self) -> None:
-        """Removes only the folder filter, expanding search to all photos and videos while keeping bar open and filters intact."""
-        self._search_scope_bar_explicitly_opened = True
-        had_similar = getattr(self, "_active_similar_seed_id", None) is not None
-        self._preserving_similar_on_nav_change = had_similar
-        try:
-            self.left_nav_dock.clear_folder_filter()
-        finally:
-            self._preserving_similar_on_nav_change = False
-        if had_similar and getattr(self, "_active_similar_seed_id", None) is not None:
-            self._on_similar_threshold_changed(getattr(self, "_active_similar_pct", 81))
-        self.scope_bar.show()
-        if not had_similar:
-            self.scope_bar.focus_search_input()
+        from src.ui.main_window_nav_helpers import _on_search_all_requested
+        return _on_search_all_requested(self)
 
     def _on_try_search_all_photos_requested(self) -> None:
-        """Clears all Left Nav filters and scope overrides, moving to 'All photos and videos' while keeping search text."""
-        self._search_scope_bar_explicitly_opened = True
-        had_similar = getattr(self, "_active_similar_seed_id", None) is not None
-        self._preserving_similar_on_nav_change = had_similar
-        self._favourites_only = False
-        self._stacks_only = False
-        self._active_bbox = None
-        self._active_map_media_ids = None
-        self._active_map_location_label = None
-        self._active_subject_ids = None
-        self._active_subject_label = ""
-        self._active_date_range = None
-        self._active_date_label = None
-        self._active_date_audit_filter = None
-        self._active_special_people_filter = None
-        self._active_special_people_label = None
-        if hasattr(self.grid_view, "empty_state_overlay"):
-            self.grid_view.empty_state_overlay.hide()
-        try:
-            self.left_nav_dock.clear_all_filters()
-        finally:
-            self._preserving_similar_on_nav_change = False
-        if had_similar and getattr(self, "_active_similar_seed_id", None) is not None:
-            self._on_similar_threshold_changed(getattr(self, "_active_similar_pct", 81))
-        self.scope_bar.show()
-        if not had_similar:
-            self.scope_bar.focus_search_input()
+        from src.ui.main_window_nav_helpers import _on_try_search_all_photos_requested
+        return _on_try_search_all_photos_requested(self)
 
     def _on_clear_location_filter(self) -> None:
-        """Removes the location/map/similar/subject filter chip and re-runs the catalog query."""
-        focus_mid: int | None = None
-        if getattr(self, "_active_similar_seed_id", None) is not None:
-            sel = self.grid_view.selected_media_ids() if hasattr(self, "grid_view") else []
-            focus_mid = int(sel[0]) if sel else int(self._active_similar_seed_id)
-
-        self._stop_similar_search()
-        self._active_map_media_ids = None
-        self._active_similar_order = None
-        self._active_similar_scored = None
-        self._active_similar_label = None
-        self._active_similar_seed_id = None
-        self._active_similar_seed_name = ""
-        self._active_subject_ids = None
-        self._active_subject_label = ""
-        self.scope_bar.set_similarity_controls(False)
-        self._active_bbox = None
-        self._active_map_location_label = None
-        if hasattr(self, "left_nav_dock") and self.left_nav_dock is not None:
-            self.left_nav_dock.clear_place_filter(emit_signal=False)
-        self._update_scope_bar_visibility()
-        self.rebuild_and_run_query()
-        if focus_mid is not None and hasattr(self, "grid_view"):
-            self.grid_view.select_media_id(focus_mid)
-            QTimer.singleShot(0, lambda m=focus_mid: self.grid_view.select_media_id(m))
+        from src.ui.main_window_nav_helpers import _on_clear_location_filter
+        return _on_clear_location_filter(self)
 
     def toggle_search_scope_bar(self, force_visible: bool | None = None) -> None:
-        if force_visible is True:
-            self._search_scope_bar_explicitly_opened = True
-            self.scope_bar.show()
-            self.scope_bar.focus_search_input()
-        elif force_visible is False:
-            self.hide_search_scope_bar()
-        else:
-            if self.scope_bar.isVisible():
-                self.hide_search_scope_bar()
-            else:
-                self._search_scope_bar_explicitly_opened = True
-                self.scope_bar.show()
-                self.scope_bar.focus_search_input()
+        from src.ui.main_window_nav_helpers import toggle_search_scope_bar
+        return toggle_search_scope_bar(self, force_visible)
 
     def hide_search_scope_bar(self) -> None:
-        was_explicit = self._search_scope_bar_explicitly_opened
-        self._search_scope_bar_explicitly_opened = False
-        # Determine whether any search text or filter facet was active before clearing
-        # so dismissing the Search by bar never leaves an invisible filter narrowing results.
-        state = self.left_nav_dock.current_filter_state()
-        m_type = str(state.get("media_type") or "").lower().strip()
-        o_filt = str(state.get("orientation_filter") or "").lower().strip()
-        had_active_filters = bool(
-            self._search_text
-            or getattr(self, "_favourites_only", False)
-            or getattr(self, "_stacks_only", False)
-            or (m_type and m_type not in ("all", "none"))
-            or (o_filt and o_filt not in ("all", "none"))
-            or state.get("person_ids")
-            or state.get("include_tag_ids")
-            or state.get("exclude_tag_ids")
-            or state.get("untagged_only")
-            or state.get("ratings")
-            or state.get("flagged_only")
-            or state.get("flag_filter") is not None
-            or state.get("edited_only")
-            or state.get("edited_filter") is not None or bool(state.get("maintenance_filter"))
-            or bool(state.get("dates"))
-            or state.get("date_year") is not None
-            or state.get("date_month") is not None
-            or state.get("date_day") is not None
-            or self._active_date_range is not None
-            or getattr(self, "_active_date_audit_filter", None) is not None
-            or self._active_bbox is not None
-            or self._active_map_media_ids is not None
-            or self._active_map_location_label is not None
-            or getattr(self, "_active_similar_seed_id", None) is not None
-            or getattr(self, "_active_similar_order", None) is not None
-            or bool(state.get("locations"))
-            or state.get("location_country") is not None
-            or state.get("location_state") is not None
-            or state.get("location_city") is not None
-            or bool(state.get("camera_models"))
-            or state.get("camera_model") is not None
-            or state.get("lens_filter") is not None
-            or state.get("film_mode_filter") is not None
-            or bool(state.get("active_subject_keys"))
-            or bool(getattr(self, "_active_subject_label", ""))
-            or (getattr(self, "_active_subject_ids", None) is not None)
-            or getattr(self, "_active_special_people_filter", None) is not None
-        )
-        self._search_text = ""
-        self._favourites_only = False
-        self._stacks_only = False
-        if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_photo_grouping_state"):
-            self.ribbon.set_photo_grouping_state(
-                auto_bursts=self.auto_group_bursts,
-                auto_raw_jpeg=self.auto_group_raw_jpeg,
-                stacks_only=False,
-            )
-        self._active_date_range = None
-        self._active_date_label = None
-        self._active_date_audit_filter = None
-        self._active_bbox = None
-        self._active_map_media_ids = None
-        self._stop_similar_search()
-        self._active_map_location_label = None
-        self._active_similar_order = None
-        self._active_similar_scored = None
-        self._active_similar_label = None
-        self._active_similar_seed_id = None
-        self._active_similar_seed_name = ""
-        self._active_subject_ids = None
-        self._active_subject_label = ""
-        self._active_special_people_filter = None
-        self._active_special_people_label = None
-
-        self.scope_bar.set_pinned(False)
-        self.scope_bar.set_similarity_controls(False)
-        self.scope_bar.txt_search.blockSignals(True)
-        self.scope_bar.clear_search_input()
-        self.scope_bar.txt_search.blockSignals(False)
-        if hasattr(self, "_hybrid_search"):
-            self._hybrid_search.reset()
-        if had_active_filters:
-            self.left_nav_dock.clear_search_filter_facets(emit_signal=False)
-            if hasattr(self.ribbon, "btn_find_edited"):
-                self.ribbon.btn_find_edited.blockSignals(True)
-                self.ribbon.btn_find_edited.setChecked(False)
-                self.ribbon._current_edited_filter = None
-                self.ribbon.btn_find_edited.setToolTip("Filter by edited items")
-                self.ribbon.btn_find_edited.blockSignals(False)
-            if hasattr(self.ribbon, "set_orientation_filter_ui"):
-                self.ribbon.set_orientation_filter_ui("all")
-            self._update_scope_bar_visibility()
-            self.rebuild_and_run_query()
-        else:
-            if was_explicit:
-                self._update_scope_bar_visibility()
-            self.scope_bar.hide()
+        from src.ui.main_window_nav_helpers import hide_search_scope_bar
+        return hide_search_scope_bar(self)
 
     def _on_scope_bar_pin_toggled(self, pinned: bool) -> None:
         if not pinned and not self._has_active_filter_facets():
@@ -2424,234 +1149,24 @@ class PhotoGalleryMainWindow(QMainWindow):
             pass
 
     def _update_nav_buttons(self) -> None:
-        can_back = self._nav_index > 0
-        can_forward = 0 <= self._nav_index < len(self._nav_history) - 1
-        if hasattr(self, "ribbon"):
-            self.ribbon.set_back_enabled(can_back)
-            self.ribbon.set_forward_enabled(can_forward)
+        from src.ui.main_window_nav_helpers import _update_nav_buttons
+        return _update_nav_buttons(self)
 
     def _push_nav_state(self, state: dict[str, Any]) -> None:
-        """Pushes a view/filter navigation state onto the history stack."""
-        if self._is_navigating_history:
-            return
-        if state.get("view") == "timeline": state = {"view": "timeline", "timeline_year": state.get("timeline_year", state.get("year"))}
-        if 0 <= self._nav_index < len(self._nav_history):
-            if self._nav_history[self._nav_index] == state:
-                return
-        self._nav_history = self._nav_history[: self._nav_index + 1]
-        self._nav_history.append(state)
-        self._nav_index = len(self._nav_history) - 1
-        self._update_nav_buttons()
+        from src.ui.main_window_nav_helpers import _push_nav_state
+        return _push_nav_state(self, state)
 
     def navigate_history_back(self) -> None:
-        """Navigates to the previous state in history (browser/explorer style)."""
-        if getattr(self, "_active_create_workspace", None) is not None:
-            self.close_create_workspace()
-            return
-        if self._nav_index > 0:
-            self._nav_index -= 1
-            state = self._nav_history[self._nav_index]
-            self._apply_nav_state(state)
+        from src.ui.main_window_nav_helpers import navigate_history_back
+        return navigate_history_back(self)
 
     def navigate_history_forward(self) -> None:
-        """Navigates to the next state in history (browser/explorer style)."""
-        if getattr(self, "_active_create_workspace", None) is not None:
-            if not self.close_create_workspace():
-                return
-        if 0 <= self._nav_index < len(self._nav_history) - 1:
-            self._nav_index += 1
-            state = self._nav_history[self._nav_index]
-            self._apply_nav_state(state)
+        from src.ui.main_window_nav_helpers import navigate_history_forward
+        return navigate_history_forward(self)
 
     def _apply_nav_state(self, state: dict[str, Any]) -> None:
-        """Applies a view/filter navigation state restored from the history stack."""
-        self._is_navigating_history = True
-        try:
-            view = state.get("view", "grid")
-            if (
-                self._is_active_lazy_view("_batch_people_view")
-                and view not in ("batch_people", "viewer")
-            ):
-                self._restore_docks_after_batch_people()
-                if getattr(self, "_batch_people_modified", False):
-                    self._batch_people_modified = False
-                    self.refresh_people_navigation_and_autocomplete()
-            if view == "people_directory":
-                if self._is_active_lazy_view("_media_viewer"):
-                    self.show_grid_view()
-                self._active_map_media_ids = None
-                self.grid_view.set_person_header(None)
-                self.card_delegate.set_face_crop_person_id(None)
-                from src.ui.main_window_nav_helpers import clear_filters_for_people_directory
-
-                clear_filters_for_people_directory(self)
-                pdv = self.people_directory_view
-                self.central_stack.setCurrentWidget(pdv)
-                pdv.refresh_directory()
-                self.scope_bar.set_scope_label("People directory")
-                self.ribbon.set_scope_label("People")
-            elif view == "timeline":
-                from src.ui.main_window_nav_helpers import apply_timeline_nav_state; from src.ui.secondary_view_factory import ensure_timeline_view
-                apply_timeline_nav_state(self, state, ensure_timeline_view)
-            elif view == "category_grid":
-                from src.ui.main_window_nav_helpers import apply_category_grid_nav_state; from src.ui.secondary_view_factory import ensure_category_grid_view
-                apply_category_grid_nav_state(self, state, ensure_category_grid_view)
-            elif view == "albums_view":
-                if self._is_active_lazy_view("_media_viewer"):
-                    self.show_grid_view()
-                self._active_map_media_ids = None
-                self.grid_view.set_person_header(None)
-                self.card_delegate.set_face_crop_person_id(None)
-                sec = state.get("section", "all")
-                label = "My Albums" if sec == "my" else ("Smart Albums" if sec == "smart" else "Albums")
-                av = self.albums_view
-                self.central_stack.setCurrentWidget(av)
-                self.ribbon.set_active_mode("albums")
-                av.set_section_filter(sec)
-                av.refresh()
-                self.scope_bar.set_scope_label(label)
-                self.ribbon.set_scope_label(label)
-            elif view == "unnamed_person":
-                if self._is_active_lazy_view("_media_viewer"):
-                    self.show_grid_view()
-                face_ids = state.get("face_ids", [])
-                thumb_blob = state.get("thumb_blob")
-                mids = state.get("media_ids", [])
-                self._active_map_media_ids = set(mids) if mids else None
-                self._active_map_location_label = None
-                self._active_special_people_filter = "unnamed_person"
-                self._active_special_people_label = "Unnamed person"
-                self.central_stack.setCurrentWidget(self.grid_view)
-                self.ribbon.set_active_mode("grid")
-                self.person_header_bar.load_unnamed_person(face_ids, thumb_blob, photo_count=len(mids))
-                self.grid_view.person_header_bar.show()
-                self.grid_view._update_top_bars_geometry()
-                self.scope_bar.set_scope_label("People to Name")
-                self.ribbon.set_scope_label("People")
-                self._update_scope_bar_visibility()
-                self.rebuild_and_run_query()
-            elif view == "viewer":
-                mid = state.get("media_id")
-                if mid is not None:
-                    self.open_single_viewer(mid)
-            elif view == "grid_special_people":
-                if self._is_active_lazy_view("_media_viewer"):
-                    self.show_grid_view()
-                self._active_map_media_ids = set(state.get("media_ids", []))
-                if self.central_stack.currentWidget() != self.grid_view:
-                    self.central_stack.setCurrentWidget(self.grid_view)
-                    self.ribbon.set_active_mode("grid")
-                self.grid_view.set_person_header(None)
-                self.card_delegate.set_face_crop_person_id(None)
-                kind = state.get("special_filter", "")
-                lbl = {
-                    "all_people": "All tagged or detected",
-                    "detected_untagged": "All detected but not tagged",
-                    "untagged": "Not tagged or detected",
-                }.get(kind, "People")
-                self._active_special_people_filter = kind
-                self._active_special_people_label = lbl
-                folder_name = self.left_nav_dock.selected_folder_name()
-                self.scope_bar.set_scope_label(f"Folder: {folder_name}" if folder_name else None)
-                self.ribbon.set_scope_label(lbl)
-                self._update_scope_bar_visibility()
-                self.rebuild_and_run_query()
-            elif view == "batch_people":
-                if self._is_active_lazy_view("_media_viewer"):
-                    if self.media_viewer.has_unsaved_adjustments():
-                        self.media_viewer.save_current_image_with_backup()
-                        self.rebuild_and_run_query()
-                    self.media_viewer.release_video_source()
-                self.open_batch_people_view(person_id=state.get("person_id"))
-            elif view == "map":
-                if self._is_active_lazy_view("_media_viewer"):
-                    self.show_grid_view()
-                self.show_map_view()
-            elif view == "grid_map_selection":
-                if self._is_active_lazy_view("_media_viewer"):
-                    self.show_grid_view()
-                mids = state.get("media_ids", [])
-                loc_label = state.get("location_label", "")
-                self._active_map_media_ids = list(mids)
-                self._active_map_location_label = loc_label
-                filt = state.get("filter")
-                if isinstance(filt, dict):
-                    self.left_nav_dock.restore_filter_state(filt)
-                    selected_pids = filt.get("person_ids", ())
-                    self.grid_view.set_person_header(selected_pids[0] if len(selected_pids) == 1 else None)
-                    if len(selected_pids) != 1:
-                        self.card_delegate.set_face_crop_person_id(None)
-                if self.central_stack.currentWidget() != self.grid_view:
-                    self.central_stack.setCurrentWidget(self.grid_view)
-                    self.ribbon.set_active_mode("grid")
-                self._update_scope_bar_visibility()
-                self.rebuild_and_run_query()
-            elif view == "grid_map_bbox":
-                if self._is_active_lazy_view("_media_viewer"):
-                    self.show_grid_view()
-                bbox = state.get("bbox")
-                loc_label = state.get("location_label", "")
-                self._active_bbox = bbox
-                self._active_map_media_ids = None
-                self._active_map_location_label = loc_label
-                filt = state.get("filter")
-                if isinstance(filt, dict):
-                    self.left_nav_dock.restore_filter_state(filt)
-                    selected_pids = filt.get("person_ids", ())
-                    self.grid_view.set_person_header(selected_pids[0] if len(selected_pids) == 1 else None)
-                    if len(selected_pids) != 1:
-                        self.card_delegate.set_face_crop_person_id(None)
-                if self.central_stack.currentWidget() != self.grid_view:
-                    self.central_stack.setCurrentWidget(self.grid_view)
-                    self.ribbon.set_active_mode("grid")
-                self._update_scope_bar_visibility()
-                self.rebuild_and_run_query()
-            elif view == "grid_subject":
-                if self._is_active_lazy_view("_media_viewer"):
-                    self.show_grid_view()
-                self._active_map_media_ids = None
-                self._active_special_people_filter = None
-                self._active_special_people_label = None
-                self._active_subject_ids = list(state.get("media_ids") or ())
-                self._active_subject_label = str(state.get("label") or "")
-                if self.central_stack.currentWidget() != self.grid_view:
-                    self.central_stack.setCurrentWidget(self.grid_view)
-                    self.ribbon.set_active_mode("grid")
-                self.grid_view.set_person_header(None)
-                self.card_delegate.set_face_crop_person_id(None)
-                self.scope_bar.set_scope_label(f"Subject: {self._active_subject_label}" if self._active_subject_label else "Subjects")
-                self.ribbon.set_scope_label(self._active_subject_label or "Subjects")
-                self._update_scope_bar_visibility()
-                self.rebuild_and_run_query()
-            else:
-                # Standard grid view (view == "grid" or legacy filter dict)
-                if self._is_active_lazy_view("_media_viewer"):
-                    self.show_grid_view()
-                self._active_map_media_ids = None
-                self._active_special_people_filter = None
-                self._active_special_people_label = None
-                self._active_subject_ids = None
-                self._active_subject_label = ""
-                filt = state.get("filter", state)
-                self.left_nav_dock.restore_filter_state(filt)
-                if self.central_stack.currentWidget() != self.grid_view:
-                    self.central_stack.setCurrentWidget(self.grid_view)
-                    self.ribbon.set_active_mode("grid")
-                selected_pids = filt.get("person_ids", ())
-                if len(selected_pids) == 1:
-                    self.grid_view.set_person_header(selected_pids[0])
-                else:
-                    self.grid_view.set_person_header(None)
-                    self.card_delegate.set_face_crop_person_id(None)
-                folder_name = self.left_nav_dock.selected_folder_name()
-                scope_desc = f"Folder: {folder_name}" if folder_name else ""
-                self.scope_bar.set_scope_label(scope_desc)
-                self.ribbon.set_scope_label(scope_desc or "All photos and videos")
-                self._update_scope_bar_visibility()
-                self.rebuild_and_run_query()
-        finally:
-            self._is_navigating_history = False
-            self._update_nav_buttons()
+        from src.ui.secondary_view_factory import _apply_nav_state
+        return _apply_nav_state(self, state)
 
     def _on_dates_section_requested(self) -> None:
         """Shows the main grid arranged by Date taken when 'Date taken' is clicked in the Nav bar."""
@@ -2778,122 +1293,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         return _mw_people._restore_docks_after_batch_people(self)
 
     def copy_edit_adjustments(self) -> bool:
-        """Copies the current photo's non-destructive PhotoAdjustmentRecipe to the session clipboard."""
-        from src.imaging.opencv_engine import describe_recipe_changed_groups
-        from src.ui.viewer_save_helper import resolve_copy_edit_recipe
-
-        rec = resolve_copy_edit_recipe(self)
-        if rec is None:
-            self.show_status_message("Open or select a photo to copy its adjustments.", 3000)
-            return False
-        groups = describe_recipe_changed_groups(rec)
-        if not any(groups.values()):
-            self.show_status_message("No adjustments to copy on this photo yet.", 3000)
-            return False
-        self._copied_edit_recipe = rec.copy()
-        if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_paste_edits_enabled"):
-            self.ribbon.set_paste_edits_enabled(True)
-        active_names = [k.capitalize() for k, v in groups.items() if v]
-        self.show_status_message(
-            f"Copied edits ({', '.join(active_names)}) — press Ctrl+Shift+V to paste.", 3500
-        )
-        return True
+        from src.ui.grid_quick_edit_helper import copy_edit_adjustments
+        return copy_edit_adjustments(self)
 
     def paste_edit_adjustments(self, interactive: bool = True) -> bool:
-        """Pastes copied PhotoAdjustmentRecipe groups onto the current photo or selected Grid photos."""
-        from src.imaging.opencv_engine import (
-            PhotoAdjustmentRecipe,
-            describe_recipe_changed_groups,
-            merge_recipe_groups,
-            render_adjusted_image,
-        )
-        from src.ui.dialogs import PasteAdjustmentsDialog
-
-        copied = getattr(self, "_copied_edit_recipe", None)
-        if copied is None:
-            self.show_status_message("Copy edits from an edited photo first (Ctrl+Shift+C).", 3000)
-            return False
-
-        changed_groups = describe_recipe_changed_groups(copied)
-        in_viewer = self._is_active_lazy_view("_media_viewer")
-        sel_ids = [] if in_viewer else (self.grid_view.selected_media_ids() or list(self._selected_ids))
-        target_count = 1 if in_viewer else len(sel_ids)
-        if target_count <= 0:
-            self.show_status_message("Select one or more photos to paste adjustments onto.", 3000)
-            return False
-
-        chosen = dict(changed_groups)
-        if interactive:
-            dlg = PasteAdjustmentsDialog(
-                changed_groups=changed_groups,
-                target_count=target_count,
-                is_dark=_is_dark_theme(self.current_theme),
-                parent=self,
-            )
-            if dlg.exec() != QDialog.DialogCode.Accepted:
-                return False
-            chosen = dlg.selected_groups()
-            if not any(chosen.values()):
-                return False
-
-        if in_viewer:
-            ok = self.media_viewer.apply_pasted_recipe(
-                copied,
-                exposure=chosen.get("exposure", True),
-                color=chosen.get("color", True),
-                detail=chosen.get("detail", True),
-                geometry=chosen.get("geometry", False),
-            )
-            if ok:
-                self.show_status_message("Pasted edit adjustments (Ctrl+Z to undo).", 3000)
-            return ok
-
-        # Batch paste onto selected photos in Grid View (with .OriginalFiles/ backup)
-        from PIL import Image
-        from src.imaging.image_loader import build_save_pil_image, decode_pil_to_srgb_and_alpha
-
-        pasted_recipe = merge_recipe_groups(
-            PhotoAdjustmentRecipe(),
-            copied,
-            exposure=chosen.get("exposure", True),
-            color=chosen.get("color", True),
-            detail=chosen.get("detail", True),
-            geometry=chosen.get("geometry", False),
-        )
-        updated = 0
-        for mid in sel_ids:
-            detail = self.catalog_repo.get_media_detail(mid)
-            if not detail or detail.get("is_video"):
-                continue
-            fpath = Path(detail["folder_path"]) / detail["filename"]
-            if not fpath.exists():
-                continue
-            try:
-                stored_ref = stash_original_before_edit(
-                    fpath,
-                    media_id=mid,
-                    existing_backup_path=detail.get("original_backup_path"),
-                    storage_mode=str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL) or STORAGE_MODE_CENTRAL),
-                    db_dir=resolve_db_dir_from_repo(self.catalog_repo),
-                )
-                with Image.open(fpath) as im:
-                    rgb_np, alpha_np = decode_pil_to_srgb_and_alpha(im)
-                rendered = render_adjusted_image(rgb_np, pasted_recipe, media_id=mid)
-                out_pil = build_save_pil_image(rendered, alpha_np, fpath.suffix.lower())
-                if fpath.suffix.lower() in (".jpg", ".jpeg"):
-                    out_pil.save(fpath, quality=int(getattr(self, "jpeg_quality", 90)))
-                else:
-                    out_pil.save(fpath)
-                self._on_pixel_edit_saved(mid, stored_ref)
-                self.thumb_repo.invalidate([mid])
-                updated += 1
-            except Exception:
-                continue
-        if updated > 0:
-            self.rebuild_and_run_query()
-            self.show_status_message(f"Pasted edit adjustments onto {updated} photo(s).", 4000)
-            return True
-        return False
+        from src.ui.grid_quick_edit_helper import paste_edit_adjustments
+        return paste_edit_adjustments(self, interactive)
 
     def _on_find_exif_filter_changed(self, kind: str, value: object) -> None:
         if kind == "camera":
@@ -2938,25 +1343,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         return _mw_people.open_people_directory_view(self)
 
     def open_albums_view(self, section: str = "all") -> None:
-        """Opens the visual Albums & Smart Albums directory view (all, my, or smart)."""
-        sec = section if section in ("all", "my", "smart") else "all"
-        label = "My Albums" if sec == "my" else ("Smart Albums" if sec == "smart" else "Albums")
-        self._restore_docks_after_batch_people()
-        self._active_map_media_ids = None
-        self.grid_view.set_person_header(None)
-        self.card_delegate.set_face_crop_person_id(None)
-        av = self.albums_view
-        av.repo.set_include_private(bool(getattr(self.catalog_repo, "include_private", False)))
-        self.central_stack.setCurrentWidget(av)
-        self.ribbon.set_active_mode("albums")
-        from src.ui.batch_people_zoom_helpers import enter_albums_zoom; enter_albums_zoom(self)
-        av.set_section_filter(sec)
-        av.refresh()
-        self.scope_bar.set_scope_label(label)
-        self.ribbon.set_scope_label(label)
-        self._update_status_counts()
-        if not self._is_navigating_history:
-            self._push_nav_state({"view": "albums_view", "section": sec})
+        from src.ui.secondary_view_factory import open_albums_view
+        return open_albums_view(self, section)
 
     def _on_albums_view_album_selected(self, album_id: int, album_name: str) -> None:
         self._active_map_media_ids = None
@@ -2979,96 +1367,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         activate_builtin_smart_album(self, key)
 
     def open_compare_view(self, media_ids: list[int] | None = None) -> None:
-        """Open the Multi-Photo Compare / Light Table view for the selected or active grid photos."""
-        ids = list(media_ids) if media_ids is not None else self.grid_view.selected_media_ids()
-        if not ids:
-            return
-        if len(ids) == 1:
-            members = self.catalog_repo.get_stack_member_ids(int(ids[0]))
-            if len(members) > 1:
-                ids = members
-
-        photo_ids: list[int] = []
-        video_ids: list[int] = []
-        for mid in ids:
-            try:
-                det = self.catalog_repo.get_media_detail(int(mid))
-                if det and bool(det.get("is_video")):
-                    video_ids.append(int(mid))
-                else:
-                    photo_ids.append(int(mid))
-            except Exception:
-                photo_ids.append(int(mid))
-
-        if not photo_ids:
-            QMessageBox.information(
-                self,
-                "Compare Mode",
-                "Compare Mode is only available for photos and cannot compare video files.\n\nPlease select one or more photos.",
-            )
-            return
-
-        all_grid_ids = [
-            int(r.id)
-            for r in getattr(self.catalog_model, "_records", [])
-            if getattr(r, "id", None) is not None and not bool(getattr(r, "is_video", 0))
-        ]
-        self.left_nav_dock.setVisible(False)
-        self.right_tag_dock.setVisible(False)
-        if hasattr(self, "bottom_dock") and getattr(self, "_active_create_workspace", None) is None:
-            self.bottom_dock.hide()
-        theme_name = getattr(self, "current_theme", "wlpg_aero")
-        self.compare_view.bind_repositories(self.catalog_repo, self.thumb_repo)
-        self.compare_view.apply_theme_mode(theme_name)
-        self.compare_view.open_media_ids(photo_ids, all_grid_ids=all_grid_ids, repo=self.catalog_repo, thumb_repo=self.thumb_repo)
-        self.central_stack.setCurrentWidget(self.compare_view)
-        self.ribbon.set_active_mode("compare")
-        if video_ids:
-            self.show_status_message(
-                f"Skipped {len(video_ids)} video file(s) — Compare Mode compares photos only.",
-                4500,
-            )
-        if hasattr(self.ribbon, "btn_cmp_lock_sync"):
-            self.ribbon.btn_cmp_lock_sync.setChecked(self.compare_view.lock_sync)
-        if hasattr(self.ribbon, "btn_cmp_peaking"):
-            self.ribbon.btn_cmp_peaking.setChecked(self.compare_view.focus_peaking)
-        if hasattr(self.ribbon, "btn_cmp_clipping"):
-            self.ribbon.btn_cmp_clipping.setChecked(self.compare_view.clipping_warnings)
-        if hasattr(self.ribbon, "btn_cmp_auto_advance"):
-            self.ribbon.btn_cmp_auto_advance.setChecked(self.compare_view.auto_advance)
-        from src.ui.secondary_view_factory import sync_compare_ribbon_controls
-
-        sync_compare_ribbon_controls(self)
-        if hasattr(self.ribbon, "btn_cmp_tag_pane"):
-            self.ribbon.btn_cmp_tag_pane.blockSignals(True)
-            self.ribbon.btn_cmp_tag_pane.setChecked(False)
-            self.ribbon.btn_cmp_tag_pane.blockSignals(False)
-        self._on_compare_focused_media_changed(self.compare_view.focused_media_id())
-        self.compare_view.setFocus()
+        from src.ui.secondary_view_factory import open_compare_view
+        return open_compare_view(self, media_ids)
 
     def _on_compare_closed(self, winner_id: Any = None) -> None:
-        if getattr(self, "_compare_return_to_duplicates", False) and getattr(self, "_duplicate_finder_view", None) is not None:
-            self._compare_return_to_duplicates = False
-            self.left_nav_dock.setVisible(False)
-            self.right_tag_dock.setVisible(False)
-            self.central_stack.setCurrentWidget(self.duplicate_finder_view)
-            self.ribbon.set_active_mode("duplicates")
-            if hasattr(self.ribbon, "btn_dup_tag_pane"):
-                self.ribbon.btn_dup_tag_pane.blockSignals(True)
-                self.ribbon.btn_dup_tag_pane.setChecked(self.right_tag_dock.isVisible())
-                self.ribbon.btn_dup_tag_pane.blockSignals(False)
-            self.setWindowTitle("Find Duplicates & Bursts - Essentials Photo Gallery")
-            from src.ui.batch_people_zoom_helpers import enter_duplicates_zoom; enter_duplicates_zoom(self)
-            self._update_status_counts()
-            return
-        self.left_nav_dock.setVisible(True)
-        self.right_tag_dock.setVisible(True)
-        self.show_grid_view()
-        if winner_id is not None and hasattr(self.grid_view, "select_media_id"):
-            try:
-                self.grid_view.select_media_id(int(winner_id))
-            except Exception:
-                pass
+        from src.ui.secondary_view_factory import _on_compare_closed
+        return _on_compare_closed(self, winner_id)
 
     def _on_duplicates_zoom_changed(self, card_width: int) -> None:
         from src.ui.batch_people_zoom_helpers import sync_duplicates_zoom_slider
@@ -3755,9 +2059,12 @@ class PhotoGalleryMainWindow(QMainWindow):
                     self.engine, self._face_crop_token, pid, missing_crops[:256], target_size=target_px
                 )
                 self._retain_pool_worker(fc_worker)
-                fc_worker.signals.crops_ready.connect(self._on_face_crop_batch_ready)
                 fc_worker.signals.crops_ready.connect(
-                    lambda *_args, w=fc_worker: self._release_pool_worker(w)
+                    self._on_face_crop_batch_ready, Qt.ConnectionType.QueuedConnection
+                )
+                fc_worker.signals.crops_ready.connect(
+                    lambda *_args, w=fc_worker: self._release_pool_worker(w),
+                    Qt.ConnectionType.QueuedConnection,
                 )
                 self._active_face_crop_worker = fc_worker
                 self.thumb_cache_pool.start(fc_worker)
@@ -3787,9 +2094,12 @@ class PhotoGalleryMainWindow(QMainWindow):
             expected_mtimes=expected_mtimes,
         )
         self._retain_pool_worker(cache_worker)
-        cache_worker.signals.batch_ready.connect(self._on_thumb_cache_batch_ready)
         cache_worker.signals.batch_ready.connect(
-            lambda *_args, w=cache_worker: self._release_pool_worker(w)
+            self._on_thumb_cache_batch_ready, Qt.ConnectionType.QueuedConnection
+        )
+        cache_worker.signals.batch_ready.connect(
+            lambda *_args, w=cache_worker: self._release_pool_worker(w),
+            Qt.ConnectionType.QueuedConnection,
         )
         self._active_thumb_cache_worker = cache_worker
         self.thumb_cache_pool.start(cache_worker)
@@ -3878,11 +2188,18 @@ class PhotoGalleryMainWindow(QMainWindow):
                 skip_cache_lookup=using_miss_queue,
             )
             self._retain_pool_worker(worker)
-            worker.signals.thumbnail_ready.connect(self.on_thumbnail_decoded)
-            worker.signals.error.connect(self.on_thumbnail_decode_error)
-            worker.signals.file_missing.connect(self._on_thumbnail_file_missing)
+            worker.signals.thumbnail_ready.connect(
+                self.on_thumbnail_decoded, Qt.ConnectionType.QueuedConnection
+            )
+            worker.signals.error.connect(
+                self.on_thumbnail_decode_error, Qt.ConnectionType.QueuedConnection
+            )
+            worker.signals.file_missing.connect(
+                self._on_thumbnail_file_missing, Qt.ConnectionType.QueuedConnection
+            )
             worker.signals.finished.connect(
-                lambda mid_done, w=worker: self._on_thumb_decode_finished(mid_done, w)
+                lambda mid_done, w=worker: self._on_thumb_decode_finished(mid_done, w),
+                Qt.ConnectionType.QueuedConnection,
             )
             self.thumbnail_pool.start(worker)
 
@@ -3943,90 +2260,26 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._pump_visible_thumbnail_queue()
 
     def _check_stale_scan_crash_trace(self) -> None:
-        """
-        Detects if a previous run died mid-decode inside a native C/C++ codec
-        (recorded in active_scan_trace.json) and offers to reveal or skip the culprit file.
-        """
-        if "PYTEST_CURRENT_TEST" in os.environ:
-            return
-        from src.utils.scan_logger import clear_stale_crash_trace, read_stale_crash_trace
-
-        trace = read_stale_crash_trace()
-        if not trace:
-            return
-        culprit = str(trace.get("file_path") or "")
-        stage = str(trace.get("stage") or "Scanner")
-        clear_stale_crash_trace()
-        if not culprit:
-            return
-
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Warning)
-        box.setWindowTitle("Scan Recovery")
-        box.setText(f"The previous session ended unexpectedly while decoding:\n\n{culprit}")
-        box.setInformativeText(f"Stage: {stage}\n\nYou can reveal this file in Explorer or skip it during future scans.")
-        btn_skip = box.addButton("Skip This File", QMessageBox.AcceptRole)
-        btn_reveal = box.addButton("Reveal in Explorer", QMessageBox.ActionRole)
-        box.addButton("Dismiss", QMessageBox.RejectRole)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked == btn_reveal:
-            try:
-                import subprocess
-                subprocess.Popen(["explorer", "/select,", str(Path(culprit))])
-            except Exception:
-                pass
-        elif clicked == btn_skip:
-            try:
-                mid = self.catalog_repo.get_media_id_by_file_path(culprit)
-                if mid is not None:
-                    self.catalog_repo.mark_face_scan_failed([mid])
-                    self._failed_thumb_ids.add(int(mid))
-            except Exception:
-                pass
+        from src.ui.main_window_workers_controller import _check_stale_scan_crash_trace
+        return _check_stale_scan_crash_trace(self)
 
     def _maybe_start_motion_photo_backfill(
         self, folder_ids: Sequence[int] | None = None
     ) -> None:
-        """Runs a throttled background pass to detect Motion/Live photos on pre-existing catalog rows."""
-        if getattr(self, "_is_shutting_down", False) or getattr(self, "_motion_backfill_active", False):
-            return
-        self._motion_backfill_active = True
-        signals = _MotionPhotoBackfillSignals(self)
-        worker = _MotionPhotoBackfillWorker(
-            self.engine,
-            signals,
-            folder_ids=folder_ids,
-            batch_limit=1500,
-        )
-        self._retain_pool_worker(worker, signals)
-
-        def _on_motion_backfill_done(found_count: int) -> None:
-            self._motion_backfill_active = False
-            if found_count > 0 and not getattr(self, "_is_shutting_down", False):
-                st = self.left_nav_dock.current_filter_state()
-                if st.get("media_type") == "motion":
-                    self.rebuild_and_run_query()
-                    self.show_status_message(
-                        f"✓ Detected {found_count:,} motion photo(s)", 3500
-                    )
-
-        signals.finished.connect(_on_motion_backfill_done)
-        signals.finished.connect(
-            lambda *_args, w=worker, s=signals: self._release_pool_worker(w, s)
-        )
-        self.scanner_pool.start(worker)
+        from src.ui.main_window_workers_controller import _maybe_start_motion_photo_backfill
+        return _maybe_start_motion_photo_backfill(self, folder_ids)
 
     def _start_async_avatar_backfill(self) -> None:
         """Launches background QRunnable to generate avatar crops for people without blocking startup."""
         if self._is_shutting_down:
             return
         signals = _AvatarBackfillSignals(self)
-        signals.finished.connect(self._on_avatar_backfill_completed)
+        signals.finished.connect(self._on_avatar_backfill_completed, Qt.ConnectionType.QueuedConnection)
         worker = _AvatarBackfillWorker(self.engine, signals)
         self._retain_pool_worker(worker, signals)
         signals.finished.connect(
-            lambda *_args, w=worker, s=signals: self._release_pool_worker(w, s)
+            lambda *_args, w=worker, s=signals: self._release_pool_worker(w, s),
+            Qt.ConnectionType.QueuedConnection,
         )
         self.scanner_pool.start(worker)
 
@@ -4380,21 +2633,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         return rejected
 
     def delete_all_rejected(self) -> int:
-        rejected = self.catalog_repo.get_rejected_media_ids()
-        if not rejected:
-            self.show_status_message("No rejected items to delete.", 2500)
-            return 0
-        reply = QMessageBox.question(
-            self,
-            "Delete Rejected Photos",
-            f"Move {len(rejected)} rejected item(s) to the Recycle Bin?",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if reply != QMessageBox.Yes:
-            return 0
-        self.grid_view.set_selected_media_ids(rejected)
-        return self.delete_selection_to_recycle_bin()
+        from src.ui.main_window_file_ops import delete_all_rejected
+        return delete_all_rejected(self)
 
     def _maybe_prompt_picasa_import(
         self, root_path: str | Path, *, discovered_dirs: list[Path] | None = None
@@ -4544,285 +2784,25 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.show_status_message(f"✓ Updated caption on {len(target_ids)} item(s)", 3000)
 
     def apply_custom_geotag_label(self, custom_label: str) -> None:
-        """Applies a user-chosen custom place label (preserving existing coords or leaving ungeotagged)."""
-        target_ids = self.get_active_target_ids()
-        clean = str(custom_label or "").strip()
-        if not target_ids or not clean:
-            return
-        geotag_map = self.catalog_repo.get_geotag_map(target_ids)
-        keep_lat: float | None = None
-        keep_lon: float | None = None
-        for mid in target_ids:
-            info = geotag_map.get(mid)
-            if info and info[0] is not None and info[1] is not None:
-                keep_lat, keep_lon = float(info[0]), float(info[1])
-                break
-        cmd = _GeotagUndoCommand(self, target_ids, keep_lat, keep_lon, clean)
-        self.undo_stack.push(cmd)
-        self.show_status_message(f"✓ Set custom location '{clean}' on {len(target_ids)} item(s)", 3500)
+        from src.ui.geotag_refine_helper import apply_custom_geotag_label
+        return apply_custom_geotag_label(self, custom_label)
 
     def apply_geotag_to_selection(self, location_name: str) -> None:
-        target_ids = self.get_active_target_ids()
-        if not target_ids:
-            return
-        clean_query = str(location_name or "").strip()
-        if not clean_query:
-            cmd = _GeotagUndoCommand(self, target_ids, None, None, "")
-            self.undo_stack.push(cmd)
-            self.show_status_message(f"✓ Cleared geotag on {len(target_ids)} item(s)", 3000)
-            return
-
-        bias_lat, bias_lon = self.right_tag_dock.txt_geotag._effective_bias()
-        lat, lon, loc_label = resolve_location_query(
-            clean_query,
-            allow_network=False,
-            db_engine=self.engine,
-            bias_lat=bias_lat,
-            bias_lon=bias_lon,
-        )
-        if lat is not None and lon is not None:
-            cmd = _GeotagUndoCommand(self, target_ids, lat, lon, loc_label)
-            self.undo_stack.push(cmd)
-            self.show_status_message(f"✓ Tagged location '{loc_label}' on {len(target_ids)} item(s)", 3500)
-            return
-
-        import threading
-        from src.core.geotag_resolver import search_places_online_status
-
-        gen = int(getattr(self, "_async_geotag_gen", 0)) + 1
-        self._async_geotag_gen = gen
-
-        def _bg_resolve() -> None:
-            rlat: float | None = None
-            rlon: float | None = None
-            rlabel = clean_query
-            status = "error"
-            try:
-                hits, status = search_places_online_status(
-                    clean_query,
-                    db_engine=self.engine,
-                    timeout=4.0,
-                    limit=1,
-                    bias_lat=bias_lat,
-                    bias_lon=bias_lon,
-                )
-                if hits:
-                    rlat = float(hits[0]["lat"])
-                    rlon = float(hits[0]["lon"])
-                    rlabel = str(hits[0].get("formatted_address") or clean_query)
-            except Exception:
-                status = "error"
-            self._pending_async_geotag_result = (
-                gen,
-                list(target_ids),
-                clean_query,
-                rlat,
-                rlon,
-                str(rlabel or ""),
-                status,
-            )
-            QMetaObject.invokeMethod(self, "_finish_async_geotag", Qt.QueuedConnection)
-
-        threading.Thread(target=_bg_resolve, daemon=True).start()
+        from src.ui.geotag_refine_helper import apply_geotag_to_selection
+        return apply_geotag_to_selection(self, location_name)
 
     @Slot()
     def _finish_async_geotag(self) -> None:
-        res = getattr(self, "_pending_async_geotag_result", None)
-        if not res:
-            return
-        self._pending_async_geotag_result = None
-        gen, target_ids, clean_query, rlat, rlon, rlabel, status = res
-        if gen != getattr(self, "_async_geotag_gen", gen):
-            return
-        if rlat is not None and rlon is not None:
-            final_label = rlabel or clean_query
-            cmd = _GeotagUndoCommand(self, target_ids, rlat, rlon, final_label)
-            self.undo_stack.push(cmd)
-            if self.right_tag_dock.lbl_geotag_status is not None:
-                self.right_tag_dock.lbl_geotag_status.setVisible(False)
-            self.show_status_message(
-                f"✓ Tagged location '{final_label}' on {len(target_ids)} item(s)", 3500
-            )
-        else:
-            self.right_tag_dock.revert_invalid_geotag(clean_query, status=status)
-            self.show_status_message(
-                f"Location '{clean_query}' not found ({status}) — click the pin icon to set on map",
-                4500,
-            )
+        from src.ui.geotag_refine_helper import _finish_async_geotag
+        return _finish_async_geotag(self)
 
     def open_gps_match_dialog(self) -> None:
-        """Opens Companion Phone GPS Matching dialog for Grid selection or World Map View."""
-        from src.core.gps_matcher import DonorPoint, TargetPhoto
-        from src.ui.gps_match_dialog import GpsMatchDialog
-
-        in_map = (
-            self._map_view is not None
-            and self.central_stack.currentWidget() == self._map_view
-        )
-        bbox = None
-        selected_ids: list[int] = []
-        view_ids: list[int] = [int(r.id) for r in getattr(self.catalog_model, "_records", [])][:2500]
-        if in_map and self._map_view is not None:
-            bbox = (
-                float(self._map_view._min_lat),
-                float(self._map_view._max_lat),
-                float(self._map_view._min_lon),
-                float(self._map_view._max_lon),
-            )
-            cluster_ids = getattr(self, "_selected_ids", [])
-            if cluster_ids:
-                selected_ids = list(cluster_ids)[:2500]
-        else:
-            selected_ids = list(self.get_active_target_ids())[:2500]
-
-        def _convert_rows(t_raw: list[dict], d_raw: list[dict]) -> tuple[list[TargetPhoto], list[DonorPoint]]:
-            t_list = [
-                TargetPhoto(
-                    media_id=r["id"],
-                    path=r["path"],
-                    filename=r["filename"],
-                    timestamp=r["date_taken"],
-                    camera_model=r["camera_model"],
-                )
-                for r in t_raw
-            ]
-            d_list = [
-                DonorPoint(
-                    media_id=r["id"],
-                    timestamp=r["date_taken"],
-                    lat=float(r["lat"]),
-                    lon=float(r["lon"]),
-                    location_name=r["location_name"],
-                    camera_model=r["camera_model"],
-                    filename=r["filename"],
-                    path=r.get("path", ""),
-                    source="catalog",
-                )
-                for r in d_raw
-                if r["lat"] is not None and r["lon"] is not None
-            ]
-            return t_list, d_list
-
-        def _load_scope(scope_key: str) -> tuple[list[TargetPhoto], list[DonorPoint], str]:
-            if scope_key == "map" and bbox is not None:
-                t_raw, d_raw, lbl = self.catalog_repo.get_gps_matching_candidates(
-                    selected_ids=selected_ids,
-                    bbox=bbox,
-                )
-            elif scope_key == "selected" and selected_ids:
-                t_raw, d_raw, lbl = self.catalog_repo.get_gps_matching_candidates(
-                    selected_ids=selected_ids,
-                )
-            elif scope_key == "view" and view_ids:
-                t_raw, d_raw, lbl = self.catalog_repo.get_gps_matching_candidates(
-                    selected_ids=view_ids,
-                )
-            else:
-                return [], [], "Current Scope"
-            t_list, d_list = _convert_rows(t_raw, d_raw)
-            return t_list, d_list, lbl
-
-        scope_options: list[tuple[str, str]] = []
-        if in_map and bbox is not None:
-            scope_options.append(("map", "Map Area / Selected Cluster"))
-        if len(selected_ids) >= 2:
-            scope_options.append(("selected", f"Selected Photos ({len(selected_ids)})"))
-        elif len(selected_ids) == 1:
-            scope_options.append(("selected", "Selected Photo (1)"))
-        if view_ids:
-            scope_options.append(("view", f"Current Folder / View ({len(view_ids)})"))
-
-        if not scope_options:
-            self.show_status_message(
-                "Open a folder or select photos in the Gallery (or zoom into a Map area) to match locations.",
-                4000,
-            )
-            return
-
-        if in_map and bbox is not None:
-            initial_scope = "map"
-        elif len(selected_ids) >= 2:
-            initial_scope = "selected"
-        else:
-            initial_scope = "view"
-
-        targets, donors, scope_label = _load_scope(initial_scope)
-
-        dlg = GpsMatchDialog(
-            targets,
-            donors,
-            scope_label=scope_label,
-            db_engine=self.engine,
-            thumb_repo=self.thumb_repo,
-            scope_options=scope_options,
-            initial_scope=initial_scope,
-            scope_loader=_load_scope,
-            parent=self,
-        )
-        if dlg.exec() == QDialog.Accepted:
-            chosen = dlg.selected_matches()
-            if not chosen:
-                return
-            shift_sec = dlg.clock_offset_seconds() if dlg.should_shift_timestamps() else 0
-            cmd = _BatchGpsMatchUndoCommand(self, chosen, clock_shift_sec=shift_sec)
-            if hasattr(self, "undo_stack") and self.undo_stack is not None:
-                self.undo_stack.push(cmd)
-            else:
-                cmd.redo()
-            self.show_status_message(
-                f"✓ Applied matched GPS locations to {len(chosen)} photo(s) (Ctrl+Z to undo)",
-                4500,
-            )
+        from src.ui.geotag_refine_helper import open_gps_match_dialog
+        return open_gps_match_dialog(self)
 
     def open_adjust_location_dialog(self, *, initial_search: str = "") -> None:
-        """Opens interactive map pin adjustment dialog for the active single or group selection."""
-        target_ids = self.get_active_target_ids()
-        if not target_ids:
-            self.show_status_message("Select one or more photos to adjust location", 3000)
-            return
-        from src.ui.map_view import AdjustLocationDialog
-
-        before_map = self.catalog_repo.get_geotag_map(target_ids)
-        init_lat: float | None = None
-        init_lon: float | None = None
-        init_name = ""
-        for mid in target_ids:
-            info = before_map.get(mid)
-            if not info:
-                continue
-            lat_val, lon_val, loc_val = info
-            if init_lat is None and lat_val is not None and lon_val is not None:
-                init_lat = float(lat_val)
-                init_lon = float(lon_val)
-            loc_txt = str(loc_val or "").strip()
-            if loc_txt and not init_name:
-                init_name = loc_txt
-
-        ungeotagged_ids = [
-            int(mid)
-            for mid in target_ids
-            if not before_map.get(mid)
-            or before_map[mid][0] is None
-            or before_map[mid][1] is None
-        ]
-        dlg = AdjustLocationDialog(
-            self,
-            db_engine=self.engine,
-            initial_lat=init_lat,
-            initial_lon=init_lon,
-            initial_name=init_name,
-            item_count=len(target_ids),
-            ungeotagged_count=len(ungeotagged_ids),
-            initial_search=initial_search,
-        )
-        if dlg.exec() == QDialog.Accepted:
-            new_lat, new_lon, new_name = dlg.result_geotag()
-            apply_ids = (
-                ungeotagged_ids
-                if (dlg.apply_only_ungeotagged() and ungeotagged_ids)
-                else target_ids
-            )
-            self.apply_adjusted_geotag(apply_ids, new_lat, new_lon, new_name)
+        from src.ui.geotag_refine_helper import open_adjust_location_dialog
+        return open_adjust_location_dialog(self, initial_search=initial_search)
 
     def apply_adjusted_geotag(
         self,
@@ -4831,55 +2811,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         lon: float,
         location_name: str,
     ) -> None:
-        """Applies pin-adjusted coordinates and custom label to single or group selection with undo."""
-        ids = [int(mid) for mid in target_ids]
-        if not ids:
-            return
-        final_label = str(location_name or "").strip() or f"{lat:.4f}°, {lon:.4f}°"
-        leaf_name = final_label.split(",")[0].strip() or final_label
-        save_place_to_db(
-            self.engine,
-            {
-                "name": leaf_name,
-                "formatted_address": final_label,
-                "lat": float(lat),
-                "lon": float(lon),
-            },
-        )
-        cmd = _GeotagUndoCommand(self, ids, float(lat), float(lon), final_label)
-        self.undo_stack.push(cmd)
-        self._schedule_tag_nav_refresh({"places", "albums"})
-        if self.right_tag_dock.lbl_geotag_status is not None:
-            self.right_tag_dock.lbl_geotag_status.setVisible(False)
-        self.show_status_message(
-            f"✓ Updated location '{final_label}' on {len(ids)} item(s)", 3500
-        )
+        from src.ui.geotag_refine_helper import apply_adjusted_geotag
+        return apply_adjusted_geotag(self, target_ids, lat, lon, location_name)
 
     def refine_selected_locations_online(self, target_ids: Sequence[int] | None = None) -> None:
-        """Refines GPS coordinates of selected photo(s) into exact parks/landmarks via online lookup."""
-        from src.ui.geotag_refine_helper import start_refine_locations_online
-
-        ids = list(target_ids) if target_ids is not None else self.get_active_target_ids()
-        if not ids:
-            self.show_status_message("Select one or more geotagged photos to refine location", 3000)
-            return
-
-        def _refresh_after(affected_ids: list[int]) -> None:
-            active_ids = self.get_active_target_ids()
-            if any(mid in active_ids for mid in affected_ids):
-                summary = self.catalog_repo.get_selection_summary(active_ids)
-                self.right_tag_dock.bind_selection(active_ids, summary)
-            self._schedule_tag_nav_refresh({"places", "albums"})
-
-        self._refine_loc_worker = start_refine_locations_online(
-            parent=self,
-            db_engine=self.engine,
-            catalog_repo=self.catalog_repo,
-            undo_stack=self.undo_stack,
-            target_ids=ids,
-            status_cb=self.show_status_message,
-            refresh_cb=_refresh_after,
-        )
+        from src.ui.geotag_refine_helper import refine_selected_locations_online
+        return refine_selected_locations_online(self, target_ids)
 
     def _schedule_tag_nav_refresh(self, sections: set[str] | None = None) -> None:
         """Debounces left-nav tree & grid rebuilds after rapid tag/geotag edits."""
@@ -4993,13 +2930,20 @@ class PhotoGalleryMainWindow(QMainWindow):
             if detail.get("folder_path") and detail.get("filename")
             else None
         )
+        from src.utils.paths import is_cloud_only_file
+
         if not fpath or not Path(fpath).exists():
+            return
+        if is_cloud_only_file(fpath):
+            self.show_status_message("Cannot rescan OCR on cloud-only file — download locally first.", 4000)
             return
         self.show_status_message(f"Rescanning OCR ({backend})...", 4000)
 
         import threading
 
         def _bg_ocr() -> None:
+            if getattr(self, "_is_shutting_down", False):
+                return
             text = ""
             err_msg = ""
             actual_backend = backend
@@ -5020,8 +2964,13 @@ class PhotoGalleryMainWindow(QMainWindow):
             except Exception as exc:
                 err_msg = str(exc)
 
+            if getattr(self, "_is_shutting_down", False):
+                return
             self._pending_async_ocr_rescan = (mid, actual_backend, text, err_msg)
-            QMetaObject.invokeMethod(self, "_finish_async_ocr_rescan", Qt.QueuedConnection)
+            try:
+                QMetaObject.invokeMethod(self, "_finish_async_ocr_rescan", Qt.QueuedConnection)
+            except RuntimeError:
+                pass
 
         threading.Thread(target=_bg_ocr, daemon=True).start()
 
@@ -5128,122 +3077,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         return _mw_people._on_dock_person_tag_mode_requested(self)
 
     def _rename_single_media_with_companions(self, mid: int, new_fname: str) -> tuple[bool, str]:
-        """Rename a single cataloged photo along with its .xmp/.OriginalFiles companions,
-        and keep collapsed RAW+JPEG pair stems synchronized.
-        Returns ``(ok, status_or_error_message)``.
-        """
-        detail = self.catalog_repo.get_media_detail(mid)
-        if not detail:
-            return False, "Item not found in catalog."
-        old_fname = str(detail["filename"])
-        if old_fname == new_fname:
-            return False, ""
-        folder_p = Path(detail["folder_path"])
-        old_path = folder_p / old_fname
-        new_path = folder_p / new_fname
-        if new_path.exists():
-            return False, f"A file named '{new_fname}' already exists."
-
-        # Check if this is a collapsed RAW+JPEG stack head so we keep the paired companion in sync
-        paired_companions: list[tuple[int, Path, Path, str]] = []
-        conn = self.engine.catalog_conn()
-        st_row = conn.execute(
-            "SELECT COALESCE(stack_source, '') FROM media WHERE id = ?;", (mid,)
-        ).fetchone()
-        is_collapsed_raw_pair = (
-            st_row is not None
-            and str(st_row[0] or "").lower() == "raw_jpeg"
-            and mid not in self._expanded_stack_ids
-        )
-        if is_collapsed_raw_pair:
-            members = self.catalog_repo.get_stack_member_ids(mid)
-            if len(members) > 1 and members[0] == mid:
-                new_stem = Path(new_fname).stem
-                for comp_id in members[1:]:
-                    c_det = self.catalog_repo.get_media_detail(comp_id)
-                    if not c_det:
-                        continue
-                    c_folder = Path(c_det["folder_path"])
-                    c_old_fname = str(c_det["filename"])
-                    c_ext = Path(c_old_fname).suffix
-                    c_new_fname = f"{new_stem}{c_ext}"
-                    c_old_path = c_folder / c_old_fname
-                    c_new_path = c_folder / c_new_fname
-                    if c_new_path.exists() and c_new_path != c_old_path:
-                        return False, f"Cannot rename paired file: '{c_new_fname}' already exists."
-                    paired_companions.append((comp_id, c_old_path, c_new_path, c_new_fname))
-
-        def _rename_sidecars(src_p: Path, dst_p: Path) -> None:
-            for s_old, s_new in (
-                (src_p.with_name(src_p.name + ".xmp"), dst_p.with_name(dst_p.name + ".xmp")),
-                (src_p.with_suffix(".xmp"), dst_p.with_suffix(".xmp")),
-            ):
-                if s_old.exists() and s_old != src_p and not s_new.exists():
-                    try:
-                        s_old.rename(s_new)
-                    except OSError:
-                        pass
-
-        release_window_media_handles(self, [old_path] + [c[1] for c in paired_companions])
-        if old_path.exists():
-            safe_filesystem_op_with_retry(lambda: old_path.rename(new_path))
-            _rename_sidecars(old_path, new_path)
-            sync_backup_after_move_or_rename(
-                detail.get("original_backup_path"),
-                old_path,
-                new_path,
-                db_dir=resolve_db_dir_from_repo(self.catalog_repo),
-            )
-        self.catalog_repo.rename_media(mid, new_fname)
-        self._media_meta_lookup.pop(mid, None)
-
-        renamed_exts = [Path(new_fname).suffix]
-        for comp_id, c_old_p, c_new_p, c_new_fname in paired_companions:
-            if c_old_p.exists():
-                safe_filesystem_op_with_retry(lambda p1=c_old_p, p2=c_new_p: p1.rename(p2))
-                _rename_sidecars(c_old_p, c_new_p)
-            self.catalog_repo.rename_media(comp_id, c_new_fname)
-            self._media_meta_lookup.pop(comp_id, None)
-            renamed_exts.append(Path(c_new_fname).suffix)
-
-        mv = getattr(self, "_media_viewer", None)
-        if mv is not None and getattr(mv, "current_media_id", None) == mid:
-            mv.current_file_path = new_path
-            if self._is_active_lazy_view("_media_viewer"):
-                self.setWindowTitle(f"{new_fname} - Essentials Photo Gallery")
-
-        if paired_companions:
-            ext_txt = " + ".join(renamed_exts)
-            return True, f"✓ Renamed pair to '{Path(new_fname).stem}' ({ext_txt})"
-        return True, f"✓ Renamed file to '{new_fname}'"
+        from src.ui.main_window_file_ops import _rename_single_media_with_companions
+        return _rename_single_media_with_companions(self, mid, new_fname)
 
     def on_selection_filename_committed(self, new_fname: str) -> None:
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else list(self._selected_ids)
-        )
-        if len(target_ids) != 1:
-            return
-        mid = target_ids[0]
-        new_fname = new_fname.strip()
-        if not new_fname:
-            return
-        try:
-            ok, msg = self._rename_single_media_with_companions(mid, new_fname)
-            if not ok:
-                if msg:
-                    QMessageBox.warning(self, "Rename Error", msg)
-                    summary = self.catalog_repo.get_selection_summary(target_ids)
-                    self.right_tag_dock.bind_selection(target_ids, summary)
-                return
-            self.rebuild_and_run_query()
-            summary = self.catalog_repo.get_selection_summary(target_ids)
-            self.right_tag_dock.bind_selection(target_ids, summary)
-            self.show_status_message(msg, 3500)
-        except Exception as e:
-            QMessageBox.warning(self, "Rename Error", f"Could not rename file: {e}")
+        from src.ui.main_window_file_ops import on_selection_filename_committed
+        return on_selection_filename_committed(self, new_fname)
 
     def on_selection_date_taken_edited(self, new_ts: int) -> None:
         target_ids = (
@@ -5293,16 +3132,19 @@ class PhotoGalleryMainWindow(QMainWindow):
             else:
                 hist.set_histogram_mask(None)
             return
-        proxy = getattr(self.media_viewer, "display_proxy_rgb", None)
+        mv = getattr(self, "_media_viewer", None)
+        if mv is None:
+            return
+        proxy = getattr(mv, "display_proxy_rgb", None)
         if proxy is None:
-            proxy = getattr(self.media_viewer, "master_np_rgb", None)
+            proxy = getattr(mv, "master_np_rgb", None)
         mask = None
         if proxy is not None:
             try:
                 from src.imaging.creative_effects import get_depth_and_matte_engine
 
                 engine = get_depth_and_matte_engine()
-                mid = getattr(self.media_viewer, "current_media_id", None)
+                mid = getattr(mv, "current_media_id", None)
                 mask = engine.get_region_mask(proxy, reg, media_id=mid)
             except Exception:
                 mask = None
@@ -5347,14 +3189,38 @@ class PhotoGalleryMainWindow(QMainWindow):
         full_path = Path(detail["folder_path"]) / str(detail["filename"])
         _eff_orient = int(detail.get("orientation") or 1)
         _eff_dirty = 0 if (detail.get("width") is None and _eff_orient == 1) else int(detail.get("metadata_dirty") or 0)
-        ok = self.media_viewer.load_media(
-            media_id=media_id,
-            file_path=full_path,
-            is_video=bool(detail["is_video"]),
-            people_regions=detail.get("people", []),
-            orientation=_eff_orient,
-            metadata_dirty=_eff_dirty,
-        )
+        is_offline_item = (not full_path.exists()) or int(detail.get("volume_offline") or 0) == 1
+        if is_offline_item:
+            cached_pm = None
+            if hasattr(self, "pixmap_cache") and self.pixmap_cache is not None:
+                cached_pm = self.pixmap_cache.get(media_id)
+            if (cached_pm is None or cached_pm.isNull()) and hasattr(self, "thumb_repo"):
+                blob = self.thumb_repo.get_webp_blob(media_id)
+                if blob:
+                    pm_tmp = QPixmap()
+                    if pm_tmp.loadFromData(blob):
+                        cached_pm = pm_tmp
+            drv_lbl = str(detail.get("volume_label") or os.path.splitdrive(str(full_path))[0].upper() or "")
+            if cached_pm is not None and not cached_pm.isNull():
+                ok = self.media_viewer.load_offline_preview(
+                    media_id=media_id,
+                    file_path=full_path,
+                    pixmap=cached_pm,
+                    is_video=bool(detail["is_video"]),
+                    people_regions=detail.get("people", []),
+                    drive_label=drv_lbl,
+                )
+            else:
+                ok = False
+        else:
+            ok = self.media_viewer.load_media(
+                media_id=media_id,
+                file_path=full_path,
+                is_video=bool(detail["is_video"]),
+                people_regions=detail.get("people", []),
+                orientation=_eff_orient,
+                metadata_dirty=_eff_dirty,
+            )
         if ok:
             if not self._is_active_lazy_view("_media_viewer"):
                 self._prev_central_widget = self.central_stack.currentWidget()
@@ -5383,6 +3249,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             is_vid_item = bool(detail["is_video"])
             self.ribbon.set_active_mode("viewer")
             self.ribbon.set_video_viewer_mode(is_vid_item)
+            if hasattr(self.ribbon, "set_offline_viewer_mode"):
+                self.ribbon.set_offline_viewer_mode(is_offline_item)
             self.ribbon.tab_widget.setCurrentWidget(self.ribbon.tab_edit)
             self.right_tag_dock.show()
             self.right_tag_dock.setVisible(True)
@@ -5759,60 +3627,8 @@ class PhotoGalleryMainWindow(QMainWindow):
 
 
     def _has_active_grid_scope_filter(self) -> bool:
-        """Returns True if the current Grid view is narrowed by a Folder, Album, Tag, Place, Date, Person, Rating, or Search."""
-        if getattr(self, "_active_bbox", None) is not None:
-            return False
-        if getattr(self, "_active_similar_order", None) is not None:
-            return True
-        if getattr(self, "_active_date_range", None) is not None:
-            return True
-        if getattr(self, "_favourites_only", False) or getattr(self, "_stacks_only", False):
-            return True
-        if getattr(self, "_active_special_people_filter", None) is not None:
-            return True
-        if hasattr(self, "scope_bar") and (self.scope_bar.search_text() or "").strip():
-            return True
-        if hasattr(self, "left_nav_dock"):
-            st = self.left_nav_dock.current_filter_state()
-            m_type = str(st.get("media_type") or "all").strip().lower()
-            if any(
-                (
-                    st.get("folder_id") is not None,
-                    bool(st.get("folder_ids")),
-                    st.get("album_id") is not None,
-                    bool(st.get("album_ids")),
-                    st.get("smart_album_id") is not None,
-                    bool(st.get("smart_album_ids")),
-                    bool(st.get("include_tag_ids")),
-                    bool(st.get("exclude_tag_ids")),
-                    bool(st.get("untagged_only")),
-                    bool(st.get("person_ids")),
-                    bool(st.get("ratings")),
-                    bool(st.get("flagged_only")),
-                    st.get("flag_filter") is not None,
-                    st.get("edited_filter") is not None,
-                    bool(st.get("locations")),
-                    st.get("location_country") is not None,
-                    st.get("location_state") is not None,
-                    st.get("location_city") is not None,
-                    st.get("camera_model") is not None,
-                    bool(st.get("camera_models")),
-                    st.get("lens_filter") is not None,
-                    st.get("film_mode_filter") is not None,
-                    st.get("iso_bucket") is not None,
-                    st.get("focal_bucket") is not None,
-                    st.get("aperture_bucket") is not None,
-                    bool(st.get("color_ids")),
-                    bool(st.get("active_subject_keys")),
-                    st.get("date_year") is not None,
-                    st.get("date_month") is not None,
-                    bool(st.get("dates")),
-                    m_type not in ("all", "none", ""),
-                    st.get("orientation_filter") not in (None, "all"),
-                )
-            ):
-                return True
-        return False
+        from src.ui.main_window_nav_helpers import _has_active_grid_scope_filter
+        return _has_active_grid_scope_filter(self)
 
     def _get_current_view_scope_ids(self) -> list[int]:
         return [int(r.id) for r in getattr(self.catalog_model, "_records", [])]
@@ -5932,103 +3748,15 @@ class PhotoGalleryMainWindow(QMainWindow):
 
     def _on_analyze_noise_requested(self) -> None:
         """Runs the MAD noise profile analysis on the active photo and updates the denoise slider."""
-        if self.media_viewer.master_np_rgb is not None:
+        mv = getattr(self, "_media_viewer", None)
+        if mv is not None and mv.master_np_rgb is not None:
             from src.imaging.opencv_engine import analyze_noise_profile
-            rec_denoise = analyze_noise_profile(self.media_viewer.master_np_rgb)
+            rec_denoise = analyze_noise_profile(mv.master_np_rgb)
             self.right_tag_dock.set_denoise_analyzed_value(rec_denoise)
-            self.media_viewer.set_detail(
-                int(self.media_viewer.current_recipe.sharpen),
+            mv.set_detail(
+                int(mv.current_recipe.sharpen),
                 int(round(rec_denoise)),
             )
-
-    def _batch_apply_image_adjustment(
-        self, media_ids: list[int], action_name: str, adjust_fn: Any
-    ) -> None:
-        """
-        Applies a non-destructive image adjustment to 1 or N photos in batch:
-        1. Backs up original to .OriginalFiles/<filename> if not already backed up
-        2. Adjusts pixels via OpenCV/PIL pipeline
-        3. Preserves metadata (EXIF/XMP)
-        4. Invalidates thumbnails and refreshes grid
-        """
-        if not media_ids:
-            return
-        valid_ids = []
-        for mid in media_ids:
-            detail = self.catalog_repo.get_media_detail(mid)
-            if detail and not detail.get("is_video"):
-                valid_ids.append(mid)
-        if not valid_ids:
-            return
-
-        total = len(valid_ids)
-        self.show_status_message(f"Applying {action_name} to {total} photo(s)...", 3000)
-        import shutil
-        import numpy as np
-        from PIL import Image
-
-        for idx, mid in enumerate(valid_ids):
-            detail = self.catalog_repo.get_media_detail(mid)
-            if not detail:
-                continue
-            folder_p = detail.get("folder_path")
-            fname = detail.get("filename")
-            if not folder_p or not fname:
-                continue
-            fpath = Path(folder_p) / fname
-            if not fpath.exists():
-                continue
-
-            backup_path = stash_original_before_edit(
-                fpath,
-                media_id=mid,
-                existing_backup_path=detail.get("original_backup_path"),
-                storage_mode=str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL) or STORAGE_MODE_CENTRAL),
-                db_dir=resolve_db_dir_from_repo(self.catalog_repo),
-            )
-
-            try:
-                with Image.open(fpath) as pil_img:
-                    exif_bytes = pil_img.info.get("exif")
-                    icc_profile = pil_img.info.get("icc_profile")
-                    rgb_arr = np.array(pil_img.convert("RGB"))
-
-                adjusted_arr = adjust_fn(rgb_arr)
-                out_img = Image.fromarray(adjusted_arr)
-                save_kwargs: dict[str, Any] = {"quality": 95}
-                if exif_bytes:
-                    save_kwargs["exif"] = exif_bytes
-                if icc_profile:
-                    save_kwargs["icc_profile"] = icc_profile
-                out_img.save(fpath, **save_kwargs)
-
-                self._on_pixel_edit_saved(mid, str(backup_path))
-            except Exception as e:
-                import logging
-                logging.getLogger(__name__).error("Failed to batch adjust %s: %s", fpath, e)
-
-        self.rebuild_and_run_query()
-        self.show_status_message(f"✓ {action_name} applied to {total} photo(s)", 4000)
-
-    def _batch_auto_adjust(self, media_ids: list[int]) -> None:
-        from src.imaging.opencv_engine import analyze_auto_adjust, render_adjusted_image
-
-        opts = self.ribbon.get_auto_adjust_options() if hasattr(self, "ribbon") and hasattr(self.ribbon, "get_auto_adjust_options") else None
-
-        def _adjust(rgb: np.ndarray) -> np.ndarray:
-            rec = analyze_auto_adjust(rgb, options=opts)
-            return render_adjusted_image(rgb, rec)
-
-        self._batch_apply_image_adjustment(media_ids, "Auto Adjust", _adjust)
-
-    def _batch_apply_effect(self, media_ids: list[int], effect_name: str) -> None:
-        from src.imaging.opencv_engine import _apply_effect_grade
-
-        def _adjust(rgb: np.ndarray) -> np.ndarray:
-            return _apply_effect_grade(rgb, effect_name)
-
-        label = effect_name.replace("_", " ").title()
-        self._batch_apply_image_adjustment(media_ids, f"Effect ({label})", _adjust)
 
     def _refresh_media_after_pixel_change(self, media_id: int) -> None:
         """Invalidate stale thumbnail caches and sync catalog_model with updated disk/DB orientation & dimensions."""
@@ -6179,115 +3907,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         return _mw_people._on_targeted_face_scan_finished(self, count, total_faces)
 
     def rotate_selection(self, clockwise: bool = True) -> None:
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else (self.grid_view.selected_media_ids() or list(self._selected_ids))
-        )
-        if not target_ids:
-            return
-        cmd = _RotateUndoCommand(self, target_ids, clockwise)
-        self.undo_stack.push(cmd)
+        from src.ui.main_window_file_ops import rotate_selection
+        return rotate_selection(self, clockwise)
 
     def _rotate_internal(self, target_ids: list[int], clockwise: bool) -> None:
-        if not target_ids:
-            return
-        rot_map = self.catalog_repo.rotate_lossless(target_ids, clockwise=clockwise)
-        rot_angle = 90 if clockwise else -90
-        rot_transform = QTransform().rotate(rot_angle)
-
-        for mid in target_ids:
-            # 1. Update in-memory thumbnail cache immediately
-            old_pm = self.pixmap_cache.get(mid)
-            if old_pm is not None and not old_pm.isNull():
-                self.pixmap_cache.put(mid, old_pm.transformed(rot_transform, Qt.SmoothTransformation))
-
-            if (
-                self.grid_view.catalog_model
-                and self.grid_view.catalog_model.pixmap_cache is not self.pixmap_cache
-            ):
-                m_old_pm = self.grid_view.catalog_model.pixmap_cache.get(mid)
-                if m_old_pm is not None and not m_old_pm.isNull():
-                    self.grid_view.catalog_model.pixmap_cache.put(
-                        mid, m_old_pm.transformed(rot_transform, Qt.SmoothTransformation)
-                    )
-
-            # 2. Rotate WebP thumbnail in thumbnails.db directly
-            old_blob = self.thumb_repo.get_webp_blob(mid)
-            if old_blob:
-                qimg = QImage.fromData(old_blob, "WEBP")
-                if not qimg.isNull():
-                    rot_qimg = qimg.transformed(rot_transform, Qt.SmoothTransformation)
-                    ba = QByteArray()
-                    buf = QBuffer(ba)
-                    buf.open(QIODevice.WriteOnly)
-                    rot_qimg.save(buf, "WEBP", 80)
-                    buf.close()
-                    m_detail = self.catalog_repo.get_media_detail(mid)
-                    mtime = int(m_detail.get("mtime") or 0)
-                    self.thumb_repo.put_webp_blob(
-                        mid, bytes(ba.data()), mtime, width=rot_qimg.width(), height=rot_qimg.height()
-                    )
-            else:
-                self.thumb_repo.invalidate([mid])
-
-            # 2b. Rotate face crop thumbnails and person display pictures on rotated photo
-            try:
-                face_rows = self.catalog_repo.engine.catalog_conn().execute(
-                    "SELECT id, person_id FROM media_people WHERE media_id = ?;", (mid,)
-                ).fetchall()
-                for fr in face_rows:
-                    fid = int(fr["id"])
-                    f_blob = self.thumb_repo.get_face_thumbnail(fid)
-                    if f_blob:
-                        fqimg = QImage.fromData(f_blob)
-                        if not fqimg.isNull():
-                            rot_fqimg = fqimg.transformed(rot_transform, Qt.SmoothTransformation)
-                            fba = QByteArray()
-                            fbuf = QBuffer(fba)
-                            fbuf.open(QIODevice.WriteOnly)
-                            rot_fqimg.save(fbuf, "WEBP", 88)
-                            fbuf.close()
-                            new_face_bytes = bytes(fba.data())
-                            self.thumb_repo.put_face_thumbnail(fid, new_face_bytes)
-                            pid = int(fr["person_id"]) if fr["person_id"] is not None else None
-                            if pid:
-                                p_row = self.catalog_repo.engine.catalog_conn().execute(
-                                    "SELECT avatar_media_people_id FROM people WHERE id = ?;", (pid,)
-                                ).fetchone()
-                                if p_row and p_row["avatar_media_people_id"] == fid:
-                                    with self.catalog_repo.engine.write_lock:
-                                        self.catalog_repo.engine.catalog_conn().execute(
-                                            "UPDATE people SET thumbnail_blob = ? WHERE id = ?;",
-                                            (new_face_bytes, pid),
-                                        )
-                                        self.catalog_repo.engine.catalog_conn().commit()
-            except Exception:
-                pass
-
-            self._media_meta_lookup.pop(mid, None)
-
-        # 3. Update catalog model records immediately with new orientation & swapped dimensions
-        if self.grid_view.catalog_model:
-            for mid, new_orient in rot_map.items():
-                self.grid_view.catalog_model.update_items_metadata([mid], orientation=new_orient)
-
-        # 4. If single viewer is currently viewing one of the rotated photos, rotate in memory directly!
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id in target_ids
-        ):
-            self.media_viewer.apply_in_memory_rotation(clockwise=clockwise)
-            if self.media_viewer.current_media_id in rot_map:
-                self.media_viewer.current_orientation = int(rot_map[self.media_viewer.current_media_id])
-            self.media_viewer.setFocus()
-            self.media_viewer.graphics_view.setFocus()
-
-        self.rebuild_and_run_query()
-        self.grid_view.viewport().update()
-        rot_dir = "clockwise" if clockwise else "counter-clockwise"
-        self.show_status_message(f"✓ Rotated {len(target_ids)} item(s) {rot_dir}", 3000)
+        from src.ui.main_window_file_ops import _rotate_internal
+        return _rotate_internal(self, target_ids, clockwise)
 
     def select_all_items(self) -> None:
         """Selects all items currently displayed in the thumbnail grid."""
@@ -6332,148 +3957,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         )
 
     def delete_selection_to_recycle_bin(self) -> int:
-        in_viewer = (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-        )
-        if in_viewer and getattr(self.media_viewer, "is_markup_mode", False):
-            return 0
-        current_viewer_idx = None
-        if in_viewer:
-            current_viewer_idx = self.catalog_model.record_index_for_id(self.media_viewer.current_media_id)
-
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if in_viewer
-            else (self.grid_view.selected_media_ids() or list(self._selected_ids))
-        )
-        if not target_ids:
-            return 0
-        if not in_viewer:
-            expanded = self.expand_stack_targets_if_collapsed(target_ids, action_label="delete")
-            if expanded is None:
-                return 0
-            target_ids = expanded
-            if not target_ids:
-                return 0
-        from src.ui.trash_helpers import (
-            load_send2trash,
-            show_trash_failures_warning,
-            trash_file_safe,
-            trash_sidecars_and_backup,
-        )
-
-        send2trash = load_send2trash()
-        deleted_count = 0
-        last_deleted_name = ""
-        deleted_ids: list[int] = []
-        trash_failures: list[tuple[Path, str]] = []
-        stack_ids_to_reconcile: list[int] = []
-        release_window_media_handles_for_ids(self, target_ids, include_viewer=in_viewer)
-        conn = self.engine.catalog_conn()
-        db_dir = resolve_db_dir_from_repo(self.catalog_repo)
-        for mid in list(target_ids):
-            try:
-                detail = self.catalog_repo.get_media_detail(mid)
-                fpath = Path(detail["folder_path"]) / str(detail["filename"])
-                ok, err = trash_file_safe(
-                    fpath,
-                    send2trash_fn=send2trash,
-                    retry_fn=safe_filesystem_op_with_retry,
-                )
-                if not ok:
-                    trash_failures.append((fpath, err or "Failed to move file to Recycle Bin."))
-                    continue
-                trash_sidecars_and_backup(
-                    fpath,
-                    original_backup_path=detail.get("original_backup_path"),
-                    db_dir=db_dir,
-                    send2trash_fn=send2trash,
-                )
-                deleted_ids.append(int(mid))
-                if detail.get("stack_parent_id") is not None:
-                    stack_ids_to_reconcile.append(int(mid))
-                deleted_count += 1
-                last_deleted_name = str(detail["filename"])
-            except Exception as exc:
-                trash_failures.append((Path(str(mid)), str(exc) or type(exc).__name__))
-
-        if deleted_ids:
-            placeholders = ",".join("?" for _ in deleted_ids)
-            with self.engine.write_lock:
-                conn.execute(f"DELETE FROM media WHERE id IN ({placeholders});", deleted_ids)
-                conn.commit()
-            for smid in stack_ids_to_reconcile:
-                self.catalog_repo.reconcile_stack_after_delete(smid)
-            if getattr(self, "semantic_repo", None) is not None:
-                try:
-                    self.semantic_repo.delete_vectors(deleted_ids)
-                except Exception:
-                    pass
-            self.thumb_repo.invalidate(deleted_ids)
-            if getattr(self, "_image_basket_ctrl", None) is not None:
-                self._image_basket_ctrl.remove_media_ids(deleted_ids)
-            del_set = set(deleted_ids)
-            self._selected_ids = [m for m in self._selected_ids if m not in del_set]
-            if self._lead_selected_id in del_set:
-                self._lead_selected_id = self._selected_ids[0] if self._selected_ids else None
-        if trash_failures:
-            show_trash_failures_warning(self, trash_failures)
-        if in_viewer:
-            self._deferred_nav_refresh_pending = True
-        elif "PYTEST_CURRENT_TEST" not in os.environ:
-            self._schedule_deferred_nav_refresh(350)
-        else:
-            self.refresh_navigation_and_autocomplete()
-        self.rebuild_and_run_query()
-        if in_viewer:
-            records = self.catalog_model._records
-            if records:
-                target_idx = current_viewer_idx if current_viewer_idx is not None else 0
-                if target_idx >= len(records):
-                    target_idx = len(records) - 1
-                next_id = records[target_idx].id
-                self._selected_ids = [next_id]
-                self._lead_selected_id = next_id
-                summary = self.catalog_repo.get_selection_summary([next_id])
-                self.right_tag_dock.bind_selection([next_id], summary)
-                self.open_single_viewer(next_id)
-            else:
-                self.media_viewer.current_media_id = None
-                self.media_viewer.current_file_path = None
-                self.show_grid_view()
-        if deleted_count == 1 and last_deleted_name:
-            self.show_status_message(f"✓ Moved '{last_deleted_name}' to Recycle Bin", 4000)
-        elif deleted_count > 1:
-            self.show_status_message(f"✓ Moved {deleted_count:,} items to Recycle Bin", 4000)
-        elif target_ids:
-            self.show_status_message("⚠ Could not delete selected item(s)", 4000)
-        return deleted_count
+        from src.ui.main_window_file_ops import delete_selection_to_recycle_bin
+        return delete_selection_to_recycle_bin(self)
 
     def set_desktop_background_for_media(self, media_id: int) -> bool:
-        """Sets the selected media file as the Windows desktop wallpaper."""
-        try:
-            detail = self.catalog_repo.get_media_detail(media_id)
-            fpath = Path(detail["folder_path"]) / str(detail["filename"])
-            if not fpath.exists():
-                return False
-            import sys
-            if sys.platform == "win32":
-                import ctypes
-                SPI_SETDESKWALLPAPER = 20
-                SPIF_UPDATEINIFILE = 1
-                SPIF_SENDWININICHANGE = 2
-                ctypes.windll.user32.SystemParametersInfoW(
-                    SPI_SETDESKWALLPAPER,
-                    0,
-                    str(fpath.resolve()),
-                    SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE,
-                )
-                self.show_status_message(f"✓ Set '{fpath.name}' as desktop background", 3500)
-                return True
-        except Exception as e:
-            self.show_status_message(f"⚠ Could not set desktop background: {e}", 4500)
-        return False
+        from src.ui.external_open_helper import set_desktop_background_for_media
+        return set_desktop_background_for_media(self, media_id)
 
     def can_go_to_folder_in_gallery(self, media_id: int | None) -> bool:
         from src.ui.gallery_navigation_helper import can_go_to_folder_in_gallery
@@ -6484,486 +3973,41 @@ class PhotoGalleryMainWindow(QMainWindow):
         return go_to_folder_in_gallery(self, media_id)
 
     def open_file_location_for_media(self, media_id: int) -> bool:
-        """Reveals the media file in Windows Explorer with the item selected."""
-        try:
-            detail = self.catalog_repo.get_media_detail(media_id)
-            fpath = Path(detail["folder_path"]) / str(detail["filename"])
-            if not fpath.exists():
-                return False
-            import os, subprocess, sys
-            norm = os.path.normpath(str(fpath.resolve()))
-            if sys.platform == "win32":
-                subprocess.Popen(f'explorer.exe /select,"{norm}"')
-            else:
-                subprocess.Popen(["xdg-open", str(fpath.parent.resolve())])
-            return True
-        except Exception as e:
-            self.show_status_message(f"⚠ Could not open file location: {e}", 4500)
-        return False
+        from src.ui.external_open_helper import open_file_location_for_media
+        return open_file_location_for_media(self, media_id)
 
     def open_folder_in_explorer(self, folder_path: str) -> bool:
-        """Opens the given directory in Windows File Explorer (or OS file manager)."""
-        try:
-            raw = (folder_path or "").strip()
-            if not raw:
-                return False
-            target = Path(raw)
-            if not target.is_dir():
-                self.show_status_message("⚠ Folder no longer exists on disk.", 4500)
-                return False
-            import os, subprocess, sys
-            norm = os.path.normpath(str(target.resolve()))
-            if sys.platform == "win32":
-                subprocess.Popen(["explorer.exe", norm])
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", norm])
-            else:
-                subprocess.Popen(["xdg-open", norm])
-            return True
-        except Exception as e:
-            self.show_status_message(f"⚠ Could not open folder: {e}", 4500)
-        return False
+        from src.ui.external_open_helper import open_folder_in_explorer
+        return open_folder_in_explorer(self, folder_path)
 
     def open_file_properties(self, media_id: int | None = None) -> bool:
-        """Opens native Windows File Properties dialog on the 'Details' tab for the specified or selected media item."""
-        try:
-            if media_id is None or isinstance(media_id, bool):
-                mv = getattr(self, "_media_viewer", None)
-                if getattr(self, "is_viewer_mode", False) and mv is not None:
-                    media_id = getattr(mv, "current_media_id", None)
-                elif hasattr(self, "grid_view"):
-                    sel = self.grid_view.selected_media_ids()
-                    media_id = sel[0] if sel else None
-                else:
-                    media_id = None
-
-            if media_id is None:
-                return False
-
-            detail = self.catalog_repo.get_media_detail(int(media_id))
-            if not detail or not detail.get("folder_path") or not detail.get("filename"):
-                return False
-
-            fpath = Path(detail["folder_path"]) / str(detail["filename"])
-            if not fpath.exists():
-                return False
-
-            from src.ui.exiftool_enrichment_helper import open_properties_dialog
-            return open_properties_dialog(self, fpath, detail)
-        except Exception as e:
-            logger.error("Could not open file properties: %s", e)
-            return False
+        from src.ui.external_open_helper import open_file_properties
+        return open_file_properties(self, media_id)
 
     def open_with_app_for_media(self, media_id: int, app_choice: str = "default") -> bool:
-        """Opens the media file with the chosen app, system default viewer, or Windows Open With dialog."""
-        try:
-            detail = self.catalog_repo.get_media_detail(media_id)
-            fpath = Path(detail["folder_path"]) / str(detail["filename"])
-            if not fpath.exists():
-                return False
-            import subprocess
-            import sys
-            import ctypes
-            if app_choice == "choose":
-                if sys.platform == "win32":
-                    try:
-                        class _OPENASINFO(ctypes.Structure):
-                            _fields_ = [
-                                ("pcszFile", ctypes.c_wchar_p),
-                                ("pcszClass", ctypes.c_wchar_p),
-                                ("oaifInFlags", ctypes.c_int),
-                            ]
-
-                        # OAIF_ALLOW_REGISTRATION (0x1) | OAIF_EXEC (0x4) = 0x5
-                        info = _OPENASINFO(str(fpath.resolve()), None, 0x5)
-                        hwnd = int(self.winId()) if hasattr(self, "winId") else 0
-                        ctypes.windll.shell32.SHOpenWithDialog(hwnd, ctypes.byref(info))
-                        return True
-                    except Exception:
-                        pass
-                    try:
-                        subprocess.Popen(["rundll32.exe", "shell32.dll,OpenAs_RunDLL", str(fpath.resolve())])
-                        return True
-                    except Exception:
-                        pass
-                    hwnd = int(self.winId()) if hasattr(self, "winId") else 0
-                    ctypes.windll.shell32.OpenAs_RunDLLW(hwnd, 0, f'"{str(fpath.resolve())}"', 1)
-                    return True
-                else:
-                    subprocess.Popen(["xdg-open", str(fpath.resolve())])
-                    return True
-            elif app_choice == "default":
-                if sys.platform == "win32":
-                    os.startfile(str(fpath.resolve()))
-                else:
-                    subprocess.Popen(["xdg-open", str(fpath.resolve())])
-                return True
-            else:
-                if app_choice.startswith("progid:") and sys.platform == "win32":
-                    progid = app_choice[len("progid:"):]
-                    try:
-                        class _SHELLEXECUTEINFO(ctypes.Structure):
-                            _fields_ = [
-                                ("cbSize", ctypes.c_uint32),
-                                ("fMask", ctypes.c_uint32),
-                                ("hwnd", ctypes.c_void_p),
-                                ("lpVerb", ctypes.c_wchar_p),
-                                ("lpFile", ctypes.c_wchar_p),
-                                ("lpParameters", ctypes.c_wchar_p),
-                                ("lpDirectory", ctypes.c_wchar_p),
-                                ("nShow", ctypes.c_int),
-                                ("hInstApp", ctypes.c_void_p),
-                                ("lpIDList", ctypes.c_void_p),
-                                ("lpClass", ctypes.c_wchar_p),
-                                ("hkeyClass", ctypes.c_void_p),
-                                ("dwHotKey", ctypes.c_uint32),
-                                ("hIcon", ctypes.c_void_p),
-                                ("hProcess", ctypes.c_void_p),
-                            ]
-
-                        sei = _SHELLEXECUTEINFO()
-                        sei.cbSize = ctypes.sizeof(_SHELLEXECUTEINFO)
-                        sei.fMask = 0x00000001  # SEE_MASK_CLASSNAME
-                        sei.hwnd = int(self.winId()) if hasattr(self, "winId") else None
-                        sei.lpVerb = "open"
-                        sei.lpFile = str(fpath.resolve())
-                        sei.lpClass = progid
-                        sei.nShow = 1  # SW_SHOWNORMAL
-                        if ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
-                            return True
-                    except Exception:
-                        pass
-                from src.ui.grid_view import resolve_windows_app_path
-                resolved = resolve_windows_app_path(app_choice)
-                if resolved:
-                    subprocess.Popen([resolved, str(fpath.resolve())])
-                    return True
-                elif "photos" in app_choice.lower() and sys.platform == "win32":
-                    ps_cmd = (
-                        f"$sh = New-Object -ComObject Shell.Application; "
-                        f"$folder = $sh.Namespace('{str(fpath.parent.resolve())}'); "
-                        f"$item = $folder.ParseName('{fpath.name}'); "
-                        f"$verb = $item.Verbs() | Where-Object {{ $_.Name -like '*Photos*' }} | Select-Object -First 1; "
-                        f"if ($verb) {{ $verb.DoIt() }}"
-                    )
-                    subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd])
-                    return True
-                elif sys.platform == "win32":
-                    res = ctypes.windll.shell32.ShellExecuteW(None, "open", app_choice, f'"{str(fpath.resolve())}"', None, 1)
-                    if res > 32:
-                        return True
-
-            self.show_status_message(f"⚠ Could not launch application: {app_choice}", 4500)
-            return False
-        except Exception as e:
-            self.show_status_message(f"⚠ Open with error: {e}", 4500)
-            return False
-        return False
+        from src.ui.external_open_helper import open_with_app_for_media
+        return open_with_app_for_media(self, media_id, app_choice)
 
     def rename_selection(self, media_ids: Sequence[int] | None = None) -> None:
-        """Selects the filename field in the right Information panel (or prompts) for renaming."""
-        target_ids = list(media_ids) if media_ids is not None else list(self.get_active_target_ids())
-        if not target_ids:
-            return
-        if len(target_ids) == 1:
-            if hasattr(self, "right_tag_dock") and self.right_tag_dock is not None and self.right_tag_dock.isVisible():
-                self.right_tag_dock.raise_()
-                self.right_tag_dock.focus_filename_rename()
-                return
-            mid = target_ids[0]
-            try:
-                detail = self.catalog_repo.get_media_detail(mid)
-                old_fname = str(detail["filename"])
-                folder_p = Path(detail["folder_path"])
-                old_path = folder_p / old_fname
-                stem = Path(old_fname).stem
-                ext = Path(old_fname).suffix
-                new_stem, ok = QInputDialog.getText(
-                    self, "Rename", "Enter a new name for the file:", text=stem
-                )
-                if not ok or not new_stem.strip() or new_stem.strip() == stem:
-                    return
-                new_fname = f"{new_stem.strip()}{ext}"
-                ok, msg = self._rename_single_media_with_companions(mid, new_fname)
-                if not ok:
-                    if msg:
-                        QMessageBox.warning(self, "Rename Error", msg)
-                    return
-                if hasattr(self, "right_tag_dock") and self.right_tag_dock is not None:
-                    summary = self.catalog_repo.get_selection_summary([mid])
-                    self.right_tag_dock.bind_selection([mid], summary)
-                self.rebuild_and_run_query()
-                self.show_status_message(msg, 4000)
-            except Exception as e:
-                QMessageBox.warning(self, "Rename Error", f"Could not rename file: {e}")
-        else:
-            from src.ui.batch_rename_dialog import (
-                BatchRenameDialog,
-                execute_batch_rename_plan,
-            )
+        from src.ui.main_window_file_ops import rename_selection
+        return rename_selection(self, media_ids)
 
-            items: list[dict] = []
-            for mid in target_ids:
-                try:
-                    detail = self.catalog_repo.get_media_detail(mid)
-                except Exception:
-                    detail = None
-                if not detail:
-                    continue
-                items.append(
-                    {
-                        "id": int(mid),
-                        "folder_path": str(detail.get("folder_path") or ""),
-                        "folder_name": str(detail.get("folder_name") or ""),
-                        "filename": str(detail.get("filename") or ""),
-                        "date_taken": detail.get("date_taken"),
-                        "mtime": detail.get("mtime"),
-                        "camera_make": detail.get("camera_make") or detail.get("make") or "",
-                        "camera_model": detail.get("camera_model") or detail.get("model") or "",
-                        "lens_model": detail.get("lens_model") or "",
-                        "iso": detail.get("iso"),
-                        "focal_length": detail.get("focal_length"),
-                        "focal_length_35mm": detail.get("focal_length_35mm"),
-                        "f_number": detail.get("f_number"),
-                        "exposure_time": detail.get("exposure_time"),
-                        "film_mode": detail.get("film_mode") or "",
-                        "rating": detail.get("rating"),
-                        "location_city": detail.get("location_city") or "",
-                        "location_state": detail.get("location_state") or "",
-                        "location_country": detail.get("location_country") or "",
-                        "location_name": detail.get("location_name") or "",
-                        "author": detail.get("author") or "",
-                        "width": detail.get("width"),
-                        "height": detail.get("height"),
-                        "original_backup_path": detail.get("original_backup_path"),
-                    }
-                )
-            if not items:
-                return
-            dlg = BatchRenameDialog(items, parent=self)
-            if dlg.exec() != QDialog.Accepted:
-                return
-            plan = dlg.rename_plan()
-            if not plan:
-                return
-            release_window_media_handles(self, [row["old_path"] for row in plan])
-            renamed, errors = execute_batch_rename_plan(
-                plan,
-                self.catalog_repo,
-                media_meta_lookup=self._media_meta_lookup,
-            )
-            if getattr(self.media_viewer, "current_media_id", None) is not None:
-                cur_id = int(self.media_viewer.current_media_id)
-                for row in plan:
-                    if int(row["media_id"]) == cur_id and row["new_path"].exists():
-                        self.media_viewer.current_file_path = row["new_path"]
-                        if self._is_active_lazy_view("_media_viewer"):
-                            self.setWindowTitle(f"{row['new_name']} - Essentials Photo Gallery")
-                        break
-            self.rebuild_and_run_query()
-            if errors:
-                QMessageBox.warning(
-                    self,
-                    "Batch Rename Warning",
-                    f"Renamed {renamed} file(s), but encountered errors:\n" + "\n".join(errors[:8]),
-                )
-            else:
-                self.show_status_message(f"✓ Renamed {renamed} file(s)", 4000)
+    def open_resize_dialog(self, media_ids: Sequence[int] | None = None, *, zip_output: bool = False) -> ResizePhotoDialog | None:
+        from src.ui.main_window_file_ops import open_resize_dialog
+        return open_resize_dialog(self, media_ids, zip_output=zip_output)
 
-    def open_resize_dialog(self, media_ids: Sequence[int] | None = None) -> ResizePhotoDialog | None:
-        """Opens the Resize dialog for selected image photos."""
-        target_ids = list(media_ids) if media_ids is not None else (self.grid_view.selected_media_ids() or list(self._selected_ids))
-        if not target_ids:
-            return None
-        file_paths: list[Path] = []
-        for mid in target_ids:
-            try:
-                detail = self.catalog_repo.get_media_detail(mid)
-                fpath = Path(detail["folder_path"]) / str(detail["filename"])
-                if fpath.exists() and not bool(detail.get("is_video")):
-                    file_paths.append(fpath)
-            except Exception:
-                pass
-        if not file_paths:
-            return None
-
-        from src.ui.export_dialog import ResizePhotoDialog
-
-        dlg = ResizePhotoDialog(file_paths, parent=self)
-        if dlg.exec() == ResizePhotoDialog.Accepted:
-            out_dirs = {p.parent for p in dlg.generated_files}
-            for d in out_dirs:
-                self.scan_folder(d, include_subfolders=False)
-            self.show_status_message(f"✓ Exported {len(dlg.generated_files)} photo(s)", 4000)
-        return dlg
+    def copy_resized_to_clipboard(self, media_ids: Sequence[int] | None = None, *, in_memory_image: Any = None) -> tuple[int, int] | None:
+        """Copy a resized, metadata-stripped copy of a single photo to the clipboard."""
+        from src.ui.export_dialog import copy_selection_resized_to_clipboard
+        return copy_selection_resized_to_clipboard(self, media_ids, in_memory_image=in_memory_image)
 
     def run_export_preset(self, preset: Any, file_paths: list[Path] | None = None, *, media_ids: Sequence[int] | None = None) -> None:
-        """Runs a 1-click export preset in the background for the current selection."""
-        if file_paths is not None:
-            paths = [Path(p) for p in file_paths if Path(p).exists()]
-        else:
-            target_ids = list(media_ids) if media_ids is not None else (self.grid_view.selected_media_ids() or list(self._selected_ids))
-            paths = [Path(d["folder_path"]) / str(d["filename"]) for mid in target_ids for d in [self.catalog_repo.get_media_detail(mid)] if d and not d.get("is_video")]
-            paths = [p for p in paths if p.exists()]
-        if not paths:
-            return
-        from src.ui.export_dialog import run_quick_export_preset
-
-        def _on_done(generated: list[Path], p: Any) -> None:
-            for d in {out.parent for out in generated}:
-                self.scan_folder(d, include_subfolders=False)
-            self.show_status_message(f"✓ Exported {len(generated)} photo(s) using '{p.name}'", 5000)
-
-        run_quick_export_preset(self, paths, preset, on_done=_on_done)
+        from src.ui.main_window_file_ops import run_export_preset
+        return run_export_preset(self, preset, file_paths, media_ids=media_ids)
 
     def make_copy_of_selection(self, prompt_dialog: bool = True) -> list[Path]:
-        """Creates a duplicate copy of selected media (or current image in viewer)."""
-        target_ids = (
-            [self.media_viewer.current_media_id]
-            if self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.current_media_id is not None
-            else (self.grid_view.selected_media_ids() or list(self._selected_ids))
-        )
-        if not target_ids:
-            return []
-
-        mid = target_ids[0]
-        try:
-            detail = self.catalog_repo.get_media_detail(mid)
-            folder_p = Path(detail["folder_path"])
-            old_fname = str(detail["filename"])
-            src_file = folder_p / old_fname
-            if not src_file.exists():
-                return []
-
-            stem = src_file.stem
-            ext = src_file.suffix.lower()
-
-            # Generate default candidate: e.g. "DSC06914 (2).jpg"
-            import re
-            m = re.match(r"^(.*?)\s*\((\d+)\)$", stem)
-            if m:
-                base_stem = m.group(1).rstrip()
-                start_n = int(m.group(2)) + 1
-            else:
-                base_stem = stem
-                start_n = 2
-
-            n = start_n
-            while True:
-                candidate_name = f"{base_stem} ({n}){src_file.suffix}"
-                if not (folder_p / candidate_name).exists():
-                    break
-                n += 1
-
-            default_save_path = folder_p / candidate_name
-
-            # Construct file dialog filter string
-            if ext in (".jpg", ".jpeg", ".jpe", ".jfif"):
-                filter_str = (
-                    "JPG (*.jpg;*.jpe;*.exif;*.jfif;*.jpeg);;"
-                    "PNG (*.png);;"
-                    "TIFF (*.tif;*.tiff);;"
-                    "BMP (*.bmp);;"
-                    "All Files (*.*)"
-                )
-                selected_filter = "JPG (*.jpg;*.jpe;*.exif;*.jfif;*.jpeg)"
-            elif ext == ".png":
-                filter_str = (
-                    "PNG (*.png);;"
-                    "JPG (*.jpg;*.jpe;*.exif;*.jfif;*.jpeg);;"
-                    "All Files (*.*)"
-                )
-                selected_filter = "PNG (*.png)"
-            elif ext in (".tif", ".tiff"):
-                filter_str = (
-                    "TIFF (*.tif;*.tiff);;"
-                    "JPG (*.jpg;*.jpe;*.exif;*.jfif;*.jpeg);;"
-                    "All Files (*.*)"
-                )
-                selected_filter = "TIFF (*.tif;*.tiff)"
-            elif ext == ".bmp":
-                filter_str = (
-                    "BMP (*.bmp);;"
-                    "JPG (*.jpg;*.jpe;*.exif;*.jfif;*.jpeg);;"
-                    "All Files (*.*)"
-                )
-                selected_filter = "BMP (*.bmp)"
-            else:
-                filter_str = f"{ext.upper().lstrip('.')} (*{ext});;All Files (*.*)"
-                selected_filter = f"{ext.upper().lstrip('.')} (*{ext})"
-
-            is_test_env = "pytest" in sys.modules or bool(os.environ.get("PYTEST_CURRENT_TEST"))
-            if prompt_dialog and not is_test_env:
-                dest_path_str, _ = QFileDialog.getSaveFileName(
-                    self,
-                    "Make a copy",
-                    str(default_save_path),
-                    filter_str,
-                    selected_filter,
-                )
-                if not dest_path_str:
-                    return []
-                new_file = Path(dest_path_str)
-            else:
-                new_file = default_save_path
-
-            # If in single media viewer and active edits exist, save current edited pixels
-            in_viewer = (
-                self._is_active_lazy_view("_media_viewer")
-                and self.media_viewer.current_media_id == mid
-            )
-            if in_viewer and self.media_viewer.current_pil_image is not None:
-                self.media_viewer.ensure_master_rendered()
-                save_fmt = "JPEG" if new_file.suffix.lower() in (".jpg", ".jpeg") else "PNG"
-                self.media_viewer.current_pil_image.save(new_file, format=save_fmt, quality=95)
-            else:
-                shutil.copy2(src_file, new_file)
-
-            # Rescan destination directory so the copy shows in gallery
-            self.scan_folder(new_file.parent, include_subfolders=False)
-            self.rebuild_and_run_query()
-
-            # Find the new media ID in database and clone tags / star rating / caption / flag
-            new_mid = None
-            try:
-                conn = self.engine.catalog_conn()
-                f_row = conn.execute("SELECT id FROM folders WHERE path = ?;", (str(new_file.parent),)).fetchone()
-                if f_row:
-                    m_row = conn.execute(
-                        "SELECT id FROM media WHERE folder_id = ? AND filename = ?;",
-                        (f_row[0], new_file.name),
-                    ).fetchone()
-                    if m_row:
-                        new_mid = int(m_row[0])
-                        conn.execute(
-                            "UPDATE media SET rating = (SELECT rating FROM media WHERE id = ?), "
-                            "caption = (SELECT caption FROM media WHERE id = ?), "
-                            "flagged = (SELECT flagged FROM media WHERE id = ?) "
-                            "WHERE id = ?;",
-                            (mid, mid, mid, new_mid),
-                        )
-                        conn.execute(
-                            "INSERT OR IGNORE INTO media_tags (media_id, tag_id) "
-                            "SELECT ?, tag_id FROM media_tags WHERE media_id = ?;",
-                            (new_mid, mid),
-                        )
-                        conn.commit()
-            except Exception:
-                pass
-
-            if in_viewer and new_mid:
-                # Switch viewer to the newly created copy so user seamlessly continues editing it
-                self.open_single_viewer(new_mid)
-            else:
-                self._select_file_in_grid(new_file)
-
-            self.show_status_message(f"✓ Created copy: {new_file.name}", 4000)
-            return [new_file]
-
-        except Exception as e:
-            self.show_status_message(f"⚠ Copy error: {e}", 4000)
-            return []
+        from src.ui.main_window_file_ops import make_copy_of_selection
+        return make_copy_of_selection(self, prompt_dialog)
 
     def toggle_right_pane(
         self, mode: Literal["info", "fine_tune"] = "info"
@@ -7022,11 +4066,6 @@ class PhotoGalleryMainWindow(QMainWindow):
                 "left_nav": self.left_nav_dock.isVisible() if hasattr(self, "left_nav_dock") else False,
                 "right_tag": self.right_tag_dock.isVisible() if hasattr(self, "right_tag_dock") else False,
                 "bottom_dock": self.bottom_dock.isVisible() if hasattr(self, "bottom_dock") else False,
-                "fix_pane": (
-                    mv.fix_pane.isVisible()
-                    if mv is not None and hasattr(mv, "fix_pane")
-                    else False
-                ),
                 "status_bar": self.statusBar().isVisible() if self.statusBar() else True,
                 "qat": self.ribbon.qat_container.isVisible() if hasattr(self.ribbon, "qat_container") else True,
                 "scope_bar": self.scope_bar.isVisible() if hasattr(self, "scope_bar") else False,
@@ -7040,8 +4079,6 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.right_tag_dock.hide()
             if hasattr(self, "bottom_dock"):
                 self.bottom_dock.hide()
-            if mv is not None and hasattr(mv, "fix_pane"):
-                mv.fix_pane.hide()
             if self.statusBar():
                 self.statusBar().hide()
             if hasattr(self.ribbon, "set_immersive_mode"):
@@ -7067,9 +4104,6 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.right_tag_dock.show()
             if saved.get("bottom_dock") and hasattr(self, "bottom_dock"):
                 self.bottom_dock.show()
-            mv = getattr(self, "_media_viewer", None)
-            if saved.get("fix_pane") and mv is not None and hasattr(mv, "fix_pane"):
-                mv.fix_pane.show()
             if saved.get("status_bar", True) and self.statusBar():
                 self.statusBar().show()
             if hasattr(self.ribbon, "set_immersive_mode"):
@@ -7146,141 +4180,16 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.on_selection_tag_added(tag_name)
 
     def _prewarm_semantic_matrix_async(self) -> None:
-        """Pre-loads the semantic vector matrix on a background thread so first search is sub-5ms."""
-        if (
-            getattr(self, "_is_shutting_down", False)
-            or getattr(self, "semantic_repo", None) is None
-            or getattr(self, "_semantic_matrix_prewarmed", False)
-        ):
-            return
-        self._semantic_matrix_prewarmed = True
-        repo = self.semantic_repo
-
-        def _worker() -> None:
-            try:
-                repo.load_matrix()
-            except Exception:
-                pass
-
-        threading.Thread(target=_worker, daemon=True, name="SemanticMatrixWarmup").start()
+        from src.ui.main_window_settings_controller import _prewarm_semantic_matrix_async
+        return _prewarm_semantic_matrix_async(self)
 
     def _refresh_subjects_nav_counts(self) -> None:
-        if (
-            getattr(self, "_is_shutting_down", False)
-            or getattr(self, "semantic_repo", None) is None
-            or getattr(self, "semantic_engine", None) is None
-            or not hasattr(self, "left_nav_dock")
-        ):
-            return
-        try:
-            show_subj = bool(
-                getattr(self, "nav_show_subjects", False)
-                or getattr(self.left_nav_dock, "_show_subjects", False)
-                or self.semantic_repo.count_indexed() > 0
-            )
-            if not show_subj:
-                self._sync_subjects_menus()
-                return
-            if getattr(self, "_active_semantic_worker", None) is not None:
-                now_ts = time.monotonic()
-                if (now_ts - getattr(self, "_last_subjects_count_ts", 0.0)) < 5.0 and getattr(
-                    self.left_nav_dock, "_subject_counts", None
-                ):
-                    return
-                self._last_subjects_count_ts = now_ts
-            subj_vecs = self.semantic_repo.get_subject_vectors()
-            has_indexed = self.semantic_repo.count_indexed() > 0
-            if not subj_vecs and not has_indexed:
-                if self.semantic_engine.is_available() and getattr(self, "_active_semantic_worker", None) is None:
-                    self._start_semantic_worker()
-                return
-            if not subj_vecs and not self.semantic_engine.is_available():
-                return
-
-            engine = getattr(self, "engine", None)
-            if engine is not None and "PYTEST_CURRENT_TEST" not in os.environ:
-                if getattr(self, "_subjects_count_inflight", False):
-                    self._subjects_count_dirty = True
-                    return
-                self._subjects_count_inflight = True
-                self._subjects_count_dirty = False
-                include_private = bool(
-                    getattr(getattr(self, "catalog_repo", None), "include_private", False)
-                )
-                worker = _SubjectsCountWorker(
-                    engine,
-                    self.semantic_repo,
-                    self.semantic_engine,
-                    subj_vecs,
-                    include_private=include_private,
-                )
-                self._active_subjects_worker = worker
-
-                def _on_counts(counts: dict[str, int]) -> None:
-                    if getattr(self, "_is_shutting_down", False):
-                        return
-                    try:
-                        if hasattr(self, "left_nav_dock"):
-                            self.left_nav_dock.refresh_subjects(counts)
-                        self._sync_subjects_menus(counts)
-                    except Exception:
-                        pass
-
-                def _on_done() -> None:
-                    self._subjects_count_inflight = False
-                    if getattr(self, "_active_subjects_worker", None) is worker:
-                        self._active_subjects_worker = None
-                    if getattr(self, "_subjects_count_dirty", False) and not getattr(
-                        self, "_is_shutting_down", False
-                    ):
-                        self._subjects_count_dirty = False
-                        QTimer.singleShot(0, self._refresh_subjects_nav_counts)
-
-                self._retain_pool_worker(worker)
-                worker.signals.counts_ready.connect(_on_counts)
-                worker.signals.finished.connect(_on_done)
-                worker.signals.finished.connect(
-                    lambda *_args, w=worker: self._release_pool_worker(w)
-                )
-                pool = getattr(self, "_subjects_count_pool", None)
-                if pool is None:
-                    pool = QThreadPool(self)
-                    pool.setMaxThreadCount(1)
-                    self._subjects_count_pool = pool
-                pool.start(worker)
-                return
-
-            scope_ids = self._visible_non_private_media_ids()
-            counts = self.semantic_engine.compute_subject_counts(
-                self.semantic_repo, subj_vecs, scope_ids=scope_ids
-            )
-            self.left_nav_dock.refresh_subjects(counts)
-            self._sync_subjects_menus(counts)
-        except Exception:
-            pass
+        from src.ui.main_window_settings_controller import _refresh_subjects_nav_counts
+        return _refresh_subjects_nav_counts(self)
 
     def _ensure_semantic_addon_with_prompt(self) -> bool:
-        """
-        Ensure MobileCLIP2-S2 ONNX add-on is installed; if missing, prompt the user
-        to start a background download (~162 MB) or open Options -> Add-ons.
-        """
-        if getattr(self, "semantic_engine", None) is not None and self.semantic_engine.is_available():
-            return True
-        from src.ui.dialogs import prompt_and_download_semantic_addon
-
-        ok = prompt_and_download_semantic_addon(
-            self,
-            on_more_options=lambda: self._open_settings_dialog(initial_tab="addons"),
-        )
-        if ok:
-            self._start_semantic_worker(force=True)
-            self._refresh_subjects_nav_counts()
-            self.show_status_message(
-                "✓ MobileCLIP2-S2 installed — indexing photos for Subjects...",
-                4500,
-            )
-            return True
-        return False
+        from src.ui.main_window_settings_controller import _ensure_semantic_addon_with_prompt
+        return _ensure_semantic_addon_with_prompt(self)
 
     def _on_subjects_section_clicked(self) -> None:
         if getattr(self, "semantic_engine", None) is not None and not self.semantic_engine.is_available():
@@ -7289,79 +4198,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._refresh_subjects_nav_counts()
 
     def _on_subjects_selected(self, subjects: Sequence[tuple[str, str]]) -> None:
-        """Filters gallery by one or more selected AI Subject presets (union ranked by best match)."""
-        subj_list = [(str(k), str(l)) for k, l in subjects if k]
-        if not subj_list:
-            return
-        if getattr(self, "semantic_repo", None) is None or getattr(self, "semantic_engine", None) is None:
-            return
-        from src.core.subject_catalog import get_preset_by_key
-
-        joined_label = " + ".join(l for _, l in subj_list)
-        single = len(subj_list) == 1
-        nouns = "Subject" if single else "Subjects"
-        if not self.semantic_engine.is_available():
-            if self._ensure_semantic_addon_with_prompt():
-                self.show_status_message(
-                    f"✓ MobileCLIP-S1 installed — indexing photos for '{joined_label}'...",
-                    4500,
-                )
-            return
-
-        if self.semantic_repo.count_indexed() == 0:
-            self._start_semantic_worker(force=True)
-            self._active_subject_ids = []
-            self._active_subject_label = joined_label
-            self._update_scope_bar_visibility()
-            self.rebuild_and_run_query()
-            self.show_status_message(
-                f"Indexing photos for AI {nouns} '{joined_label}' in the background...",
-                4500,
-            )
-            return
-
-        subj_vecs = self.semantic_repo.get_subject_vectors()
-        scope_ids = self._visible_non_private_media_ids()
-        best_scores: dict[int, float] = {}
-        for subject_key, _lbl in subj_list:
-            preset = get_preset_by_key(subject_key)
-            qvec = subj_vecs.get(subject_key)
-            if qvec is None and preset is not None and self.semantic_engine.is_available():
-                vecs = [self.semantic_engine.encode_text(p) for p in preset.prompts]
-                valid_v = [v for v in vecs if v is not None]
-                if valid_v:
-                    qvec = sum(valid_v) / float(len(valid_v))
-                    self.semantic_repo.put_subject_vectors({subject_key: qvec})
-            if qvec is None:
-                continue
-            thr = preset.threshold if preset is not None else 0.24
-            hits = self.semantic_engine.query_by_vector(
-                self.semantic_repo, qvec, threshold=thr, limit=2000, scope_ids=scope_ids
-            )
-            for mid, sc in hits:
-                m_int = int(mid)
-                if m_int not in best_scores or float(sc) > best_scores[m_int]:
-                    best_scores[m_int] = float(sc)
-
-        ordered = [mid for mid, _sc in sorted(best_scores.items(), key=lambda kv: -kv[1])]
-        self._active_subject_ids = ordered
-        self._active_subject_label = joined_label
-        if self.central_stack.currentWidget() != self.grid_view:
-            self.show_grid_view()
-        if not self._is_navigating_history:
-            self._push_nav_state({
-                "view": "grid_subject",
-                "media_ids": list(ordered),
-                "label": joined_label,
-                "subject_keys": [k for k, _ in subj_list],
-            })
-        self._update_scope_bar_visibility()
-        self.rebuild_and_run_query()
-        if ordered and (not getattr(self.left_nav_dock, "_subject_counts", None) or (
-            single and int(self.left_nav_dock._subject_counts.get(subj_list[0][0], 0)) == 0
-        )):
-            self._refresh_subjects_nav_counts()
-        self.show_status_message(f"✓ {nouns} '{joined_label}': {len(ordered):,} match(es)", 3500)
+        from src.ui.main_window_settings_controller import _on_subjects_selected
+        return _on_subjects_selected(self, subjects)
 
     def _on_subject_selected(self, subject_key: str, label: str) -> None:
         """Filters gallery by a single AI Subject preset."""
@@ -7382,154 +4220,16 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.scope_bar.set_quick_subjects(presets if has_data else [], counts=counts)
 
     def open_customize_subjects_dialog(self) -> None:
-        """Opens Customize Subjects dialog to pin/hide built-in topics or add custom AI subject queries."""
-        from src.core.subject_catalog import get_all_subject_presets, load_pinned_subject_keys, save_custom_subjects, save_pinned_subject_keys
-        from src.ui.customize_subjects_dialog import CustomizeSubjectsDialog
-        dlg = CustomizeSubjectsDialog(
-            get_all_subject_presets(), load_pinned_subject_keys(), counts=getattr(self.left_nav_dock, "_subject_counts", {}) or {}, parent=self
-        )
-        if dlg.exec() != QDialog.Accepted:
-            return
-        new_custom, new_pinned = dlg.custom_subjects(), dlg.selected_pinned_keys()
-        save_custom_subjects(new_custom)
-        save_pinned_subject_keys(new_pinned)
-        if getattr(self, "semantic_engine", None) is not None and getattr(self, "semantic_repo", None) is not None and self.semantic_engine.is_available():
-            self.semantic_engine.ensure_subject_vectors(self.semantic_repo, keys=new_pinned)
-        self.left_nav_dock.refresh_subjects()
-        self._refresh_subjects_nav_counts()
-        self._sync_subjects_menus()
-        cgv = getattr(self, "_category_grid_view", None)
-        if cgv is not None and cgv.current_mode() == "subjects":
-            cgv.reload()
-        self.show_status_message(f"✓ Subjects updated ({len(new_pinned)} pinned topic(s))", 3000)
+        from src.ui.main_window_settings_controller import open_customize_subjects_dialog
+        return open_customize_subjects_dialog(self)
 
     def open_print_dialog(self) -> None:
-        """Opens the fully-featured Print Pictures dialog for active/selected photos."""
-        from src.ui.print_dialog import PrintPicturesDialog
-
-        items_to_print: list[Any] = []
-
-        if self._is_active_lazy_view("_media_viewer"):
-            if getattr(self.media_viewer, "current_is_video", False):
-                QMessageBox.information(self, "Print", "Videos cannot be printed. Please select a photo to print.")
-                return
-            if self.media_viewer.master_np_rgb is not None:
-                # If adjustments exist, render adjusted image
-                try:
-                    if hasattr(self.media_viewer, "get_current_display_pixmap"):
-                        pm = self.media_viewer.get_current_display_pixmap()
-                        qimg = pm.toImage()
-                    else:
-                        rendered_np = self.media_viewer.display_proxy_rgb or self.media_viewer.master_np_rgb
-                        h, w = rendered_np.shape[:2]
-                        qimg = QImage(rendered_np.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
-                except Exception:
-                    rendered_np = self.media_viewer.master_np_rgb
-                    h, w = rendered_np.shape[:2]
-                    qimg = QImage(rendered_np.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
-
-                fname = "Photo"
-                if self.media_viewer.current_file_path:
-                    fname = self.media_viewer.current_file_path.name
-                items_to_print.append((fname, qimg))
-        else:
-            # Grid view selection
-            target_ids = list(self._selected_ids)
-            if not target_ids:
-                cur_id = getattr(self.grid_view, "_last_selected_id", None)
-                if cur_id:
-                    target_ids = [cur_id]
-
-            for mid in target_ids:
-                try:
-                    detail = self.catalog_repo.get_media_detail(mid)
-                    if detail.get("is_video"):
-                        continue
-                    full_path = Path(detail["folder_path"]) / str(detail["filename"])
-                    if full_path.is_file():
-                        items_to_print.append(full_path)
-                except Exception:
-                    continue
-
-        if not items_to_print:
-            QMessageBox.information(self, "Print", "No pictures are selected to print.")
-            return
-
-        dlg = PrintPicturesDialog(items_to_print, self)
-        dlg.exec()
+        from src.ui.main_window_file_ops import open_print_dialog
+        return open_print_dialog(self)
 
     def _get_selected_photo_paths_and_details(self, media_ids: Sequence[int] | None = None) -> tuple[list[Path], list[dict[str, Any]]]:
-        """Retrieves file paths and catalog metadata records for the active or selected photos."""
-        paths: list[Path] = []
-        details: list[dict[str, Any]] = []
-
-        if media_ids is None and self._is_active_lazy_view("_media_viewer"):
-            if getattr(self.media_viewer, "current_is_video", False):
-                return [], []
-            p = Path(self.media_viewer.current_file_path) if self.media_viewer.current_file_path else None
-            if p is None and self.media_viewer.current_media_id is not None:
-                try:
-                    det = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-                    p = Path(det["folder_path"]) / str(det["filename"])
-                except Exception:
-                    p = None
-
-            bgr = None
-            if getattr(self.media_viewer, "master_np_rgb", None) is not None:
-                import cv2
-                bgr = cv2.cvtColor(self.media_viewer.master_np_rgb, cv2.COLOR_RGB2BGR)
-            elif getattr(self.media_viewer, "current_pil_image", None) is not None:
-                import cv2, numpy as np
-                rgb = np.array(self.media_viewer.current_pil_image.convert("RGB"))
-                bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-            elif p and p.is_file():
-                import cv2
-                bgr = cv2.imread(str(p))
-
-            if p is not None:
-                paths.append(p)
-            elif bgr is not None:
-                paths.append(Path("photo.jpg"))
-
-            d: dict[str, Any] = {
-                "file_path": str(p) if p else "",
-                "filename": p.name if p else "photo.jpg",
-                "folder_path": str(p.parent) if p else "",
-            }
-            if self.media_viewer.current_media_id is not None:
-                try:
-                    det = self.catalog_repo.get_media_detail(self.media_viewer.current_media_id)
-                    for k in ("caption", "date_taken", "mtime", "confirmed_people", "people", "face_regions"):
-                        if k in det:
-                            d[k] = det[k]
-                except Exception:
-                    pass
-            if bgr is not None:
-                d["image_bgr"] = bgr
-            details.append(d)
-        else:
-            target_ids = list(media_ids) if media_ids is not None else list(self._selected_ids)
-            if not target_ids:
-                cur_id = getattr(self.grid_view, "_last_selected_id", None)
-                if cur_id:
-                    target_ids = [cur_id]
-
-            for mid in target_ids:
-                try:
-                    det = self.catalog_repo.get_media_detail(mid)
-                    if det.get("is_video"):
-                        continue
-                    folder_p = det.get("folder_path")
-                    fname = det.get("filename")
-                    full_p = Path(det.get("file_path") or (Path(folder_p) / str(fname)))
-                    if full_p.is_file():
-                        paths.append(full_p)
-                        det["file_path"] = str(full_p)
-                        details.append(det)
-                except Exception:
-                    continue
-
-        return paths, details
+        from src.ui.main_window_file_ops import _get_selected_photo_paths_and_details
+        return _get_selected_photo_paths_and_details(self, media_ids)
 
     def _is_path_in_library(self, folder_path: Path) -> bool:
         """Checks whether folder_path is an existing library folder or within one (pure string check, zero disk I/O)."""
@@ -7609,7 +4309,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             "tag_mode": self.right_tag_dock.current_mode(),
             "bottom_visible": not self.bottom_dock.isHidden() if hasattr(self, "bottom_dock") else False,
             "window_title": self.windowTitle(),
-            "was_viewer": cur_widget == self.media_viewer,
+            "was_viewer": self._is_active_lazy_view("_media_viewer"),
             "zoom_slider_val": self.slider_status_zoom.value() if hasattr(self, "slider_status_zoom") else 150,
         }
 
@@ -7939,11 +4639,14 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._syncing_markup_ribbon = False
 
     def _on_ribbon_crop_ai_expand_toggled(self, checked: bool) -> None:
-        if hasattr(self.media_viewer, "btn_crop_ai_expand"):
-            self.media_viewer.btn_crop_ai_expand.blockSignals(True)
-            self.media_viewer.btn_crop_ai_expand.setChecked(bool(checked))
-            self.media_viewer.btn_crop_ai_expand.blockSignals(False)
-        self.media_viewer._on_crop_ai_expand_toggled(bool(checked))
+        mv = getattr(self, "_media_viewer", None)
+        if mv is None:
+            return
+        if hasattr(mv, "btn_crop_ai_expand"):
+            mv.btn_crop_ai_expand.blockSignals(True)
+            mv.btn_crop_ai_expand.setChecked(bool(checked))
+            mv.btn_crop_ai_expand.blockSignals(False)
+        mv._on_crop_ai_expand_toggled(bool(checked))
         self._sync_ribbon_crop_from_viewer()
 
     def _sync_ribbon_crop_from_viewer(self) -> None:
@@ -8105,183 +4808,8 @@ class PhotoGalleryMainWindow(QMainWindow):
 
 
     def _open_settings_dialog(self, initial_tab: str | None = None) -> None:
-        from src.ui.dialogs import AppSettingsDialog
-
-        dlg = AppSettingsDialog(
-            retention_days=self.retention_days,
-            current_theme=self.current_theme,
-            show_dates=getattr(self.left_nav_dock, "_show_dates", True),
-            show_tags=getattr(self.left_nav_dock, "_show_tags", True),
-            show_people=getattr(self.left_nav_dock, "_show_people", True),
-            show_ratings=getattr(self.left_nav_dock, "_show_ratings", True),
-            show_places=getattr(self.left_nav_dock, "_show_places", True),
-            show_albums=getattr(self.left_nav_dock, "_show_albums", True),
-            show_cameras=getattr(self.left_nav_dock, "_show_cameras", False),
-            show_subjects=getattr(self.left_nav_dock, "_show_subjects", False),
-            find_people_enabled=getattr(self, "find_people_enabled", True),
-            tooltip_previews=getattr(self, "tooltip_previews", True),
-            jpeg_quality=getattr(self, "jpeg_quality", 90),
-            originals_dir=str(get_originals_vault_dir(resolve_db_dir_from_repo(self.catalog_repo))),
-            pause_write_back=self.write_back_paused,
-            icon_theme=getattr(self, "current_icon_theme", icon_provider.get_icon_theme()),
-            engine=self.engine,
-            initial_tab=initial_tab,
-            parent=self,
-        )
-        def _apply_dlg_settings() -> None:
-            self.retention_days = dlg.retention_days()
-            new_theme = dlg.selected_theme()
-            new_icon_theme = dlg.selected_icon_theme()
-            theme_or_icons_changed = (new_theme != self.current_theme)
-            if new_theme != self.current_theme:
-                self.apply_theme(new_theme)
-
-            if self.current_icon_theme != new_icon_theme or icon_provider.get_icon_theme() != new_icon_theme:
-                self.current_icon_theme = new_icon_theme
-                icon_provider.set_icon_theme(new_icon_theme)
-                theme_or_icons_changed = True
-
-            self._on_icon_theme_changed(new_icon_theme)
-            if theme_or_icons_changed:
-                self.refresh_navigation_and_autocomplete()
-            elif hasattr(self, "left_nav_dock") and self.left_nav_dock is not None:
-                self.left_nav_dock.refresh_icons()
-
-            raw_sc = dlg.write_raw_sidecars_enabled()
-            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("metadata/write_raw_sidecars", raw_sc)
-            if hasattr(self, "xmp_daemon"):
-                self.xmp_daemon.set_write_raw_sidecars(raw_sc)
-            self._cached_dirty_media_ts = 0.0
-            self.toggle_pause_write_back(dlg.pause_write_back_enabled())
-
-            # Update Navigation Pane Sections
-            self.nav_show_dates = dlg.show_dates()
-            self.nav_show_tags = dlg.show_tags()
-            self.nav_show_people = dlg.show_people()
-            self.nav_show_ratings = dlg.show_ratings()
-            self.nav_show_places = dlg.show_places()
-            self.nav_show_albums = dlg.show_albums()
-            self.nav_show_cameras = dlg.show_cameras()
-            old_show_subjects = bool(getattr(self, "nav_show_subjects", False))
-            self.nav_show_subjects = dlg.show_subjects()
-            self.left_nav_dock.set_navigation_sections_visibility(
-                show_dates=self.nav_show_dates,
-                show_tags=self.nav_show_tags,
-                show_people=self.nav_show_people,
-                show_ratings=self.nav_show_ratings,
-                show_places=self.nav_show_places,
-                show_albums=self.nav_show_albums,
-                show_cameras=self.nav_show_cameras,
-                show_subjects=self.nav_show_subjects,
-            )
-            if self.nav_show_subjects:
-                if (
-                    not old_show_subjects
-                    and not getattr(dlg, "_semantic_prompted_in_dialog", False)
-                    and getattr(self, "semantic_engine", None) is not None
-                    and not self.semantic_engine.is_available()
-                ):
-                    dlg._semantic_prompted_in_dialog = True
-                    self._ensure_semantic_addon_with_prompt()
-                self._refresh_subjects_nav_counts()
-                if (
-                    getattr(self, "semantic_engine", None) is not None
-                    and getattr(self, "semantic_repo", None) is not None
-                    and self.semantic_engine.is_available()
-                ):
-                    self._start_semantic_worker()
-
-            old_find_people = getattr(self, "find_people_enabled", True)
-            self.find_people_enabled = dlg.find_people_enabled()
-            if self.find_people_enabled and not old_find_people:
-                self.start_face_detection()
-            elif not self.find_people_enabled and old_find_people:
-                self.stop_face_detection()
-
-            self.tooltip_previews = dlg.tooltip_previews_enabled()
-            self.jpeg_quality = dlg.jpeg_quality()
-
-            # Save to QSettings
-            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-            settings.setValue("theme", self.current_theme)
-            settings.setValue("icon_theme", getattr(self, "current_icon_theme", "wlpg_aero"))
-            settings.setValue("nav_show_dates", self.nav_show_dates)
-            settings.setValue("nav_show_tags", self.nav_show_tags)
-            settings.setValue("nav_show_people", self.nav_show_people)
-            settings.setValue("nav_show_ratings", self.nav_show_ratings)
-            settings.setValue("nav_show_places", self.nav_show_places)
-            settings.setValue("nav_show_albums", self.nav_show_albums)
-            settings.setValue("nav_show_cameras", self.nav_show_cameras)
-            settings.setValue("nav_show_subjects", self.nav_show_subjects)
-            settings.setValue("find_people_enabled", self.find_people_enabled)
-            settings.setValue("tooltip_previews", self.tooltip_previews)
-            settings.setValue("jpeg_quality", self.jpeg_quality)
-            settings.setValue("retention_days", self.retention_days)
-            settings.setValue("save_copy_location", dlg.save_copy_location())
-            settings.setValue("save_copy_custom_folder", dlg.save_copy_custom_folder())
-            settings.setValue("save_copy_naming_pattern", dlg.save_copy_naming_pattern())
-            settings.setValue("save_copy_switch_view", dlg.save_copy_switch_view())
-            settings.setValue("unsaved_edits_action", dlg.unsaved_edits_action())
-            from src.version import AUTO_UPDATE_CHECK_KEY, AUTO_UPDATE_FREQ_KEY
-            settings.setValue(AUTO_UPDATE_CHECK_KEY, dlg.auto_check_updates())
-            settings.setValue(AUTO_UPDATE_FREQ_KEY, dlg.update_check_frequency())
-
-        dlg.settings_applied.connect(_apply_dlg_settings)
-        dlg.picasa_import_requested.connect(self.open_picasa_import_dialog)
-        dlg.picasa_folders_requested.connect(self.open_picasa_folders_dialog)
-        dlg.semantic_addon_downloaded.connect(self._on_semantic_addon_updated)
-        if dlg.exec() == AppSettingsDialog.Accepted:
-            _apply_dlg_settings()
-
-            if dlg.compact_requested:
-                self.engine.compact_catalog()
-                self.engine.compact_thumbnails()
-
-            if getattr(dlg, "rebuild_thumbs_requested", False):
-                self.rebuild_thumbnail_cache()
-
-            if dlg.prune_backups_requested:
-                expired = self.catalog_repo.prune_expired_backups(self.retention_days)
-                for p in expired:
-                    try:
-                        Path(p).unlink(missing_ok=True)
-                    except OSError:
-                        pass
-
-            if dlg.backup_requested:
-                QTimer.singleShot(100, self.backup_catalog_dialog)
-
-            if dlg.heal_faces_requested:
-                count = self.catalog_repo.reparse_and_heal_face_regions_from_files()
-                self.statusBar().showMessage(
-                    f"Re-parsed and queued face healing for {count} photos.", 5000
-                )
-                self.start_face_detection()
-
-        if getattr(dlg, "purge_rescan_requested", False) or getattr(dlg, "rescan_unscanned_requested", False):
-            if getattr(self, "_batch_people_view", None) is not None:
-                self.batch_people_view.refresh_suggestions()
-            pdv = getattr(self, "_people_directory_view", None)
-            if pdv is not None:
-                pdv.mark_dirty()
-                if self.central_stack.currentWidget() == pdv:
-                    pdv.reload_directory()
-            self.start_face_detection(prompt_if_missing=True)
-        if getattr(dlg, "fast_rematch_requested", False):
-            if getattr(self, "_batch_people_view", None) is not None:
-                self.batch_people_view.refresh_suggestions()
-            pdv = getattr(self, "_people_directory_view", None)
-            if pdv is not None:
-                pdv.mark_dirty()
-                if self.central_stack.currentWidget() == pdv:
-                    pdv.reload_directory()
-        if getattr(dlg, "rescan_ocr_requested", False):
-            self._handle_rescan_ocr_request()
-        if getattr(dlg, "fresh_start_requested", False):
-            self.perform_fresh_start_reset()
-            QTimer.singleShot(120, lambda: self.open_first_run_setup_wizard(force=True))
-        elif getattr(dlg, "rerun_setup_requested", False):
-            QTimer.singleShot(80, lambda: self.open_first_run_setup_wizard(force=True))
+        from src.ui.main_window_settings_controller import _open_settings_dialog
+        return _open_settings_dialog(self, initial_tab)
 
     def _handle_rescan_ocr_request(self) -> None:
         """Guard Options Re-scan All OCR so scan flags are only reset when an OCR engine is ready."""
@@ -8324,193 +4852,16 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.open_first_run_setup_wizard(force=False)
 
     def open_first_run_setup_wizard(self, force: bool = True) -> bool:
-        """Opens the 3-step First-Run Setup Wizard and applies the chosen defaults."""
-        from src.ui.dialogs import FirstRunSetupWizard
-
-        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-        existing_folders = self._get_included_root_folder_paths()
-
-        prev_theme = self.current_theme
-        prev_icon_theme = getattr(self, "current_icon_theme", "wlpg_aero")
-        dlg = FirstRunSetupWizard(
-            current_theme=self.current_theme,
-            initial_folders=existing_folders,
-            write_to_files=not bool(getattr(self, "write_back_paused", True)),
-            find_people_enabled=bool(getattr(self, "find_people_enabled", True)),
-            face_models_installed=self._are_face_models_installed(),
-            parent=self,
-        )
-        dlg.theme_preview_changed.connect(self.apply_theme)
-        accepted = dlg.exec() == QDialog.DialogCode.Accepted
-        settings.setValue("first_run_setup_completed", True)
-        if not accepted:
-            if self.current_theme != prev_theme:
-                self.apply_theme(prev_theme)
-            if getattr(self, "current_icon_theme", None) != prev_icon_theme:
-                self.current_icon_theme = prev_icon_theme
-                icon_provider.set_icon_theme(prev_icon_theme)
-                if hasattr(self, "ribbon"):
-                    self.ribbon.refresh_icons()
-            return False
-
-        # 1. Theme & paired icon style (Aero colourful for Light Aero / Dark Studio; Fluent for Light / Dark Modern)
-        new_theme = dlg.selected_theme()
-        if new_theme != self.current_theme:
-            self.apply_theme(new_theme)
-        settings.setValue("theme", self.current_theme)
-        settings.setValue("icon_theme", getattr(self, "current_icon_theme", "wlpg_aero"))
-
-        # 2. Metadata write-to-files
-        self.toggle_pause_write_back(not dlg.write_to_files_enabled())
-
-        # 3. Face recognition & optional AI add-on downloads
-        self.find_people_enabled = dlg.find_people_enabled()
-        settings.setValue("find_people_enabled", self.find_people_enabled)
-        if not self.find_people_enabled:
-            self.stop_face_detection()
-        elif dlg.download_face_models_requested():
-            self._download_face_models_in_background()
-        elif self._are_face_models_installed():
-            self.start_face_detection()
-
-        if dlg.download_semantic_models_requested() and hasattr(self, "start_background_semantic_download"):
-            self.start_background_semantic_download(upgrading=False)
-        if dlg.download_lama_model_requested() and hasattr(self, "start_background_addon_download"):
-            self.start_background_addon_download("lama")
-        if dlg.download_exiftool_requested() and hasattr(self, "start_background_addon_download"):
-            self.start_background_addon_download("exiftool")
-
-        # 4. Initial watched folders
-        existing_lower = {p.lower() for p in existing_folders}
-        for folder_path in dlg.selected_folders():
-            if folder_path and folder_path.lower() not in existing_lower and Path(folder_path).is_dir():
-                self.scan_folder(Path(folder_path), include_subfolders=True, blocking=False)
-
-        self.show_status_message("Setup preferences saved.", 4000)
-        return True
+        from src.ui.main_window_settings_controller import open_first_run_setup_wizard
+        return open_first_run_setup_wizard(self, force)
 
     def _download_face_models_in_background(self) -> None:
         """Downloads InsightFace buffalo_l models asynchronously and starts face scanning when ready."""
         self.start_background_addon_download("face", force_reinstall=False)
 
     def perform_fresh_start_reset(self) -> None:
-        """Stops background workers, wipes catalog.db & thumbnails.db, and resets the app to a Fresh Start state."""
-        if hasattr(self, "_scanner_cancel"):
-            self._scanner_cancel.set()
-        for flag in list(getattr(self, "_active_thumb_flags", {}).values()):
-            try:
-                flag.set()
-            except Exception:
-                pass
-        if hasattr(self, "_active_thumb_flags"):
-            self._active_thumb_flags.clear()
-        if getattr(self, "_map_view", None) is not None and hasattr(self._map_view, "cancel_pending_thumbnail_work"):
-            self._map_view.cancel_pending_thumbnail_work()
-        if hasattr(self, "stop_face_detection"):
-            try:
-                self.stop_face_detection()
-            except Exception:
-                pass
-        if getattr(self, "_active_ocr_worker", None) is not None:
-            try:
-                self._active_ocr_worker.cancel()
-            except Exception:
-                pass
-            self._active_ocr_worker = None
-        if getattr(self, "_semantic_cancel", None) is not None:
-            try:
-                self._semantic_cancel.set()
-            except Exception:
-                pass
-        dl_thread = getattr(self, "_semantic_dl_thread", None)
-        if dl_thread is not None and dl_thread.isRunning():
-            try:
-                dl_thread.cancel()
-                dl_thread.wait(2000)
-            except Exception:
-                pass
-        self._active_semantic_worker = None
-        self._semantic_status_text = "Semantic AI: Idle"
-        if getattr(self, "_sig_backfill_cancel", None) is not None:
-            try:
-                self._sig_backfill_cancel.set()
-            except Exception:
-                pass
-        self._active_sig_backfill_worker = None
-        self._sig_backfill_status_text = "Visual Signatures: Idle"
-        if getattr(self, "_focal35_backfill_cancel", None) is not None:
-            self._focal35_backfill_cancel.set()
-        self._active_focal35_backfill_worker = None
-        self._focal35_status_text = "Focal 35mm: Idle"
-        if hasattr(self, "xmp_daemon"):
-            try:
-                self.xmp_daemon.set_paused(True)
-            except Exception:
-                pass
-        if hasattr(self, "thumb_write_coalescer"):
-            try:
-                self.thumb_write_coalescer.flush()
-            except Exception:
-                pass
-        for pool_name in ("scanner_pool", "thumb_cache_pool", "thumbnail_pool", "face_pool", "priority_face_pool", "ocr_pool"):
-            pool = getattr(self, pool_name, None)
-            if pool is not None:
-                try:
-                    pool.clear()
-                    pool.waitForDone(2000)
-                except Exception:
-                    pass
-
-        self.pixmap_cache.clear()
-        self._media_meta_lookup.clear()
-        if hasattr(self, "_failed_thumb_ids"):
-            self._failed_thumb_ids.clear()
-        if hasattr(self, "_pending_visible_media_ids"):
-            self._pending_visible_media_ids.clear()
-        if hasattr(self, "_pending_disk_decode_ids"):
-            self._pending_disk_decode_ids.clear()
-        self._selected_ids = []
-        self._lead_selected_id = None
-        self._stop_similar_search()
-        self._active_map_media_ids = None
-        self._active_similar_order = None
-        self._active_similar_scored = None
-        self._active_similar_label = None
-        self._active_similar_seed_id = None
-        self._active_subject_ids = None
-        self._active_subject_label = ""
-        self._active_bbox = None
-        self._active_date_range = None
-        self._active_date_label = None
-        self._active_date_audit_filter = None
-
-        from src.ui.options_dialog import run_fresh_start_extra_cleanup
-
-        run_fresh_start_extra_cleanup(self)
-        if hasattr(self, "_scanner_cancel") and not getattr(self, "_workers_paused", False):
-            self._scanner_cancel.clear()
-        if hasattr(self, "xmp_daemon"):
-            try:
-                self.xmp_daemon.set_paused(
-                    bool(getattr(self, "write_back_paused", True))
-                    or bool(getattr(self, "_workers_paused", False))
-                )
-            except Exception:
-                pass
-
-        if hasattr(self, "left_nav_dock"):
-            self.left_nav_dock.clear_all_filters()
-        if hasattr(self, "scope_bar"):
-            self.scope_bar.set_similarity_controls(False)
-            self.scope_bar.hide()
-        if self.central_stack.currentWidget() != self.grid_view:
-            self.show_grid_view()
-
-        self.refresh_navigation_and_autocomplete()
-        self.rebuild_and_run_query(preserve_selection=False)
-        if hasattr(self, "folder_watcher"):
-            self.folder_watcher.update_watched_paths()
-        self.statusBar().showMessage("Catalog reset. Welcome to a Fresh Start!", 5000)
+        from src.ui.main_window_settings_controller import perform_fresh_start_reset
+        return perform_fresh_start_reset(self)
 
     def _open_about_dialog(self) -> None:
         from src.ui.dialogs import AboutDialog
@@ -8518,50 +4869,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         dlg.exec()
 
     def toggle_pause_write_back(self, paused: bool | None = None) -> None:
-        """Toggles or sets the Pause Background File Write-Back (Catalog-Only Mode) setting."""
-        if paused is None:
-            self.write_back_paused = not self.write_back_paused
-        else:
-            self.write_back_paused = bool(paused)
-
-        self.xmp_daemon.set_paused(self.write_back_paused or getattr(self, "_workers_paused", False))
-        self.ribbon.set_write_back_paused(self.write_back_paused)
-        if paused is None:
-            self.show_status_message(
-                "Background file write-back paused (Catalog-only mode)"
-                if self.write_back_paused
-                else "Background file write-back resumed",
-                2800,
-            )
-
-        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-        settings.setValue("write_back_paused", self.write_back_paused)
-
-        try:
-            from src.utils.paths import get_app_data_dir
-            settings_json_path = get_app_data_dir() / "settings.json"
-            pref_data = {}
-            if settings_json_path.exists():
-                try:
-                    with open(settings_json_path, "r", encoding="utf-8") as f:
-                        pref_data = json.load(f)
-                except Exception:
-                    pref_data = {}
-            pref_data["write_back_paused"] = bool(self.write_back_paused)
-            with open(settings_json_path, "w", encoding="utf-8") as f:
-                json.dump(pref_data, f, indent=2)
-        except Exception:
-            pass
-
-        self._update_worker_monitor()
-
-        if not self.write_back_paused:
-            self.statusBar().showMessage("✓ Write to files turned on (Writing changes to files)", 3000)
-            self.xmp_daemon.notify_dirty()
-        else:
-            dirty = self.catalog_repo.count_dirty_media()
-            pending_txt = f" ({dirty:,} pending)" if dirty > 0 else ""
-            self.statusBar().showMessage(f"Write to files turned off (Catalog-only mode{pending_txt})", 3000)
+        from src.ui.main_window_settings_controller import toggle_pause_write_back
+        return toggle_pause_write_back(self, paused)
 
     def copy_subject_for_media(self, media_id: int) -> None:
         """Open single viewer if needed and copy the foreground subject cutout to clipboard."""
@@ -8613,256 +4922,16 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.scope_bar.set_similar_scan_progress(False)
 
     def open_find_similar_for_media(self, media_id: int, similarity_threshold: float = 0.81) -> None:
-        """
-        Non-blocking progressive Find Similar:
-        1. Immediately shows results from already-cached visual/semantic signatures (<200ms).
-        2. Streams progressive matches while indexing any remaining uncached photos in the
-           background with a slim inline progress bar + Stop button in the Scope Bar.
-        """
-        from PySide6.QtCore import QThread, Signal
-        from src.core.duplicate_finder import DuplicateDetectionEngine
-
-        # Cancel any prior background Find Similar run
-        self._stop_similar_search()
-        run_seq = int(getattr(self, "_similar_search_seq", 0)) + 1
-        self._similar_search_seq = run_seq
-
-        target_mid = int(media_id)
-        thresh = max(0.55, min(0.99, float(similarity_threshold)))
-        pct = int(round(thresh * 100))
-
-        if self.central_stack.currentWidget() != self.grid_view:
-            self.show_grid_view()
-
-        detail = self.catalog_repo.get_media_detail(target_mid)
-        seed_name = str(detail["filename"]) if detail and detail.get("filename") else f"Photo #{target_mid}"
-
-        # Enter Similar Photos scope immediately (non-blocking)
-        self._active_similar_seed_id = target_mid
-        self._active_similar_seed_name = seed_name
-        self._active_similar_pct = pct
-        self._active_similar_scored = [(target_mid, 1.0)]
-        self._active_similar_order = [target_mid]
-        self._active_similar_label = f"Similar to '{seed_name}' (searching…)"
-        self._active_map_media_ids = [target_mid]
-        self.scope_bar.set_similarity_controls(True, pct)
-        self.scope_bar.set_similar_scan_progress(True, 0, 0, "Searching cached signatures…")
-        self._update_scope_bar_visibility()
-        self.rebuild_and_run_query(preserve_selection=False)
-        self.grid_view.select_media_id(target_mid)
-
-        engine = DuplicateDetectionEngine(
-            self.catalog_repo,
-            self.thumb_repo,
-            semantic_repo=getattr(self, "semantic_repo", None),
-            semantic_engine=getattr(self, "semantic_engine", None),
-        )
-        self._similar_search_engine = engine
-
-        class _SimilarWorker(QThread):
-            partial_sig = Signal(object, int, int)
-            done_sig = Signal(object, str)
-
-            def run(self) -> None:
-                try:
-                    grp = engine.find_similar_to_photo(
-                        seed_media_id=target_mid,
-                        similarity_threshold=min(0.70, thresh),
-                        media_records=None,
-                        max_results=200,
-                        partial_cb=lambda g, d, t: self.partial_sig.emit(g, int(d), int(t)),
-                    )
-                    self.done_sig.emit(grp, "")
-                except Exception as exc:
-                    logger.exception("Find Similar failed for media_id=%s", target_mid)
-                    self.done_sig.emit(None, str(exc))
-
-        worker = _SimilarWorker(self)
-        self._similar_search_worker = worker
-
-        def _apply_similar_group(grp: Any, *, force_refresh: bool = False) -> None:
-            if getattr(self, "_similar_search_seq", 0) != run_seq:
-                return
-            if getattr(self, "_active_similar_seed_id", None) != target_mid:
-                return
-            cur_pct = int(getattr(self, "_active_similar_pct", pct))
-            cur_thresh = cur_pct / 100.0
-            if grp is None or len(getattr(grp, "items", [])) <= 1:
-                scored_pairs: list[tuple[int, float]] = [(target_mid, 1.0)]
-                ordered_ids = [target_mid]
-                match_cnt = 0
-            else:
-                scored_pairs = [
-                    (int(it.media_id), float(getattr(it, "similarity_score", 1.0 if int(it.media_id) == target_mid else cur_thresh)))
-                    for it in grp.items
-                ]
-                ordered_ids = [
-                    mid for mid, sc in scored_pairs
-                    if mid == target_mid or sc >= cur_thresh
-                ][:60]
-                if not ordered_ids:
-                    ordered_ids = [target_mid]
-                match_cnt = max(0, len(ordered_ids) - 1)
-
-            prev_order = list(getattr(self, "_active_similar_order", []))
-            self._active_similar_scored = scored_pairs
-            self._active_similar_order = ordered_ids
-            self._active_similar_label = (
-                f"Similar to '{seed_name}' ({match_cnt} matches ≥ {cur_pct}%)"
-            )
-            self._active_map_media_ids = ordered_ids
-            self._update_scope_bar_visibility()
-            if force_refresh or ordered_ids != prev_order:
-                recs = self.rebuild_and_run_query(preserve_selection=False)
-                actual_matches = max(0, len(recs) - 1)
-                if actual_matches != match_cnt:
-                    self._active_similar_label = (
-                        f"Similar to '{seed_name}' ({actual_matches} matches ≥ {cur_pct}%)"
-                    )
-                    self._update_scope_bar_visibility()
-                self.grid_view.select_media_id(target_mid)
-                self._update_status_counts()
-
-        def _on_partial(grp: Any, done_cnt: int, total_uncached: int) -> None:
-            if getattr(self, "_similar_search_seq", 0) != run_seq:
-                return
-            if total_uncached > 0 and done_cnt < total_uncached:
-                pct_done = int(round((done_cnt / float(total_uncached)) * 100.0))
-                self.scope_bar.set_similar_scan_progress(
-                    True,
-                    done_cnt,
-                    total_uncached,
-                    f"{pct_done}% · {done_cnt:,}/{total_uncached:,}",
-                )
-            else:
-                self.scope_bar.set_similar_scan_progress(False)
-            _apply_similar_group(grp, force_refresh=(done_cnt == 0))
-
-        def _on_done(grp: Any, err_msg: str = "") -> None:
-            if getattr(self, "_similar_search_seq", 0) != run_seq:
-                return
-            self.scope_bar.set_similar_scan_progress(False)
-            if err_msg and not engine._is_cancelled:
-                QMessageBox.warning(self, "Find Similar Photos", f"Could not search for similar photos:\n{err_msg}")
-                return
-            _apply_similar_group(grp, force_refresh=False)
-
-        worker.partial_sig.connect(_on_partial)
-        worker.done_sig.connect(_on_done)
-        worker.finished.connect(worker.deleteLater)
-        worker.start()
+        from src.ui.main_window_settings_controller import open_find_similar_for_media
+        return open_find_similar_for_media(self, media_id, similarity_threshold)
 
     def _on_similar_threshold_changed(self, pct: int) -> None:
-        """Live-updates the Find Similar Photos gallery filter when the Scope Bar slider changes."""
-        seed_id = getattr(self, "_active_similar_seed_id", None)
-        if seed_id is None:
-            return
-        pct_i = max(70, min(98, int(pct)))
-        thresh = pct_i / 100.0
-        self._active_similar_pct = pct_i
-        seed_name = getattr(self, "_active_similar_seed_name", f"Photo #{seed_id}")
-
-        cached_scored = getattr(self, "_active_similar_scored", None)
-        if cached_scored is not None:
-            ordered_ids = [
-                mid for mid, sc in cached_scored
-                if mid == int(seed_id) or sc >= thresh
-            ][:60]
-            if not ordered_ids:
-                ordered_ids = [int(seed_id)]
-            match_cnt = max(0, len(ordered_ids) - 1)
-        else:
-            from src.core.duplicate_finder import DuplicateDetectionEngine
-
-            engine = DuplicateDetectionEngine(
-                self.catalog_repo,
-                self.thumb_repo,
-                semantic_repo=getattr(self, "semantic_repo", None),
-                semantic_engine=getattr(self, "semantic_engine", None),
-            )
-            grp = engine.find_similar_to_photo(
-                seed_media_id=int(seed_id),
-                similarity_threshold=thresh,
-                media_records=None,
-                max_results=60,
-            )
-            if grp is None or len(getattr(grp, "items", [])) <= 1:
-                ordered_ids = [int(seed_id)]
-                match_cnt = 0
-            else:
-                ordered_ids = [int(it.media_id) for it in grp.items]
-                match_cnt = len(ordered_ids) - 1
-        self._active_similar_order = ordered_ids
-        self._active_similar_label = f"Similar to '{seed_name}' ({match_cnt} matches ≥ {pct_i}%)"
-        self._active_map_media_ids = ordered_ids
-        self._update_scope_bar_visibility()
-        recs = self.rebuild_and_run_query(preserve_selection=False)
-        actual_matches = max(0, len(recs) - 1)
-        if actual_matches != match_cnt:
-            self._active_similar_label = f"Similar to '{seed_name}' ({actual_matches} matches ≥ {pct_i}%)"
-            self._update_scope_bar_visibility()
-        self.grid_view.select_media_id(int(seed_id))
-        self._update_status_counts()
+        from src.ui.main_window_settings_controller import _on_similar_threshold_changed
+        return _on_similar_threshold_changed(self, pct)
 
     def show_duplicate_finder_view(self) -> None:
-        """Switches central stack to integrated duplicate & burst finder view."""
-        if self._is_active_lazy_view("_duplicate_finder_view"):
-            return
-
-        # Save previous docks visibility
-        self._nav_dock_was_visible = self.left_nav_dock.isVisible()
-        self._tag_dock_was_visible = self.right_tag_dock.isVisible()
-        self.left_nav_dock.hide()
-        self.right_tag_dock.hide()
-        if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
-            self.bottom_dock.hide()
-
-        # Switch view immediately so the user always sees the Duplicate Finder
-        dup_view = self.duplicate_finder_view
-        if dup_view is not None:
-            dup_view.set_use_ribbon_mode(True)
-            self.central_stack.setCurrentWidget(dup_view)
-            self.ribbon.set_active_mode("duplicates")
-            if hasattr(self.ribbon, "set_duplicates_view_mode"):
-                self.ribbon.set_duplicates_view_mode(getattr(dup_view, "_view_mode", "focus"))
-            if hasattr(self.ribbon, "btn_dup_tag_pane"):
-                self.ribbon.btn_dup_tag_pane.blockSignals(True)
-                self.ribbon.btn_dup_tag_pane.setChecked(self.right_tag_dock.isVisible())
-                self.ribbon.btn_dup_tag_pane.blockSignals(False)
-            self.setWindowTitle("Find Duplicates & Bursts - Essentials Photo Gallery")
-
-        records = getattr(self.catalog_model, "_records", None) if hasattr(self, "catalog_model") else None
-        sel_ids = set(self.grid_view.selected_media_ids() or ())
-        sel_records = (
-            [r for r in (records or []) if (r.get("id") if isinstance(r, dict) else getattr(r, "id", None)) in sel_ids]
-            if (sel_ids and records)
-            else None
-        )
-
-        active_folder_path: str | None = None
-        fid = getattr(self.left_nav_dock, "_folder_id", None)
-        if fid is not None:
-            try:
-                folder_id_val = int(fid[0]) if isinstance(fid, (tuple, list)) else int(fid)
-                folder_info = self.catalog_repo.get_folder_by_id(folder_id_val)
-                if folder_info:
-                    active_folder_path = folder_info.get("path")
-            except Exception as e:
-                logger.debug(f"Could not resolve active folder path for duplicate finder: {e}")
-
-        if getattr(self, "_duplicate_finder_view", None) is not None:
-            try:
-                dup_view.set_media_records(
-                    records=records,
-                    selected_records=sel_records,
-                    current_folder=active_folder_path,
-                )
-                dup_view.apply_theme_mode(getattr(self, "current_theme", "wlpg_aero"))
-                dup_view.ensure_workspace_visible()
-                from src.ui.batch_people_zoom_helpers import enter_duplicates_zoom; enter_duplicates_zoom(self)
-                self._update_status_counts()
-            except Exception as e:
-                logger.error(f"Error initializing duplicate finder view: {e}")
+        from src.ui.secondary_view_factory import show_duplicate_finder_view
+        return show_duplicate_finder_view(self)
 
     def _on_duplicates_scan_state_changed(self, scanning: bool) -> None:
         self._dup_scanning = bool(scanning)
@@ -8886,99 +4955,12 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.statusBar().showMessage(f"Cleaned {count} duplicate photos (freed {sz_str})", 6000)
 
     def clean_up_orphan_tags(self) -> None:
-        """Finds any orphan root tags that duplicate existing hierarchical tags, prompts the user, and merges them."""
-        conn = self.catalog_repo.engine.catalog_conn()
-        rows = conn.execute(
-            """
-            SELECT root_t.id AS root_id, hier_t.id AS hier_id, root_t.name AS root_name, hier_t.full_path AS hier_path
-            FROM tags root_t
-            JOIN tags hier_t ON LOWER(hier_t.name) = LOWER(root_t.name) AND hier_t.parent_id IS NOT NULL
-            WHERE root_t.parent_id IS NULL;
-            """
-        ).fetchall()
-        if not rows:
-            QMessageBox.information(
-                self,
-                "Clean Up Duplicate Tags",
-                "No duplicate root tags found. All tags are properly organized in the hierarchy.",
-            )
-            return
-
-        distinct_pairs: dict[int, tuple[int, str, str]] = {}
-        for r in rows:
-            rid = int(r["root_id"])
-            if rid not in distinct_pairs:
-                distinct_pairs[rid] = (int(r["hier_id"]), str(r["root_name"]), str(r["hier_path"]))
-
-        lines = [f"  • {name} ➔ {path}" for _, (_, name, path) in distinct_pairs.items()]
-        msg = (
-            "Clean up duplicate root tags consolidates loose top-level tags into your existing category hierarchy.\n\n"
-            "What this does:\n"
-            "• Photos tagged with the loose root tag will be reassigned to the matching hierarchical tag.\n"
-            "• The redundant top-level tag will be removed from your catalog.\n"
-            "• You can restore these tags anytime via the Descriptive tag menu.\n\n"
-            f"Found {len(distinct_pairs)} duplicate root tag(s) to merge:\n\n"
-            + "\n".join(lines[:12])
-            + ("\n  ..." if len(lines) > 12 else "")
-            + "\n\nWould you like to proceed with merging these tags?"
-        )
-        reply = QMessageBox.question(
-            self,
-            "Clean Up Duplicate Root Tags",
-            msg,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
-            merged_count = 0
-            self._last_tag_cleanup_backup = []
-            for rid, (hid, rname, _) in distinct_pairs.items():
-                m_rows = conn.execute("SELECT media_id FROM media_tags WHERE tag_id = ?;", (rid,)).fetchall()
-                self._last_tag_cleanup_backup.append((rname, hid, [int(mr["media_id"]) for mr in m_rows]))
-                self.catalog_repo.merge_tags(rid, hid)
-                merged_count += 1
-            self.refresh_navigation_and_autocomplete({"tags", "albums"})
-            self.statusBar().showMessage(
-                f"✓ Merged {merged_count} duplicate root tag(s) into hierarchy. (Restore available from Descriptive tag menu)",
-                6000,
-            )
+        from src.ui.main_window_settings_controller import clean_up_orphan_tags
+        return clean_up_orphan_tags(self)
 
     def restore_last_tag_cleanup(self) -> None:
-        """Restores the previous duplicate root tags merge operation."""
-        backup = getattr(self, "_last_tag_cleanup_backup", None)
-        if not backup:
-            QMessageBox.information(
-                self,
-                "Restore Tags",
-                "No recent tag cleanup history available to restore in this session.",
-            )
-            return
-
-        reply = QMessageBox.question(
-            self,
-            "Restore Cleaned Tags",
-            f"Would you like to restore {len(backup)} previously merged root tag(s) and reassign their photos?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
-            return
-
-        restored = 0
-        for root_name, hier_id, media_ids in backup:
-            new_root_id = self.catalog_repo.create_tag(root_name)
-            if media_ids:
-                self.catalog_repo.assign_tag(media_ids, new_root_id)
-            restored += 1
-
-        self._last_tag_cleanup_backup = []
-        self.refresh_navigation_and_autocomplete({"tags", "albums"})
-        self.statusBar().showMessage(f"✓ Restored {restored} root tag(s) and photo assignments", 5000)
-        QMessageBox.information(
-            self,
-            "Restore Tags",
-            f"Successfully restored {restored} root tag(s) and re-assigned their photos.",
-        )
+        from src.ui.main_window_settings_controller import restore_last_tag_cleanup
+        return restore_last_tag_cleanup(self)
 
     def _on_hierarchy_tags_selected(self, tag_ids: list[int]) -> None:
         if hasattr(self, "left_nav_dock") and self.left_nav_dock is not None:
@@ -9007,300 +4989,24 @@ class PhotoGalleryMainWindow(QMainWindow):
             QMessageBox.critical(self, "Backup Error", f"Failed to create database backup:\n{e}")
 
     def _maybe_run_scheduled_catalog_backup(self) -> None:
-        """If Scheduled Automatic Catalog Backups are enabled and due, run a background snapshot."""
-        if getattr(self, "_auto_backup_checked", False) or self.engine is None:
-            return
-        self._auto_backup_checked = True
-        import os as _os
-        if "PYTEST_CURRENT_TEST" in _os.environ:
-            return
-        from src.core.scheduled_backup import (
-            AUTO_BACKUP_LAST_RUN_KEY,
-            is_backup_due,
-            load_scheduled_backup_config,
-            resolve_backup_dir,
-            run_scheduled_backup,
-        )
-
-        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-        cfg = load_scheduled_backup_config(settings)
-        if not is_backup_due(cfg):
-            return
-
-        dest_dir = resolve_backup_dir(cfg, Path(self.engine.catalog_path))
-        keep_n = cfg.keep_count
-        engine_ref = self.engine
-
-        class _AutoBackupWorker(QThread):
-            done = Signal(str, str)
-
-            def run(self) -> None:
-                try:
-                    snap = run_scheduled_backup(engine_ref, dest_dir, keep_count=keep_n)
-                    self.done.emit(str(snap), "")
-                except Exception as exc:
-                    self.done.emit("", str(exc))
-
-        def _on_done(snap_path: str, err: str) -> None:
-            if snap_path and not err:
-                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue(
-                    AUTO_BACKUP_LAST_RUN_KEY, time.time()
-                )
-                if hasattr(self, "show_status_message"):
-                    self.show_status_message(
-                        f"✓ Automatic catalog backup saved ({Path(snap_path).name})", 4500
-                    )
-
-        worker = _AutoBackupWorker(self)
-        self._auto_backup_worker = worker
-        worker.done.connect(_on_done)
-        worker.finished.connect(worker.deleteLater)
-        worker.start()
+        from src.ui.main_window_workers_controller import _maybe_run_scheduled_catalog_backup
+        return _maybe_run_scheduled_catalog_backup(self)
 
     def toggle_pause_all_workers(self) -> None:
-        """Toggles pause/resume state across all background tasks (scanner, faces, and write-back)."""
-        self._workers_paused = not self._workers_paused
-        if self._workers_paused:
-            self._scanner_cancel.set()
-            if getattr(self, "_map_view", None) is not None and hasattr(self._map_view, "cancel_pending_thumbnail_work"):
-                self._map_view.cancel_pending_thumbnail_work()
-            self.stop_face_detection()
-            if getattr(self, "_active_ocr_worker", None) is not None:
-                self._active_ocr_worker.cancel()
-                self._active_ocr_worker = None
-            self._ocr_status_text = "OCR: Idle"
-            if getattr(self, "_semantic_cancel", None) is not None:
-                try:
-                    self._semantic_cancel.set()
-                except Exception:
-                    pass
-            self._active_semantic_worker = None
-            self._semantic_status_text = "Semantic AI: Idle"
-            if getattr(self, "_sig_backfill_cancel", None) is not None:
-                try:
-                    self._sig_backfill_cancel.set()
-                except Exception:
-                    pass
-            self._active_sig_backfill_worker = None
-            self._sig_backfill_status_text = "Visual Signatures: Idle"
-            if getattr(self, "_focal35_backfill_cancel", None) is not None:
-                self._focal35_backfill_cancel.set()
-            self._active_focal35_backfill_worker = None
-            self._focal35_status_text = "Focal 35mm: Idle"
-            self.xmp_daemon.set_paused(True)
-            self.btn_pause_workers.setText("▶")
-            self.btn_pause_workers.setToolTip("Resume background indexing, face detection, and file write-back")
-            self.btn_pause_workers.setStyleSheet(
-                """
-                QPushButton {
-                    font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif;
-                    font-size: 11pt;
-                    border: none;
-                    background: transparent;
-                    color: #D9822B;
-                    padding: 0;
-                    min-width: 18px;
-                    max-width: 20px;
-                    height: 18px;
-                }
-                QPushButton:hover {
-                    color: #B56214;
-                }
-                """
-            )
-            self.statusBar().showMessage("Background workers paused", 3000)
-        else:
-            self._scanner_cancel.clear()
-            self._face_cancel.clear()
-            self.xmp_daemon.set_paused(self.write_back_paused)
-            if getattr(self, "find_people_enabled", True) and self._are_face_models_installed():
-                self.start_face_detection()
-            self._start_ocr_worker()
-            self._start_semantic_worker()
-            self._start_signature_backfill_worker()
-            self._start_focal35_backfill_worker()
-            self.btn_pause_workers.setText("⏸")
-            self.btn_pause_workers.setToolTip("Pause background indexing, face detection, and file write-back")
-            self.btn_pause_workers.setStyleSheet(
-                """
-                QPushButton {
-                    font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif;
-                    font-size: 11pt;
-                    border: none;
-                    background: transparent;
-                    color: #1E395B;
-                    padding: 0;
-                    min-width: 18px;
-                    max-width: 20px;
-                    height: 18px;
-                }
-                QPushButton:hover {
-                    color: #0078D7;
-                }
-                """
-            )
-            self.statusBar().showMessage("✓ Background workers resumed", 3000)
-        self._update_worker_monitor()
+        from src.ui.main_window_workers_controller import toggle_pause_all_workers
+        return toggle_pause_all_workers(self)
+
+    def _apply_worker_pause_btn_style(self, *, paused: bool) -> None:
+        from src.ui.main_window_workers_controller import _apply_worker_pause_btn_style
+        return _apply_worker_pause_btn_style(self, paused=paused)
 
     def _update_worker_monitor(self, *, refresh_dirty: bool = False) -> None:
-        """Updates the status bar live monitor for active background workers and safe-mode state."""
-        from src.ui.main_window_nav_helpers import get_cached_dirty_media_count
-        dirty_count = get_cached_dirty_media_count(self, refresh_dirty=refresh_dirty)
-
-        is_write_paused = self.xmp_daemon.is_paused()
-        if is_write_paused:
-            sync_detail = f"💾 Write to files: Off ({dirty_count:,} pending)" if dirty_count > 0 else "💾 Write to files: Off"
-        elif dirty_count > 0:
-            sync_detail = f"💾 Write to files: Saving {dirty_count:,} pending"
-        else:
-            sync_detail = "💾 Write to files: Up to date"
-
-        active_thumbs = len(getattr(self, "_active_thumb_flags", {}))
-        thumb_detail = f"🖼️ Thumbnails: {active_thumbs} active" if active_thumbs > 0 else "🖼️ Thumbnails: Idle"
-        is_crops = bool(getattr(self, "_face_crop_status_text", ""))
-        crop_detail = f"👤 Face Crops: {self._face_crop_status_text}" if is_crops else "👤 Face Crops: Idle"
-
-        scan_summary = self._scanner_status_text.removeprefix("Scanning: ")
-        face_summary = self._face_status_text.removeprefix("Faces: ")
-        ocr_summary = getattr(self, "_ocr_status_text", "OCR: Idle").removeprefix("OCR: ")
-        sem_summary = getattr(self, "_semantic_status_text", "Semantic AI: Idle").removeprefix("Semantic AI: ")
-        sig_summary = getattr(self, "_sig_backfill_status_text", "Visual Signatures: Idle").removeprefix("Visual Signatures: ")
-        f35_summary = getattr(self, "_focal35_status_text", "Focal 35mm: Idle").removeprefix("Focal 35mm: ")
-        detailed_tooltip = (
-            f"📁 Indexing: {scan_summary}\n"
-            f"👤 Face Detection: {face_summary}\n"
-            f"📝 OCR Indexing: {ocr_summary}\n"
-            f"🧠 Semantic AI: {sem_summary}\n"
-            f"🔎 Visual Signatures: {sig_summary}\n"
-            f"📷 Focal 35mm: {f35_summary}\n"
-            f"{crop_detail}\n"
-            f"{thumb_detail}\n"
-            f"{sync_detail}\n\n"
-            "Click for details / background options"
-        )
-
-        is_scanning = "Idle" not in self._scanner_status_text
-        is_faces = (getattr(self, "_face_worker", None) is not None) or ("Idle" not in self._face_status_text)
-        is_ocr = (getattr(self, "_active_ocr_worker", None) is not None) or ("Idle" not in getattr(self, "_ocr_status_text", "OCR: Idle"))
-        is_semantic = (getattr(self, "_active_semantic_worker", None) is not None) or ("Idle" not in getattr(self, "_semantic_status_text", "Semantic AI: Idle"))
-
-        if getattr(self, "_targeted_face_scan_active", False):
-            # Targeted rescan in progress; keep targeted message visible
-            return
-
-        if self._workers_paused:
-            summary_text = "Workers Paused"
-            style = "color: #D9822B; font-weight: bold; font-size: 8.5pt;"
-        elif is_scanning:
-            summary_text = f"Indexing: {scan_summary}"
-            style = "color: #0066CC; font-size: 8.5pt;"
-        elif is_faces:
-            if "Idle" not in self._face_status_text:
-                summary_text = face_summary
-            else:
-                summary_text = "Finding people: Starting..."
-            style = "color: #0066CC; font-size: 8.5pt;"
-        elif is_ocr:
-            summary_text = f"OCR Indexing: {ocr_summary}"
-            style = "color: #0066CC; font-size: 8.5pt;"
-        elif is_semantic:
-            summary_text = f"Semantic AI: {sem_summary}"
-            style = "color: #0066CC; font-size: 8.5pt;"
-        elif getattr(self, "_addon_dl_status_text", ""):
-            summary_text = str(self._addon_dl_status_text)
-            style = "color: #0066CC; font-size: 8.5pt;"
-        elif is_crops:
-            summary_text = self._face_crop_status_text
-            style = "color: #0066CC; font-size: 8.5pt;"
-        elif active_thumbs > 0:
-            summary_text = f"Loading thumbnails ({active_thumbs})"
-            style = "color: #0066CC; font-size: 8.5pt;"
-        elif not is_write_paused and dirty_count > 0:
-            summary_text = f"Saving metadata: {dirty_count:,}"
-            style = "color: #0066CC; font-size: 8.5pt;"
-        elif (getattr(self, "_active_focal35_backfill_worker", None) is not None) and ("Idle" not in f35_summary):
-            summary_text = f"Focal 35mm: {f35_summary}"
-            style = "color: #0066CC; font-size: 8.5pt;"
-        else:
-            summary_text = "No background tasks"
-            style = "color: #5A738E; font-size: 8.5pt;"
-
-        if hasattr(self, "lbl_worker_monitor"):
-            self.lbl_worker_monitor.setText(summary_text)
-            self.lbl_worker_monitor.setToolTip(detailed_tooltip)
-            self.lbl_worker_monitor.setStyleSheet(
-                f"QLabel {{ {style} padding: 1px 4px; border-radius: 3px; }} QLabel:hover {{ background: #E5F1FC; }}"
-            )
+        from src.ui.main_window_workers_controller import _update_worker_monitor
+        return _update_worker_monitor(self, refresh_dirty=refresh_dirty)
 
     def _build_worker_details_menu(self) -> tuple[QMenu, dict[str, QAction]]:
-        """Builds the Background Tasks popup menu and returns `(menu, actions)`."""
-        from src.ui.theme_tokens import menu_stylesheet
-
-        menu = QMenu(self)
-        menu.setStyleSheet(
-            menu_stylesheet(
-                is_dark=_is_dark_theme(getattr(self, "current_theme", "wlpg_aero")),
-                theme_name=getattr(self, "current_theme", "wlpg_aero"),
-            )
-        )
-
-        header = menu.addAction("Background Tasks")
-        header.setEnabled(False)
-        menu.addSeparator()
-
-        scan_state_label = self._scanner_status_text.removeprefix("Scanning: ")
-        act_scan = menu.addAction(f"📁 Indexing: {scan_state_label}")
-        act_scan.setEnabled(False)
-
-        face_state_label = self._face_status_text.removeprefix("Faces: ")
-        if not getattr(self, "find_people_enabled", True) and face_state_label == "Idle":
-            face_state_label = "Off"
-        act_face = menu.addAction(f"👤 Face Detection: {face_state_label} (Options...)")
-        act_face.triggered.connect(lambda: self._open_settings_dialog(initial_tab="general"))
-
-        ocr_state_label = getattr(self, "_ocr_status_text", "OCR: Idle").removeprefix("OCR: ")
-        act_ocr = menu.addAction(f"📝 OCR Indexing: {ocr_state_label} (Options...)")
-        act_ocr.triggered.connect(lambda: self._open_settings_dialog(initial_tab="addons"))
-
-        try:
-            dirty_count = self.catalog_repo.count_dirty_media()
-        except Exception:
-            dirty_count = 0
-        is_write_paused = self.xmp_daemon.is_paused()
-        if is_write_paused:
-            sync_info = f"Off (Catalog-only mode - {dirty_count:,} pending)" if dirty_count > 0 else "Off (Catalog-only mode)"
-        elif dirty_count > 0:
-            sync_info = f"Writing changes ({dirty_count:,} pending)"
-        else:
-            sync_info = "Up to date"
-        act_sync = menu.addAction(f"💾 Write to files: {sync_info} (Options...)")
-        act_sync.triggered.connect(lambda: self._open_settings_dialog(initial_tab="general"))
-
-        menu.addSeparator()
-
-        act_toggle_wb = menu.addAction(
-            "Turn On 'Write to files'" if is_write_paused else "Turn Off 'Write to files' (Catalog-only mode)"
-        )
-        act_toggle_wb.triggered.connect(self.toggle_pause_write_back)
-
-        if self._workers_paused:
-            act_toggle = menu.addAction("▶ Resume All Background Tasks")
-            act_toggle.triggered.connect(self.toggle_pause_all_workers)
-        else:
-            act_toggle = menu.addAction("⏸ Pause All Background Tasks")
-            act_toggle.triggered.connect(self.toggle_pause_all_workers)
-
-        actions = {
-            "scan": act_scan,
-            "face": act_face,
-            "ocr": act_ocr,
-            "write": act_sync,
-            "toggle_write": act_toggle_wb,
-            "toggle_all": act_toggle,
-        }
-        self._last_worker_menu = menu
-        self._last_worker_menu_actions = actions
-        return menu, actions
+        from src.ui.main_window_workers_controller import _build_worker_details_menu
+        return _build_worker_details_menu(self)
 
     def _show_worker_details_menu(self, event: Any = None) -> None:
         """Presents a clean detailed popup menu of background queues and worker statuses."""
@@ -9517,13 +5223,16 @@ class PhotoGalleryMainWindow(QMainWindow):
             else:
                 ws.zoom_fit()
             return
+        mv = getattr(self, "_media_viewer", None)
+        if mv is None:
+            return
         if self._is_viewer_image_bigger_than_window():
-            self.media_viewer.set_zoom_mode("fit")
+            mv.set_zoom_mode("fit")
         else:
-            if getattr(self.media_viewer, "current_zoom_mode", "") == "100":
-                self.media_viewer.set_zoom_mode("fit")
+            if getattr(mv, "current_zoom_mode", "") == "100":
+                mv.set_zoom_mode("fit")
             else:
-                self.media_viewer.set_zoom_mode("100")
+                mv.set_zoom_mode("100")
         self._update_status_zoom_toggle_button()
 
     def _on_status_grid_or_details_clicked(self) -> None:
@@ -9607,158 +5316,52 @@ class PhotoGalleryMainWindow(QMainWindow):
     # Ribbon Exposure, Color & Effects Real-Time Previews & Commitments
     # -------------------------------------------------------------------------
     def _on_exposure_preview(self, brightness: float, contrast: float) -> None:
-        if self._is_active_lazy_view("_media_viewer"):
-            rec = self.media_viewer.current_recipe.copy()
-            rec.brightness = brightness
-            rec.contrast = contrast
-            self.media_viewer.preview_recipe(rec)
-        else:
-            from src.ui.grid_quick_edit_helper import get_preview_controller
-
-            get_preview_controller(self).preview_exposure(brightness, contrast)
+        from src.ui.grid_quick_edit_helper import _on_exposure_preview
+        return _on_exposure_preview(self, brightness, contrast)
 
     def _on_auto_exposure_preview(self) -> None:
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.master_np_rgb is not None
-        ):
-            from src.imaging.opencv_engine import analyze_auto_adjust
-            auto_rec = analyze_auto_adjust(self.media_viewer.master_np_rgb)
-            rec = self.media_viewer.current_recipe.copy()
-            rec.brightness = auto_rec.brightness
-            rec.contrast = auto_rec.contrast
-            rec.highlights = auto_rec.highlights
-            rec.shadows = auto_rec.shadows
-            self.media_viewer.preview_recipe(rec)
-        else:
-            from src.ui.grid_quick_edit_helper import get_preview_controller
-
-            get_preview_controller(self).preview_auto_exposure()
+        from src.ui.grid_quick_edit_helper import _on_auto_exposure_preview
+        return _on_auto_exposure_preview(self)
 
     def _on_preview_cancelled(self) -> None:
-        if self._is_active_lazy_view("_media_viewer"):
-            self.media_viewer.preview_recipe(None)
-        else:
-            from src.ui.grid_quick_edit_helper import get_preview_controller
-
-            get_preview_controller(self).clear()
+        from src.ui.grid_quick_edit_helper import _on_preview_cancelled
+        return _on_preview_cancelled(self)
 
     def _on_exposure_selected(self, brightness: float, contrast: float) -> None:
-        if hasattr(self.ribbon, "menu_exposure"):
-            self.ribbon.menu_exposure.close()
-        if self._is_active_lazy_view("_media_viewer"):
-            new_rec = self.media_viewer.current_recipe.copy()
-            new_rec.brightness = brightness
-            new_rec.contrast = contrast
-            self.media_viewer.apply_recipe_adjustment(new_rec, "Adjust Exposure")
-        else:
-            from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
-
-            apply_quick_edit_in_grid(self, "exposure", brightness=brightness, contrast=contrast)
+        from src.ui.grid_quick_edit_helper import _on_exposure_selected
+        return _on_exposure_selected(self, brightness, contrast)
 
     def _on_auto_exposure_selected(self) -> None:
-        if hasattr(self.ribbon, "menu_exposure"):
-            self.ribbon.menu_exposure.close()
-        if self._is_active_lazy_view("_media_viewer"):
-            self.media_viewer.apply_auto_exposure()
-        else:
-            from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
-
-            apply_quick_edit_in_grid(self, "auto_exposure")
+        from src.ui.grid_quick_edit_helper import _on_auto_exposure_selected
+        return _on_auto_exposure_selected(self)
 
     def _on_exposure_menu_about_to_show(self) -> None:
-        base_img = None
-        if self._is_active_lazy_view("_media_viewer"):
-            base_img = self.media_viewer.get_preview_thumbnail(54, 38)
-        elif self.central_stack.currentWidget() == self.grid_view:
-            sel = self.grid_view.selected_media_ids()
-            if sel and sel[0] in self.pixmap_cache:
-                pm = self.pixmap_cache[sel[0]]
-                qimg = pm.toImage().convertToFormat(QImage.Format.Format_RGB888)
-                if not qimg.isNull() and (w := qimg.width()) > 0 and (h := qimg.height()) > 0:
-                    import numpy as np
-                    base_img = np.frombuffer(bytes(qimg.constBits()), dtype=np.uint8).reshape((h, qimg.bytesPerLine()))[:, : w * 3].reshape((h, w, 3)).copy()
-        self.ribbon.exposure_menu_widget.refresh_thumbnails(base_img)
+        from src.ui.grid_quick_edit_helper import _on_exposure_menu_about_to_show
+        return _on_exposure_menu_about_to_show(self)
 
     def _on_color_preview(self, temp: float, tint: float) -> None:
-        if self._is_active_lazy_view("_media_viewer"):
-            rec = self.media_viewer.current_recipe.copy()
-            rec.temperature = temp
-            rec.tint = tint
-            self.media_viewer.preview_recipe(rec)
-        else:
-            from src.ui.grid_quick_edit_helper import get_preview_controller
-
-            get_preview_controller(self).preview_color(temp, tint)
+        from src.ui.grid_quick_edit_helper import _on_color_preview
+        return _on_color_preview(self, temp, tint)
 
     def _on_auto_color_preview(self) -> None:
-        if (
-            self._is_active_lazy_view("_media_viewer")
-            and self.media_viewer.master_np_rgb is not None
-        ):
-            from src.imaging.opencv_engine import analyze_auto_adjust
-            auto_rec = analyze_auto_adjust(self.media_viewer.master_np_rgb)
-            rec = self.media_viewer.current_recipe.copy()
-            rec.temperature = auto_rec.temperature
-            rec.tint = auto_rec.tint
-            rec.saturation = auto_rec.saturation
-            self.media_viewer.preview_recipe(rec)
-        else:
-            from src.ui.grid_quick_edit_helper import get_preview_controller
-
-            get_preview_controller(self).preview_auto_color()
+        from src.ui.grid_quick_edit_helper import _on_auto_color_preview
+        return _on_auto_color_preview(self)
 
     def _on_color_selected(self, temp: float, tint: float) -> None:
-        if hasattr(self.ribbon, "menu_color"):
-            self.ribbon.menu_color.close()
-        if self._is_active_lazy_view("_media_viewer"):
-            new_rec = self.media_viewer.current_recipe.copy()
-            new_rec.temperature = temp
-            new_rec.tint = tint
-            self.media_viewer.apply_recipe_adjustment(new_rec, "Adjust Color")
-        else:
-            from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
-
-            apply_quick_edit_in_grid(self, "color", temperature=temp, tint=tint)
+        from src.ui.grid_quick_edit_helper import _on_color_selected
+        return _on_color_selected(self, temp, tint)
 
     def _on_auto_color_selected(self) -> None:
-        if hasattr(self.ribbon, "menu_color"):
-            self.ribbon.menu_color.close()
-        if self._is_active_lazy_view("_media_viewer"):
-            self.media_viewer.apply_auto_color()
-        else:
-            from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
-
-            apply_quick_edit_in_grid(self, "auto_color")
+        from src.ui.grid_quick_edit_helper import _on_auto_color_selected
+        return _on_auto_color_selected(self)
 
     def _on_color_menu_about_to_show(self) -> None:
-        base_img = None
-        if self._is_active_lazy_view("_media_viewer"):
-            base_img = self.media_viewer.get_preview_thumbnail(54, 38)
-        elif self.central_stack.currentWidget() == self.grid_view:
-            sel = self.grid_view.selected_media_ids()
-            if sel and sel[0] in self.pixmap_cache:
-                pm = self.pixmap_cache[sel[0]]
-                qimg = pm.toImage().convertToFormat(QImage.Format.Format_RGB888)
-                if not qimg.isNull() and (w := qimg.width()) > 0 and (h := qimg.height()) > 0:
-                    import numpy as np
-                    base_img = np.frombuffer(bytes(qimg.constBits()), dtype=np.uint8).reshape((h, qimg.bytesPerLine()))[:, : w * 3].reshape((h, w, 3)).copy()
-        self.ribbon.color_menu_widget.refresh_thumbnails(base_img)
+        from src.ui.grid_quick_edit_helper import _on_color_menu_about_to_show
+        return _on_color_menu_about_to_show(self)
 
     def _on_effect_hovered(self, eff_id: str) -> None:
-        if self._is_active_lazy_view("_media_viewer"):
-            if str(eff_id).startswith("preset:"):
-                from src.ui.edit_presets_ui import preview_user_preset_in_viewer
-
-                preview_user_preset_in_viewer(self, str(eff_id)[7:])
-                return
-            rec = self.media_viewer.current_recipe.copy()
-            rec.effect = eff_id
-            self.media_viewer.preview_recipe(rec)
-        else:
-            from src.ui.grid_quick_edit_helper import get_preview_controller
-
-            get_preview_controller(self).preview_effect(eff_id)
+        from src.ui.grid_quick_edit_helper import _on_effect_hovered
+        return _on_effect_hovered(self, eff_id)
 
     def _on_icon_theme_changed(self, _theme_name: str = "") -> None:
         """Refreshes status bar and right dock icons when the icon theme changes in Options."""
@@ -9806,65 +5409,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self.ribbon.set_update_available(None)
 
     def _schedule_startup_update_check(self) -> None:
-        """Quietly checks GitHub Releases 5s after startup (once per 24h) and surfaces a non-modal pill if newer."""
-        import time
-        from src.version import (
-            APP_VERSION,
-            AUTO_UPDATE_LAST_CHECK_KEY,
-            fetch_latest_release,
-            get_skipped_update_version,
-            is_newer_version,
-            should_run_auto_update_check,
-        )
-
-        if getattr(self, "_is_shutting_down", False) or not should_run_auto_update_check():
-            return
-
-        class _UpdSig(QObject):
-            done = Signal(bool, object)
-
-        class _UpdRunnable(QRunnable):
-            def __init__(self, sig: _UpdSig) -> None:
-                super().__init__()
-                self.setAutoDelete(False)
-                self._sig = sig
-
-            def run(self) -> None:
-                try:
-                    info = fetch_latest_release(timeout=6.0)
-                    self._sig.done.emit(True, info)
-                except Exception:
-                    self._sig.done.emit(False, None)
-
-        sig = _UpdSig(self)
-        worker = _UpdRunnable(sig)
-        if not hasattr(self, "_inflight_workers"):
-            self._inflight_workers = set()
-        self._inflight_workers.add(worker)
-
-        def _on_done(ok: bool, info: object, w=worker, s=sig) -> None:
-            self._inflight_workers.discard(w)
-            s.deleteLater()
-            if getattr(self, "_is_shutting_down", False):
-                return
-            if not ok or not isinstance(info, dict):
-                return
-            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue(AUTO_UPDATE_LAST_CHECK_KEY, int(time.time()))
-            latest_ver = str(info.get("version") or "").strip().lstrip("vV")
-            if not latest_ver or not is_newer_version(latest_ver, APP_VERSION):
-                return
-            if latest_ver == get_skipped_update_version():
-                return
-            self._available_update_info = info
-            self._pending_update_info = info
-            if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_update_available"):
-                self.ribbon.set_update_available(latest_ver)
-            if hasattr(self, "btn_update_pill"):
-                self.btn_update_pill.setText(f"✨ Update v{latest_ver} available")
-                self.btn_update_pill.setVisible(True)
-
-        sig.done.connect(_on_done)
-        QThreadPool.globalInstance().start(worker)
+        from src.ui.main_window_workers_controller import _schedule_startup_update_check
+        return _schedule_startup_update_check(self)
 
     def prepare_for_db_relocation(self) -> None:
         """Stops all worker pools and checkpoints/closes SQLite handles cleanly before moving DB files."""
@@ -9873,105 +5419,12 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.engine.checkpoint_and_close_all()
 
     def _schedule_startup_integrity_check(self) -> None:
-        """Asynchronously runs PRAGMA quick_check(1) on catalog.db (and weekly on thumbnails.db)."""
-        import datetime
-        import os
-
-        if "PYTEST_CURRENT_TEST" in os.environ or getattr(self, "_is_shutting_down", False):
-            return
-        if not hasattr(self, "engine") or self.engine is None:
-            return
-        if str(getattr(self.engine, "catalog_path", ":memory:")) == ":memory:":
-            return
-
-        settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-        now_ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
-        last_thumb_ts = int(settings.value("db/last_thumb_quick_check_ts", 0) or 0)
-        check_thumbs = (now_ts - last_thumb_ts) >= (7 * 86400)
-
-        class _IntegritySig(QObject):
-            done = Signal(bool, str, bool, str, bool)
-
-        class _IntegrityRunnable(QRunnable):
-            def __init__(self, eng: Any, do_thumbs: bool, sig: _IntegritySig, win: Any = None) -> None:
-                super().__init__()
-                self.setAutoDelete(False)
-                self._eng = eng
-                self._do_thumbs = do_thumbs
-                self._sig = sig
-                self._win = win
-
-            def run(self) -> None:
-                if getattr(self, "_is_shutting_down", False) or getattr(self._win, "_is_shutting_down", False):
-                    return
-                c_ok, c_msg = self._eng.quick_check_catalog()
-                if getattr(self, "_is_shutting_down", False) or getattr(self._win, "_is_shutting_down", False):
-                    return
-                t_ok, t_msg = (True, "skipped")
-                if self._do_thumbs:
-                    t_ok, t_msg = self._eng.quick_check_thumbnails()
-                if getattr(self, "_is_shutting_down", False) or getattr(self._win, "_is_shutting_down", False):
-                    return
-                try:
-                    self._sig.done.emit(c_ok, c_msg, t_ok, t_msg, self._do_thumbs)
-                except RuntimeError:
-                    pass
-
-        sig = _IntegritySig(self)
-        worker = _IntegrityRunnable(self.engine, check_thumbs, sig, self)
-        self._retain_pool_worker(worker, sig)
-
-        def _on_done(c_ok: bool, c_msg: str, t_ok: bool, t_msg: str, checked_t: bool, w=worker, s=sig) -> None:
-            self._release_pool_worker(w, s)
-            if getattr(self, "_is_shutting_down", False):
-                return
-            if checked_t and t_ok:
-                QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").setValue("db/last_thumb_quick_check_ts", now_ts)
-            if not c_ok:
-                self.show_status_message(f"⚠ Catalog integrity warning: {c_msg}", 9000)
-                QMessageBox.warning(
-                    self,
-                    "Catalog Integrity Warning",
-                    f"catalog.db reported an integrity check issue:\n{c_msg}\n\n"
-                    "Open File → Options → Database to back up or restore your catalog.",
-                )
-            elif checked_t and not t_ok:
-                ans = QMessageBox.warning(
-                    self,
-                    "Thumbnail Cache Issue",
-                    f"thumbnails.db reported an integrity check issue:\n{t_msg}\n\n"
-                    "Rebuild the thumbnail cache now? (Your photos are completely safe.)",
-                    QMessageBox.Yes | QMessageBox.No,
-                    QMessageBox.Yes,
-                )
-                if ans == QMessageBox.Yes:
-                    self.rebuild_thumbnail_cache()
-
-        sig.done.connect(_on_done)
-        QThreadPool.globalInstance().start(worker)
+        from src.ui.main_window_workers_controller import _schedule_startup_integrity_check
+        return _schedule_startup_integrity_check(self)
 
     def rebuild_thumbnail_cache(self) -> None:
-        """Clear cached thumbnail blobs and regenerate visible thumbnails at HiDPI/panorama quality."""
-        try:
-            with self.engine.thumb_transaction() as conn:
-                conn.execute("DELETE FROM thumbnails;")
-        except Exception:
-            try:
-                conn = self.engine.thumb_conn()
-                conn.execute("DELETE FROM thumbnails;")
-                conn.commit()
-            except Exception:
-                pass
-        try:
-            self.pixmap_cache.clear()
-        except Exception:
-            pass
-        if hasattr(self, "card_delegate") and hasattr(self.card_delegate, "_scaled_pixmap_cache"):
-            self.card_delegate._scaled_pixmap_cache.clear()
-        if hasattr(self, "grid_view") and self.grid_view is not None:
-            self.grid_view.viewport().update()
-            self.enqueue_visible_thumbnails(self.grid_view.visible_media_ids(buffer_rows=2))
-        self.show_status_message("✓ Thumbnail cache cleared — rebuilding visible thumbnails at HiDPI quality...", 4000)
+        from src.ui.main_window_settings_controller import rebuild_thumbnail_cache
+        return rebuild_thumbnail_cache(self)
 
     def apply_theme(self, theme_name: str, *, preserve_icon_theme: bool = False) -> None:
         self.setUpdatesEnabled(False)
@@ -10067,6 +5520,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 getattr(self, "_compare_view", None),
                 getattr(self, "_map_view", None),
                 getattr(self, "_image_basket_ctrl", None),
+                getattr(self, "_library_alert_banner", None),
             ):
                 if w is not None:
                     if hasattr(w, "apply_theme_mode"):
@@ -10375,14 +5829,6 @@ class PhotoGalleryMainWindow(QMainWindow):
                     event.accept()
                     return
 
-            # Left / Right Arrow: Viewer navigation
-            if event.key() in (Qt.Key_Left, Qt.Key_Right):
-                if self._is_active_lazy_view("_media_viewer") and not getattr(self.media_viewer, "is_crop_mode", False):
-                    delta = -1 if event.key() == Qt.Key_Left else 1
-                    self.navigate_single_viewer(delta)
-                    event.accept()
-                    return
-
             # Delete / Backspace: Markup deletion & photo deletion in Grid / Viewer modes
             if event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
                 if self._is_active_lazy_view("_media_viewer"):
@@ -10412,100 +5858,8 @@ class PhotoGalleryMainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     def _save_app_state(self, force: bool = False) -> None:
-        """Persists window geometry, filter query, selected folder, docks, and view mode to QSettings."""
-        if not force and "PYTEST_CURRENT_TEST" in os.environ:
-            return
-        try:
-            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-            settings.setValue("geometry", self.saveGeometry())
-            settings.setValue("windowState", self.saveState())
-            filter_state = self.left_nav_dock.current_filter_state()
-            settings.setValue("filter_state", json.dumps(filter_state))
-            ws_snap = getattr(self, "_create_ws_snapshot", None)
-            if getattr(self, "_active_create_workspace", None) is not None and ws_snap is not None:
-                settings.setValue("tag_dock_visible", bool(ws_snap.get("tag_visible", True)))
-                settings.setValue("nav_dock_visible", bool(ws_snap.get("nav_visible", True)))
-                current_view = "viewer" if ws_snap.get("was_viewer") else "grid"
-            else:
-                settings.setValue("tag_dock_visible", not self.right_tag_dock.isHidden())
-                mv = getattr(self, "_media_viewer", None)
-                if mv is not None and self.central_stack.currentWidget() == mv:
-                    settings.setValue("nav_dock_visible", getattr(self, "_nav_dock_was_visible", True))
-                else:
-                    settings.setValue("nav_dock_visible", not self.left_nav_dock.isHidden())
-                current_view = "grid"
-                if mv is not None and self.central_stack.currentWidget() == mv:
-                    current_view = "viewer"
-                elif self.central_stack.currentWidget() == getattr(self, "_map_view", None):
-                    current_view = "map"
-            settings.setValue("filmstrip_visible", bool(getattr(self, "_filmstrip_viewer_enabled", False)))
-            if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
-                settings.setValue("filmstrip_height", int(self.bottom_dock.saved_filmstrip_height()))
-            from src.ui.app_state_helper import save_view_preferences
-
-            save_view_preferences(self, settings)
-            settings.setValue("view_mode", current_view)
-
-            lead_id = (
-                self.media_viewer.current_media_id
-                if current_view == "viewer"
-                else (self._lead_selected_id or (self._selected_ids[0] if self._selected_ids else None))
-            )
-            if lead_id is not None:
-                settings.setValue("last_selected_id", lead_id)
-
-            settings.setValue("nav_show_dates", getattr(self.left_nav_dock, "_show_dates", True))
-            settings.setValue("nav_show_tags", getattr(self.left_nav_dock, "_show_tags", True))
-            settings.setValue("nav_show_people", getattr(self.left_nav_dock, "_show_people", True))
-            settings.setValue("nav_show_ratings", getattr(self.left_nav_dock, "_show_ratings", True))
-            settings.setValue("nav_show_places", getattr(self.left_nav_dock, "_show_places", True))
-            settings.setValue("nav_show_albums", getattr(self.left_nav_dock, "_show_albums", True))
-            settings.setValue("nav_show_cameras", getattr(self.left_nav_dock, "_show_cameras", False))
-            settings.setValue("nav_show_subjects", getattr(self.left_nav_dock, "_show_subjects", False))
-            settings.setValue("favourites_enabled", getattr(self, "favourites_enabled", True))
-            settings.setValue("smart_show_favourites", getattr(self.left_nav_dock, "_show_smart_favourites", True))
-            settings.setValue("smart_show_picked", getattr(self.left_nav_dock, "_show_smart_picked", True))
-            settings.setValue("smart_show_rejected", getattr(self.left_nav_dock, "_show_smart_rejected", True))
-            settings.setValue("smart_show_unflagged", getattr(self.left_nav_dock, "_show_smart_unflagged", False))
-            settings.setValue("smart_show_recently_added", getattr(self.left_nav_dock, "_show_smart_recently_added", True))
-            settings.setValue("nav_section_order", json.dumps(self.left_nav_dock.get_section_order()))
-            settings.setValue("find_people_enabled", getattr(self, "find_people_enabled", True))
-            settings.setValue("tooltip_previews", getattr(self, "tooltip_previews", True))
-            settings.setValue("jpeg_quality", getattr(self, "jpeg_quality", 90))
-            settings.setValue("retention_days", getattr(self, "retention_days", 180))
-            settings.setValue("write_back_paused", getattr(self, "write_back_paused", True))
-            settings.setValue("theme", self.current_theme)
-            settings.setValue("icon_theme", getattr(self, "current_icon_theme", "wlpg_aero"))
-
-            # Also persist core user preferences to %LOCALAPPDATA%/EssentialsPhotoGallery/settings.json
-            # ensuring they survive application reinstalls, updates, and registry resets.
-            try:
-                from src.utils.paths import get_app_data_dir
-                settings_json_path = get_app_data_dir() / "settings.json"
-                pref_data = {
-                    "write_back_paused": bool(getattr(self, "write_back_paused", True)),
-                    "theme": getattr(self, "current_theme", "wlpg_aero"),
-                    "icon_theme": getattr(self, "current_icon_theme", "wlpg_aero"),
-                    "nav_show_dates": getattr(self.left_nav_dock, "_show_dates", True),
-                    "nav_show_tags": getattr(self.left_nav_dock, "_show_tags", True),
-                    "nav_show_people": getattr(self.left_nav_dock, "_show_people", True),
-                    "nav_show_ratings": getattr(self.left_nav_dock, "_show_ratings", True),
-                    "nav_show_places": getattr(self.left_nav_dock, "_show_places", True),
-                    "nav_show_cameras": getattr(self.left_nav_dock, "_show_cameras", False),
-                    "nav_show_subjects": getattr(self.left_nav_dock, "_show_subjects", False),
-                    "find_people_enabled": getattr(self, "find_people_enabled", True),
-                    "tooltip_previews": getattr(self, "tooltip_previews", True),
-                    "jpeg_quality": getattr(self, "jpeg_quality", 90),
-                    "retention_days": getattr(self, "retention_days", 180),
-                    "zoom_val": self.slider_status_zoom.value(),
-                    "recent_descriptive_tags": list(getattr(self, "_mru_descriptive_tags", [])),
-                }
-                with open(settings_json_path, "w", encoding="utf-8") as f:
-                    json.dump(pref_data, f, indent=2)
-            except Exception:
-                pass
-        except Exception:
-            pass
+        from src.ui.app_state_helper import _save_app_state
+        return _save_app_state(self, force)
 
     def _safe_deduplicate_media_people_async(self) -> None:
         """Runs phantom/duplicate person-tag cleanup after startup without blocking launch."""
@@ -10515,213 +5869,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             pass
 
     def _restore_app_state(self, force: bool = False) -> None:
-        """Restores window geometry, filter query, selected folder, docks, and view mode from QSettings."""
-        if not force and "PYTEST_CURRENT_TEST" in os.environ:
-            return
-        try:
-            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
-            # Load backup preferences from %LOCALAPPDATA%/EssentialsPhotoGallery/settings.json if present
-            backup_prefs: dict[str, Any] = {}
-            try:
-                from src.utils.paths import get_app_data_dir
-                settings_json_path = get_app_data_dir() / "settings.json"
-                if settings_json_path.exists():
-                    with open(settings_json_path, "r", encoding="utf-8") as f:
-                        backup_prefs = json.load(f)
-            except Exception:
-                backup_prefs = {}
-            if not getattr(self, "_geometry_state_restored", False):
-                geom = settings.value("geometry")
-                if geom is not None:
-                    self.restoreGeometry(geom)
-                win_state = settings.value("windowState")
-                if win_state is not None:
-                    self.restoreState(win_state)
-                self._geometry_state_restored = True
-            self._filmstrip_viewer_enabled = str(settings.value("filmstrip_visible", "false")).lower() in ("true", "1")
-            if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
-                fs_h = settings.value("filmstrip_height", type=int)
-                if fs_h and fs_h >= 92:
-                    self.bottom_dock.set_saved_filmstrip_height(fs_h)
-                self.bottom_dock.hide()
-
-            f_json = settings.value("filter_state")
-            if f_json and isinstance(f_json, str):
-                try:
-                    f_dict = json.loads(f_json)
-                    self.left_nav_dock.restore_filter_state(f_dict)
-                except Exception:
-                    pass
-
-            from src.ui.app_state_helper import restore_view_preferences
-
-            restore_view_preferences(self, settings, backup_prefs)
-
-            tag_visible = settings.value("tag_dock_visible")
-            if tag_visible is not None:
-                is_vis = str(tag_visible).lower() in ("true", "1")
-                self.right_tag_dock.setVisible(is_vis)
-                if hasattr(self.ribbon, "btn_toggle_tag_pane"):
-                    self.ribbon.btn_toggle_tag_pane.setChecked(is_vis)
-
-            view_mode = settings.value("view_mode", type=str)
-            nav_visible = settings.value("nav_dock_visible")
-            if nav_visible is not None:
-                is_nav_vis = str(nav_visible).lower() in ("true", "1")
-            else:
-                is_nav_vis = True
-            if view_mode != "viewer":
-                is_nav_vis = True
-            self.left_nav_dock.setVisible(is_nav_vis)
-            if is_nav_vis:
-                self.left_nav_dock.show()
-                if hasattr(self.ribbon, "btn_toggle_nav_pane"):
-                    self.ribbon.btn_toggle_nav_pane.setChecked(True)
-            self.resizeDocks([self.left_nav_dock], [230], Qt.Horizontal)
-
-            def _to_bool(val, default):
-                if val is None:
-                    return default
-                return str(val).lower() in ("true", "1")
-
-            def _get_val(key, default):
-                v = settings.value(key)
-                if v is not None:
-                    return v
-                return backup_prefs.get(key, default)
-
-            self.nav_show_dates = _to_bool(_get_val("nav_show_dates", True), True)
-            self.nav_show_tags = _to_bool(_get_val("nav_show_tags", True), True)
-            self.nav_show_people = _to_bool(_get_val("nav_show_people", True), True)
-            self.nav_show_ratings = _to_bool(_get_val("nav_show_ratings", True), True)
-            self.nav_show_places = _to_bool(_get_val("nav_show_places", True), True)
-            self.nav_show_albums = _to_bool(_get_val("nav_show_albums", True), True)
-            self.nav_show_cameras = _to_bool(_get_val("nav_show_cameras", False), False)
-            self.nav_show_subjects = _to_bool(_get_val("nav_show_subjects", False), False)
-            raw_order = _get_val("nav_section_order", None)
-            if raw_order:
-                try:
-                    parsed_order = json.loads(str(raw_order)) if isinstance(raw_order, str) else list(raw_order)
-                    if isinstance(parsed_order, list):
-                        self.left_nav_dock.set_section_order(parsed_order)
-                except Exception:
-                    pass
-            self.find_people_enabled = _to_bool(_get_val("find_people_enabled", True), True)
-            self.auto_group_bursts = _to_bool(_get_val("auto_group_bursts", False), False)
-            self.auto_group_raw_jpeg = _to_bool(_get_val("auto_group_raw_jpeg", True), True)
-            if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_photo_grouping_state"):
-                self.ribbon.set_photo_grouping_state(
-                    auto_bursts=self.auto_group_bursts,
-                    auto_raw_jpeg=self.auto_group_raw_jpeg,
-                )
-            self.set_badge_visibility(
-                flags=_to_bool(_get_val("badge_show_flags", True), True),
-                favourites=_to_bool(_get_val("badge_show_favourites", True), True),
-                groups=_to_bool(_get_val("badge_show_groups", True), True),
-                motion=_to_bool(_get_val("badge_show_motion", True), True),
-                geotagged=_to_bool(_get_val("badge_show_geotagged", False), False),
-                desc_tags=_to_bool(_get_val("badge_show_desc_tags", False), False),
-                people_tags=_to_bool(_get_val("badge_show_people_tags", False), False),
-                save=False,
-            )
-            self.tooltip_previews = _to_bool(_get_val("tooltip_previews", True), True)
-            self.jpeg_quality = int(_get_val("jpeg_quality", 90))
-            self.retention_days = int(_get_val("retention_days", 180))
-            self.write_back_paused = _to_bool(_get_val("write_back_paused", True), True)
-            self.xmp_daemon.set_paused(self.write_back_paused)
-            self.ribbon.set_write_back_paused(self.write_back_paused)
-
-            self.left_nav_dock.set_navigation_sections_visibility(
-                show_dates=self.nav_show_dates,
-                show_tags=self.nav_show_tags,
-                show_people=self.nav_show_people,
-                show_ratings=self.nav_show_ratings,
-                show_places=self.nav_show_places,
-                show_albums=self.nav_show_albums,
-                show_cameras=self.nav_show_cameras,
-                show_subjects=self.nav_show_subjects,
-            )
-            if self.nav_show_subjects:
-                if self._defer_initial_load and "PYTEST_CURRENT_TEST" not in os.environ:
-                    QTimer.singleShot(700, self._refresh_subjects_nav_counts)
-                else:
-                    self._refresh_subjects_nav_counts()
-            elif (
-                "PYTEST_CURRENT_TEST" not in os.environ
-                and getattr(self, "semantic_repo", None) is not None
-                and getattr(self, "semantic_engine", None) is not None
-                and self.semantic_engine.is_available()
-            ):
-                QTimer.singleShot(2500, self._prewarm_semantic_matrix_async)
-            from src.ui.smart_album_visibility import load_builtin_smart_visibility_prefs as _load_sv
-            _sv_m = _load_sv()["maintenance"]
-            self.left_nav_dock.set_builtin_smart_albums_visibility(
-                favourites=_to_bool(_get_val("smart_show_favourites", True), True),
-                picked=_to_bool(_get_val("smart_show_picked", True), True),
-                rejected=_to_bool(_get_val("smart_show_rejected", True), True),
-                unflagged=_to_bool(_get_val("smart_show_unflagged", False), False),
-                recently_added=_to_bool(_get_val("smart_show_recently_added", True), True),
-                maintenance=_sv_m,
-                emit_signal=False,
-            )
-
-            saved_theme = _get_val("theme", "wlpg_aero")
-            if saved_theme and saved_theme in ("wlpg_aero", "modern", "dark", "dark_modern"):
-                if getattr(self, "current_theme", None) != saved_theme:
-                    self.apply_theme(saved_theme)
-            saved_icon_theme = _get_val("icon_theme", "wlpg_aero")
-            if saved_icon_theme and saved_icon_theme in ("wlpg_aero", "fluent", "minimal"):
-                if getattr(self, "current_icon_theme", None) != saved_icon_theme:
-                    self.current_icon_theme = saved_icon_theme
-                    icon_provider.set_icon_theme(saved_icon_theme)
-                    self._on_icon_theme_changed(saved_icon_theme)
-                    if hasattr(self, "left_nav_dock") and self.left_nav_dock is not None:
-                        self.left_nav_dock.refresh_icons()
-                    if hasattr(self, "ribbon"):
-                        self.ribbon.refresh_icons()
-
-            # Defer phantom/duplicate person-tag cleanup so it never blocks app launch
-            QTimer.singleShot(
-                2200,
-                lambda: self._safe_deduplicate_media_people_async(),
-            )
-
-            # Restore un-pinned private folders visibility across restarts
-            try:
-                if bool(settings.value("ui/show_private_folders", False, type=bool)):
-                    from src.ui.app_state_helper import get_private_auth_mode, has_private_pin
-
-                    if get_private_auth_mode() == "none" and not has_private_pin():
-                        self.set_show_private_folders(True)
-            except Exception:
-                pass
-
-            # Re-run query with restored filter
-            from src.utils.scan_logger import record_startup_timing
-
-            record_startup_timing("restore_pre_query")
-            records = self.rebuild_and_run_query()
-            record_startup_timing("restore_query_done")
-            self._did_initial_query = True
-            if len(records) == 0 and self.catalog_repo.get_total_media_count() > 0:
-                # Restored filter produced 0 results (e.g. stale/conflicting sub-filter from prior session).
-                # Reset to All Media so the user never starts with an empty/blank gallery.
-                self.left_nav_dock.clear_all_filters()
-                records = self.rebuild_and_run_query()
-
-            last_id = settings.value("last_selected_id", type=int)
-            view_mode = settings.value("view_mode", type=str)
-            if last_id and any(r.id == last_id for r in records):
-                if view_mode == "viewer":
-                    self.open_single_viewer(last_id)
-                else:
-                    self._selected_ids = [last_id]
-                    self._lead_selected_id = last_id
-                    summary = self.catalog_repo.get_selection_summary([last_id])
-                    self.right_tag_dock.bind_selection([last_id], summary)
-                    self.grid_view.select_media_id(last_id)
-        except Exception:
-            pass
+        from src.ui.app_state_helper import _restore_app_state
+        return _restore_app_state(self, force)
 
     def shutdown(self) -> None:
         """Cleanly stops all background workers, flushes XMP queue, prunes backups, and closes SQLite."""
@@ -10864,6 +6013,14 @@ class PhotoGalleryMainWindow(QMainWindow):
         self.engine.close_all()
 
     def eventFilter(self, watched: Any, event: Any) -> bool:
+        if getattr(self, "_is_shutting_down", False):
+            return False
+        try:
+            return self._event_filter_impl(watched, event)
+        except RuntimeError:
+            return False
+
+    def _event_filter_impl(self, watched: Any, event: Any) -> bool:
         ev_type = event.type()
         if ev_type not in (
             QEvent.Type.KeyPress,
@@ -10903,35 +6060,35 @@ class PhotoGalleryMainWindow(QMainWindow):
                     if mv is not None and self.central_stack.currentWidget() == mv:
                         if event.key() == Qt.Key_Escape and no_ctrl_alt_shift:
                             if is_text_input or (is_combo and focus_w.isEditable()):
-                                if getattr(self.media_viewer, "_inline_text_input", None) is focus_w:
-                                    self.media_viewer.handle_escape_key()
+                                if getattr(mv, "_inline_text_input", None) is focus_w:
+                                    mv.handle_escape_key()
                                 else:
                                     focus_w.clearFocus()
-                                    if hasattr(self.media_viewer, "graphics_view"):
-                                        self.media_viewer.graphics_view.setFocus()
+                                    if hasattr(mv, "graphics_view"):
+                                        mv.graphics_view.setFocus()
                                 event.accept()
                                 return True
-                            if hasattr(self.media_viewer, "handle_escape_key"):
-                                self.media_viewer.handle_escape_key()
+                            if hasattr(mv, "handle_escape_key"):
+                                mv.handle_escape_key()
                             else:
-                                self.media_viewer.request_close()
+                                mv.request_close()
                             event.accept()
                             return True
                         if (
                             not is_input_w
-                            and getattr(self.media_viewer, "current_is_video", False)
+                            and getattr(mv, "current_is_video", False)
                             and event.key() in (Qt.Key_Left, Qt.Key_Right)
                             and (event.modifiers() & Qt.ControlModifier)
                             and not (event.modifiers() & (Qt.AltModifier | Qt.ShiftModifier))
                         ):
-                            if self.media_viewer.seek_video_relative(
+                            if mv.seek_video_relative(
                                 -5000 if event.key() == Qt.Key_Left else 5000
                             ):
                                 event.accept()
                                 return True
                         if (
                             not is_input_w
-                            and not getattr(self.media_viewer, "is_crop_mode", False)
+                            and not getattr(mv, "is_crop_mode", False)
                             and event.key() in (Qt.Key_Left, Qt.Key_Right)
                             and event.modifiers() in (Qt.NoModifier, Qt.KeypadModifier)
                         ):

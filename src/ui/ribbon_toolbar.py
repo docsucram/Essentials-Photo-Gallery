@@ -2850,6 +2850,50 @@ class RibbonToolbar(QWidget):
             self.set_save_copy_enabled(False)
             self.set_revert_enabled(False)
 
+    def set_offline_viewer_mode(self, is_offline: bool) -> None:
+        """Disables disk-dependent editing/export/save actions while browsing a cached offline preview."""
+        off = bool(is_offline)
+        self._is_offline_viewer_mode = off
+        from PySide6.QtWidgets import QGraphicsOpacityEffect
+
+        for grp_attr in ("grp_edit_adjust", "grp_edit_effects"):
+            grp = getattr(self, grp_attr, None)
+            if grp is not None:
+                grp.setEnabled(not off)
+        for target_attr in ("grp_edit_adjust", "effects_gallery"):
+            tw = getattr(self, target_attr, None)
+            if tw is not None:
+                if off:
+                    eff = QGraphicsOpacityEffect(tw)
+                    eff.setOpacity(0.40)
+                    tw.setGraphicsEffect(eff)
+                else:
+                    tw.setGraphicsEffect(None)
+        for attr in (
+            "btn_edit_rot_l",
+            "btn_edit_rot_r",
+            "btn_edit_people_tag",
+            "btn_edit_crop",
+            "btn_edit_markup",
+            "btn_edit_spot_fix",
+            "btn_edit_auto_adjust",
+            "btn_edit_fine_tune",
+            "btn_edit_depth_light",
+            "btn_edit_save",
+            "btn_edit_save_copy",
+            "btn_edit_revert",
+            "btn_home_rename",
+            "btn_home_delete",
+            "btn_home_export",
+        ):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setEnabled(not off)
+        if off:
+            self.set_save_enabled(False)
+            self.set_save_copy_enabled(False)
+            self.set_revert_enabled(False)
+
     def set_edit_grid_selection_enabled(
         self,
         has_selection: bool,

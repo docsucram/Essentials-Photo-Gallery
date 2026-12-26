@@ -1076,6 +1076,7 @@ class LeftNavigationDock(QDockWidget):
     delete_smart_albums_requested = Signal(list)  # list[(smart_album_id, name)]
     save_filter_as_smart_album_requested = Signal()
     folder_options_requested = Signal(int)  # folder_id
+    folder_locate_requested = Signal(int, str, str)  # folder_id, folder_path, folder_name
     folder_best_shots_requested = Signal(int)  # folder_id
     private_mode_toggled = Signal(bool)  # include_private
     flag_filter_requested = Signal(object)  # int | None (1=picked, -1=rejected, 0=unflagged, None=all)
@@ -2014,14 +2015,26 @@ class LeftNavigationDock(QDockWidget):
                         f_icon = folder_icon
 
                     is_priv = int(f.get("is_private") or 0) == 1
+                    is_offline = int(f.get("volume_offline") or 0) == 1
                     display_name = f"🔒 {fname}" if is_priv else fname
+                    if is_offline:
+                        display_name = f"{display_name} (Offline)"
                     item = QTreeWidgetItem([display_name])
                     item.setData(0, _NODE_TYPE_ROLE, "folder")
                     item.setData(0, _NODE_PAYLOAD_ROLE, fid)
                     item.setData(0, _OLD_NAME_ROLE, fname)
                     item.setData(0, _OLD_PATH_ROLE, fpath_str)
+                    item.setData(0, Qt.ItemDataRole.UserRole + 42, is_offline)
                     item.setIcon(0, f_icon)
-                    item.setToolTip(0, f"{fpath_str} (Private)" if is_priv else fpath_str)
+                    if is_offline:
+                        from PySide6.QtGui import QBrush, QColor
+                        from src.ui.theme_tokens import get_theme_tokens
+                        _tok = get_theme_tokens(getattr(self, "_theme_name", None), is_dark=bool(getattr(self, "_is_dark", False)))
+                        item.setForeground(0, QBrush(QColor(_tok.warning)))
+                        tip = f"{fpath_str} — Offline (showing cached thumbnails). Right-click to Locate Folder."
+                    else:
+                        tip = f"{fpath_str} (Private)" if is_priv else fpath_str
+                    item.setToolTip(0, tip)
                     self._folder_items[fid] = item
 
                 path_to_fid = {
@@ -3956,6 +3969,15 @@ class LeftNavigationDock(QDockWidget):
             folder_path = str(item.data(0, _OLD_PATH_ROLE) or item.toolTip(0) or "")
             folder_name = str(item.data(0, _OLD_NAME_ROLE) or item.text(0))
             fid = int(payload) if payload is not None else 0
+            is_offline_folder = bool(item.data(0, Qt.ItemDataRole.UserRole + 42))
+
+            if is_offline_folder:
+                act_locate = QAction("Locate Folder…", menu)
+                act_locate.triggered.connect(
+                    lambda _c=False, folder_id=fid, fp=folder_path, fn=folder_name: self.folder_locate_requested.emit(folder_id, fp, fn)
+                )
+                menu.addAction(act_locate)
+                menu.addSeparator()
 
             # 1. Expand / Collapse (matches WLPG folder context menu)
             is_expanded = item.isExpanded()

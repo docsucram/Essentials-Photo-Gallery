@@ -7,6 +7,11 @@ such as `cv2` and `src.imaging.opencv_engine` — completely out of initial boot
 """
 from __future__ import annotations
 
+import logging
+from PySide6.QtWidgets import QMessageBox
+
+logger = logging.getLogger(__name__)
+
 from typing import Any
 
 from PySide6.QtCore import Qt
@@ -657,6 +662,92 @@ def open_category_grid_view(
     return v
 
 
+def _open_year_in_review_slide_in_gallery(mw: Any, target: dict[str, Any]) -> None:
+    """Close Year in Review and open the target slide's photos inside the Gallery grid."""
+    if not isinstance(target, dict):
+        return
+    if hasattr(mw, "close_create_workspace"):
+        mw.close_create_workspace(force=True)
+    _clear_scope_for_timeline_drill(mw)
+    mw._active_bbox = None
+    mw._active_subject_ids = None
+    mw._active_subject_label = ""
+    mw._active_map_media_ids = None
+    mw._active_map_location_label = None
+    mw._active_special_people_filter = None
+    mw._active_special_people_label = None
+    mw._active_date_range = None
+    mw._active_date_label = None
+    if hasattr(mw, "grid_view") and mw.grid_view is not None:
+        mw.grid_view.set_person_header(None)
+    if hasattr(mw, "card_delegate") and mw.card_delegate is not None:
+        mw.card_delegate.set_face_crop_person_id(None)
+    if hasattr(mw, "show_grid_view"):
+        mw.show_grid_view()
+
+    kind = str(target.get("kind") or "all")
+    label = str(target.get("label") or "Year in Review")
+
+    if kind == "year" and target.get("year") is not None:
+        yr = int(target["year"])
+        mw._on_date_filter_selected(yr, None, None, label=str(yr))
+        if hasattr(mw, "show_status_message"):
+            mw.show_status_message(f"Showing photos from {yr}", 4000)
+        return
+
+    if kind == "date" and target.get("date_str"):
+        dstr = str(target["date_str"])
+        mw._on_date_range_selected(dstr, dstr, label)
+        if hasattr(mw, "show_status_message"):
+            mw.show_status_message(f"Showing photos from {label}", 4000)
+        return
+
+    if kind == "person" and target.get("person_id") is not None:
+        pid = int(target["person_id"])
+        yr = target.get("year")
+        if hasattr(mw, "left_nav_dock") and mw.left_nav_dock is not None:
+            mw.left_nav_dock.select_person(pid, emit_signal=False)
+            if yr is not None:
+                mw.left_nav_dock.select_date(int(yr), None, None)
+        if hasattr(mw, "grid_view") and mw.grid_view is not None:
+            mw.grid_view.set_person_header(pid)
+        if hasattr(mw, "scope_bar") and mw.scope_bar is not None:
+            mw.scope_bar.set_scope_label(label)
+        if hasattr(mw, "ribbon") and mw.ribbon is not None:
+            mw.ribbon.set_scope_label(label)
+        if hasattr(mw, "_update_scope_bar_visibility"):
+            mw._update_scope_bar_visibility()
+        if hasattr(mw, "rebuild_and_run_query"):
+            mw.rebuild_and_run_query()
+        if hasattr(mw, "show_status_message"):
+            mw.show_status_message(f"Showing {label}", 4000)
+        return
+
+    if kind == "media_ids":
+        mids = [int(m) for m in (target.get("media_ids") or ()) if m is not None]
+        if mids:
+            mw._active_map_media_ids = mids
+            mw._active_map_location_label = label
+            if hasattr(mw, "scope_bar") and mw.scope_bar is not None:
+                mw.scope_bar.set_scope_label(label)
+            if hasattr(mw, "ribbon") and mw.ribbon is not None:
+                mw.ribbon.set_scope_label(label)
+            if hasattr(mw, "_update_scope_bar_visibility"):
+                mw._update_scope_bar_visibility()
+            if hasattr(mw, "rebuild_and_run_query"):
+                mw.rebuild_and_run_query()
+            if hasattr(mw, "show_status_message"):
+                mw.show_status_message(f"Showing {len(mids):,} photos from {label}", 4000)
+            return
+
+    if hasattr(mw, "left_nav_dock") and mw.left_nav_dock is not None:
+        mw.left_nav_dock.clear_all_filters(emit_signal=False)
+    if hasattr(mw, "_update_scope_bar_visibility"):
+        mw._update_scope_bar_visibility()
+    if hasattr(mw, "rebuild_and_run_query"):
+        mw.rebuild_and_run_query()
+
+
 def open_year_in_review_workspace(mw: Any, *, initial_year: int | None = None) -> Any:
     """Lazy-construct and open Create -> Year in Review inside MainWindow."""
     from src.ui.create_studio.year_in_review_workspace import YearInReviewWorkspace
@@ -666,9 +757,11 @@ def open_year_in_review_workspace(mw: Any, *, initial_year: int | None = None) -
         mw.catalog_repo,
         include_private=include_private,
         initial_year=initial_year,
+        auto_start=(initial_year is not None),
         parent=mw,
     )
     ws.albums_modified.connect(lambda: mw._mark_nav_dirty("albums") if hasattr(mw, "_mark_nav_dirty") else None)
+    ws.view_in_gallery_requested.connect(lambda target: _open_year_in_review_slide_in_gallery(mw, target))
     mw.open_create_workspace(ws)
     return ws
 
@@ -753,3 +846,372 @@ def close_import_workspace(mw: Any) -> None:
     if hasattr(mw.ribbon, "set_import_ribbon_mode"):
         mw.ribbon.set_import_ribbon_mode(False)
     mw.show_grid_view()
+
+# Consolidated albums, compare & duplicate finder view openers
+
+def open_albums_view(self, section: str = "all") -> None:
+    """Opens the visual Albums & Smart Albums directory view (all, my, or smart)."""
+    sec = section if section in ("all", "my", "smart") else "all"
+    label = "My Albums" if sec == "my" else ("Smart Albums" if sec == "smart" else "Albums")
+    self._restore_docks_after_batch_people()
+    self._active_map_media_ids = None
+    self.grid_view.set_person_header(None)
+    self.card_delegate.set_face_crop_person_id(None)
+    av = self.albums_view
+    av.repo.set_include_private(bool(getattr(self.catalog_repo, "include_private", False)))
+    self.central_stack.setCurrentWidget(av)
+    self.ribbon.set_active_mode("albums")
+    from src.ui.batch_people_zoom_helpers import enter_albums_zoom; enter_albums_zoom(self)
+    av.set_section_filter(sec)
+    av.refresh()
+    self.scope_bar.set_scope_label(label)
+    self.ribbon.set_scope_label(label)
+    self._update_status_counts()
+    if not self._is_navigating_history:
+        self._push_nav_state({"view": "albums_view", "section": sec})
+
+
+def open_compare_view(self, media_ids: list[int] | None = None) -> None:
+    """Open the Multi-Photo Compare / Light Table view for the selected or active grid photos."""
+    ids = list(media_ids) if media_ids is not None else self.grid_view.selected_media_ids()
+    if not ids:
+        return
+    if len(ids) == 1:
+        members = self.catalog_repo.get_stack_member_ids(int(ids[0]))
+        if len(members) > 1:
+            ids = members
+
+    photo_ids: list[int] = []
+    video_ids: list[int] = []
+    for mid in ids:
+        try:
+            det = self.catalog_repo.get_media_detail(int(mid))
+            if det and bool(det.get("is_video")):
+                video_ids.append(int(mid))
+            else:
+                photo_ids.append(int(mid))
+        except Exception:
+            photo_ids.append(int(mid))
+
+    if not photo_ids:
+        QMessageBox.information(
+            self,
+            "Compare Mode",
+            "Compare Mode is only available for photos and cannot compare video files.\n\nPlease select one or more photos.",
+        )
+        return
+
+    all_grid_ids = [
+        int(r.id)
+        for r in getattr(self.catalog_model, "_records", [])
+        if getattr(r, "id", None) is not None and not bool(getattr(r, "is_video", 0))
+    ]
+    self.left_nav_dock.setVisible(False)
+    self.right_tag_dock.setVisible(False)
+    if hasattr(self, "bottom_dock") and getattr(self, "_active_create_workspace", None) is None:
+        self.bottom_dock.hide()
+    theme_name = getattr(self, "current_theme", "wlpg_aero")
+    self.compare_view.bind_repositories(self.catalog_repo, self.thumb_repo)
+    self.compare_view.apply_theme_mode(theme_name)
+    self.compare_view.open_media_ids(photo_ids, all_grid_ids=all_grid_ids, repo=self.catalog_repo, thumb_repo=self.thumb_repo)
+    self.central_stack.setCurrentWidget(self.compare_view)
+    self.ribbon.set_active_mode("compare")
+    if video_ids:
+        self.show_status_message(
+            f"Skipped {len(video_ids)} video file(s) — Compare Mode compares photos only.",
+            4500,
+        )
+    if hasattr(self.ribbon, "btn_cmp_lock_sync"):
+        self.ribbon.btn_cmp_lock_sync.setChecked(self.compare_view.lock_sync)
+    if hasattr(self.ribbon, "btn_cmp_peaking"):
+        self.ribbon.btn_cmp_peaking.setChecked(self.compare_view.focus_peaking)
+    if hasattr(self.ribbon, "btn_cmp_clipping"):
+        self.ribbon.btn_cmp_clipping.setChecked(self.compare_view.clipping_warnings)
+    if hasattr(self.ribbon, "btn_cmp_auto_advance"):
+        self.ribbon.btn_cmp_auto_advance.setChecked(self.compare_view.auto_advance)
+    from src.ui.secondary_view_factory import sync_compare_ribbon_controls
+
+    sync_compare_ribbon_controls(self)
+    if hasattr(self.ribbon, "btn_cmp_tag_pane"):
+        self.ribbon.btn_cmp_tag_pane.blockSignals(True)
+        self.ribbon.btn_cmp_tag_pane.setChecked(False)
+        self.ribbon.btn_cmp_tag_pane.blockSignals(False)
+    self._on_compare_focused_media_changed(self.compare_view.focused_media_id())
+    self.compare_view.setFocus()
+
+
+def _on_compare_closed(self, winner_id: Any = None) -> None:
+    if getattr(self, "_compare_return_to_duplicates", False) and getattr(self, "_duplicate_finder_view", None) is not None:
+        self._compare_return_to_duplicates = False
+        self.left_nav_dock.setVisible(False)
+        self.right_tag_dock.setVisible(False)
+        self.central_stack.setCurrentWidget(self.duplicate_finder_view)
+        self.ribbon.set_active_mode("duplicates")
+        if hasattr(self.ribbon, "btn_dup_tag_pane"):
+            self.ribbon.btn_dup_tag_pane.blockSignals(True)
+            self.ribbon.btn_dup_tag_pane.setChecked(self.right_tag_dock.isVisible())
+            self.ribbon.btn_dup_tag_pane.blockSignals(False)
+        self.setWindowTitle("Find Duplicates & Bursts - Essentials Photo Gallery")
+        from src.ui.batch_people_zoom_helpers import enter_duplicates_zoom; enter_duplicates_zoom(self)
+        self._update_status_counts()
+        return
+    self.left_nav_dock.setVisible(True)
+    self.right_tag_dock.setVisible(True)
+    self.show_grid_view()
+    if winner_id is not None and hasattr(self.grid_view, "select_media_id"):
+        try:
+            self.grid_view.select_media_id(int(winner_id))
+        except Exception:
+            pass
+
+
+def show_duplicate_finder_view(self) -> None:
+    """Switches central stack to integrated duplicate & burst finder view."""
+    if self._is_active_lazy_view("_duplicate_finder_view"):
+        return
+
+    # Save previous docks visibility
+    self._nav_dock_was_visible = self.left_nav_dock.isVisible()
+    self._tag_dock_was_visible = self.right_tag_dock.isVisible()
+    self.left_nav_dock.hide()
+    self.right_tag_dock.hide()
+    if hasattr(self, "bottom_dock") and self.bottom_dock is not None:
+        self.bottom_dock.hide()
+
+    # Switch view immediately so the user always sees the Duplicate Finder
+    dup_view = self.duplicate_finder_view
+    if dup_view is not None:
+        dup_view.set_use_ribbon_mode(True)
+        self.central_stack.setCurrentWidget(dup_view)
+        self.ribbon.set_active_mode("duplicates")
+        if hasattr(self.ribbon, "set_duplicates_view_mode"):
+            self.ribbon.set_duplicates_view_mode(getattr(dup_view, "_view_mode", "focus"))
+        if hasattr(self.ribbon, "btn_dup_tag_pane"):
+            self.ribbon.btn_dup_tag_pane.blockSignals(True)
+            self.ribbon.btn_dup_tag_pane.setChecked(self.right_tag_dock.isVisible())
+            self.ribbon.btn_dup_tag_pane.blockSignals(False)
+        self.setWindowTitle("Find Duplicates & Bursts - Essentials Photo Gallery")
+
+    records = getattr(self.catalog_model, "_records", None) if hasattr(self, "catalog_model") else None
+    sel_ids = set(self.grid_view.selected_media_ids() or ())
+    sel_records = (
+        [r for r in (records or []) if (r.get("id") if isinstance(r, dict) else getattr(r, "id", None)) in sel_ids]
+        if (sel_ids and records)
+        else None
+    )
+
+    active_folder_path: str | None = None
+    fid = getattr(self.left_nav_dock, "_folder_id", None)
+    if fid is not None:
+        try:
+            folder_id_val = int(fid[0]) if isinstance(fid, (tuple, list)) else int(fid)
+            folder_info = self.catalog_repo.get_folder_by_id(folder_id_val)
+            if folder_info:
+                active_folder_path = folder_info.get("path")
+        except Exception as e:
+            logger.debug(f"Could not resolve active folder path for duplicate finder: {e}")
+
+    if getattr(self, "_duplicate_finder_view", None) is not None:
+        try:
+            dup_view.set_media_records(
+                records=records,
+                selected_records=sel_records,
+                current_folder=active_folder_path,
+            )
+            dup_view.apply_theme_mode(getattr(self, "current_theme", "wlpg_aero"))
+            dup_view.ensure_workspace_visible()
+            from src.ui.batch_people_zoom_helpers import enter_duplicates_zoom; enter_duplicates_zoom(self)
+            self._update_status_counts()
+        except Exception as e:
+            logger.error(f"Error initializing duplicate finder view: {e}")
+
+
+def _apply_nav_state(self, state: dict[str, Any]) -> None:
+    """Applies a view/filter navigation state restored from the history stack."""
+    self._is_navigating_history = True
+    try:
+        view = state.get("view", "grid")
+        if (
+            self._is_active_lazy_view("_batch_people_view")
+            and view not in ("batch_people", "viewer")
+        ):
+            self._restore_docks_after_batch_people()
+            if getattr(self, "_batch_people_modified", False):
+                self._batch_people_modified = False
+                self.refresh_people_navigation_and_autocomplete()
+        if view == "people_directory":
+            if self._is_active_lazy_view("_media_viewer"):
+                self.show_grid_view()
+            self._active_map_media_ids = None
+            self.grid_view.set_person_header(None)
+            self.card_delegate.set_face_crop_person_id(None)
+            from src.ui.main_window_nav_helpers import clear_filters_for_people_directory
+
+            clear_filters_for_people_directory(self)
+            pdv = self.people_directory_view
+            self.central_stack.setCurrentWidget(pdv)
+            pdv.refresh_directory()
+            self.scope_bar.set_scope_label("People directory")
+            self.ribbon.set_scope_label("People")
+        elif view == "timeline":
+            from src.ui.main_window_nav_helpers import apply_timeline_nav_state
+            apply_timeline_nav_state(self, state, ensure_timeline_view)
+        elif view == "category_grid":
+            from src.ui.main_window_nav_helpers import apply_category_grid_nav_state
+            apply_category_grid_nav_state(self, state, ensure_category_grid_view)
+        elif view == "albums_view":
+            if self._is_active_lazy_view("_media_viewer"):
+                self.show_grid_view()
+            self._active_map_media_ids = None
+            self.grid_view.set_person_header(None)
+            self.card_delegate.set_face_crop_person_id(None)
+            sec = state.get("section", "all")
+            label = "My Albums" if sec == "my" else ("Smart Albums" if sec == "smart" else "Albums")
+            av = self.albums_view
+            self.central_stack.setCurrentWidget(av)
+            self.ribbon.set_active_mode("albums")
+            av.set_section_filter(sec)
+            av.refresh()
+            self.scope_bar.set_scope_label(label)
+            self.ribbon.set_scope_label(label)
+        elif view == "unnamed_person":
+            if self._is_active_lazy_view("_media_viewer"):
+                self.show_grid_view()
+            face_ids = state.get("face_ids", [])
+            thumb_blob = state.get("thumb_blob")
+            mids = state.get("media_ids", [])
+            self._active_map_media_ids = set(mids) if mids else None
+            self._active_map_location_label = None
+            self._active_special_people_filter = "unnamed_person"
+            self._active_special_people_label = "Unnamed person"
+            self.central_stack.setCurrentWidget(self.grid_view)
+            self.ribbon.set_active_mode("grid")
+            self.person_header_bar.load_unnamed_person(face_ids, thumb_blob, photo_count=len(mids))
+            self.grid_view.person_header_bar.show()
+            self.grid_view._update_top_bars_geometry()
+            self.scope_bar.set_scope_label("People to Name")
+            self.ribbon.set_scope_label("People")
+            self._update_scope_bar_visibility()
+            self.rebuild_and_run_query()
+        elif view == "viewer":
+            mid = state.get("media_id")
+            if mid is not None:
+                self.open_single_viewer(mid)
+        elif view == "grid_special_people":
+            if self._is_active_lazy_view("_media_viewer"):
+                self.show_grid_view()
+            self._active_map_media_ids = set(state.get("media_ids", []))
+            if self.central_stack.currentWidget() != self.grid_view:
+                self.central_stack.setCurrentWidget(self.grid_view)
+                self.ribbon.set_active_mode("grid")
+            self.grid_view.set_person_header(None)
+            self.card_delegate.set_face_crop_person_id(None)
+            kind = state.get("special_filter", "")
+            lbl = {
+                "all_people": "All tagged or detected",
+                "detected_untagged": "All detected but not tagged",
+                "untagged": "Not tagged or detected",
+            }.get(kind, "People")
+            self._active_special_people_filter = kind
+            self._active_special_people_label = lbl
+            folder_name = self.left_nav_dock.selected_folder_name()
+            self.scope_bar.set_scope_label(f"Folder: {folder_name}" if folder_name else None)
+            self.ribbon.set_scope_label(lbl)
+            self._update_scope_bar_visibility()
+            self.rebuild_and_run_query()
+        elif view == "batch_people":
+            if self._is_active_lazy_view("_media_viewer"):
+                if self.media_viewer.has_unsaved_adjustments():
+                    self.media_viewer.save_current_image_with_backup()
+                    self.rebuild_and_run_query()
+                self.media_viewer.release_video_source()
+            self.open_batch_people_view(person_id=state.get("person_id"))
+        elif view == "map":
+            if self._is_active_lazy_view("_media_viewer"):
+                self.show_grid_view()
+            self.show_map_view()
+        elif view == "grid_map_selection":
+            if self._is_active_lazy_view("_media_viewer"):
+                self.show_grid_view()
+            mids = state.get("media_ids", [])
+            loc_label = state.get("location_label", "")
+            self._active_map_media_ids = list(mids)
+            self._active_map_location_label = loc_label
+            filt = state.get("filter")
+            if isinstance(filt, dict):
+                self.left_nav_dock.restore_filter_state(filt)
+                selected_pids = filt.get("person_ids", ())
+                self.grid_view.set_person_header(selected_pids[0] if len(selected_pids) == 1 else None)
+                if len(selected_pids) != 1:
+                    self.card_delegate.set_face_crop_person_id(None)
+            if self.central_stack.currentWidget() != self.grid_view:
+                self.central_stack.setCurrentWidget(self.grid_view)
+                self.ribbon.set_active_mode("grid")
+            self._update_scope_bar_visibility()
+            self.rebuild_and_run_query()
+        elif view == "grid_map_bbox":
+            if self._is_active_lazy_view("_media_viewer"):
+                self.show_grid_view()
+            bbox = state.get("bbox")
+            loc_label = state.get("location_label", "")
+            self._active_bbox = bbox
+            self._active_map_media_ids = None
+            self._active_map_location_label = loc_label
+            filt = state.get("filter")
+            if isinstance(filt, dict):
+                self.left_nav_dock.restore_filter_state(filt)
+                selected_pids = filt.get("person_ids", ())
+                self.grid_view.set_person_header(selected_pids[0] if len(selected_pids) == 1 else None)
+                if len(selected_pids) != 1:
+                    self.card_delegate.set_face_crop_person_id(None)
+            if self.central_stack.currentWidget() != self.grid_view:
+                self.central_stack.setCurrentWidget(self.grid_view)
+                self.ribbon.set_active_mode("grid")
+            self._update_scope_bar_visibility()
+            self.rebuild_and_run_query()
+        elif view == "grid_subject":
+            if self._is_active_lazy_view("_media_viewer"):
+                self.show_grid_view()
+            self._active_map_media_ids = None
+            self._active_special_people_filter = None
+            self._active_special_people_label = None
+            self._active_subject_ids = list(state.get("media_ids") or ())
+            self._active_subject_label = str(state.get("label") or "")
+            if self.central_stack.currentWidget() != self.grid_view:
+                self.central_stack.setCurrentWidget(self.grid_view)
+                self.ribbon.set_active_mode("grid")
+            self.grid_view.set_person_header(None)
+            self.card_delegate.set_face_crop_person_id(None)
+            self.scope_bar.set_scope_label(f"Subject: {self._active_subject_label}" if self._active_subject_label else "Subjects")
+            self.ribbon.set_scope_label(self._active_subject_label or "Subjects")
+            self._update_scope_bar_visibility()
+            self.rebuild_and_run_query()
+        else:
+            # Standard grid view (view == "grid" or legacy filter dict)
+            if self._is_active_lazy_view("_media_viewer"):
+                self.show_grid_view()
+            self._active_map_media_ids = None
+            self._active_special_people_filter = None
+            self._active_special_people_label = None
+            self._active_subject_ids = None
+            self._active_subject_label = ""
+            filt = state.get("filter", state)
+            self.left_nav_dock.restore_filter_state(filt)
+            if self.central_stack.currentWidget() != self.grid_view:
+                self.central_stack.setCurrentWidget(self.grid_view)
+                self.ribbon.set_active_mode("grid")
+            selected_pids = filt.get("person_ids", ())
+            if len(selected_pids) == 1:
+                self.grid_view.set_person_header(selected_pids[0])
+            else:
+                self.grid_view.set_person_header(None)
+                self.card_delegate.set_face_crop_person_id(None)
+            folder_name = self.left_nav_dock.selected_folder_name()
+            scope_desc = f"Folder: {folder_name}" if folder_name else ""
+            self.scope_bar.set_scope_label(scope_desc)
+            self.ribbon.set_scope_label(scope_desc or "All photos and videos")
+            self._update_scope_bar_visibility()
+            self.rebuild_and_run_query()
+    finally:
+        self._is_navigating_history = False
+        self._update_nav_buttons()

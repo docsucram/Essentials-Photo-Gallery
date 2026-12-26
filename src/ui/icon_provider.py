@@ -369,6 +369,59 @@ def _render_fluent_smart_album_icon(minimal: bool = False) -> QIcon:
     return icon
 
 
+def _render_fluent_html_story_icon(minimal: bool = False) -> QIcon:
+    """Draw a crisp browser/story frame with a play triangle and </> badge for HTML story export."""
+    icon = QIcon()
+    stroke = QColor("#334155" if minimal else "#0F4C81")
+    accent = QColor("#525252" if minimal else "#0078D4")
+    play_col = QColor("#334155" if minimal else "#E11D64")
+    for s in (16, 20, 24, 32, 48):
+        pm = QPixmap(s, s)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        # Browser card outline
+        card_r = QRectF(s * 0.10, s * 0.14, s * 0.72, s * 0.62)
+        p.setPen(QPen(stroke, max(1.1, s * 0.06)))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(card_r, s * 0.08, s * 0.08)
+        # Top window bar
+        bar_r = QRectF(s * 0.10, s * 0.14, s * 0.72, s * 0.16)
+        p.setPen(Qt.NoPen)
+        p.setBrush(accent)
+        p.drawRoundedRect(bar_r, s * 0.07, s * 0.07)
+        p.drawRect(QRectF(s * 0.10, s * 0.22, s * 0.72, s * 0.08))
+        # Tiny window dots
+        p.setBrush(QColor("#FFFFFF"))
+        dr = max(0.8, s * 0.025)
+        for dx in (0.19, 0.27, 0.35):
+            p.drawEllipse(QPointF(s * dx, s * 0.22), dr, dr)
+        # Center story play triangle
+        p.setBrush(play_col)
+        p.drawPolygon(QPolygonF([
+            QPointF(s * 0.38, s * 0.39),
+            QPointF(s * 0.38, s * 0.63),
+            QPointF(s * 0.58, s * 0.51),
+        ]))
+        # Bottom-right </> code badge
+        badge = QRectF(s * 0.46, s * 0.60, s * 0.46, s * 0.28)
+        p.setPen(QPen(QColor("#FFFFFF"), max(1.0, s * 0.04)))
+        p.setBrush(accent)
+        p.drawRoundedRect(badge, s * 0.08, s * 0.08)
+        p.setPen(QPen(QColor("#FFFFFF"), max(1.1, s * 0.055), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        # '<' chevron
+        p.drawLine(QPointF(s * 0.60, s * 0.68), QPointF(s * 0.53, s * 0.74))
+        p.drawLine(QPointF(s * 0.53, s * 0.74), QPointF(s * 0.60, s * 0.80))
+        # '/' slash
+        p.drawLine(QPointF(s * 0.71, s * 0.66), QPointF(s * 0.67, s * 0.82))
+        # '>' chevron
+        p.drawLine(QPointF(s * 0.78, s * 0.68), QPointF(s * 0.85, s * 0.74))
+        p.drawLine(QPointF(s * 0.85, s * 0.74), QPointF(s * 0.78, s * 0.80))
+        p.end()
+        icon.addPixmap(pm)
+    return icon
+
+
 def get_icon(kind: str, size: int = 20, color_override: str | None = None) -> QIcon:
     """
     Returns a cached high-DPI QIcon for the given action/kind, tailored to the active icon theme.
@@ -398,6 +451,8 @@ def get_icon(kind: str, size: int = 20, color_override: str | None = None) -> QI
         icon = _render_fluent_lock_zoom_icon(tint)
     if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal") and kind == "save_smart_album":
         icon = _render_fluent_smart_album_icon(minimal=(_CURRENT_ICON_THEME == "minimal"))
+    if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal") and kind == "export_html_story":
+        icon = _render_fluent_html_story_icon(minimal=(_CURRENT_ICON_THEME == "minimal"))
 
     # Fluent Theme via QtAwesome
     if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal"):

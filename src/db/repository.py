@@ -468,6 +468,9 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 ),
             )
             folder_id = int(cur.fetchone()[0])
+            if parent_id is None and _os.path.isdir(norm_path):
+                from src.db.folder_tree_ops import stamp_folder_volume_identity
+                stamp_folder_volume_identity(conn, folder_id, norm_path)
             conn.commit()
             return folder_id
 
@@ -530,6 +533,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                    COALESCE(f.scan_ocr, 0) AS scan_ocr,
                    COALESCE(f.scan_semantic, 1) AS scan_semantic,
                    COALESCE(f.is_private, 0) AS is_private,
+                   COALESCE(f.volume_offline, 0) AS volume_offline,
+                   f.volume_guid, f.volume_serial, f.volume_label,
                    COALESCE(f.ocr_scanned_count, 0) AS ocr_scanned_count
             FROM folders f
             WHERE {clause}
@@ -613,6 +618,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                    COALESCE(f.scan_semantic, 1) AS scan_semantic,
                    COALESCE(f.is_private, 0) AS is_private,
                    COALESCE(f.volume_offline, 0) AS volume_offline,
+                   f.volume_guid, f.volume_serial, f.volume_label,
                    COALESCE(f.ocr_scanned_count, 0) AS ocr_scanned_count,
                    COALESCE(mc.media_count, 0) AS media_count
             FROM folders f
@@ -1019,10 +1025,29 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
     def relocate_folder_tree(
         self, folder_id: int, new_root_path: str, *, require_exists: bool = True
     ) -> int:
-        from src.db.folder_tree_ops import relocate_folder_tree_paths
-        return relocate_folder_tree_paths(
+        from src.db.folder_tree_ops import relocate_folder_tree_paths, stamp_folder_volume_identity
+        cnt = relocate_folder_tree_paths(
             self.engine, folder_id, new_root_path, require_exists=require_exists
         )
+        if cnt > 0:
+            with self.engine.write_lock:
+                c = self.engine.catalog_conn()
+                stamp_folder_volume_identity(c, folder_id, new_root_path)
+                c.commit()
+        return cnt
+
+    def stamp_folder_volume_identity(self, folder_id: int, path: str, volume_info: Any = None) -> bool:
+        from src.db.folder_tree_ops import stamp_folder_volume_identity as _stamp
+        with self.engine.write_lock:
+            c = self.engine.catalog_conn()
+            ok = _stamp(c, folder_id, path, volume_info=volume_info)
+            c.commit()
+        return ok
+
+    def auto_relink_offline_roots_by_volume(self, mounted_volumes: Sequence[Any] | None = None, *, path_exists_fn: Any = None) -> list[dict[str, Any]]:
+        import os as _os
+        from src.db.folder_tree_ops import auto_relink_offline_roots_by_volume as _relink
+        return _relink(self.engine, mounted_volumes=mounted_volumes, path_exists_fn=(path_exists_fn or _os.path.isdir))
 
     def check_relocate_target_matches(
         self, folder_id: int, new_root_path: str, sample_limit: int = 50
@@ -7178,7 +7203,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         conn = self.engine.catalog_conn()
         row = conn.execute(
             """
-            SELECT m.*, f.path AS folder_path, f.name AS folder_name, COALESCE(f.volume_offline, 0) AS volume_offline
+            SELECT m.*, f.path AS folder_path, f.name AS folder_name, COALESCE(f.volume_offline, 0) AS volume_offline, f.volume_label AS volume_label
             FROM media m
             JOIN folders f ON f.id = m.folder_id
             WHERE m.id = ?;

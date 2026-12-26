@@ -39,6 +39,7 @@
 - **Flat single-level bullets above the fold:** Keep **What's New** and **Improvements & Fixes** strictly as flat, single-level bullet lists (matching `v0.22.0` / `v0.21.0`) — no nested/indented sub-bullets above `<details>`.
 - Put all code-level, schema, module, and implementation details inside `<details><summary>Full Technical Changelog</summary>` so the About dialog's *"Show full technical changelog"* toggle separates user notes from developer notes cleanly.
 - Keep `<details>` technical changelogs in `RELEASES.md` concise and state-based (net technical changes since the previous release, grouped by subsystem). Consolidate into existing subsystem bullets instead of appending "Pass 1/2/3" history, superseded intermediate steps, LOC/ratchet counts, boilerplate threading flags, or individual test/fixture names; refresh the release intro paragraph whenever headline features change.
+- Update `docs/ARCHITECTURE.md` (Section 1 directory/module map) whenever adding, renaming, or removing modules under `src/`, keeping each entry concise and present-tense.
 - Write concise, present-tense docstrings and comments describing what a module currently does using **Essentials Photo Gallery**; never reference `PhotoGallery64`, `SPEC.md`, `docs/reference_ui/`, or `"clone of / modeled on WLPG"`.
 
 ## Release & CI/CD

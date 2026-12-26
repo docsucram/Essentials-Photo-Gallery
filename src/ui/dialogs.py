@@ -575,6 +575,7 @@ class AppSettingsDialog(QDialog):
         # Card 4: Updates
         from src.version import (
             AUTO_UPDATE_CHECK_KEY,
+            DEFAULT_UPDATE_FREQUENCY,
             get_update_check_frequency,
         )
 
@@ -602,12 +603,14 @@ class AppSettingsDialog(QDialog):
         h_upd.addWidget(lbl_upd_freq)
 
         self.cmb_update_frequency = QComboBox(grp_updates)
+        self.cmb_update_frequency.addItem("Every startup", "startup")
         self.cmb_update_frequency.addItem("Once per day", "daily")
         self.cmb_update_frequency.addItem("Once per week", "weekly")
         self.cmb_update_frequency.addItem("Once per month", "monthly")
         cur_freq = get_update_check_frequency()
         freq_idx = self.cmb_update_frequency.findData(cur_freq)
-        self.cmb_update_frequency.setCurrentIndex(freq_idx if freq_idx >= 0 else 1)
+        fallback_idx = self.cmb_update_frequency.findData(DEFAULT_UPDATE_FREQUENCY)
+        self.cmb_update_frequency.setCurrentIndex(freq_idx if freq_idx >= 0 else max(0, fallback_idx))
         self.cmb_update_frequency.setEnabled(self.chk_auto_check_updates.isChecked())
         self.cmb_update_frequency.setToolTip(
             "Choose how often Photo Gallery checks for updates when starting up (default: once per week)."

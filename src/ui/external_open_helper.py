@@ -8,6 +8,8 @@ open directly in SingleMediaViewer with zero DB writes and full sibling Next/Pre
 
 from __future__ import annotations
 
+import sys
+
 import logging
 import os
 from pathlib import Path
@@ -331,3 +333,211 @@ def open_file_on_startup_safe(win: Any, file_path: Path | str) -> bool:
     win._external_standalone_index = idx
     win._external_standalone_dir = target_file.parent
     return load_external_standalone_index(win, idx)
+
+# Consolidated desktop/Explorer/Properties/Open-With handlers
+
+def set_desktop_background_for_media(self, media_id: int) -> bool:
+    """Sets the selected media file as the Windows desktop wallpaper."""
+    try:
+        detail = self.catalog_repo.get_media_detail(media_id)
+        fpath = Path(detail["folder_path"]) / str(detail["filename"])
+        if not fpath.exists():
+            return False
+        import sys
+        if sys.platform == "win32":
+            import ctypes
+            SPI_SETDESKWALLPAPER = 20
+            SPIF_UPDATEINIFILE = 1
+            SPIF_SENDWININICHANGE = 2
+            ctypes.windll.user32.SystemParametersInfoW(
+                SPI_SETDESKWALLPAPER,
+                0,
+                str(fpath.resolve()),
+                SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE,
+            )
+            self.show_status_message(f"✓ Set '{fpath.name}' as desktop background", 3500)
+            return True
+    except Exception as e:
+        self.show_status_message(f"⚠ Could not set desktop background: {e}", 4500)
+    return False
+
+
+def open_file_location_for_media(self, media_id: int) -> bool:
+    """Reveals the media file in Windows Explorer with the item selected."""
+    try:
+        detail = self.catalog_repo.get_media_detail(media_id)
+        fpath = Path(detail["folder_path"]) / str(detail["filename"])
+        if not fpath.exists():
+            return False
+        import os, subprocess, sys
+        norm = os.path.normpath(str(fpath.resolve()))
+        if sys.platform == "win32":
+            subprocess.Popen(f'explorer.exe /select,"{norm}"')
+        else:
+            subprocess.Popen(["xdg-open", str(fpath.parent.resolve())])
+        return True
+    except Exception as e:
+        self.show_status_message(f"⚠ Could not open file location: {e}", 4500)
+    return False
+
+
+def open_folder_in_explorer(self, folder_path: str) -> bool:
+    """Opens the given directory in Windows File Explorer (or OS file manager)."""
+    try:
+        raw = (folder_path or "").strip()
+        if not raw:
+            return False
+        target = Path(raw)
+        if not target.is_dir():
+            self.show_status_message("⚠ Folder no longer exists on disk.", 4500)
+            return False
+        import os, subprocess, sys
+        norm = os.path.normpath(str(target.resolve()))
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer.exe", norm])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", norm])
+        else:
+            subprocess.Popen(["xdg-open", norm])
+        return True
+    except Exception as e:
+        self.show_status_message(f"⚠ Could not open folder: {e}", 4500)
+    return False
+
+
+def open_file_properties(self, media_id: int | None = None) -> bool:
+    """Opens native Windows File Properties dialog on the 'Details' tab for the specified or selected media item."""
+    try:
+        if media_id is None or isinstance(media_id, bool):
+            mv = getattr(self, "_media_viewer", None)
+            if getattr(self, "is_viewer_mode", False) and mv is not None:
+                media_id = getattr(mv, "current_media_id", None)
+            elif hasattr(self, "grid_view"):
+                sel = self.grid_view.selected_media_ids()
+                media_id = sel[0] if sel else None
+            else:
+                media_id = None
+
+        if media_id is None:
+            return False
+
+        detail = self.catalog_repo.get_media_detail(int(media_id))
+        if not detail or not detail.get("folder_path") or not detail.get("filename"):
+            return False
+
+        fpath = Path(detail["folder_path"]) / str(detail["filename"])
+        if not fpath.exists():
+            return False
+
+        from src.ui.exiftool_enrichment_helper import open_properties_dialog
+        return open_properties_dialog(self, fpath, detail)
+    except Exception as e:
+        logger.error("Could not open file properties: %s", e)
+        return False
+
+
+def open_with_app_for_media(self, media_id: int, app_choice: str = "default") -> bool:
+    """Opens the media file with the chosen app, system default viewer, or Windows Open With dialog."""
+    try:
+        detail = self.catalog_repo.get_media_detail(media_id)
+        fpath = Path(detail["folder_path"]) / str(detail["filename"])
+        if not fpath.exists():
+            return False
+        import subprocess
+        import sys
+        import ctypes
+        if app_choice == "choose":
+            if sys.platform == "win32":
+                try:
+                    class _OPENASINFO(ctypes.Structure):
+                        _fields_ = [
+                            ("pcszFile", ctypes.c_wchar_p),
+                            ("pcszClass", ctypes.c_wchar_p),
+                            ("oaifInFlags", ctypes.c_int),
+                        ]
+
+                    # OAIF_ALLOW_REGISTRATION (0x1) | OAIF_EXEC (0x4) = 0x5
+                    info = _OPENASINFO(str(fpath.resolve()), None, 0x5)
+                    hwnd = int(self.winId()) if hasattr(self, "winId") else 0
+                    ctypes.windll.shell32.SHOpenWithDialog(hwnd, ctypes.byref(info))
+                    return True
+                except Exception:
+                    pass
+                try:
+                    subprocess.Popen(["rundll32.exe", "shell32.dll,OpenAs_RunDLL", str(fpath.resolve())])
+                    return True
+                except Exception:
+                    pass
+                hwnd = int(self.winId()) if hasattr(self, "winId") else 0
+                ctypes.windll.shell32.OpenAs_RunDLLW(hwnd, 0, f'"{str(fpath.resolve())}"', 1)
+                return True
+            else:
+                subprocess.Popen(["xdg-open", str(fpath.resolve())])
+                return True
+        elif app_choice == "default":
+            if sys.platform == "win32":
+                os.startfile(str(fpath.resolve()))
+            else:
+                subprocess.Popen(["xdg-open", str(fpath.resolve())])
+            return True
+        else:
+            if app_choice.startswith("progid:") and sys.platform == "win32":
+                progid = app_choice[len("progid:"):]
+                try:
+                    class _SHELLEXECUTEINFO(ctypes.Structure):
+                        _fields_ = [
+                            ("cbSize", ctypes.c_uint32),
+                            ("fMask", ctypes.c_uint32),
+                            ("hwnd", ctypes.c_void_p),
+                            ("lpVerb", ctypes.c_wchar_p),
+                            ("lpFile", ctypes.c_wchar_p),
+                            ("lpParameters", ctypes.c_wchar_p),
+                            ("lpDirectory", ctypes.c_wchar_p),
+                            ("nShow", ctypes.c_int),
+                            ("hInstApp", ctypes.c_void_p),
+                            ("lpIDList", ctypes.c_void_p),
+                            ("lpClass", ctypes.c_wchar_p),
+                            ("hkeyClass", ctypes.c_void_p),
+                            ("dwHotKey", ctypes.c_uint32),
+                            ("hIcon", ctypes.c_void_p),
+                            ("hProcess", ctypes.c_void_p),
+                        ]
+
+                    sei = _SHELLEXECUTEINFO()
+                    sei.cbSize = ctypes.sizeof(_SHELLEXECUTEINFO)
+                    sei.fMask = 0x00000001  # SEE_MASK_CLASSNAME
+                    sei.hwnd = int(self.winId()) if hasattr(self, "winId") else None
+                    sei.lpVerb = "open"
+                    sei.lpFile = str(fpath.resolve())
+                    sei.lpClass = progid
+                    sei.nShow = 1  # SW_SHOWNORMAL
+                    if ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
+                        return True
+                except Exception:
+                    pass
+            from src.ui.grid_view import resolve_windows_app_path
+            resolved = resolve_windows_app_path(app_choice)
+            if resolved:
+                subprocess.Popen([resolved, str(fpath.resolve())])
+                return True
+            elif "photos" in app_choice.lower() and sys.platform == "win32":
+                ps_cmd = (
+                    f"$sh = New-Object -ComObject Shell.Application; "
+                    f"$folder = $sh.Namespace('{str(fpath.parent.resolve())}'); "
+                    f"$item = $folder.ParseName('{fpath.name}'); "
+                    f"$verb = $item.Verbs() | Where-Object {{ $_.Name -like '*Photos*' }} | Select-Object -First 1; "
+                    f"if ($verb) {{ $verb.DoIt() }}"
+                )
+                subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd])
+                return True
+            elif sys.platform == "win32":
+                res = ctypes.windll.shell32.ShellExecuteW(None, "open", app_choice, f'"{str(fpath.resolve())}"', None, 1)
+                if res > 32:
+                    return True
+
+        self.show_status_message(f"⚠ Could not launch application: {app_choice}", 4500)
+        return False
+    except Exception as e:
+        self.show_status_message(f"⚠ Open with error: {e}", 4500)
+        return False
+    return False

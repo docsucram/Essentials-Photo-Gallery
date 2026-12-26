@@ -74,6 +74,7 @@ SHORTCUT_CATALOG: list[tuple[str, str, str]] = [
     ("Editing & Files", "Ctrl+.", "Rotate Right (clockwise)"),
     ("Editing & Files", "Ctrl+S", "Save edits (backs up original to .OriginalFiles)"),
     ("Editing & Files", "Ctrl+Shift+S", "Save as copy..."),
+    ("Editing & Files", "Ctrl+Shift+Alt+C", "Copy resized photo to clipboard"),
     ("Editing & Files", "B (Hold)", "Compare with original unedited photo"),
     ("Editing & Files", "Ctrl+Z / Ctrl+Y", "Undo / Redo"),
     ("Editing & Files", "Ctrl+P", "Print selected photo(s)"),

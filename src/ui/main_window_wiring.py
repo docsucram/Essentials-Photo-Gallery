@@ -357,6 +357,10 @@ def connect_signals(mw: Any) -> None:
         mw._on_save_filter_as_smart_album_requested
     )
     mw.left_nav_dock.folder_options_requested.connect(mw.open_folder_manager)
+    if hasattr(mw.left_nav_dock, "folder_locate_requested"):
+        mw.left_nav_dock.folder_locate_requested.connect(
+            lambda fid, _fp, _fn: mw.open_folder_manager(fid or None)
+        )
     mw.left_nav_dock.private_mode_toggled.connect(mw.set_show_private_folders)
     if hasattr(mw.grid_view, "add_folder_requested"):
         mw.grid_view.add_folder_requested.connect(mw._prompt_and_add_folder)
@@ -630,6 +634,14 @@ def connect_signals(mw: Any) -> None:
 
     mw.sc_copy_edits = QShortcut(QKeySequence("Ctrl+Shift+C"), mw)
     mw.sc_copy_edits.activated.connect(mw.copy_edit_adjustments)
+
+    mw.sc_copy_resized = QShortcut(QKeySequence("Ctrl+Shift+Alt+C"), mw)
+    mw.sc_copy_resized.setContext(Qt.ShortcutContext.WindowShortcut)
+    def _on_copy_resized_shortcut() -> None:
+        from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+        if not isinstance(QApplication.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit)):
+            mw.copy_resized_to_clipboard()
+    mw.sc_copy_resized.activated.connect(_on_copy_resized_shortcut)
 
     mw.sc_paste_edits = QShortcut(QKeySequence("Ctrl+Shift+V"), mw)
     mw.sc_paste_edits.activated.connect(lambda: mw.paste_edit_adjustments(interactive=False))

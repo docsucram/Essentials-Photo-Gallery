@@ -62,23 +62,38 @@ def fetch_writable_dirty_media_ids(
     allow_raw = read_write_raw_sidecars_pref() if write_raw_sidecars is None else bool(write_raw_sidecars)
     et_avail = ExifToolService.is_available() if exiftool_available is None else bool(exiftool_available)
     ext_sql = JPEG_AND_RAW_EXT_SQL if allow_raw else JPEG_EXT_SQL
-    cond = f"(COALESCE(is_video, 0) = 0 AND width IS NOT NULL AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {ext_sql})"
+    cond = f"(COALESCE(m.is_video, 0) = 0 AND m.width IS NOT NULL AND LOWER(LTRIM(COALESCE(m.ext, ''), '.')) IN {ext_sql})"
     if et_avail:
-        cond = f"({cond} OR ((width IS NOT NULL OR COALESCE(is_video, 0) = 1) AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {EXIFTOOL_EXT_SQL}))"
+        cond = f"({cond} OR ((m.width IS NOT NULL OR COALESCE(m.is_video, 0) = 1) AND LOWER(LTRIM(COALESCE(m.ext, ''), '.')) IN {EXIFTOOL_EXT_SQL}))"
 
     non_writable_sql = WRITABLE_MEDIA_ROW_SQL if et_avail else _BASE_WRITABLE_MEDIA_ROW_SQL
     conn = engine.catalog_conn()
     has_non_writable = conn.execute(
-        f"SELECT 1 FROM media WHERE metadata_dirty = 1 AND NOT ({non_writable_sql}) LIMIT 1;"
+        f"SELECT 1 FROM media WHERE metadata_dirty = 1 AND COALESCE(is_missing, 0) = 0 AND NOT ({non_writable_sql}) LIMIT 1;"
     ).fetchone()
     if has_non_writable is not None:
         with engine.write_lock:
             conn.execute(
-                f"UPDATE media SET metadata_dirty = 0 WHERE metadata_dirty = 1 AND NOT ({non_writable_sql});"
+                f"""
+                UPDATE media SET metadata_dirty = 0
+                WHERE metadata_dirty = 1
+                  AND COALESCE(is_missing, 0) = 0
+                  AND folder_id IN (SELECT id FROM folders WHERE COALESCE(volume_offline, 0) = 0)
+                  AND NOT ({non_writable_sql});
+                """
             )
             conn.commit()
     rows = conn.execute(
-        f"SELECT id FROM media WHERE metadata_dirty = 1 AND {cond} LIMIT ?;",
+        f"""
+        SELECT m.id
+        FROM media m
+        JOIN folders f ON f.id = m.folder_id
+        WHERE m.metadata_dirty = 1
+          AND COALESCE(m.is_missing, 0) = 0
+          AND COALESCE(f.volume_offline, 0) = 0
+          AND {cond}
+        LIMIT ?;
+        """,
         (limit,),
     ).fetchall()
     return [int(r["id"]) for r in rows]
@@ -96,12 +111,20 @@ def count_writable_dirty_media(
     allow_raw = read_write_raw_sidecars_pref() if write_raw_sidecars is None else bool(write_raw_sidecars)
     et_avail = ExifToolService.is_available() if exiftool_available is None else bool(exiftool_available)
     ext_sql = JPEG_AND_RAW_EXT_SQL if allow_raw else JPEG_EXT_SQL
-    cond = f"(COALESCE(is_video, 0) = 0 AND width IS NOT NULL AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {ext_sql})"
+    cond = f"(COALESCE(m.is_video, 0) = 0 AND m.width IS NOT NULL AND LOWER(LTRIM(COALESCE(m.ext, ''), '.')) IN {ext_sql})"
     if et_avail:
-        cond = f"({cond} OR ((width IS NOT NULL OR COALESCE(is_video, 0) = 1) AND LOWER(LTRIM(COALESCE(ext, ''), '.')) IN {EXIFTOOL_EXT_SQL}))"
+        cond = f"({cond} OR ((m.width IS NOT NULL OR COALESCE(m.is_video, 0) = 1) AND LOWER(LTRIM(COALESCE(m.ext, ''), '.')) IN {EXIFTOOL_EXT_SQL}))"
 
     row = engine.catalog_conn().execute(
-        f"SELECT COUNT(*) AS cnt FROM media WHERE metadata_dirty = 1 AND {cond};"
+        f"""
+        SELECT COUNT(*) AS cnt
+        FROM media m
+        JOIN folders f ON f.id = m.folder_id
+        WHERE m.metadata_dirty = 1
+          AND COALESCE(m.is_missing, 0) = 0
+          AND COALESCE(f.volume_offline, 0) = 0
+          AND {cond};
+        """
     ).fetchone()
     return int(row["cnt"]) if row else 0
 
@@ -1202,6 +1225,12 @@ class DualDatabaseEngine:
             folder_cols = {r[1] for r in cur.execute("PRAGMA table_info(folders);").fetchall()}
             if "volume_offline" not in folder_cols:
                 cur.execute("ALTER TABLE folders ADD COLUMN volume_offline INTEGER NOT NULL DEFAULT 0;")
+            if "volume_guid" not in folder_cols:
+                cur.execute("ALTER TABLE folders ADD COLUMN volume_guid TEXT;")
+            if "volume_serial" not in folder_cols:
+                cur.execute("ALTER TABLE folders ADD COLUMN volume_serial TEXT;")
+            if "volume_label" not in folder_cols:
+                cur.execute("ALTER TABLE folders ADD COLUMN volume_label TEXT;")
             if "picasa_imported_mtime" not in folder_cols:
                 cur.execute("ALTER TABLE folders ADD COLUMN picasa_imported_mtime INTEGER;")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_folders_volume_offline ON folders(volume_offline);")

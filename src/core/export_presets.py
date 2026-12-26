@@ -55,6 +55,7 @@ class ExportPreset:
     naming_replace: str = ""
     naming_seq_start: int = 1
     naming_seq_digits: int = 3
+    zip_output: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this preset to a plain JSON-compatible dictionary."""
@@ -213,6 +214,7 @@ def _preset_from_dict(item: dict[str, Any], *, force_user: bool = True) -> Expor
         naming_replace=naming_replace,
         naming_seq_start=naming_seq_start,
         naming_seq_digits=naming_seq_digits,
+        zip_output=bool(item.get("zip_output", False)),
     )
 
 
@@ -302,6 +304,7 @@ def save_user_export_preset(
         naming_replace=str(getattr(preset, "naming_replace", "") or ""),
         naming_seq_start=_coerce_int(getattr(preset, "naming_seq_start", 1), 1, minimum=0, maximum=999999),
         naming_seq_digits=_coerce_int(getattr(preset, "naming_seq_digits", 3), 3, minimum=1, maximum=8),
+        zip_output=bool(getattr(preset, "zip_output", False)),
     )
 
     updated = False

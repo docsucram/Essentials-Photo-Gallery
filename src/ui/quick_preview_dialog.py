@@ -311,6 +311,16 @@ class QuickPreviewDialog(QDialog):
         self.lbl_fav_icon.hide()
         top_lay.addWidget(self.lbl_fav_icon)
 
+        self.lbl_offline_badge = QLabel("Offline preview", self._top_pill)
+        self.lbl_offline_badge.setObjectName("QuickPreviewOfflineBadge")
+        self.lbl_offline_badge.setStyleSheet(
+            "QLabel#QuickPreviewOfflineBadge { color: #FDE68A; background-color: rgba(180, 83, 9, 185); "
+            "border: 1px solid rgba(251, 191, 36, 160); border-radius: 8px; padding: 2px 8px; "
+            "font-size: 8.5pt; font-weight: 600; }"
+        )
+        self.lbl_offline_badge.hide()
+        top_lay.addWidget(self.lbl_offline_badge)
+
         # Floating bottom-center hint pill
         self._hint_pill = QFrame(self)
         self._hint_pill.setStyleSheet(
@@ -454,6 +464,10 @@ class QuickPreviewDialog(QDialog):
             self.setGeometry(screen.geometry())
 
         self._update_header()
+        is_offline = not path_obj.is_file()
+        self._is_offline_preview = is_offline
+        if hasattr(self, "lbl_offline_badge"):
+            self.lbl_offline_badge.setVisible(is_offline)
         pix = self._load_preview_pixmap(path_obj, fallback_pixmap, is_video=self._is_video)
         self._current_pixmap = pix
         self._position_floating_overlays()

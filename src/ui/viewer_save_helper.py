@@ -937,8 +937,7 @@ def update_revert_state(viewer: Any) -> None:
         viewer.current_recipe is not None and not viewer.current_recipe.is_default()
     ) or (can_undo and not top_is_revert)
     can_revert = has_backup or has_recipe_edits
-    if hasattr(viewer, "btn_revert"):
-        viewer.btn_revert.setEnabled(can_revert)
+    viewer.can_revert = bool(can_revert)
     try:
         mw = getattr(viewer, "main_window", None) or viewer.window()
         if hasattr(mw, "_update_revert_button_state"):
@@ -1107,3 +1106,78 @@ def revert_to_original(viewer: Any, backup_path: str | Path | None = None) -> bo
     viewer.undo_stack.push(cmd)
     viewer._prefetch_cache.invalidate(viewer.current_file_path)
     return True
+
+
+class RecipeUndoCommand(QUndoCommand):
+    """A lightweight command storing before and after PhotoAdjustmentRecipe states."""
+
+    def __init__(
+        self,
+        viewer: SingleMediaViewer,
+        before_recipe: PhotoAdjustmentRecipe,
+        after_recipe: PhotoAdjustmentRecipe,
+        description: str,
+        parent=None,
+    ) -> None:
+        super().__init__(description, parent)
+        self.viewer = viewer
+        self.before_recipe = before_recipe.copy()
+        self.after_recipe = after_recipe.copy()
+        self._first_redo = True
+
+    def undo(self) -> None:
+        was_crop = (self.after_recipe.crop_rect != self.before_recipe.crop_rect)
+        self.viewer.current_recipe = self.before_recipe.copy()
+        self.viewer._render_current_recipe()
+        if was_crop:
+            self.viewer.set_zoom_mode("fit")
+        self.viewer.recipe_changed.emit(self.viewer.current_recipe)
+
+    def redo(self) -> None:
+        if self._first_redo:
+            self._first_redo = False
+            return
+        was_crop = (self.after_recipe.crop_rect != self.before_recipe.crop_rect)
+        self.viewer.current_recipe = self.after_recipe.copy()
+        self.viewer._render_current_recipe()
+        if was_crop:
+            self.viewer.set_zoom_mode("fit")
+        self.viewer.recipe_changed.emit(self.viewer.current_recipe)
+
+
+class _AlphaCutoutUndoCommand(QUndoCommand):
+    """Undo/Redo command for 1-click Background Removal (updates both master_np_rgb and master_alpha)."""
+
+    def __init__(
+        self,
+        viewer: SingleMediaViewer,
+        before_rgb: np.ndarray,
+        before_alpha: np.ndarray | None,
+        after_rgb: np.ndarray,
+        after_alpha: np.ndarray | None,
+        description: str = "Remove Background",
+        parent=None,
+    ) -> None:
+        super().__init__(description, parent)
+        self.viewer = viewer
+        self.before_rgb = before_rgb.copy()
+        self.before_alpha = before_alpha.copy() if before_alpha is not None else None
+        self.after_rgb = after_rgb.copy()
+        self.after_alpha = after_alpha.copy() if after_alpha is not None else None
+        self._first_redo = True
+
+    def undo(self) -> None:
+        self._first_redo = False
+        self.viewer.master_np_rgb = self.before_rgb.copy()
+        self.viewer.master_alpha = self.before_alpha.copy() if self.before_alpha is not None else None
+        self.viewer._update_display_proxy()
+        self.viewer._render_current_recipe()
+
+    def redo(self) -> None:
+        if self._first_redo:
+            self._first_redo = False
+            return
+        self.viewer.master_np_rgb = self.after_rgb.copy()
+        self.viewer.master_alpha = self.after_alpha.copy() if self.after_alpha is not None else None
+        self.viewer._update_display_proxy()
+        self.viewer._render_current_recipe()

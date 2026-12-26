@@ -412,3 +412,145 @@ def move_folder_tree_paths(
             updated_count += len(updates)
         conn.commit()
         return updated_count
+
+
+def stamp_folder_volume_identity(
+    conn: Any,
+    folder_id: int,
+    path: str,
+    volume_info: Any = None,
+) -> bool:
+    """
+    Stores volume_guid, volume_serial, and volume_label on a root folder row.
+    Does not commit so callers can batch multiple updates inside one write_lock.
+    """
+    from src.utils.volume_identity import get_volume_info_for_path
+
+    info = volume_info if volume_info is not None else get_volume_info_for_path(path)
+    if info is None:
+        return False
+    conn.execute(
+        """
+        UPDATE folders
+        SET volume_guid = ?, volume_serial = ?, volume_label = ?
+        WHERE id = ?
+          AND (COALESCE(volume_guid, '') != ?
+               OR COALESCE(volume_serial, '') != ?
+               OR COALESCE(volume_label, '') != ?);
+        """,
+        (
+            info.volume_guid or None,
+            info.volume_serial or None,
+            info.volume_label or None,
+            int(folder_id),
+            info.volume_guid or "",
+            info.volume_serial or "",
+            info.volume_label or "",
+        ),
+    )
+    return True
+
+
+def auto_relink_offline_roots_by_volume(
+    engine: Any,
+    mounted_volumes: Sequence[Any] | None = None,
+    *,
+    path_exists_fn: Any = os.path.isdir,
+) -> list[dict[str, Any]]:
+    """
+    Detects monitored root folders whose saved path is missing on disk (drive letter shifted)
+    and auto-relinks them when volume_guid or volume_serial matches a currently mounted volume.
+    Preserves all media IDs, tags, albums, faces, thumbnails, and pending metadata_dirty flags.
+    """
+    from src.utils.volume_identity import (
+        list_mounted_volumes,
+        resolve_relocated_volume_path,
+        split_drive_and_relpath,
+    )
+
+    vols = list(mounted_volumes) if mounted_volumes is not None else list_mounted_volumes()
+    if not vols:
+        return []
+
+    conn = engine.catalog_conn()
+    roots = conn.execute(
+        """
+        SELECT id, path, name, volume_guid, volume_serial, volume_label
+        FROM folders
+        WHERE parent_id IS NULL
+          AND COALESCE(monitor_mode, 'always') = 'always'
+          AND (COALESCE(volume_guid, '') != '' OR COALESCE(volume_serial, '') != '');
+        """
+    ).fetchall()
+    if not roots:
+        return []
+
+    relinked: list[dict[str, Any]] = []
+    for r in roots:
+        fid = int(r["id"])
+        old_path = os.path.normpath(str(r["path"]))
+        if path_exists_fn(old_path):
+            continue
+        resolved = resolve_relocated_volume_path(
+            old_path,
+            r["volume_guid"],
+            r["volume_serial"],
+            vols,
+            path_exists_fn=path_exists_fn,
+        )
+        if resolved is None:
+            continue
+        new_path_obj, vol_info = resolved
+        new_path = os.path.normpath(str(new_path_obj))
+        if normalize_folder_path(new_path) == normalize_folder_path(old_path):
+            continue
+
+        # Skip if another unrelated folder row already occupies the target path
+        collision = False
+        for er in conn.execute("SELECT id, path FROM folders;").fetchall():
+            if int(er["id"]) != fid and normalize_folder_path(er["path"]) == normalize_folder_path(new_path):
+                collision = True
+                break
+        if collision:
+            continue
+
+        try:
+            updated_count = relocate_folder_tree_paths(engine, fid, new_path, require_exists=False)
+        except ValueError:
+            continue
+
+        # Stamp updated volume_label / identity and clear volume_offline across subtree
+        all_rows = [
+            {"id": int(fr["id"]), "parent_id": fr["parent_id"], "path": str(fr["path"])}
+            for fr in conn.execute("SELECT id, parent_id, path FROM folders;").fetchall()
+        ]
+        subtree_ids = collect_descendant_folder_ids(all_rows, [fid], include_base=True)
+        with engine.write_lock:
+            conn.execute(
+                "UPDATE folders SET volume_guid = ?, volume_serial = ?, volume_label = ? WHERE id = ?;",
+                (vol_info.volume_guid or None, vol_info.volume_serial or None, vol_info.volume_label or None, fid),
+            )
+            for i in range(0, len(subtree_ids), 500):
+                chunk = subtree_ids[i : i + 500]
+                ph = ",".join("?" for _ in chunk)
+                conn.execute(
+                    f"UPDATE folders SET volume_offline = 0 WHERE id IN ({ph}) AND COALESCE(volume_offline, 0) = 1;",
+                    chunk,
+                )
+            conn.commit()
+
+        old_parts = split_drive_and_relpath(old_path)
+        new_parts = split_drive_and_relpath(new_path)
+        relinked.append(
+            {
+                "id": fid,
+                "old_path": old_path,
+                "new_path": new_path,
+                "old_drive": old_parts[0] if old_parts else "",
+                "new_drive": new_parts[0] if new_parts else vol_info.drive_letter,
+                "volume_label": vol_info.volume_label or str(r["volume_label"] or ""),
+                "updated_folders": updated_count,
+            }
+        )
+    return relinked
+

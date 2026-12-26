@@ -44,10 +44,236 @@ from src.workers.xmp_sync_worker import is_recently_written
 from src.workers.win32_dir_watcher import Win32SubtreeWatcher, compute_minimal_watch_roots
 
 
+MASS_MISSING_MIN_COUNT = 50
+MASS_MISSING_MIN_RATIO = 0.80
+_MOVE_MTIME_TOLERANCE_SECS = 2
+
+
+def _is_temp_filename(name: str) -> bool:
+    """Returns True for transient/temp files that must never participate in move pairing."""
+    nl = name.lower()
+    return nl.startswith(".__epg_") or nl.endswith(".tmp")
+
+
+def _apply_paired_move_updates(
+    engine: DualDatabaseEngine,
+    matches: list[tuple[dict[str, Any], int, str, str, int, str, str]],
+) -> int:
+    """
+    Applies deterministic 1-to-1 move/rename updates in place under engine.write_lock.
+    Each tuple: (src_row, dst_folder_id, dst_folder_path, dst_filename, dst_mtime, dst_ext, src_folder_path).
+    Preserves media.id, added_at, metadata_dirty, tags, faces, albums, recipe_json, and thumbnails.
+    """
+    if not matches:
+        return 0
+    conn = engine.catalog_conn()
+    db_dir = Path(engine.catalog_path).parent if getattr(engine, "catalog_path", None) else None
+    applied = 0
+    backup_updates: list[tuple[str, int]] = []
+    from src.core.originals_vault import sync_backup_after_move_or_rename
+
+    with engine.write_lock:
+        for src_row, dst_fid, dst_fpath, dst_fname, dst_mtime, dst_ext, src_fpath in matches:
+            mid = int(src_row["id"])
+            # Guard against UNIQUE(folder_id, filename) collision
+            conflict = conn.execute(
+                "SELECT id FROM media WHERE folder_id = ? AND filename = ? AND id != ? LIMIT 1;",
+                (dst_fid, dst_fname, mid),
+            ).fetchone()
+            if conflict is not None:
+                continue
+            conn.execute(
+                "UPDATE media SET folder_id = ?, filename = ?, ext = ?, mtime = ?, is_missing = 0 WHERE id = ?;",
+                (dst_fid, dst_fname, dst_ext, dst_mtime, mid),
+            )
+            applied += 1
+            old_backup = src_row.get("original_backup_path")
+            if old_backup:
+                try:
+                    new_backup = sync_backup_after_move_or_rename(
+                        str(old_backup),
+                        Path(src_fpath) / str(src_row["filename"]),
+                        Path(dst_fpath) / dst_fname,
+                        db_dir=db_dir,
+                    )
+                    if new_backup and str(new_backup) != str(old_backup):
+                        backup_updates.append((str(new_backup), mid))
+                except Exception as exc:
+                    logger.debug("Backup sync after external move failed for media_id=%d: %s", mid, exc)
+        for new_b, mid in backup_updates:
+            conn.execute(
+                "UPDATE media SET original_backup_path = ? WHERE id = ?;",
+                (new_b, mid),
+            )
+        if applied > 0:
+            conn.commit()
+    return applied
+
+
+def _reconcile_cross_folder_moves(
+    engine: DualDatabaseEngine,
+    repo: CatalogRepository,
+    folders: Sequence[tuple[int, str]],
+    cancel_flag: CancellationFlag,
+) -> int:
+    """
+    Deterministic 1-to-1 batch move & rename pairing across changed folders before
+    per-folder DeltaSyncWorker deletes/inserts.
+    - Pass A (Exact Cross-Folder Move): unique (filename.lower(), size) with |Δmtime| <= 2.
+    - Pass B (Same-Folder Rename): unique (size, ext) with size > 0 and |Δmtime| <= 2.
+    Never reads cloud-only file contents; skips temp files (.__epg_* / *.tmp).
+    """
+    if not folders or cancel_flag.is_set:
+        return 0
+    conn = engine.catalog_conn()
+    folder_path_by_id: dict[int, str] = {}
+    disappeared: list[dict[str, Any]] = []
+    appeared: list[dict[str, Any]] = []
+
+    for fid, f_path in folders:
+        if cancel_flag.is_set:
+            return 0
+        if not os.path.isdir(f_path):
+            continue
+        folder_path_by_id[fid] = f_path
+        rows = conn.execute(
+            """
+            SELECT id, folder_id, filename, ext, mtime, size, original_backup_path
+            FROM media
+            WHERE folder_id = ?;
+            """,
+            (fid,),
+        ).fetchall()
+        db_by_lower: dict[str, dict[str, Any]] = {
+            str(r["filename"]).lower(): dict(r) for r in rows
+        }
+        disk_lower: set[str] = set()
+        try:
+            with os.scandir(f_path) as it:
+                for entry in it:
+                    if cancel_flag.is_set:
+                        return 0
+                    if _is_temp_filename(entry.name):
+                        continue
+                    try:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    ext = Path(entry.name).suffix.lower().lstrip(".")
+                    if ext not in ALL_MEDIA_EXT_SET:
+                        continue
+                    name_l = entry.name.lower()
+                    disk_lower.add(name_l)
+                    if name_l not in db_by_lower:
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if is_cloud_only_stat(st):
+                            continue
+                        appeared.append(
+                            {
+                                "folder_id": fid,
+                                "folder_path": f_path,
+                                "filename": entry.name,
+                                "filename_lower": name_l,
+                                "ext": ext,
+                                "size": int(st.st_size),
+                                "mtime": int(st.st_mtime),
+                            }
+                        )
+        except OSError:
+            continue
+
+        for name_l, rdict in db_by_lower.items():
+            if name_l not in disk_lower and not _is_temp_filename(str(rdict["filename"])):
+                disappeared.append(rdict)
+
+    if not disappeared or not appeared:
+        return 0
+
+    matched_src_ids: set[int] = set()
+    matched_dst_idxs: set[int] = set()
+    updates: list[tuple[dict[str, Any], int, str, str, int, str, str]] = []
+
+    # Pass A: Exact Cross-Folder Move — unique (filename.lower(), size) + |Δmtime| <= 2
+    src_by_a: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for r in disappeared:
+        key = (str(r["filename"]).lower(), int(r.get("size") or 0))
+        src_by_a.setdefault(key, []).append(r)
+    dst_by_a: dict[tuple[str, int], list[tuple[int, dict[str, Any]]]] = {}
+    for idx, d in enumerate(appeared):
+        key = (str(d["filename_lower"]), int(d["size"]))
+        dst_by_a.setdefault(key, []).append((idx, d))
+
+    for key, src_list in src_by_a.items():
+        if len(src_list) != 1:
+            continue
+        dst_list = dst_by_a.get(key)
+        if not dst_list or len(dst_list) != 1:
+            continue
+        src_row = src_list[0]
+        dst_idx, dst = dst_list[0]
+        if int(src_row["folder_id"]) == int(dst["folder_id"]):
+            continue
+        if abs(int(dst["mtime"]) - int(src_row.get("mtime") or 0)) > _MOVE_MTIME_TOLERANCE_SECS:
+            continue
+        mid = int(src_row["id"])
+        matched_src_ids.add(mid)
+        matched_dst_idxs.add(dst_idx)
+        src_fpath = folder_path_by_id.get(int(src_row["folder_id"]), "")
+        updates.append(
+            (src_row, int(dst["folder_id"]), str(dst["folder_path"]), str(dst["filename"]), int(dst["mtime"]), str(dst["ext"]), src_fpath)
+        )
+
+    # Pass B: Same-Folder External Rename — unique (folder_id, size, ext) with size > 0 + |Δmtime| <= 2
+    src_by_b: dict[tuple[int, int, str], list[dict[str, Any]]] = {}
+    for r in disappeared:
+        mid = int(r["id"])
+        if mid in matched_src_ids:
+            continue
+        sz = int(r.get("size") or 0)
+        if sz <= 0:
+            continue
+        ext = str(r.get("ext") or Path(str(r["filename"])).suffix).lower().lstrip(".")
+        src_by_b.setdefault((int(r["folder_id"]), sz, ext), []).append(r)
+
+    dst_by_b: dict[tuple[int, int, str], list[tuple[int, dict[str, Any]]]] = {}
+    for idx, d in enumerate(appeared):
+        if idx in matched_dst_idxs:
+            continue
+        sz = int(d["size"])
+        if sz <= 0:
+            continue
+        dst_by_b.setdefault((int(d["folder_id"]), sz, str(d["ext"])), []).append((idx, d))
+
+    for key, src_list in src_by_b.items():
+        if len(src_list) != 1:
+            continue
+        dst_list = dst_by_b.get(key)
+        if not dst_list or len(dst_list) != 1:
+            continue
+        src_row = src_list[0]
+        dst_idx, dst = dst_list[0]
+        if abs(int(dst["mtime"]) - int(src_row.get("mtime") or 0)) > _MOVE_MTIME_TOLERANCE_SECS:
+            continue
+        mid = int(src_row["id"])
+        matched_src_ids.add(mid)
+        matched_dst_idxs.add(dst_idx)
+        src_fpath = folder_path_by_id.get(int(src_row["folder_id"]), "")
+        updates.append(
+            (src_row, int(dst["folder_id"]), str(dst["folder_path"]), str(dst["filename"]), int(dst["mtime"]), str(dst["ext"]), src_fpath)
+        )
+
+    return _apply_paired_move_updates(engine, updates)
+
+
 class DeltaSyncSignals(QObject):
     """Signals emitted by DeltaSyncWorker upon completing a folder delta check."""
 
     delta_completed = Signal(str, int, int, int, int)  # folder_path, added, modified, deleted, folders_changed
+    mass_missing_detected = Signal(list)                # list[{"folder_id", "folder_name", "folder_path", "missing_count"}]
     error = Signal(str, str)                            # folder_path, error_message
     finished = Signal(str)                              # folder_path (always emitted in finally)
 
@@ -58,6 +284,8 @@ class StartupReconciliationSignals(QObject):
     reconciliation_completed = Signal(int, int, int, int)  # added, modified, deleted, folders_changed
     progress_delta = Signal(str, int, int, int, int)       # folder_path, added, modified, deleted, folders_changed
     missing_roots_detected = Signal(list)                  # list[{"id": int, "path": str, "name": str}]
+    volumes_reconnected = Signal(list)                     # list[{"id", "old_path", "new_path", ...}]
+    mass_missing_detected = Signal(list)                   # list[{"folder_id", "folder_name", "folder_path", "missing_count"}]
     error = Signal(str)
     finished = Signal()
 
@@ -339,6 +567,7 @@ class DeltaSyncWorker(QRunnable):
         self.cancel_flag = cancel_flag or CancellationFlag()
         self._close_connections = bool(close_connections)
         self.last_result: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self.mass_missing_events: list[dict[str, Any]] = []
         self.signals = DeltaSyncSignals()
 
     @Slot()
@@ -377,15 +606,30 @@ class DeltaSyncWorker(QRunnable):
             if self.cancel_flag.is_set:
                 return
 
-            # 2. Load existing media in this folder: filename_lower -> (id, mtime, size, width)
+            # 2. Load existing media in this folder
             existing_rows = conn.execute(
-                "SELECT id, filename, mtime, size, width FROM media WHERE folder_id = ?;",
+                """
+                SELECT id, filename, ext, mtime, size, width,
+                       COALESCE(is_missing, 0) AS is_missing,
+                       original_backup_path
+                FROM media
+                WHERE folder_id = ?;
+                """,
                 (folder_id,),
             ).fetchall()
-            existing_map: dict[str, tuple[int, int, int, Any]] = {
-                str(r["filename"]).lower(): (int(r["id"]), int(r["mtime"] or 0), int(r["size"] or 0), r["width"])
+            existing_map: dict[str, tuple[int, int, int, Any, int, str, Any]] = {
+                str(r["filename"]).lower(): (
+                    int(r["id"]),
+                    int(r["mtime"] or 0),
+                    int(r["size"] or 0),
+                    r["width"],
+                    int(r["is_missing"] or 0),
+                    str(r["ext"] or Path(str(r["filename"])).suffix).lower().lstrip("."),
+                    r["original_backup_path"],
+                )
                 for r in existing_rows
             }
+            previously_active_count = sum(1 for v in existing_map.values() if v[4] == 0)
 
             # 3. Scan disk entries
             disk_entries: dict[str, os.DirEntry] = {}
@@ -396,6 +640,8 @@ class DeltaSyncWorker(QRunnable):
                     for entry in it:
                         if self.cancel_flag.is_set:
                             return
+                        if _is_temp_filename(entry.name):
+                            continue
                         name_lower = entry.name.lower()
                         if entry.is_dir(follow_symlinks=False):
                             if name_lower not in IGNORED_DIR_NAMES:
@@ -430,20 +676,16 @@ class DeltaSyncWorker(QRunnable):
                     deleted_count += len(del_media_ids)
                     folders_changed += 1
 
-            # 5. Detect Renamed, Added and Modified Files
-            missing_files: dict[str, tuple[int, int, int]] = {
-                fname_l: (val[0], val[1], val[2])
+            # 5. Detect Renamed, Added, Restored, and Modified Files
+            missing_files: dict[str, tuple[int, int, int, int, str, Any]] = {
+                fname_l: (val[0], val[1], val[2], val[4], val[5], val[6])
                 for fname_l, val in existing_map.items()
                 if fname_l not in disk_entries
             }
 
-            # Map missing entries by signature (size, mtime) for rename detection
-            missing_by_sig: dict[tuple[int, int], list[tuple[str, int]]] = {}
-            for fname_l, (mid, mtime, size) in list(missing_files.items()):
-                if size > 0:
-                    missing_by_sig.setdefault((size, mtime), []).append((fname_l, mid))
-
-            to_insert: list[dict[str, Any]] = []
+            # Strict Pass B (Same-Folder External Rename): unique (size, ext) on BOTH sides, size > 0, |Δmtime| <= 2
+            new_disk_meta: list[tuple[str, os.DirEntry, int, int, str, int, bool]] = []
+            reappeared_ids: list[int] = []
             to_update_enrich: list[tuple[int, Path, bool, int]] = []
 
             for fname_l, entry in disk_entries.items():
@@ -460,37 +702,12 @@ class DeltaSyncWorker(QRunnable):
                 is_vid = 1 if ext in VIDEO_EXT_SET else 0
 
                 if fname_l not in existing_map:
-                    # Check for intra-folder rename: matches a missing file by (size, mtime)
-                    sig = (size_int, mtime_int)
-                    if sig in missing_by_sig and missing_by_sig[sig]:
-                        old_fname_l, matched_mid = missing_by_sig[sig].pop(0)
-                        del missing_files[old_fname_l]
-                        with self.engine.write_lock:
-                            conn.execute(
-                                "UPDATE media SET filename = ?, ext = ?, mtime = ?, size = ?, is_missing = 0 WHERE id = ?;",
-                                (entry.name, ext, mtime_int, size_int, matched_mid),
-                            )
-                            conn.commit()
-                        modified_count += 1
-                        continue
-
-                    # New file added externally
-                    to_insert.append(
-                        {
-                            "folder_id": folder_id,
-                            "filename": entry.name,
-                            "ext": ext,
-                            "size": size_int,
-                            "mtime": mtime_int,
-                            "date_taken": _timestamp_from_filename(Path(entry.name).stem),
-                            "is_video": is_vid,
-                        }
-                    )
-                    to_update_enrich.append((0, Path(entry.path), bool(is_vid), mtime_int))
-                    added_count += 1
+                    new_disk_meta.append((fname_l, entry, mtime_int, size_int, ext, is_vid, is_cloud_only_stat(st)))
                 else:
-                    mid, prev_mtime, prev_size, prev_width = existing_map[fname_l]
-                    mtime_changed = abs(mtime_int - prev_mtime) > 2
+                    mid, prev_mtime, prev_size, prev_width, prev_is_missing, _prev_ext, _prev_bak = existing_map[fname_l]
+                    if prev_is_missing:
+                        reappeared_ids.append(mid)
+                    mtime_changed = abs(mtime_int - prev_mtime) > _MOVE_MTIME_TOLERANCE_SECS
                     if mtime_changed or prev_size != size_int or prev_width is None:
                         if is_cloud_only_stat(st):
                             continue
@@ -502,10 +719,112 @@ class DeltaSyncWorker(QRunnable):
                             thumb_repo.invalidate([mid])
                         modified_count += 1
 
-            # Delete remaining missing files that were not matched as renames
-            deleted_ids = [mid for fname_l, (mid, _, _) in missing_files.items()]
-            if deleted_ids:
-                deleted_count = repo.delete_media(deleted_ids)
+            # Restore previously missing rows that reappeared at the same path
+            if reappeared_ids:
+                with self.engine.write_lock:
+                    for i in range(0, len(reappeared_ids), 500):
+                        chunk = reappeared_ids[i : i + 500]
+                        ph = ",".join("?" for _ in chunk)
+                        conn.execute(f"UPDATE media SET is_missing = 0 WHERE id IN ({ph});", chunk)
+                    conn.commit()
+                modified_count += len(reappeared_ids)
+
+            # Build unique signature maps for Pass B rename pairing
+            missing_by_sig: dict[tuple[int, str], list[tuple[str, int, int, Any]]] = {}
+            for fname_l, (mid, mtime, size, _is_miss, m_ext, m_bak) in missing_files.items():
+                if size > 0:
+                    missing_by_sig.setdefault((size, m_ext), []).append((fname_l, mid, mtime, m_bak))
+
+            new_by_sig: dict[tuple[int, str], list[int]] = {}
+            for idx, (_fl, entry, _mt, sz, ext, _iv, is_cloud) in enumerate(new_disk_meta):
+                if sz > 0 and not is_cloud:
+                    new_by_sig.setdefault((sz, ext), []).append(idx)
+
+            paired_new_idxs: set[int] = set()
+            rename_updates: list[tuple[dict[str, Any], int, str, str, int, str, str]] = []
+            for sig, m_list in missing_by_sig.items():
+                if len(m_list) != 1:
+                    continue
+                n_list = new_by_sig.get(sig)
+                if not n_list or len(n_list) != 1:
+                    continue
+                old_fl, matched_mid, old_mtime, old_bak = m_list[0]
+                n_idx = n_list[0]
+                _new_fl, entry, mtime_int, _size_int, ext, _is_vid, _is_cloud = new_disk_meta[n_idx]
+                if abs(mtime_int - old_mtime) > _MOVE_MTIME_TOLERANCE_SECS:
+                    continue
+                paired_new_idxs.add(n_idx)
+                del missing_files[old_fl]
+                rename_updates.append(
+                    (
+                        {
+                            "id": matched_mid,
+                            "folder_id": folder_id,
+                            "filename": old_fl,
+                            "original_backup_path": old_bak,
+                        },
+                        folder_id,
+                        self.folder_path,
+                        entry.name,
+                        mtime_int,
+                        ext,
+                        self.folder_path,
+                    )
+                )
+            if rename_updates:
+                modified_count += _apply_paired_move_updates(self.engine, rename_updates)
+
+            to_insert: list[dict[str, Any]] = []
+            for idx, (_fl, entry, mtime_int, size_int, ext, is_vid, _is_cloud) in enumerate(new_disk_meta):
+                if idx in paired_new_idxs:
+                    continue
+                to_insert.append(
+                    {
+                        "folder_id": folder_id,
+                        "filename": entry.name,
+                        "ext": ext,
+                        "size": size_int,
+                        "mtime": mtime_int,
+                        "date_taken": _timestamp_from_filename(Path(entry.name).stem),
+                        "is_video": is_vid,
+                    }
+                )
+                to_update_enrich.append((0, Path(entry.path), bool(is_vid), mtime_int))
+                added_count += 1
+
+            # Mass-disappearance safety brake: if >= 50 AND >= 80% of active rows vanished
+            # while the folder still exists on disk, mark is_missing = 1 instead of deleting.
+            newly_missing_active_ids = [
+                mid for _fl, (mid, _mt, _sz, is_miss, _ext, _bak) in missing_files.items() if is_miss == 0
+            ]
+            if (
+                newly_missing_active_ids
+                and previously_active_count > 0
+                and len(newly_missing_active_ids) >= MASS_MISSING_MIN_COUNT
+                and (len(newly_missing_active_ids) / previously_active_count) >= MASS_MISSING_MIN_RATIO
+            ):
+                with self.engine.write_lock:
+                    for i in range(0, len(newly_missing_active_ids), 500):
+                        chunk = newly_missing_active_ids[i : i + 500]
+                        ph = ",".join("?" for _ in chunk)
+                        conn.execute(f"UPDATE media SET is_missing = 1 WHERE id IN ({ph});", chunk)
+                    conn.commit()
+                evt = {
+                    "folder_id": folder_id,
+                    "folder_name": p.name or self.folder_path,
+                    "folder_path": self.folder_path,
+                    "missing_count": len(newly_missing_active_ids),
+                }
+                self.mass_missing_events.append(evt)
+                self.signals.mass_missing_detected.emit([evt])
+                logger.warning(
+                    "Mass-disappearance safety brake tripped in %s: marked %d/%d items offline instead of deleting",
+                    self.folder_path,
+                    len(newly_missing_active_ids),
+                    previously_active_count,
+                )
+            elif newly_missing_active_ids:
+                deleted_count = repo.delete_media(newly_missing_active_ids)
 
             if self.cancel_flag.is_set:
                 return
@@ -597,6 +916,15 @@ class StartupReconciliationWorker(QRunnable):
             folders_changed = 0
 
             conn = self.engine.catalog_conn()
+            reconnected_events: list[dict[str, object]] = []
+            try:
+                auto_relinked = repo.auto_relink_offline_roots_by_volume()
+                if auto_relinked:
+                    reconnected_events.extend(auto_relinked)
+                    folders_changed += sum(int(ev.get("updated_folders", 1) or 1) for ev in auto_relinked)
+            except Exception as exc:
+                logger.debug("Auto-relink by volume identity skipped: %s", exc)
+
             folder_rows = conn.execute(
                 """
                 SELECT id, path, name, parent_id, mtime, COALESCE(volume_offline, 0) AS volume_offline
@@ -677,6 +1005,45 @@ class StartupReconciliationWorker(QRunnable):
                         )
                     conn.commit()
                 folders_changed += len(reconnected_folder_ids)
+                for f_data in db_folders.values():
+                    if f_data.get("parent_id") is None and int(f_data.get("volume_offline") or 0) == 1:
+                        reconnected_events.append(
+                            {
+                                "id": int(f_data["id"]),
+                                "old_path": str(f_data["path"]),
+                                "new_path": str(f_data["path"]),
+                                "old_drive": os.path.splitdrive(str(f_data["path"]))[0].upper(),
+                                "new_drive": os.path.splitdrive(str(f_data["path"]))[0].upper(),
+                                "volume_label": str(f_data.get("name") or ""),
+                                "updated_folders": 1,
+                            }
+                        )
+
+            # 1d. Stamp volume identity once per unique drive letter for online roots
+            online_roots = [f_data for f_data in db_folders.values() if f_data.get("parent_id") is None]
+            if online_roots:
+                try:
+                    from src.db.folder_tree_ops import stamp_folder_volume_identity
+                    from src.utils.volume_identity import get_volume_info_for_path, split_drive_and_relpath
+
+                    vol_cache: dict[str, Any] = {}
+                    stamped_any = False
+                    with self.engine.write_lock:
+                        for f_data in online_roots:
+                            fpath = str(f_data["path"])
+                            parts = split_drive_and_relpath(fpath)
+                            if parts is None:
+                                continue
+                            drv = parts[0]
+                            if drv not in vol_cache:
+                                vol_cache[drv] = get_volume_info_for_path(fpath)
+                            vinfo = vol_cache[drv]
+                            if vinfo is not None and stamp_folder_volume_identity(conn, int(f_data["id"]), fpath, volume_info=vinfo):
+                                stamped_any = True
+                        if stamped_any:
+                            conn.commit()
+                except Exception as exc:
+                    logger.debug("Volume identity stamp skipped: %s", exc)
 
             excluded_paths = repo.get_excluded_folder_paths()
             # 2. Check ALL monitored folders (not just roots) for untracked child subdirectories on disk.
@@ -726,7 +1093,10 @@ class StartupReconciliationWorker(QRunnable):
             if (step2_added > 0 or step2_folders > 0) and not self.cancel_flag.is_set:
                 self.signals.progress_delta.emit("", step2_added, 0, 0, step2_folders)
 
-            # 3. Check all folders whose disk mtime != DB mtime
+            # 3. Collect all folders whose disk mtime != DB mtime, run cross-folder move pairing first,
+            # then run per-folder DeltaSyncWorker inline without closing the shared thread connection.
+            changed_folders: list[tuple[int, str]] = []
+            mass_missing_events: list[dict[str, Any]] = []
             for path_nc, f_data in list(db_folders.items()):
                 if self.cancel_flag.is_set:
                     return
@@ -738,19 +1108,35 @@ class StartupReconciliationWorker(QRunnable):
                     disk_mtime = int(disk_st.st_mtime)
                     db_mtime = int(f_data.get("mtime") or 0)
                     if abs(disk_mtime - db_mtime) > 2:
-                        # Folder mtime changed: run DeltaSyncWorker inline without closing shared thread conn
-                        worker = DeltaSyncWorker(
-                            self.engine,
-                            f_path,
-                            cancel_flag=self.cancel_flag,
-                            close_connections=False,
-                        )
-                        worker.run()
-                        a, m, d, fc = worker.last_result
-                        total_added += a
-                        total_modified += m
-                        total_deleted += d
-                        folders_changed += fc
+                        changed_folders.append((int(f_data["id"]), f_path))
+                except OSError:
+                    pass
+
+            if changed_folders and not self.cancel_flag.is_set:
+                paired = _reconcile_cross_folder_moves(
+                    self.engine, repo, changed_folders, self.cancel_flag
+                )
+                if paired > 0:
+                    total_modified += paired
+
+            for _fid, f_path in changed_folders:
+                if self.cancel_flag.is_set:
+                    return
+                try:
+                    worker = DeltaSyncWorker(
+                        self.engine,
+                        f_path,
+                        cancel_flag=self.cancel_flag,
+                        close_connections=False,
+                    )
+                    worker.run()
+                    a, m, d, fc = worker.last_result
+                    total_added += a
+                    total_modified += m
+                    total_deleted += d
+                    folders_changed += fc
+                    if worker.mass_missing_events:
+                        mass_missing_events.extend(worker.mass_missing_events)
                 except OSError:
                     pass
 
@@ -827,8 +1213,12 @@ class StartupReconciliationWorker(QRunnable):
                         total_deleted,
                         folders_changed,
                     )
+                if reconnected_events:
+                    self.signals.volumes_reconnected.emit(reconnected_events)
                 if missing_roots:
                     self.signals.missing_roots_detected.emit(missing_roots)
+                if mass_missing_events:
+                    self.signals.mass_missing_detected.emit(mass_missing_events)
                 self.signals.reconciliation_completed.emit(
                     total_added, total_modified, total_deleted, folders_changed
                 )
@@ -901,6 +1291,8 @@ class _SubtreeOverflowReconcileWorker(QRunnable):
             total_deleted = 0
             total_folders_changed = 0
             removed_prefixes: list[str] = []
+            changed_folders: list[tuple[int, str]] = []
+            mass_missing_events: list[dict[str, Any]] = []
 
             for fid, f_path, parent_id, f_mtime in matching:
                 if self.cancel_flag.is_set:
@@ -947,20 +1339,36 @@ class _SubtreeOverflowReconcileWorker(QRunnable):
                 except OSError:
                     continue
                 if abs(disk_mtime - f_mtime) > 2:
-                    worker = DeltaSyncWorker(
-                        self.engine,
-                        f_path,
-                        cancel_flag=self.cancel_flag,
-                        close_connections=False,
-                    )
-                    worker.run()
-                    a, m, d, fc = worker.last_result
-                    total_added += a
-                    total_modified += m
-                    total_deleted += d
-                    total_folders_changed += fc
+                    changed_folders.append((fid, f_path))
+
+            if changed_folders and not self.cancel_flag.is_set:
+                paired = _reconcile_cross_folder_moves(
+                    self.engine, repo, changed_folders, self.cancel_flag
+                )
+                if paired > 0:
+                    total_modified += paired
+
+            for _fid, f_path in changed_folders:
+                if self.cancel_flag.is_set:
+                    return
+                worker = DeltaSyncWorker(
+                    self.engine,
+                    f_path,
+                    cancel_flag=self.cancel_flag,
+                    close_connections=False,
+                )
+                worker.run()
+                a, m, d, fc = worker.last_result
+                total_added += a
+                total_modified += m
+                total_deleted += d
+                total_folders_changed += fc
+                if worker.mass_missing_events:
+                    mass_missing_events.extend(worker.mass_missing_events)
 
             if not self.cancel_flag.is_set:
+                if mass_missing_events:
+                    self.signals.mass_missing_detected.emit(mass_missing_events)
                 self.signals.delta_completed.emit(
                     self.root_path, total_added, total_modified, total_deleted, total_folders_changed
                 )
@@ -986,6 +1394,8 @@ class FolderWatcherDaemon(QObject):
     delta_completed = Signal(str, int, int, int, int)  # folder_path, added, modified, deleted, folders_changed
     reconciliation_completed = Signal(int, int, int, int)  # added, modified, deleted, folders_changed
     missing_roots_detected = Signal(list)                  # list[{"id": int, "path": str, "name": str}]
+    volumes_reconnected = Signal(list)                     # list[{"id", "old_path", "new_path", ...}]
+    mass_missing_detected = Signal(list)                   # list[{"folder_id", "folder_name", "folder_path", "missing_count"}]
     _win32_dir_changed_sig = Signal(str)
     _win32_overflow_sig = Signal(str)
 
@@ -1039,6 +1449,8 @@ class FolderWatcherDaemon(QObject):
         worker.signals.setParent(self)
         self._reconcile_worker = worker
         worker.signals.missing_roots_detected.connect(self.missing_roots_detected.emit)
+        worker.signals.volumes_reconnected.connect(self.volumes_reconnected.emit)
+        worker.signals.mass_missing_detected.connect(self.mass_missing_detected.emit)
         worker.signals.progress_delta.connect(self._on_worker_delta_completed)
         worker.signals.reconciliation_completed.connect(self._on_reconciliation_completed)
         worker.signals.finished.connect(self._on_reconciliation_finished)
@@ -1155,6 +1567,7 @@ class FolderWatcherDaemon(QObject):
             worker.signals.setParent(self)
             self._active_overflow_workers[key] = worker
             worker.signals.delta_completed.connect(self._on_worker_delta_completed)
+            worker.signals.mass_missing_detected.connect(self.mass_missing_detected.emit)
             worker.signals.finished.connect(self._on_overflow_worker_finished)
             self._sync_pool.start(worker)
 
@@ -1307,6 +1720,7 @@ class FolderWatcherDaemon(QObject):
             self._active_workers.append(worker)
             self._active_worker_map[key] = worker
             worker.signals.delta_completed.connect(self._on_worker_delta_completed)
+            worker.signals.mass_missing_detected.connect(self.mass_missing_detected.emit)
             worker.signals.finished.connect(self._on_worker_finished)
             self._sync_pool.start(worker)
 

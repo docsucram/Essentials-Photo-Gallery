@@ -99,6 +99,8 @@ def build_studio_panel_qss(theme_name: str = "wlpg_aero") -> str:
     tok = get_theme_tokens(theme_name)
     btn_bg = tok.bg_card if not tok.is_dark else "#272C36"
     btn_border = tok.border_subtle
+    divider_col = tok.border_subtle
+    seg_track = tok.bg_input if not tok.is_dark else "#161A22"
     groove_bg = "#D6E2EE" if not tok.is_dark else "#333A45"
     handle_bg = "#FFFFFF" if not tok.is_dark else "#E2E8F0"
     handle_border = tok.accent
@@ -123,20 +125,51 @@ def build_studio_panel_qss(theme_name: str = "wlpg_aero") -> str:
             border: none;
         }}
         QFrame#StudioCardGroup {{
-            background-color: {tok.bg_elevated};
-            border: 1px solid {tok.border_subtle};
-            border-radius: 5px;
+            background: transparent;
+            border: none;
+            border-bottom: 1px solid {divider_col};
+            border-radius: 0px;
+        }}
+        QFrame#StudioCardGroup[noDivider="true"] {{
+            border-bottom: none;
         }}
         QWidget#StudioCardBody {{
             background: transparent;
             border: none;
         }}
         QLabel#StudioCardHeader {{
-            color: {tok.accent if not tok.is_dark else "#93C5FD"};
+            color: {tok.text_secondary};
             font-family: 'Segoe UI';
-            font-size: 9pt;
-            font-weight: 600;
+            font-size: 8.5pt;
+            font-weight: 700;
             background: transparent;
+            border: none;
+        }}
+        QFrame#StudioSegmentedBar {{
+            background-color: {seg_track};
+            border: 1px solid {tok.border_subtle};
+            border-radius: 6px;
+        }}
+        QFrame#StudioSegmentedBar QPushButton {{
+            background: transparent;
+            color: {tok.text_secondary};
+            border: 1px solid transparent;
+            border-radius: 4px;
+            padding: 4px 6px;
+            font-family: 'Segoe UI';
+            font-size: 8.5pt;
+            font-weight: 500;
+        }}
+        QFrame#StudioSegmentedBar QPushButton:hover {{
+            background-color: {tok.bg_hover};
+            color: {tok.text_primary};
+            border-color: transparent;
+        }}
+        QFrame#StudioSegmentedBar QPushButton:checked {{
+            background-color: {tok.bg_elevated};
+            color: {tok.text_primary};
+            border: 1px solid {tok.border_subtle};
+            font-weight: 600;
         }}
         QWidget#StudioInspectorRoot QLabel,
         QFrame#StudioTrayRoot QLabel {{
@@ -158,8 +191,8 @@ def build_studio_panel_qss(theme_name: str = "wlpg_aero") -> str:
             background-color: {btn_bg};
             color: {tok.text_primary};
             border: 1px solid {btn_border};
-            border-radius: 4px;
-            padding: 4px 10px;
+            border-radius: 5px;
+            padding: 5px 10px;
             font-family: 'Segoe UI';
             font-size: 9pt;
         }}
@@ -172,7 +205,7 @@ def build_studio_panel_qss(theme_name: str = "wlpg_aero") -> str:
         QFrame#StudioTrayRoot QPushButton:checked {{
             background-color: {tok.selection_bg};
             color: {tok.selection_text};
-            border: 1.5px solid {tok.accent};
+            border: 1px solid {tok.accent};
             font-weight: 600;
         }}
         QWidget#StudioInspectorRoot QPushButton[uiRole="primary_btn"],
@@ -210,14 +243,17 @@ def build_studio_panel_qss(theme_name: str = "wlpg_aero") -> str:
         }}
         {build_combobox_qss(tok.is_dark)}
         QWidget#StudioInspectorRoot QListWidget {{
-            background-color: {tok.bg_input};
+            background: transparent;
             color: {tok.text_primary};
-            border: 1px solid {tok.border_subtle};
-            border-radius: 4px;
+            border: none;
+            outline: none;
         }}
         QWidget#StudioInspectorRoot QListWidget::item {{
             padding: 4px 6px;
-            border-radius: 3px;
+            border-radius: 4px;
+        }}
+        QWidget#StudioInspectorRoot QListWidget::item:hover {{
+            background-color: {tok.bg_hover};
         }}
         QWidget#StudioInspectorRoot QListWidget::item:selected {{
             background-color: {tok.selection_bg};
@@ -276,18 +312,19 @@ class _HorizontalWheelScrollArea(QScrollArea):
 
 
 class StudioCardGroup(QFrame):
-    """Theme-aware rounded card container used in Create Studio right inspectors."""
+    """Frameless theme-aware inspector section used in Create Studio right inspectors."""
 
-    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+    def __init__(self, title: str, parent: QWidget | None = None, *, show_divider: bool = True) -> None:
         super().__init__(parent)
         self.setObjectName("StudioCardGroup")
+        self.setProperty("noDivider", not bool(show_divider))
         self.vbox = QVBoxLayout(self)
-        self.vbox.setContentsMargins(10, 8, 10, 10)
+        self.vbox.setContentsMargins(2, 8, 2, 12)
         self.vbox.setSpacing(6)
 
         self.lbl_title = QLabel(title, self)
         self.lbl_title.setObjectName("StudioCardHeader")
-        self.lbl_title.setFont(QFont("Segoe UI", 9, QFont.DemiBold))
+        self.lbl_title.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         self.vbox.addWidget(self.lbl_title)
 
         self.body = QWidget(self)
@@ -408,16 +445,16 @@ class CreateStudioZoomBar(QFrame):
                 border-top: 1px solid {tok.border_subtle};
             }}
             QFrame#CreateStudioZoomBar QPushButton {{
-                background-color: {btn_bg};
+                background: transparent;
                 color: {tok.text_primary};
-                border: 1px solid {tok.border_subtle};
-                border-radius: 3px;
+                border: 1px solid transparent;
+                border-radius: 4px;
                 padding: 2px 8px;
                 font-size: 8.5pt;
             }}
             QFrame#CreateStudioZoomBar QPushButton:hover {{
                 background-color: {tok.bg_hover};
-                border-color: {tok.accent};
+                border-color: transparent;
             }}
             QFrame#CreateStudioZoomBar QLabel {{
                 color: {tok.text_secondary};

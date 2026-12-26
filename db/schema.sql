@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS folders (
     mtime           INTEGER NOT NULL DEFAULT 0,
     is_favourite    INTEGER NOT NULL DEFAULT 0 CHECK (is_favourite IN (0, 1)),
     scan_semantic   INTEGER NOT NULL DEFAULT 1,
+    volume_offline  INTEGER NOT NULL DEFAULT 0,
+    volume_guid     TEXT,
+    volume_serial   TEXT,
+    volume_label    TEXT,
     picasa_imported_mtime INTEGER
 );
 

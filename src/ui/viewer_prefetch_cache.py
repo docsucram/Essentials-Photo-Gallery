@@ -768,7 +768,6 @@ def load_media_thumbnail_preview(
     viewer._stop_animated_image()
     viewer.release_video_source()
     viewer.media_stack.setCurrentIndex(0)
-    viewer.fix_pane.setVisible(False)
     viewer._clear_face_overlays()
     viewer._purge_all_transient_scene_items()
     viewer._using_display_proxy_pixmap = False

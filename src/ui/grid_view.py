@@ -4525,6 +4525,10 @@ class ThumbnailGridView(QListView):
             from src.ui.export_dialog import populate_export_menu
 
             export_menu = menu.addMenu(make_wlpg_icon("make_copy", 16), "Export")
+            _rec_offline = bool(
+                record is not None
+                and (getattr(record, "is_missing", 0) or getattr(record, "volume_offline", 0))
+            )
             populate_export_menu(
                 export_menu,
                 on_open_dialog=(main_win.open_resize_dialog if is_mw else None),
@@ -4533,6 +4537,17 @@ class ThumbnailGridView(QListView):
                     if is_mw and hasattr(main_win, "run_export_preset")
                     else None
                 ),
+                on_export_zip=(
+                    (lambda t_ids=list(target_mids): main_win.open_resize_dialog(media_ids=t_ids, zip_output=True))
+                    if is_mw and hasattr(main_win, "open_resize_dialog")
+                    else None
+                ),
+                on_copy_resized=(
+                    (lambda t_ids=list(target_mids): main_win.copy_resized_to_clipboard(media_ids=t_ids))
+                    if is_mw and hasattr(main_win, "copy_resized_to_clipboard")
+                    else None
+                ),
+                copy_resized_enabled=(len(target_mids) == 1 and not is_video and not _rec_offline),
             )
 
             menu.addSeparator()

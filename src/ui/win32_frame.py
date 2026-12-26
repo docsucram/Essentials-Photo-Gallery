@@ -400,27 +400,41 @@ def handle_win32_native_event(
         msg = wintypes.MSG.from_address(msg_addr)
         user32 = ctypes.windll.user32
 
-        if msg.message == 0x0219 and int(msg.wParam) in (0x0007, 0x8000, 0x8004):
-            # WM_DEVICECHANGE (DBT_DEVNODES_CHANGED, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE)
-            is_active = getattr(window, "_is_active_lazy_view", None)
-            if callable(is_active) and is_active("_import_workspace"):
-                iw = getattr(window, "_import_workspace", None)
-                if iw is not None and hasattr(iw, "on_usb_device_change"):
-                    from PySide6.QtCore import QTimer
-                    timer = getattr(window, "_usb_hotplug_timer", None)
-                    if timer is None:
-                        timer = QTimer(window)
-                        timer.setSingleShot(True)
-                        timer.setInterval(1200)
-                        timer.timeout.connect(
-                            lambda: (
-                                getattr(window, "_import_workspace", None).on_usb_device_change()
-                                if getattr(window, "_import_workspace", None) is not None
-                                else None
+        if msg.message == 0x0219:
+            wparam = int(msg.wParam)
+            if wparam in (0x8000, 0x8001, 0x8003, 0x8004) and hasattr(window, "_on_win32_volume_event"):
+                from src.utils.volume_identity import parse_dev_broadcast_volume_drives
+
+                drives = parse_dev_broadcast_volume_drives(int(msg.lParam))
+                ev_map = {
+                    0x8000: "arrived",
+                    0x8001: "query_remove",
+                    0x8003: "query_remove",
+                    0x8004: "removed",
+                }
+                if drives:
+                    window._on_win32_volume_event(ev_map[wparam], drives)
+            if wparam in (0x0007, 0x8000, 0x8004):
+                # WM_DEVICECHANGE (DBT_DEVNODES_CHANGED, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE)
+                is_active = getattr(window, "_is_active_lazy_view", None)
+                if callable(is_active) and is_active("_import_workspace"):
+                    iw = getattr(window, "_import_workspace", None)
+                    if iw is not None and hasattr(iw, "on_usb_device_change"):
+                        from PySide6.QtCore import QTimer
+                        timer = getattr(window, "_usb_hotplug_timer", None)
+                        if timer is None:
+                            timer = QTimer(window)
+                            timer.setSingleShot(True)
+                            timer.setInterval(1200)
+                            timer.timeout.connect(
+                                lambda: (
+                                    getattr(window, "_import_workspace", None).on_usb_device_change()
+                                    if getattr(window, "_import_workspace", None) is not None
+                                    else None
+                                )
                             )
-                        )
-                        window._usb_hotplug_timer = timer
-                    timer.start()
+                            window._usb_hotplug_timer = timer
+                        timer.start()
             return None
 
         if msg.message == WM_ERASEBKGND:

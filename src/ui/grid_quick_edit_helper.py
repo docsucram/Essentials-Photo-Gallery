@@ -8,6 +8,9 @@ inside functions/workers, never at module import time).
 
 from __future__ import annotations
 
+from PySide6.QtWidgets import QDialog
+from src.ui.theme_tokens import is_dark_theme as _is_dark_theme
+
 import logging
 import os
 import shutil
@@ -785,3 +788,291 @@ def revert_selection_in_grid(mw: Any, media_ids: list[int] | None = None) -> int
         else:
             mw.show_status_message("No original backups found for selected photo(s)", 3000)
     return reverted
+
+# Consolidated copy/paste edit adjustments & ribbon preview handlers
+
+def copy_edit_adjustments(self) -> bool:
+    """Copies the current photo's non-destructive PhotoAdjustmentRecipe to the session clipboard."""
+    from src.imaging.opencv_engine import describe_recipe_changed_groups
+    from src.ui.viewer_save_helper import resolve_copy_edit_recipe
+
+    rec = resolve_copy_edit_recipe(self)
+    if rec is None:
+        self.show_status_message("Open or select a photo to copy its adjustments.", 3000)
+        return False
+    groups = describe_recipe_changed_groups(rec)
+    if not any(groups.values()):
+        self.show_status_message("No adjustments to copy on this photo yet.", 3000)
+        return False
+    self._copied_edit_recipe = rec.copy()
+    if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_paste_edits_enabled"):
+        self.ribbon.set_paste_edits_enabled(True)
+    active_names = [k.capitalize() for k, v in groups.items() if v]
+    self.show_status_message(
+        f"Copied edits ({', '.join(active_names)}) — press Ctrl+Shift+V to paste.", 3500
+    )
+    return True
+
+
+def paste_edit_adjustments(self, interactive: bool = True) -> bool:
+    """Pastes copied PhotoAdjustmentRecipe groups onto the current photo or selected Grid photos."""
+    from src.imaging.opencv_engine import (
+        PhotoAdjustmentRecipe,
+        describe_recipe_changed_groups,
+        merge_recipe_groups,
+        render_adjusted_image,
+    )
+    from src.ui.dialogs import PasteAdjustmentsDialog
+
+    copied = getattr(self, "_copied_edit_recipe", None)
+    if copied is None:
+        self.show_status_message("Copy edits from an edited photo first (Ctrl+Shift+C).", 3000)
+        return False
+
+    changed_groups = describe_recipe_changed_groups(copied)
+    in_viewer = self._is_active_lazy_view("_media_viewer")
+    sel_ids = [] if in_viewer else (self.grid_view.selected_media_ids() or list(self._selected_ids))
+    target_count = 1 if in_viewer else len(sel_ids)
+    if target_count <= 0:
+        self.show_status_message("Select one or more photos to paste adjustments onto.", 3000)
+        return False
+
+    chosen = dict(changed_groups)
+    if interactive:
+        dlg = PasteAdjustmentsDialog(
+            changed_groups=changed_groups,
+            target_count=target_count,
+            is_dark=_is_dark_theme(self.current_theme),
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+        chosen = dlg.selected_groups()
+        if not any(chosen.values()):
+            return False
+
+    if in_viewer:
+        ok = self.media_viewer.apply_pasted_recipe(
+            copied,
+            exposure=chosen.get("exposure", True),
+            color=chosen.get("color", True),
+            detail=chosen.get("detail", True),
+            geometry=chosen.get("geometry", False),
+        )
+        if ok:
+            self.show_status_message("Pasted edit adjustments (Ctrl+Z to undo).", 3000)
+        return ok
+
+    # Batch paste onto selected photos in Grid View (with .OriginalFiles/ backup)
+    from PIL import Image
+    from src.imaging.image_loader import build_save_pil_image, decode_pil_to_srgb_and_alpha
+
+    pasted_recipe = merge_recipe_groups(
+        PhotoAdjustmentRecipe(),
+        copied,
+        exposure=chosen.get("exposure", True),
+        color=chosen.get("color", True),
+        detail=chosen.get("detail", True),
+        geometry=chosen.get("geometry", False),
+    )
+    from src.utils.paths import is_cloud_only_file
+
+    updated = 0
+    skipped_cloud = 0
+    for mid in sel_ids:
+        detail = self.catalog_repo.get_media_detail(mid)
+        if not detail or detail.get("is_video"):
+            continue
+        fpath = Path(detail["folder_path"]) / detail["filename"]
+        if not fpath.exists():
+            continue
+        if is_cloud_only_file(fpath):
+            skipped_cloud += 1
+            continue
+        try:
+            stored_ref = stash_original_before_edit(
+                fpath,
+                media_id=mid,
+                existing_backup_path=detail.get("original_backup_path"),
+                storage_mode=str(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(ORIGINALS_STORAGE_MODE_KEY, STORAGE_MODE_CENTRAL) or STORAGE_MODE_CENTRAL),
+                db_dir=resolve_db_dir_from_repo(self.catalog_repo),
+            )
+            with Image.open(fpath) as im:
+                rgb_np, alpha_np = decode_pil_to_srgb_and_alpha(im)
+            rendered = render_adjusted_image(rgb_np, pasted_recipe, media_id=mid)
+            out_pil = build_save_pil_image(rendered, alpha_np, fpath.suffix.lower())
+            if fpath.suffix.lower() in (".jpg", ".jpeg"):
+                out_pil.save(fpath, quality=int(getattr(self, "jpeg_quality", 90)))
+            else:
+                out_pil.save(fpath)
+            self._on_pixel_edit_saved(mid, stored_ref)
+            self.thumb_repo.invalidate([mid])
+            updated += 1
+        except Exception:
+            continue
+    if updated > 0:
+        self.rebuild_and_run_query()
+        extra = f" (skipped {skipped_cloud} cloud-only)" if skipped_cloud else ""
+        self.show_status_message(f"Pasted edit adjustments onto {updated} photo(s){extra}.", 4000)
+        return True
+    if skipped_cloud > 0:
+        self.show_status_message(f"Skipped {skipped_cloud} cloud-only file(s) — download locally first.", 4000)
+    return False
+
+
+def _on_exposure_preview(self, brightness: float, contrast: float) -> None:
+    if self._is_active_lazy_view("_media_viewer"):
+        rec = self.media_viewer.current_recipe.copy()
+        rec.brightness = brightness
+        rec.contrast = contrast
+        self.media_viewer.preview_recipe(rec)
+    else:
+        from src.ui.grid_quick_edit_helper import get_preview_controller
+
+        get_preview_controller(self).preview_exposure(brightness, contrast)
+
+
+def _on_auto_exposure_preview(self) -> None:
+    if (
+        self._is_active_lazy_view("_media_viewer")
+        and self.media_viewer.master_np_rgb is not None
+    ):
+        from src.imaging.opencv_engine import analyze_auto_adjust
+        auto_rec = analyze_auto_adjust(self.media_viewer.master_np_rgb)
+        rec = self.media_viewer.current_recipe.copy()
+        rec.brightness = auto_rec.brightness
+        rec.contrast = auto_rec.contrast
+        rec.highlights = auto_rec.highlights
+        rec.shadows = auto_rec.shadows
+        self.media_viewer.preview_recipe(rec)
+    else:
+        from src.ui.grid_quick_edit_helper import get_preview_controller
+
+        get_preview_controller(self).preview_auto_exposure()
+
+
+def _on_preview_cancelled(self) -> None:
+    if self._is_active_lazy_view("_media_viewer"):
+        self.media_viewer.preview_recipe(None)
+    else:
+        from src.ui.grid_quick_edit_helper import get_preview_controller
+
+        get_preview_controller(self).clear()
+
+
+def _on_exposure_selected(self, brightness: float, contrast: float) -> None:
+    if hasattr(self.ribbon, "menu_exposure"):
+        self.ribbon.menu_exposure.close()
+    if self._is_active_lazy_view("_media_viewer"):
+        new_rec = self.media_viewer.current_recipe.copy()
+        new_rec.brightness = brightness
+        new_rec.contrast = contrast
+        self.media_viewer.apply_recipe_adjustment(new_rec, "Adjust Exposure")
+    else:
+        from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
+
+        apply_quick_edit_in_grid(self, "exposure", brightness=brightness, contrast=contrast)
+
+
+def _on_auto_exposure_selected(self) -> None:
+    if hasattr(self.ribbon, "menu_exposure"):
+        self.ribbon.menu_exposure.close()
+    if self._is_active_lazy_view("_media_viewer"):
+        self.media_viewer.apply_auto_exposure()
+    else:
+        from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
+
+        apply_quick_edit_in_grid(self, "auto_exposure")
+
+
+def _grab_active_ribbon_preview_rgb(self, width: int = 54, height: int = 38):
+    if self._is_active_lazy_view("_media_viewer"):
+        return self.media_viewer.get_preview_thumbnail(width, height)
+    if self.central_stack.currentWidget() == self.grid_view:
+        sel = self.grid_view.selected_media_ids()
+        if sel and sel[0] in self.pixmap_cache:
+            pm = self.pixmap_cache[sel[0]]
+            qimg = pm.toImage().convertToFormat(QImage.Format.Format_RGB888)
+            if not qimg.isNull() and (w := qimg.width()) > 0 and (h := qimg.height()) > 0:
+                import numpy as np
+                return np.frombuffer(bytes(qimg.constBits()), dtype=np.uint8).reshape((h, qimg.bytesPerLine()))[:, : w * 3].reshape((h, w, 3)).copy()
+    return None
+
+
+def _on_exposure_menu_about_to_show(self) -> None:
+    self.ribbon.exposure_menu_widget.refresh_thumbnails(_grab_active_ribbon_preview_rgb(self))
+
+
+def _on_color_preview(self, temp: float, tint: float) -> None:
+    if self._is_active_lazy_view("_media_viewer"):
+        rec = self.media_viewer.current_recipe.copy()
+        rec.temperature = temp
+        rec.tint = tint
+        self.media_viewer.preview_recipe(rec)
+    else:
+        from src.ui.grid_quick_edit_helper import get_preview_controller
+
+        get_preview_controller(self).preview_color(temp, tint)
+
+
+def _on_auto_color_preview(self) -> None:
+    if (
+        self._is_active_lazy_view("_media_viewer")
+        and self.media_viewer.master_np_rgb is not None
+    ):
+        from src.imaging.opencv_engine import analyze_auto_adjust
+        auto_rec = analyze_auto_adjust(self.media_viewer.master_np_rgb)
+        rec = self.media_viewer.current_recipe.copy()
+        rec.temperature = auto_rec.temperature
+        rec.tint = auto_rec.tint
+        rec.saturation = auto_rec.saturation
+        self.media_viewer.preview_recipe(rec)
+    else:
+        from src.ui.grid_quick_edit_helper import get_preview_controller
+
+        get_preview_controller(self).preview_auto_color()
+
+
+def _on_color_selected(self, temp: float, tint: float) -> None:
+    if hasattr(self.ribbon, "menu_color"):
+        self.ribbon.menu_color.close()
+    if self._is_active_lazy_view("_media_viewer"):
+        new_rec = self.media_viewer.current_recipe.copy()
+        new_rec.temperature = temp
+        new_rec.tint = tint
+        self.media_viewer.apply_recipe_adjustment(new_rec, "Adjust Color")
+    else:
+        from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
+
+        apply_quick_edit_in_grid(self, "color", temperature=temp, tint=tint)
+
+
+def _on_auto_color_selected(self) -> None:
+    if hasattr(self.ribbon, "menu_color"):
+        self.ribbon.menu_color.close()
+    if self._is_active_lazy_view("_media_viewer"):
+        self.media_viewer.apply_auto_color()
+    else:
+        from src.ui.grid_quick_edit_helper import apply_quick_edit_in_grid
+
+        apply_quick_edit_in_grid(self, "auto_color")
+
+
+def _on_color_menu_about_to_show(self) -> None:
+    self.ribbon.color_menu_widget.refresh_thumbnails(_grab_active_ribbon_preview_rgb(self))
+
+
+def _on_effect_hovered(self, eff_id: str) -> None:
+    if self._is_active_lazy_view("_media_viewer"):
+        if str(eff_id).startswith("preset:"):
+            from src.ui.edit_presets_ui import preview_user_preset_in_viewer
+
+            preview_user_preset_in_viewer(self, str(eff_id)[7:])
+            return
+        rec = self.media_viewer.current_recipe.copy()
+        rec.effect = eff_id
+        self.media_viewer.preview_recipe(rec)
+    else:
+        from src.ui.grid_quick_edit_helper import get_preview_controller
+
+        get_preview_controller(self).preview_effect(eff_id)
