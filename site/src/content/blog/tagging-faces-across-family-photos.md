@@ -11,16 +11,14 @@ coverAlt: "Batch People Tagging view showing suggested face clusters with Confir
 coverPosition: "top left"
 ---
 
-Searching a twenty-year archive for a specific person is one of the fastest ways to appreciate a photo manager. **Essentials Photo Gallery** runs face detection and recognition **100% locally** on your PC using the optional **Face Recognition** add-on—no cloud uploads, no accounts, and no risk of sending family photos to a third-party server.
-
-Here is a practical workflow for getting faces tagged cleanly without turning it into a weekend chore.
+**Essentials Photo Gallery** runs face detection and recognition **100% locally** on your PC using the optional **Face Recognition** add-on, with no cloud uploads or accounts. This guide walks through setting up per-folder indexing, naming and confirming faces quickly in batches, fixing missed faces, and keeping confirmed face tags portable.
 
 ## 1. Enable the Add-on and Pick Your Folders
 
 Face recognition is an optional download so the core installer stays lean:
 
 1. Open **File → Options → Add-ons** and install **Face Recognition** (powered by InsightFace).
-2. Open **Folder Manager** to choose which folders should be scanned for faces. Keeping face indexing enabled on family and trip folders—while leaving screenshots, downloads, or receipt folders unchecked—saves indexing time and cuts down on stray detections.
+2. Open **Folder Manager** to choose which folders should be scanned for faces. Enabling face indexing on family and trip folders while leaving screenshots, downloads, or receipt folders unchecked saves indexing time and avoids stray detections.
 
 Because recognition runs locally in the background, you can keep browsing, rating, or organising while your folders are indexed.
 
@@ -35,7 +33,7 @@ Open **People** from the left **Navigation Pane** to see everyone your library h
 
 ## 3. Name and Confirm Fast with Batch People Tagging
 
-Once you have named a handful of photos for someone, **Batch People Tagging** lets you fly through matching suggestions quickly:
+Once you have named a handful of photos for someone, **Batch People Tagging** lets you review matching suggestions quickly:
 
 - **Resize faces to taste:** Use the zoom slider (`88–220 px`) to show more faces at once for obvious matches, or zoom in larger for trickier angles and older childhood photos.
 - **Confirm or reject in batches:** Select matching faces and click **Confirm Selected**, or use **Not This Person** on false matches so the model learns who *not* to group together.
@@ -57,7 +55,7 @@ Backlit shots, side profiles, sunglasses, and old scanned prints occasionally sl
 
 ## 5. Merge Duplicate People Cleanly
 
-Sometimes the same person ends up split into two clusters—most commonly a child growing up over a decade, or a slight spelling typo like *"Jon"* and *"John"*.
+Sometimes the same person ends up split into two clusters, such as a child growing up over a decade or a slight spelling typo like *"Jon"* and *"John"*.
 
 In the **People** directory, drag one person card onto another to merge them into a single identity. All confirmed photos and face boxes combine immediately without losing history.
 
@@ -67,7 +65,7 @@ Essentials Photo Gallery keeps a clear boundary between guesses and confirmed pe
 
 - **Only confirmed faces are written to files:** Unconfirmed suggestions stay strictly inside your local catalog and are never written into photo metadata.
 - **Standard cross-app formats:** When **Write metadata to files** is enabled in **File → Options → General**, confirmed face rectangles are saved in both **MWG Regions** (centre-point coordinates used by Lightroom, digiKam, XnView MP, and ACDSee) and Microsoft **`MP:RegionInfo`** (top-left coordinates used by Windows Explorer and WLPG).
-- **Coming from Picasa or WLPG?** Existing face boxes from WLPG and `contacts.xml` / `.picasa.ini` are imported automatically—see [Moving from Windows Live Photo Gallery or Google Picasa](../moving-from-wlpg-and-picasa/) for details.
+- **Coming from Picasa or WLPG?** Existing face boxes from WLPG and `contacts.xml` / `.picasa.ini` are imported automatically. See [Moving from Windows Live Photo Gallery or Google Picasa](../moving-from-wlpg-and-picasa/) for details.
 - **Photos only:** Face tags are never written to video files.
 
-Once a few key people are confirmed, you can combine them directly in **Smart Search**—try queries like `Alex NOT Ava` or `Sam beach 2022` to pull up exactly the memories you want.
+Once a few key people are confirmed, you can combine them directly in **Smart Search** (for example, `Alex NOT Ava` or `Sam beach 2022`).

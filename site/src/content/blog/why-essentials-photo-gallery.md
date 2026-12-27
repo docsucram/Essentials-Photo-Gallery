@@ -18,7 +18,7 @@ Like a lot of people who have accumulated photos over twenty or thirty years, I 
 
 Both WLPG and Picasa have been discontinued for a long time, and keeping them limping along gets harder every year. WLPG is still a 32-bit application; once a catalog grows large, it regularly hits memory limits and crashes. Picasa has been frozen for a decade and struggles with modern camera RAWs, phone formats like HEIC and AVIF, and high-DPI displays.
 
-![Main Gallery — Light Aero](../../../../docs/images/gallery_light_mosaic.jpg)
+![Main Gallery (Light Aero)](../../../../docs/images/gallery_light_mosaic.jpg)
 
 ## The Gap in Free Local Photo Software
 

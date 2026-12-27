@@ -1,70 +1,80 @@
 ---
-title: "Finding Photos Fast with Smart Search & the Date Heatmap"
-description: "How to open the search bar, combine people, places, dates, cameras, and visual search in plain English, filter dates with the calendar heatmap, and save searches as Smart Albums."
+title: "Finding Photos Fast with Smart Search & Visual AI"
+description: "How to combine people, places, dates, cameras, folders, OCR text, and optional offline Visual Semantic Search in one query, tweak parsed filter chips, and save searches as Smart Albums."
 category: "Guide"
 order: 3
 published: true
 draft: false
-ogImage: "images/blog/search-bar-smart-pills.png"
-coverImage: "images/blog/search-bar-smart-pills.png"
-coverAlt: "Smart Search bar with parsed filter pills above the Gallery"
+ogImage: "images/semantic_v2.jpg"
+coverImage: "images/semantic_v2.jpg"
+coverAlt: "Smart Search results for 'monkey or butterfly in thailand <2010' showing parsed filter chips and matching photos"
 coverPosition: "top left"
 ---
 
-When a library grows to tens of thousands of photos, scrolling through folders only gets you so far. Essentials Photo Gallery puts plain-English search, structured filters, and a visual date heatmap in one place so you can narrow down a huge archive in seconds.
+**Essentials Photo Gallery** combines structured metadata filters (people, places, dates, tags, folders, and camera EXIF) with optional offline **Visual Semantic Search** and **OCR** inside a single search bar. You can type natural queries, inspect how each part was parsed, adjust individual chips with a click, and save useful searches as live **Smart Albums**.
 
 ## Opening the Search Bar
 
-The search bar stays out of your way until you need it. To open it directly above the Gallery:
+To open the search bar directly above the Gallery:
 
 - Click **Text search** on the **Home** or **Find** ribbon, or
-- Press **`Ctrl + F`** while in the Gallery *(note: in Single Image View, `Ctrl + F` opens Fine Tune instead)*.
+- Press **`Ctrl + F`** while in the Gallery *(in Single Image View, `Ctrl + F` opens Fine Tune instead)*.
 
-If you like keeping the search bar visible while you browse, click the **Pin** button near the right edge of the bar.
+Click the **Pin** button near the right edge of the bar if you want it to stay open while you browse.
 
-![Smart Search bar & filter pills](../../../../docs/images/blog/search-bar-smart-pills.png)
+![Smart Search combining place, date, and visual AI](../../../../docs/images/semantic_v2.jpg)
 
-## Searching in Plain English
+## What You Can Search
 
-Leave **Smart** toggled on next to the search box (on by default) and type what you remember, just like you would ask a person:
+Leave **Smart** toggled on next to the search box (on by default) to mix any combination of structured filters and visual concepts:
 
-- **People:** `Alex`, `Alex Ava`, or `Alex NOT Ava` (photos of Alex without Ava)
-- **Places & dates:** `thailand 2019`, `Cornwall <2015`, `Japan 2023..2025`, `14-16 March 2025`, or `last 30 days`
-- **Combine with `OR` and `NOT`:** `monkey or butterfly in thailand <2010`, `beach NOT screenshot`
-- **Exact phrases:** Wrap words in quotes like `"Golden Gate"` or `"receipt total"` to match captions, filenames, tags, or OCR text literally
-- **Cameras, lenses & film profiles:** `Fujifilm X-S20`, `35mm`, `Classic Chrome`, `ISO > 3200`, `<= f/2.8`, or `>50MB`
-- **Best shots:** Add `best shots` or `highlights` (such as `best shots 2025` or `highlights Cornwall`) to surface your sharpest, highest-rated keepers spread across distinct days
+- **People:** `Alex`, `Alex Ava`, or `Alex NOT Ava` (photos of Alex without Ava).
+- **Places & dates:** `thailand 2019`, `Cornwall <2015`, `Japan 2023..2025`, `14-16 March 2025`, or `last 30 days`.
+- **Folders:** `folder:Screenshots`, `folder:"2026_03 Claremont Gardens"`, `NOT folder:Exports`, or `folder:A OR folder:B` (searching a screenshots folder automatically bypasses *Hide Docs & Screenshots*).
+- **Boolean `OR` and `NOT`:** `monkey or butterfly in thailand <2010`, `beach NOT screenshot`.
+- **Exact phrases & OCR text:** Wrap words in quotes like `"Golden Gate"` or `"invoice"` to match captions, filenames, tags, or recognised text inside signs, receipts, and documents.
+- **Cameras, lenses, film profiles & EXIF:** `Fujifilm X-S20`, `35mm`, `Classic Chrome`, `ISO > 3200`, `<= f/2.8`, `>20MP`, or `>50MB`.
+- **Ratings & media types:** `>=4 stars`, `unrated`, `raw`, `videos`, `portrait`, or `landscape`.
+- **Best shots:** Add `best shots` or `highlights` (such as `best shots 2025` or `highlights Cornwall`) to surface your sharpest, highest-rated keepers spread across distinct days.
 
-If you ever want plain literal keyword matching with zero smart parsing, just click **Smart** to turn it off.
+Click **Smart** to turn smart parsing off whenever you want strict literal keyword matching instead.
 
-## Checking and Tweaking What Was Matched
+## Real-World Query Examples
 
-As you type, a row of clickable chips appears beneath the search box showing how each part of your query was understood: **Person**, **Place**, **Date**, **Camera**, **Tag**, or **Visual search**.
+| Query | What It Matches |
+| :--- | :--- |
+| `monkey or butterfly in thailand <2010` | Geotagged or place-matched Thailand photos before 2010 containing monkeys or butterflies via Visual AI |
+| `Alex NOT Ava 2022..2025` | Confirmed photos of Alex without Ava taken between 2022 and 2025 |
+| `Fujifilm X-S20 Classic Chrome <= f/2.8` | Shots from a specific camera and film profile taken at wide apertures |
+| `best shots Cornwall 2024` | Top-scored keepers from Cornwall in 2024, deduplicated across bursts |
+| `"receipt" OR "invoice" 2025` | Photos or scans matching either word in captions, filenames, or OCR text from 2025 |
+| `folder:Screenshots NOT "draft"` | Items directly inside a `Screenshots` folder excluding anything matching `"draft"` |
+| `red bicycle Japan 2024` | Filters to Japan 2024 first, then scores visual matches for a red bicycle inside that subset |
 
-- **Remove any piece:** Click **`×`** on a chip to drop that filter without retyping your search.
-- **Fix ambiguous words:** If a word has more than one meaning, like `May` (a person vs. the month of May) or `portrait` (portraits of people vs. vertical orientation), click the small dropdown arrow **`▾`** on its chip to pick the exact meaning you meant.
-- **Tune visual matches:** If you installed the optional Visual Semantic Search add-on, drag the **Broad to Strict** slider on the right to widen or tighten visual matches live.
+## How Hybrid Visual Semantic Search Works
 
-## Narrowing Down by Date with `Find → Date taken`
+Structured search (people, places, dates, tags, folders, ratings, and EXIF) works out of the box with no extra downloads. To search untagged photos by describing what is in them (such as `monkey`, `red bicycle`, or `snowy bridge`), install the optional **Visual Semantic Search** add-on (powered by Apple MobileCLIP2) in **File → Options → Add-ons**. You can also install **Text-in-Photo OCR** there to index words inside receipts, signs, and documents.
 
-When you remember *roughly* when a photo was taken, click **Date taken** on the **Find** ribbon to open the calendar density heatmap:
+For details on download sizes, what runs locally, and controlling indexing per folder in Folder Manager, see [Choosing Optional On-Device AI & ExifTool Add-ons](../optional-local-ai-addons/).
 
-- **Quick presets (left column):** One-click shortcuts for *Today*, *Yesterday*, *This week*, *Last 30 days*, *This month*, *Last month*, *This year*, *Last year*, and *On This Day* (photos from today's date across all years).
-- **Days:** A month calendar shaded by photo count. Click any day to jump straight to it, or **`Shift + Click`** a second day to filter a custom date range.
-- **Months:** Compact year-grouped month grids (empty years hidden), plus an **Any year** strip across the top. Click **Jul** there to see every July across your entire archive.
-- **Years & Visual Timeline:** Pick any year directly, or click **Open Visual Timeline…** (or click **Date taken** in the Navigation Pane) to browse visually by decade, year, and month with a clickable 365-day activity heatmap.
+When a query mixes structured filters with visual terms, Essentials Photo Gallery runs the fast SQL filters first (for example, narrowing 500,000 photos down to `Thailand` + `<2010`) and runs visual similarity scoring only on that subset. That keeps hybrid queries fast and focused even on very large libraries.
 
-![Date taken calendar heatmap](../../../../docs/images/blog/date-taken-heatmap-popover.png)
+## Checking and Tweaking Parsed Chips
+
+As you type, a row of clickable chips appears beneath the search box showing how each part of your query was interpreted (**Person**, **Place**, **Date**, **Folder**, **Camera**, **Tag**, or **Visual search**):
+
+- **Drop a filter:** Click **`×`** on any chip to remove that part without retyping the query.
+- **Resolve ambiguous words:** If a word has multiple meanings, such as `May` (a person vs. the month of May) or `portrait` (portraits of people vs. vertical orientation), click the **`▾`** arrow on its chip to switch meanings.
+- **Tune visual matches:** Drag the **AI** strictness slider on the right edge of the chip bar to widen or tighten Visual Semantic Search results live.
 
 ## Save Useful Searches as Smart Albums
 
-If you find yourself running the same search more than once (like `Alex 5 stars`, `Fujifilm X-S20`, or a recurring family trip), click the **Smart Album (`★+`)** icon on the right side of the search bar.
+If you run the same search regularly (such as `Alex >=4 stars`, `Fujifilm X-S20`, or a recurring trip), click **Save as Smart Album…** (or the **`★+`** icon) on the search bar.
 
-Essentials Photo Gallery converts your current search into a live **Smart Album** in the Navigation Pane alongside built-in views like **Recently Added**, **Favourites**, **Picked**, and **Rejected**. Whenever new matching photos land in your folders later, the album updates automatically.
+Essentials Photo Gallery converts your current search into a live **Smart Album** in the left Navigation Pane alongside built-in views like **Recently Added**, **Favourites**, **Picked**, and **Rejected**. New matching photos added later appear automatically.
 
-## Quick Shortcuts & Cleanup Filters Worth Knowing
+## Extra Tips
 
-- **Hide clutter while browsing:** Open the **Filter** dropdown on the right of the search bar and turn on **Hide Docs & Screenshots** to keep receipts and phone screenshots out of your photo results (or switch to **Documents** / **Screenshots** when hunting for one).
-- **Spot missing or broken timestamps:** Use the **Date repair** buttons (**Missing capture date** / **Suspect dates**) in the **Find → Date taken** popover to surface photos with missing or suspect capture dates, then batch-fix them with **Change time taken**.
-- **Click metadata instead of typing:** In the right-hand **Information** pane, clicking any **Camera**, **Lens**, **Film / Profile**, **Tag**, **Person**, or **Folder** segment filters the Gallery immediately.
-- **Narrow big visual searches with a year or place:** Typing `red bicycle Japan 2024` filters the catalog to Japan 2024 first, then scores visual matches only inside that subset. That keeps searches fast even on huge libraries.
+- **Hide clutter while browsing:** Open the **Filter** dropdown on the right of the search bar and turn on **Hide Docs & Screenshots** to keep receipts and phone screenshots out of everyday results (or switch to **Documents** / **Screenshots** when looking for them).
+- **Click metadata instead of typing:** In the right-hand **Information** pane, clicking any **Camera**, **Lens**, **Film / Profile**, **Tag**, **Person**, or **Folder** segment filters the Gallery directly.
+- **Prefer visual date browsing?** Click **Find → Date taken** for the calendar density heatmap and **Date repair** tools, or click **Date taken** in the Navigation Pane for **Visual Timeline**.

@@ -11,9 +11,9 @@ coverAlt: "Fine Tune panel beside a landscape photo with regional sky adjustment
 coverPosition: "top right"
 ---
 
-Most everyday photos do not need a heavy desktop suite—just brighter shadows, a cleaner horizon, warmer skin tones, or a film-inspired look. **Essentials Photo Gallery** splits its editor into two layers: **Basic Fine Tune** for quick, approachable edits, and **Advanced Fine Tune** for deeper tonal and colour control.
+**Essentials Photo Gallery** splits its photo editor into two layers: **Basic Fine Tune** for everyday exposure, colour, and straightening tweaks, and **Advanced Fine Tune** for deeper tonal and selective control.
 
-This guide covers the everyday workflow, from one-click Auto Adjust to saving reversible edits without losing your original files.
+This guide covers the everyday editing workflow, from Auto Adjust and Film Looks to copying adjustments across a shoot and saving reversible edits.
 
 ## Opening Fine Tune (`Ctrl + F`)
 
@@ -21,7 +21,7 @@ In **Single Image View**, press **`Ctrl + F`** (or click **Fine tune** on the **
 
 At the top of **Basic** mode, a compact luminance histogram gives you a quick read on whether shadows are crushed against the left edge or highlights are clipped against the right.
 
-For the fastest possible tweaks without even opening Single Image View, you can also apply **Quick Adjustments & Film Looks** directly in the Gallery with live hover previews.
+For quick tweaks without opening Single Image View, you can also apply **Quick Adjustments & Film Looks** directly in the Gallery with live hover previews.
 
 ## Start Quickly with Auto Adjust
 
@@ -59,7 +59,7 @@ In **Basic** mode, every slider is tuned to stay forgiving on real photos:
 
 ## Film Looks (15 Built-In Profiles)
 
-Both the **Edit** ribbon **Effects** gallery and Fine Tune's **Look** menu share the same 15 built-in looks—ranging from subtle everyday polish to classic film emulations:
+Both the **Edit** ribbon **Effects** gallery and Fine Tune's **Look** menu share the same 15 built-in looks, from subtle everyday adjustments to classic film emulations:
 
 - **Everyday:** *As Shot*, *Natural*
 - **Film:** *Classic Chrome*, *Classic Neg*, *Kodak Gold 200*
@@ -76,11 +76,11 @@ While editing, hold **`B`** at any time to peek at the untouched original image.
 
 ## Copying, Pasting & Saving Custom Presets
 
-When you dial in a look you love across a set of photos from the same afternoon:
+When you dial in a look you want to reuse across a set of photos from the same shoot:
 
 1. Press **`Ctrl + Shift + C`** on the edited photo to copy its adjustments.
 2. Select one or more other photos in the Gallery and press **`Ctrl + Shift + V`** to paste them in a batch (you can pick which adjustment groups to apply).
-3. To keep a look permanently across sessions, click **Save…** inside **Presets** to create a **Custom Edit Preset**. Custom presets automatically strip photo-specific framing (crop, straighten, perspective, and mask strokes) so applying a preset never messes up another photo's composition.
+3. To keep a look permanently across sessions, click **Save…** inside **Presets** to create a **Custom Edit Preset**. Custom presets automatically strip photo-specific framing (crop, straighten, perspective, and mask strokes) so applying a preset never changes another photo's composition.
 
 ## Saving Safely (Original Images Backups & Re-Editing)
 

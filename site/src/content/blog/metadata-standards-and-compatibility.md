@@ -1,6 +1,6 @@
 ---
 title: "Metadata Standards & Compatibility: XMP, MWG, EXIF & IPTC"
-description: "A plain-English reference to what lives in the catalog versus inside your files, how EXIF, IPTC, XMP, and MWG face regions work across apps, and how writes stay safe."
+description: "Reference for how Essentials Photo Gallery reads and writes EXIF, IPTC, XMP, and MWG metadata, what stays in the catalog versus files, and how write-back avoids file corruption."
 category: "Explainer"
 order: 6
 published: true
@@ -11,103 +11,99 @@ coverAlt: "Export dialog showing resize, format, and metadata privacy controls"
 coverPosition: "top center"
 ---
 
-If you have ever tagged a photo in one program only to open it somewhere else and find the tags missing—or a caption overwritten by a title, or a face box in the wrong corner—you already know why photo metadata standards matter.
+Essentials Photo Gallery runs in **Catalog-Only Safe Mode** by default, so photo and video files on disk are not modified unless you enable write-back or export copies. When write-back or export metadata embedding is enabled, it writes standard **EXIF**, **XMP**, and **MWG** fields designed to interoperate cleanly with Windows Explorer, Lightroom Classic, digiKam, XnView MP, ACDSee, and darktable.
 
-Essentials Photo Gallery keeps **Catalog-Only Safe Mode** on by default, so your files are never touched unless you choose to enable write-back. When you do write metadata back to files (or export photos), it follows established cross-app standards so your archive stays readable in Windows Explorer, Lightroom Classic, digiKam, XnView MP, ACDSee, and darktable.
+This reference covers which standards are read and written, what stays catalog-only, how each file format is handled, and how write-back guards against partial writes, binary corruption, and two-way edit conflicts.
 
-This guide is a practical reference for how **EXIF**, **IPTC**, **XMP**, and **MWG** fit together in Essentials Photo Gallery, and the safeguards that keep file writes from corrupting originals.
+## Metadata Standards Used
 
-## The Four Standards in Plain English
+- **EXIF:** Camera and capture metadata written at capture time (camera make/model, lens, shutter speed, aperture, ISO, focal length, capture date, orientation, and GPS coordinates). Older software also wrote captions in `EXIF:ImageDescription`.
+- **IPTC:** Legacy binary editorial metadata (keywords, creator, caption, location). Read during scans for backwards compatibility with older archives and tools such as FastStone; new writes target XMP for full Unicode and hierarchy support.
+- **XMP:** Extensible XML metadata embedded inside image/video containers or stored in `.xmp` sidecars beside Camera RAW files. Used for star ratings, Rejected flags (`-1`), flat and hierarchical keywords, captions, titles, creators, locations, GPS coordinates, and preserving third-party develop history.
+- **MWG Regions & `MP:RegionInfo`:** Face rectangles are written using both the Metadata Working Group **`mwg-rs:Regions`** schema (normalized centre-point coordinates used by Lightroom, digiKam, XnView MP, and ACDSee) and Microsoft's **`MP:RegionInfo`** schema (top-left coordinates used by Windows Explorer and WLPG).
 
-Modern photo files commonly carry metadata from four overlapping eras of standards:
+## Reading Legacy Metadata
 
-- **EXIF (camera & capture data):** Written by your camera or phone at the moment you take a picture—shutter speed, aperture, ISO, focal length, lens model, capture date, orientation, and GPS coordinates. Older cameras and apps also wrote descriptions here (`ImageDescription`).
-- **IPTC (legacy editorial fields):** Older newsroom-style tags (keywords, creator, caption, location) stored in a binary block. Still read for compatibility with older archives and tools like FastStone, though modern photo managers prefer XMP for nested keywords and Unicode text.
-- **XMP (modern extensible metadata):** An XML packet embedded inside the file (or in a sidecar `.xmp` file beside Camera RAWs). It cleanly supports Unicode, star ratings, Rejected flags (`-1`), flat and hierarchical keywords, captions, titles, creators, locations, and third-party edit history.
-- **MWG Regions (face rectangles):** A joint Metadata Working Group schema storing face boxes as **normalized centre-point coordinates**, so a face tag stays in the right place even after a photo is resized. For compatibility with Windows Explorer and older WLPG libraries, Essentials Photo Gallery also writes Microsoft's **top-left `MP:RegionInfo`** format alongside MWG.
+During folder scans, Essentials Photo Gallery reads EXIF, IPTC, embedded XMP, Camera RAW sidecars (`photo.xmp` and `photo.ext.xmp`), and Google Picasa `.picasa.ini` / `contacts.xml` files. Several rules prevent legacy metadata quirks from polluting the catalog:
 
-## Reading Legacy Quirks Cleanly
+- **XMP keyword precedence:** When modern XMP keywords are present, they take precedence over stale legacy Windows `XPKeywords` or IPTC keyword lists so tags deleted in another XMP-aware app do not reappear on rescan.
+- **Lens & ISO fallbacks:** If a camera omits a lens model string, Essentials Photo Gallery falls back to EXIF lens specification ratios (focal length and aperture range). Extended ISO tags are checked when the base ISO tag is absent.
+- **Boilerplate caption filtering:** Generic camera placeholder strings in `EXIF:ImageDescription` are ignored rather than imported as captions.
+- **Undated files stay undated:** Metadata-edit timestamps (`xmp:MetadataDate`) are never used as a capture-date fallback, so tagging an undated scan does not assign today's date as its Date Taken.
 
-When scanning existing folders, Essentials Photo Gallery reads EXIF, IPTC, embedded XMP, Camera RAW sidecars (`photo.xmp` and `photo.ext.xmp`), and Google Picasa `.picasa.ini` / `contacts.xml` files. A few deliberate rules keep older files from producing messy results:
+## Catalog vs. File-Written Fields
 
-- **Keywords:** Modern XMP keywords take precedence over stale legacy Windows `XPKeywords` or IPTC keyword lists, so a tag you removed in another XMP-aware app does not come back on the next scan.
-- **Lens & ISO fallbacks:** If a camera omits a human-readable lens model name, Essentials Photo Gallery falls back to EXIF lens specification ratios (focal length and aperture range). Extended ISO values are also checked when the base ISO tag is blank.
-- **Boilerplate captions filtered:** Generic camera strings in `EXIF:ImageDescription` (such as placeholder text inserted by some phones or cameras) are ignored instead of cluttering your caption field.
-- **Undated photos stay undated:** Metadata-edit timestamps (`xmp:MetadataDate`) are never treated as a capture date, so tagging an undated scan will not accidentally stamp today's date onto it.
+Essentials Photo Gallery keeps portable archive metadata eligible for opt-in file write-back while keeping local workflow state strictly inside `catalog.db`:
 
-## What Is Stored in the Catalog vs. Written to Files
-
-Not everything belongs inside your photo files. Essentials Photo Gallery separates **portable archive metadata** from **local workflow state**:
-
-| Data | Catalog (`catalog.db`) | Written to File / Sidecar (Opt-In) |
+| Field | Catalog (`catalog.db`) | Written to File / Sidecar (Opt-In) |
 | :--- | :---: | :--- |
 | Star rating (`1–5`) | Yes | `xmp:Rating` + `MicrosoftPhoto:Rating` |
 | Rejected flag (`X`) | Yes | `xmp:Rating = -1` (matches Lightroom & darktable) |
 | Caption / description | Yes | `dc:description` (preserves any distinct existing `dc:title`) |
 | Flat & hierarchical tags | Yes | `dc:subject`, `lr:hierarchicalSubject` (`\|`), `digiKam:TagsList` (`/`), `MicrosoftPhoto:LastKeywordXMP` (`/`) |
-| Confirmed people / face boxes | Yes | `mwg-rs:Regions` (centre-point) + `MP:RegionInfo` (top-left) — *photos only* |
+| Confirmed people / face boxes | Yes | `mwg-rs:Regions` (centre-point) + `MP:RegionInfo` (top-left), photos only |
 | Unconfirmed face suggestions | Yes | Never written until confirmed |
 | Capture date | Yes | `exif:DateTimeOriginal` (in-place on JPEG) + `xmp` date |
-| GPS coordinates | Yes | XMP `GPSCoordinate` format (`DDD,MM.mmmmmN/S/E/W`) |
+| GPS coordinates | Yes | XMP `GPSCoordinate` (`DDD,MM.mmmmmN/S/E/W`) |
 | Location name | Yes | `Iptc4xmpCore:Location` |
 | Author / creator | Yes | `dc:creator` |
 | Static Albums & Smart Albums | Yes | Catalog only |
 | Pick (`Z`) & Favourite (`F`) flags | Yes | Catalog only |
 | AI search & OCR text indexes | Yes | Catalog only |
-| Re-editable adjustment sliders | Yes | Catalog only (`Original Images` keeps the untouched file) |
+| Re-editable adjustment sliders | Yes | Catalog only (`Original Images` stores the untouched file) |
 
-*Note:* XMP GPS coordinates are written in the standard degree-minute format (`DDD,MM.mmmmmN/W`) expected by Adobe and XMP parsers, while legacy signed decimal coordinates are still read cleanly when scanning older files.
+XMP GPS coordinates are written in standard degree-minute format (`DDD,MM.mmmmmN/W`) expected by Adobe and XMP parsers; legacy signed decimal coordinates are still parsed when reading older files.
 
-## Format-by-Format Write-Back Matrix
+## Format-by-Format Write-Back Tiers
 
-To avoid unexpected sidecar clutter or risky container rewrites, write-back follows three clear tiers:
+Write-back is split into three tiers to avoid unintended sidecars and fragile container rewrites:
 
 | File Formats | Write-Back Behaviour | Sidecar Created? |
 | :--- | :--- | :--- |
-| **JPEG, PNG, WebP** | Built-in pure-Python lossless in-file XMP embedding (`APP1`, `iTXt`, `XMP ` chunk). Image pixels are never recompressed. | No |
-| **HEIC, HEIF, AVIF, JPEG XL, TIFF, DNG, MP4, MOV, M4V** | In-file embedding via the optional **ExifTool** add-on. Stays catalog-only if ExifTool is not installed. | No |
-| **Camera RAW** (`CR2`, `CR3`, `NEF`, `ARW`, `RAF`, `ORF`, `RW2`, `PEF`, `SRW`, etc.) | Original RAW files are **never modified**. Sidecar writing is a separate opt-in toggle. Updates existing `photo.xmp` or `photo.ext.xmp` in place; creates `photo.xmp` for new sidecars. | Opt-in only |
+| **JPEG, PNG, WebP** | Built-in lossless in-file XMP embedding (`APP1`, `iTXt`, `XMP ` chunk). Image pixels are never recompressed. | No |
+| **HEIC, HEIF, AVIF, JPEG XL, TIFF, DNG, MP4, MOV, M4V** | In-file embedding via the optional **ExifTool** add-on. Remains catalog-only if ExifTool is not installed. | No |
+| **Camera RAW** (`CR2`, `CR3`, `NEF`, `ARW`, `RAF`, `ORF`, `RW2`, `PEF`, `SRW`, etc.) | Original RAW files are **never modified**. Sidecar writing is a separate opt-in setting. Existing `photo.xmp` or `photo.ext.xmp` sidecars are updated in place; new sidecars default to `photo.xmp`. | Opt-in only |
 | **BMP, GIF, AVI, MKV, WMV** | Always catalog-only. | No |
 
-### What the Optional ExifTool Add-on Adds
+### Optional ExifTool Add-on
 
-Essentials Photo Gallery handles **JPEG, PNG, and WebP** natively without external tools. Installing the optional **ExifTool v13.x** add-on in **File → Options → Add-ons** (or pointing to an existing install) unlocks two things:
+Built-in pure-Python handling covers **JPEG, PNG, and WebP** with no external dependencies. Installing the optional **ExifTool v13.x** add-on in **File → Options → Add-ons** (or pointing to an existing install) adds:
 
 1. **Expanded in-file write-back** for `HEIC/HEIF`, `AVIF`, `JPEG XL`, `TIFF`, `DNG`, and `MP4`/`MOV`/`M4V` videos.
-2. **Deeper camera metadata reads**—lens IDs, film simulations / picture styles (such as Fujifilm Film Modes), shutter counts, focus-point data, and richer video timestamps.
+2. **Extended camera metadata reads**, including lens IDs, film simulations / picture styles (such as Fujifilm Film Modes), shutter counts, focus-point data, and detailed video timestamps.
 
-ExifTool runs lazily in the background only when needed and automatically shuts down after a short idle period, so it adds zero startup overhead.
+ExifTool starts lazily only when required by a background task and shuts down automatically after an idle period, adding no startup overhead.
 
-## Protections Against Partial Writes & File Corruption
+## Write Safety & Corruption Protections
 
-Modifying binary photo containers in place carries real risks—a crash mid-write, a shifted offset inside a JPEG, or an overly aggressive rewrite can break camera MakerNotes or HDR gain maps. Essentials Photo Gallery guards against these traps directly:
+Writing metadata into binary containers carries risks around partial writes, broken byte offsets, and overwritten third-party data. Essentials Photo Gallery applies the following protections:
 
-- **Atomic replacement:** Metadata updates are written to a temporary file first and swapped into place only after the write completes cleanly. If a file is locked by another program or antivirus scanner, the swap retries briefly and otherwise leaves the original untouched.
-- **No pixel recompression:** JPEG scan data, PNG image chunks, and WebP image payloads are copied byte-for-byte without decoding or re-encoding.
-- **MakerNote-safe JPEG date patching:** When updating `DateTimeOriginal` on a JPEG, Essentials Photo Gallery patches the existing fixed 20-byte ASCII slot in place without shifting bytes or disturbing camera MakerNote offsets.
-- **Ultra HDR gain-map preservation:** Android and Pixel Ultra HDR JPEGs store a secondary gain-map image referenced by byte offsets inside an `APP2 MPF` segment. When injecting or replacing an XMP packet shifts that offset, Essentials Photo Gallery recalculates and patches the `MPF` offsets automatically so the secondary image stays valid.
-- **Third-party metadata preserved:** Merging into an existing XMP packet preserves copyright/IPTC fields, Lightroom `crs:*` develop settings, darktable edit history, and any distinct `dc:title` already stored in the file.
-- **Original timestamps preserved:** File modification timestamps (`mtime`) are preserved across metadata write-backs so your folder sorting by modified date stays intact.
-- **Cloud-only placeholder guards:** OneDrive Files On-Demand placeholders are never hydrated or rewritten by background sync workers.
+- **Atomic file replacement:** Updates are written to a temporary file first and moved into place only after the write completes. If a file is locked by another process or antivirus scanner, the replace retries briefly and otherwise leaves the original intact.
+- **Zero pixel recompression:** JPEG entropy-coded scan data, PNG image chunks, and WebP image payloads are copied byte-for-byte without decoding or re-encoding.
+- **MakerNote-safe JPEG date patching:** Updating `DateTimeOriginal` on a JPEG patches the existing 20-byte ASCII slot in place without shifting bytes or invalidating camera MakerNote offsets.
+- **Ultra HDR gain-map preservation:** Android and Pixel Ultra HDR JPEGs reference a secondary gain-map image via byte offsets in an `APP2 MPF` segment. When injecting or resizing an XMP packet shifts those byte positions, the `MPF` offsets are recalculated and patched automatically so the gain map remains valid.
+- **Third-party metadata preservation:** Merging into an existing XMP packet preserves copyright/IPTC fields, Lightroom `crs:*` develop settings, darktable edit history, and any distinct `dc:title`.
+- **File timestamp preservation:** Modification timestamps (`mtime`) are preserved across metadata write-backs.
+- **Cloud-only placeholder guards:** OneDrive Files On-Demand placeholders are skipped so background sync workers never trigger downloads or writes on dehydrated files.
 
 ## Two-Way Conflict Handling & External Edits
 
-If you use another editor alongside Essentials Photo Gallery, silent overwrites are the fastest way to lose work. Before writing to a file, the sync worker checks its current size and modification time against what the catalog last recorded:
+Before writing to a file on disk, the background sync worker compares the file's current size and modification timestamp against the values recorded at the last scan:
 
-- **Externally modified files are skipped:** If another app changed the file since the last scan, Essentials Photo Gallery skips the write-back instead of overwriting your external changes, and tracks it as conflict-skipped for the session.
-- **Pull external changes back in:** Right-click any photo or selection and choose **Scan ▸ Reload metadata from file** to refresh EXIF, IPTC, XMP, sidecars, and ExifTool fields from disk while keeping catalog-only data (albums, Pick flags, Favourites, and AI indexes) intact.
-- **Clean deletions on write-back:** Clearing a rating, caption, tag, or confirmed face in the catalog removes the owned field on write-back so deleted metadata does not sneak back in on a future scan.
-- **Offline drive isolation:** If an external drive or network folder is disconnected, pending metadata edits remain safely queued in the catalog until the drive reconnects.
+- **External modifications skipped:** If another application modified the file since the last scan, Essentials Photo Gallery skips the write-back rather than overwriting external edits and records the item as conflict-skipped for the session.
+- **Reloading external edits:** Right-click any selection and choose **Scan ▸ Reload metadata from file** to re-read EXIF, IPTC, XMP, sidecars, and ExifTool fields from disk while preserving catalog-only data (albums, Pick flags, Favourites, and AI indexes).
+- **Explicit removals on write-back:** Clearing a rating, caption, tag, or confirmed face in the catalog removes that owned field on write-back so deleted metadata does not return on a future scan.
+- **Offline drive isolation:** When an external drive or network folder is disconnected, pending metadata edits remain queued in the catalog without error churn and flush once the drive reconnects.
 
-## Export Metadata & Privacy Hygiene
+## Export Metadata & Privacy Controls
 
-When exporting copies to share or archive via **Export**, you can choose exactly what travels with the exported file:
+When exporting copies via **Export**, four metadata modes control what is written to the output file:
 
-- **Keep original file metadata only:** Carries over the source file's EXIF/XMP without baking in catalog tags or ratings.
-- **All metadata (file + catalog):** Merges your catalog tags, ratings, captions, GPS, and dates (plus an optional **Include confirmed people tags** toggle).
-- **Camera & catalog (No GPS):** Keeps camera settings and organisation tags while stripping location coordinates and place names.
-- **Strip all metadata (Privacy):** Removes identifying metadata for public sharing.
+- **Keep original file metadata only:** Copies source EXIF/XMP without adding catalog tags or ratings.
+- **All metadata (file + catalog):** Merges catalog tags, ratings, captions, GPS, and dates, with an optional **Include confirmed people tags** toggle.
+- **Camera & catalog (No GPS):** Keeps camera EXIF and organisation tags while removing GPS coordinates and location names.
+- **Strip all metadata (Privacy):** Removes identifying metadata before sharing.
 
-Every exported photo is also saved upright with normalized orientation and updated dimensions, **stale embedded EXIF thumbnails are stripped** (so cropped-out edges or obscured details can never leak inside an old preview thumbnail), and Camera RAW exports carry forward key camera EXIF (make, model, lens, exposure, ISO, focal length, capture date, and GPS) onto the resulting JPEG.
+Exported photos are saved upright with normalized EXIF orientation and updated dimensions. **Stale embedded EXIF thumbnails are stripped** so cropped or obscured regions cannot leak inside an outdated thumbnail, and Camera RAW exports carry forward core camera EXIF (make, model, lens, exposure, ISO, focal length, 35mm equivalent, capture date, and GPS) onto the exported JPEG.
 
-*For a step-by-step look at Safe Mode settings and `Original Images` backups, see [Safe Mode, XMP Metadata & Original Backups Explained](../wlpg-metadata-safe-mode-and-backups/).*
+*For Safe Mode defaults and `Original Images` backup behaviour, see [Safe Mode, XMP Metadata & Original Backups Explained](../wlpg-metadata-safe-mode-and-backups/).*
