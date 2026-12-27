@@ -14,10 +14,6 @@
   <p>
     <strong><a href="https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest">Download Windows Installer (.exe)</a></strong> ·
     <a href="https://docsucram.github.io/Essentials-Photo-Gallery/">Website</a> ·
-    <a href="https://docsucram.github.io/Essentials-Photo-Gallery/blog/">Blog &amp; Guides</a> ·
-    <a href="#features">Features</a> ·
-    <a href="#supported-formats">Formats</a> ·
-    <a href="#privacy-backups--data-ownership">Privacy &amp; Safety</a> ·
     <a href="RELEASES.md">Release Notes</a>
   </p>
 </div>
@@ -69,10 +65,10 @@ Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_
 ## Features
 
 ### Organise &amp; Browse
-- **Folders, Albums &amp; Smart Albums:** Browse your folder tree with subfolder support, drag-and-drop move/copy, static **Albums**, and live rule-based **Smart Albums** across 23+ criteria (people, places, dates, tags, camera/lens/EXIF, file type, colour, and optional AI subjects).
+- **Folders, Albums, Image Basket &amp; Smart Albums:** Browse your folder tree with subfolder support, drag-and-drop move/copy, static **Albums**, a collapsible **Image Basket** (`Shift+B`) for cross-folder shortlists, and live rule-based **Smart Albums** across 23+ criteria (people, places, dates, tags, camera/lens/EXIF, file type, colour, and optional AI subjects).
 - **Visual Timeline &amp; Trips:** Click **Date taken** to browse your archive visually by decade, year, and month with clickable 365-day activity heatmaps, or group your library automatically into **Trips &amp; Events** and save any trip as an album in one click.
 - **Tags, Ratings, Stacks &amp; Best Shots:** Organise with nested hierarchical tags, stars, Pick/Reject flags, favourites, automatic burst and RAW+JPEG stacks, or one-click **Best Shots (Highlights)** to surface your sharpest, highest-rated keepers in any folder or search.
-- **Folder Manager &amp; Private Folders:** Control per-folder scanning (*Scan Always*, *Scan Once*, *Exclude*) and per-folder AI indexing (*Faces*, *OCR*, *AI*), and hide sensitive folders behind a PIN or Windows Hello lock.
+- **Folder Manager, Portable Drives &amp; Private Folders:** Control per-folder scanning (*Scan Always*, *Scan Once*, *Exclude*) and per-folder AI indexing (*Faces*, *OCR*, *AI*), automatically reconnect USB drives that change drive letters (or browse cached previews offline and use **Relink / Locate Folder**), and hide sensitive folders behind a PIN or Windows Hello lock.
 
 ### Search &amp; Discover
 - **Search Everything:** Type plain-English queries like `monkey or butterfly in thailand <2010`, `best shots 2025`, `Fujifilm X-S20`, or `Alex NOT Ava`. Searches across captions, filenames, nested tags, people, cameras, lenses, film profiles, dates, locations, text inside photos (OCR), and optional visual AI—and saves any search as a Smart Album.
@@ -83,7 +79,7 @@ Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_
 ### Edit &amp; Create
 - **Re-Editable Non-Destructive Adjustments:** Quick Auto Adjust, **Fine Tune** (exposure, colour, tone curve, HSL, film looks, `.cube` 3D LUTs, and automatic Subject/Background/Sky masks), **Crop, Straighten &amp; Guided Upright** perspective correction, **Hold-to-Compare (`B`)** &amp; **Split View (`Y`)**, and cross-session **Copy / Paste Edits**. Parametric edits reload from your untouched original when you return to edit, avoiding repeat JPEG recompression.
 - **Retouching, Depth &amp; Markup:** **Spot Fix** (blemish heal, `Shift+Drag` line healing, Red Eye, optional AI Object Eraser), **Depth &amp; Light** (portrait bokeh, interactive 3D relighting, one-click subject cutout / background removal), and vector **Markup** (16 stickers, 12 shapes, text, numbered step badges, EXIF/watermark stamps, and privacy blur).
-- **Create Studio:** Build **Photo Collages**, stitch **Panoramas**, swap expressions in group shots with **Photo Fuse**, create **Colour Pop** edits and **3D Cinematic** motion clips, print contact sheets, or turn any year into a 12-slide **Year in Review** visual story.
+- **Create Studio:** Build **Photo Collages**, stitch **Panoramas**, swap expressions in group shots with **Photo Fuse**, create **Colour Pop** edits and **3D Cinematic** motion clips, print contact sheets, or turn any year into an animated **Year in Review** story with optional local background music and `.mp4` video or offline `.html` exports.
 
 ### Cull, Clean Up &amp; Import
 - **Fast Culling &amp; Multi-Photo Compare:** Flick through photos with borderless **Spacebar Quick Preview**, `Z`/`X`/`F` Pick/Reject/Favourite shortcuts, a resizable viewer filmstrip, zoom minimap, camera autofocus-point overlay (`A`), and 2-to-4-pane **Compare Mode** with synchronized pan/zoom and wipe slider.
@@ -137,7 +133,7 @@ pip install -r requirements.txt
 python main.py
 ```
 
-To package locally (installer requires [Inno Setup 6](https://jrsoftware.org/isinfo.php)): run `1_build_exe.bat`, `2_test_exe.bat`, and `3_build_installer.bat`. Technical architecture and 500k-photo scale benchmarks are documented in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+Official installers build automatically via GitHub Actions when a release tag is pushed. For optional local debugging (installer requires [Inno Setup 6](https://jrsoftware.org/isinfo.php)), `1_build_exe.bat`, `2_test_exe.bat`, and `3_build_installer.bat` are also included. Technical architecture and 500k-photo scale benchmarks are documented in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
 ---
 
