@@ -4,33 +4,56 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
-## Essentials Photo Gallery v0.46.0
+## Essentials Photo Gallery v0.47.0 (Pre-release)
 
-Happy Holidays, as the year wraps up, **v0.46.0** brings a major **Year in Review** overhaul - complete with an in-app animated story player, optional background music, and shareable video (`.mp4`) and interactive browser story (`.html`) exports so you can relive and share your favourite moments of the year. Alongside that, this release makes portable and external-drive libraries feel effortless with automatic drive-letter reconnection, true offline browsing, calmer handling of large folder changes, one-click resized clipboard copies, and `.zip` archive exports.
+**v0.47.0** adds metadata privacy choices to **Export**, keeps camera and XMP metadata intact when saving edited photos or RAW copies, and improves compatibility with Lightroom, digiKam, and Windows Explorer.
 
 ### What's New
 
-- **Year in Review Visual Overhaul & New Themes:** Bundled bold geometric typography, **Vibrant Recap** (default) and **Nocturne Aura** dark-aurora multi-mood palettes alongside the four classic palettes, choose-your-year start screen (**Build Recap** / **Browse Slides Only**), fanned photo-stack cover, frameless **Core Memories** with clover date badges, **Your Favourites** wall, **#2 & #1 Person Spotlights** ahead of the flush **Main Cast** podium, tilted **Selfies & Close-Ups**, **Most Captured Subject** & **Favourite Things to Capture**, glowing **24-hour Photo Clock**, gradient monthly rhythm bars with streak dots, floating **Summary Card**, and narrative headlines.
-- **In-App Animated Story Player & Background Music:** Plays your animated recap directly inside the app by default (**Animated Story | Edit Slides** toggle + one-click **Fullscreen**), with optional local **Background Music…** (MP3, WAV, M4A, OGG, or FLAC), mute control, instant track switching, **Swap Photos** per slide, and **View in Gallery** to jump straight to any slide's photos.
-- **Shareable Video (`.mp4`) & Interactive Story (`.html`) Exports:** Export animated recap videos (with smooth blurred transitions, progress bar, and optional background music baked in) or self-contained offline `.html` browser stories (with an ambient mood backdrop and Replay screen), backed by smart **Videos** / **Music** / **Pictures** folder memory and a completion prompt (**Watch Video**, **Open in Browser**, **Show in Folder**).
-- **Single Non-Blocking Offline Folder Banner:** Replaced stacked missing-folder popups at startup with one compact, dismissible banner summarizing all offline drives or folders, with quick **Locate Folder…**, **Folder Manager…**, and **Don't notify for these folders** controls.
-- **External Move & Rename Preservation:** Moving photos between watched folders or renaming them in File Explorer now preserves their ratings, flags, favourites, tags, albums, edit recipes, and cached thumbnails without marking unchanged files dirty.
-- **Mass-Disappearance Safety Brake:** When a folder suddenly loses 50 or more items and at least 80% of its photos while remaining on disk (such as an empty network mount or interrupted cloud sync), items are marked offline for review instead of deleted, and automatically restored if the files return.
-- **Smart Portable Drive Reconnection:** Remembers the drive identity behind monitored folders so reconnecting a USB drive or SD card under a different drive letter (for example, `E:` to `F:`) automatically relinks your folders, preserves all catalog data, and releases handles cleanly when safely ejecting.
-- **True Offline Browsing:** Browse cached previews of disconnected photos in Single Image View and Quick Preview (with editing/save actions safely paused while ratings, flags, favourites, tags, albums, and Basket stay active), see clear `(Offline)` markers in the left sidebar, and right-click offline folders to **Locate Folder…**.
-- **Copy Resized Photo to Clipboard:** Quickly share a single photo with **`Ctrl+Shift+Alt+C`** or **Export ▸ Copy resized to clipboard**—automatically rotates to match camera orientation, scales down large images without enlarging smaller ones, and strips metadata.
-- **Export to `.zip` Archive:** Choose **Export ▸ Export to .zip…** (or check **Package into a .zip archive** in **Export**) to bundle resized, renamed, and privacy-stripped photos directly into a single `.zip` archive without overwriting existing archives.
-- **Check for Updates on Every Startup:** Added **Every startup** to **Options ▸ General ▸ Frequency** alongside daily, weekly, and monthly update checks.
-- **Cleaner Create Studio Inspector & Stage:** Simplified Create Studio inspector panels by replacing nested bordered boxes with clean hairline section dividers, a borderless slide checklist, a segmented aspect-ratio toggle, and a frameless preview stage with a soft shadow across all four themes.
+- **Export Metadata & Privacy Modes:** In **Export**, choose between keeping original file metadata only, including catalog tags/ratings (with an optional **Include confirmed people tags** toggle), stripping GPS, or stripping all metadata. Your choice is remembered and saved in export presets.
 
 ### Improvements & Fixes
 
-- **Year in Review Stack Heads & Pre-1970 Photos:** Included RAW+JPEG and burst stack cover photos and valid pre-1970 historic photos in **Year in Review** year lists and **All Time** recaps.
-- **Calmer Large Copy-Burst Syncing:** Shows a quiet live counter in the status bar while large Explorer copies or cloud syncs are in progress, coalescing refreshes to avoid repeated grid reloads during sustained transfers.
-- **Offline Write-Back Isolation:** Keeps pending metadata edits queued safely in the catalog while a folder is offline or missing—without error alerts or retry churn—and writes them to files once the drive reconnects.
-- **Reliable Video Mouse-Wheel Volume:** Scrolling the mouse wheel over the video surface, transport bar, or seek slider now adjusts volume consistently (including smooth high-resolution scrolling, auto-unmuting on scroll-up, and a brief on-screen volume indicator).
-- **Dark-Theme Video Transport & Status-Bar Fixes:** Fixed the video transport bar and status-bar background-task indicator so they adapt cleanly across Dark Studio and Dark Modern themes instead of falling back to light colors.
-- **Cloud-Only File Guards & Background Stability:** Skipped cloud-only placeholders safely during batch paste edits, single-photo OCR rescans, and copy operations so OneDrive files are not downloaded unexpectedly, and hardened background worker shutdown and database connection cleanup.
+- **Safer Export Orientation & Privacy:** Exported portrait photos save upright with updated dimensions, stale embedded EXIF thumbnails are stripped so cropped areas do not leak, and XMP embeds losslessly on JPEG, PNG, and WebP.
+- **Preserved Metadata on Edited Saves & RAW Copies:** Saving an edited photo or **Save as Copy** keeps existing XMP metadata, strips stale thumbnails, and copies camera details (make, model, lens, exposure, ISO, date, and GPS) onto JPEG copies of Camera RAW files.
+- **Better GPS, Date & Keyword Compatibility:** Writes XMP GPS coordinates in standard degree-minute format, updates JPEG capture dates in place without disturbing MakerNotes, falls back to lens specification and extended ISO tags, and lets XMP keywords override stale legacy Windows keywords.
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Pure-Python XMP Writer & Export Metadata Hygiene (`src/utils/xmp_writer.py`, `src/utils/export_metadata.py`, `src/utils/xmp_parser.py`, `src/utils/media_metadata.py`, `src/workers/xmp_sync_worker.py`):**
+  - Extracted Qt-free, `cv2`-free XMP packet building, merging, and lossless JPEG/PNG/WebP injectors into `src/utils/xmp_writer.py` (re-exported by `src/workers/xmp_sync_worker.py`).
+  - Formatted `exif:GPSLatitude`/`exif:GPSLongitude` as XMP `GPSCoordinate` (`DDD,MM.mmmmmN/S/E/W`), extended `parse_xmp_packet_bytes()` to parse DMS/DM/signed-decimal GPS values from elements and attributes, and added MakerNote-safe in-place 20-byte ASCII patching of `EXIF:DateTimeOriginal` (`0x9003`, plus matching `0x9004`) inside `_inject_xmp_and_exif_into_jpeg_lossless()`.
+  - Added Qt-free, `cv2`-free `src/utils/export_metadata.py` with `EXPORT_META_*` constants, `normalize_export_metadata_mode()`, `format_lens_specification()`, `build_sanitized_export_exif()` (drops `IFD1` thumbnails, sets `Orientation = 1` and `ExifImageWidth`/`Height`, fills `FocalLengthIn35mmFilm`/`LensModel`, reconstructs RAW camera EXIF, bakes catalog fields and cleans stale `XP*` tags), and `embed_export_xmp()`.
+  - Updated `extract_media_metadata()` with `LensSpecification` fallback, `RecommendedExposureIndex`/`StandardOutputSensitivity` ISO fallback, camera-boilerplate-filtered `EXIF:ImageDescription` caption fallback, and XMP keyword precedence over stale `XPKeywords`/IPTC tags.
+- **Export Presets, Export Dialog & Viewer Save (`src/core/export_presets.py`, `src/ui/export_dialog.py`, `src/ui/viewer_save_helper.py`):**
+  - Extended `ExportPreset` backward-compatibly with `metadata_mode` and `include_people_metadata` (auto-syncing legacy `strip_metadata`).
+  - Replaced `chk_strip_metadata` with `cmb_metadata_mode` and conditional `chk_include_people` in `ResizePhotoDialog`, persisted `export/last_metadata_mode` and `export/last_include_people` in `QSettings`, extended `_fetch_catalog_metadata_map()` with 2 chunked batch queries for tags and confirmed people, upgraded `_process_single_resize()` for RAW/sRGB decode + sanitized EXIF + post-save XMP embedding, and fixed `run_quick_export_preset()` to forward `metadata_mode`, `include_people_metadata`, and `zip_output`.
+  - Updated `save_current_image_with_backup()` and `save_as_copy()` to write sanitized EXIF (including RAW-to-JPEG EXIF reconstruction), preserve/update XMP losslessly on JPEG/PNG/WebP, and populate camera/location fields on synchronous copy upserts.
+
+</details>
+
+---
+
+## Essentials Photo Gallery v0.46.0
+
+**v0.46.0** overhauls **Create → Year in Review** with animated story playback, optional background music, and video/web exports. It also makes external and portable drives much easier to live with, and adds resized clipboard copy and `.zip` export.
+
+### What's New
+
+- **Year in Review Overhaul (`Create → Year in Review`):** Redesigned recap slides with two new colour styles (*Vibrant Recap* and *Nocturne Aura*), a year picker, animated in-app story playback with optional local background music (`MP3`, `WAV`, `M4A`, `OGG`, `FLAC`), and one-click photo swapping. Export your recap as an `.mp4` video or a self-contained offline `.html` story to share with family.
+- **Portable Drive Reconnection & Offline Browsing:** Reconnecting a USB drive or SD card under a different drive letter automatically relinks your folders. Disconnected photos stay browsable via cached previews with an `(Offline)` label and a single dismissible banner offering **Locate Folder…** and **Folder Manager…**.
+- **Safer Folder Move, Rename & Safety Brake:** Moving or renaming photos in File Explorer keeps their ratings, flags, tags, albums, edits, and thumbnails intact. If a folder suddenly loses 50+ items (and 80%+ of its photos), items are marked offline for review instead of deleted.
+- **Copy Resized Photo to Clipboard:** Use `Ctrl+Shift+Alt+C` or **Export ▸ Copy resized to clipboard** to copy a correctly oriented, resized, metadata-stripped image ready for pasting.
+- **Export to `.zip` Archive:** Choose **Export ▸ Export to .zip…** (or check **Package into a .zip archive** in **Export**) to bundle exported photos into a single archive.
+- **Startup Update Check Option:** Added **Every startup** under **Options → General → Frequency**.
+
+### Improvements & Fixes
+
+- **Cleaner Create Studio Panels:** Replaced nested bordered boxes across **Create Studio** workspaces with simple dividers and a frameless preview stage across all four app themes.
+- **Year in Review Fixes:** Included RAW+JPEG/burst stack covers and valid pre-1970 photos in **Year in Review** year lists and **All Time** recaps.
+- **Calmer Large File Copies & Offline Sync:** Batched refreshes during large Explorer copies to avoid repeated grid reloads, and kept pending metadata edits queued safely while folders are offline.
+- **Video Volume, Dark Theme & Stability Fixes:** Made mouse-wheel scrolling adjust video volume reliably with a brief on-screen indicator, fixed light-colour glitches in the dark-theme video bar, and skipped cloud-only OneDrive files during batch paste, OCR rescans, and copy operations.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -83,24 +106,19 @@ Happy Holidays, as the year wraps up, **v0.46.0** brings a major **Year in Revie
 
 ## Essentials Photo Gallery v0.45.0
 
-**Essentials Photo Gallery 0.45.0** introduces an **Image Basket** for temporary cross-folder shortlists, a unified naming engine shared by **Batch Rename (`F2`)** and **Export…**, and **Smart Search** leaf folder matching, alongside faster startup from lazy contextual ribbon tabs and background Library Maintenance sidebar counts.
+**v0.45.0** adds an **Image Basket** for collecting photos across folders, unifies custom filename templates between **Batch Rename (`F2`)** and **Export**, and lets **Smart Search** match folder names directly.
 
 ### What's New
 
-- **Image Basket (Cross-Folder Holding Tray):** Add photos from any folder, album, or search view into a temporary bottom tray using **`Shift+B`** or the **Add to Basket** context menu (with a subtle top-left `B` badge on collected thumbnails). Drag photos directly into the strip, double-click any tile to browse the shortlist in Single Image View, collapse the tray to a **`Basket (N) ▴`** pull-tab, and run **Compare**, **Create ▸** (**Collage**, **Panorama**, **Photo Fuse**, **Slide show**), **Export ▸**, **Save as Album…**, or **Batch Rename…** without losing your current view or selection.
-- **Unified Filename Template & Naming Engine:** Added a shared naming engine powering both **Batch Rename (`F2`)** and **Export…** with categorized metadata tokens (**File & Sequence**, **Date & Time**, **Camera & EXIF**, and **Location & Context**), smart empty-token separator cleanup, **Find & Replace** (with case-sensitive and regex toggles), **Case** (including extension case), **Spaces**, and **Insert / Remove / Trim** controls.
-- **Revamped Batch Rename Dialog (`F2`):** Reorganized into a two-column layout with a preset bar (**Save…** / **Delete** plus six built-in presets), **`+ Insert Metadata ▾`** picker, always-visible **Quick Clean-Up** card, collapsible **Advanced (Insert, Remove & Trim)** drawer, and a live preview table with collision and Windows filename validation across all four themes.
-- **Shared Custom Naming in Export:** Extended **Export…** and saved export presets with the categorized **`+ Insert ▾`** metadata token menu plus inline **Case**, **Spaces**, and **Find → Replace** controls when **File name:** is set to **Custom…**.
-- **Smart Search Folder Matching:** Search directly by leaf folder name using `folder:<name>` (including quoted multi-word names, `NOT folder:` / `-folder:`, and `folder:A OR folder:B`) or by typing distinctive folder names—including date-prefixed event folders like `2026_03 Claremont Gardens`—while matching only photos directly inside that folder and automatically bypassing **Hide Docs & Screenshots** when searching `folder:Screenshots` or similar folders.
+- **Image Basket (Cross-Folder Shortlist):** Press `Shift+B` or right-click **Add to Basket** from any folder, album, or search to gather photos in a collapsible bottom tray. Run **Compare**, **Create**, **Export**, **Save as Album**, or **Batch Rename** on your shortlist without losing your current view.
+- **Unified Naming Engine (`F2` Batch Rename & Export):** Refreshed **Batch Rename** with a two-column layout, saved presets, metadata token picker, quick clean-up rules, and live preview—now shared directly with **Export** custom filenames.
+- **Smart Search Folder Matching:** Search directly by folder name using `folder:<name>` (including quotes, `NOT`, and `OR`) or by typing distinctive folder names.
 
 ### Improvements & Fixes
 
-- **Batch Rename Backup & Theme Reliability:** Synced centralized `Original Images` vault backup references alongside `.xmp` and `.OriginalFiles/` companions during batch renames, replaced numeric spin boxes with clean integer text fields to avoid arrow rendering glitches, and applied full four-theme styling with dark titlebars and themed dropdown arrows across Batch Rename and Export.
-- **Contextual Ribbon Theme Switching Fixes:** Applied the active theme immediately when opening the Map, Duplicates, Crop, and Markup tabs for the first time, and updated Crop and Markup controls cleanly when switching from dark themes to Modern light mode.
-- **Add-on Download Prompt & Thread Cleanup Fixes:** Restored the background download flow in the Subjects & Semantic Search add-on prompt, hardened background worker lifecycle and queued UI signal delivery, and guarded viewer teardown against late events.
-- **Undated Photo Date Guard:** Stopped falling back to metadata-edit timestamps as a capture date so tagging or rating a genuinely undated photo does not turn today's date into its Date Taken on reload or rescan.
-- **Offline Drives, Maintenance Counts & Cyclic Batch Rename Safety:** Marked disconnected root folders offline at startup without deleting catalog entries and restored them automatically when reconnected at the original path, excluded offline folders from the five non-offline Library Maintenance views so grid results match displayed counts, and ensured cyclic batch renames (such as swapping A and B) with sidecars or backups succeed cleanly or roll back intact on disk errors.
-- **Faster Startup & Lower Initial Work:** Delayed building contextual ribbon tabs (Map, Compare, Duplicates, Batch People Tagging, Create Studio, Markup, and Crop) until you open each mode, deferred optional export, folder manager, and slideshow preview imports until needed, skipped duplicate album/theme work during launch, and moved Library Maintenance sidebar count calculation to the background.
+- **Safer Batch Renames & Offline Counts:** Kept `Original Images` backups and `.xmp` sidecars in sync during renames (including cyclic name swaps), marked disconnected folders offline without deleting catalog entries, and matched **Library Maintenance** sidebar counts to the grid.
+- **Faster Startup & Theme Fixes:** Delayed building contextual ribbon tabs until first use and moved **Library Maintenance** count calculation to the background. Fixed theme switching across Map, Duplicates, Crop, and Markup tabs.
+- **Add-on Download & Undated Photo Fixes:** Restored background downloads in the Subjects & Semantic Search add-on prompt, and stopped metadata-edit timestamps from turning into fake capture dates on undated photos.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -143,24 +161,19 @@ Happy Holidays, as the year wraps up, **v0.46.0** brings a major **Year in Revie
 
 ## Essentials Photo Gallery v0.44.0
 
-**Essentials Photo Gallery 0.44.0** adds on-demand **Relink / Locate Folder** with offline indicators and filename-match checks in **Folder Manager**, refreshes the **Export** dialog with reusable one-click presets and an **Export ▸** context submenu, introduces **Library Maintenance** Smart Albums (synced between **Albums** and the left sidebar), makes toggling the video filmstrip easier alongside scroll arrow fixes, polishes the **Choose Folder or Album** picker in **Find Duplicates & Bursts**, and resolves several reliability issues across duplicate scanning, sorting, and cleanup.
+**v0.44.0** adds **Relink / Locate Folder** in **Folder Manager**, refreshes **Export** with one-click presets and a right-click submenu, and introduces **Library Maintenance** smart albums.
 
 ### What's New
 
-- **Relink / Locate Folder in Folder Manager:** Added an adaptive **Relink Folder…** / **Locate Folder…** action (with offline folder indicators and an inline amber banner) to update saved catalog paths when a folder moves or changes drive letter—without touching files on disk. Includes a lightweight filename-match check that warns before relinking to a folder where expected photos are missing, and clears offline status while preserving tags, ratings, faces, albums, and cached thumbnails.
-- **Revamped Export Dialog & Presets:** Renamed **Export / Resize** to **Export** (or **Export Photos** for multiple selections), added a top **Preset:** bar with four built-in options (**Original Size (No Resize)**, **Web & Sharing (1920 px JPEG, No GPS)**, **Email & Messaging (1024 px JPEG, No GPS)**, and **Full-Res JPEG (92%)**) plus **Save…** / **Delete** for custom presets, quick-pick `1024 px` / `1920 px` / `3840 px` size pills, and a top **Resize photo** toggle.
-- **One-Click Export Submenu:** Photo right-click menus in **Grid View** and **Single Image View** now include an **Export ▸** submenu with **Export…** and every built-in and saved preset to export photos directly after picking a destination folder.
-- **Library Maintenance Smart Albums:** Added a **Library Maintenance** section inside **Albums** with six read-only built-in views (**Ungeotagged Photos**, **Missing Capture Date**, **Unrated**, **Untagged**, **Untagged People**, and **Offline / Missing Files**) plus a collapsible **Library Maintenance** group (with colourful broom and per-item maintenance icons, placed above **Favourites**) under **Smart Albums** in the left sidebar. Both views share per-item visibility toggles (including **Show Unflagged**, **Show all**, and **Hide all**) via right-click menus—including hiding any individual pre-made Smart Album from the sidebar and a blank-space context menu inside **Albums**.
+- **Relink / Locate Folder (`Folder Manager`):** Update saved catalog paths when a folder moves or changes drive letter without touching files on disk. Includes offline indicators and a filename-match warning before relinking.
+- **Export Presets & Context Submenu (`Export`):** Added four built-in presets (*Original Size*, *Web & Sharing*, *Email & Messaging*, *Full-Res JPEG*), saved custom presets, quick size pills, and a right-click **Export ▸** submenu in Grid View and Single Image View.
+- **Library Maintenance Smart Albums:** Added six read-only maintenance views (**Ungeotagged**, **Missing Capture Date**, **Unrated**, **Untagged**, **Untagged People**, and **Offline / Missing Files**) under **Albums** and the left sidebar, with per-item show/hide toggles.
 
 ### Improvements & Fixes
 
-- **Export Theme & Control Polish:** Styled radio button indicators clearly across all four themes, replaced the **Percentage** input with a clean numeric field matching the other size inputs, replaced invalid disabled button opacity styling with proper themed colors, and migrated any previously saved custom resize presets automatically.
-- **Places Single-Click Behavior:** Single-clicking the **Places** heading in the left navigation bar now opens the visual **Places** browser without expanding its sidebar tree; click the chevron or double-click to expand.
-- **Filmstrip Scroll Arrows & Video Toggle:** Fixed the left and right scroll arrows staying hidden after opening or reopening the bottom filmstrip, and matched their click scroll distance to the current thumbnail size when resizing the filmstrip height. Added a Filmstrip toggle button to the video player bar, a **Show filmstrip** option to the video right-click menu, a **Hide filmstrip** / **Reset filmstrip height** right-click menu on the filmstrip itself, and `Ctrl+Shift+F` labels across tooltips and the Keyboard Shortcuts dialog.
-- **Scope Picker Dialog Polish:** Restored crisp expand/collapse arrows, added folder and album icons (with a lock prefix for private folders), made section headers bold and non-selectable, nested subfolders reliably, and displayed real item counts for **Albums** and **Smart Albums**.
-- **Duplicate Finder Scope & Pre-1970 Accuracy:** Excluded locked private folders and missing items consistently across duplicate scans, fixed folder matching when folder names contain underscores (`_`), included pre-1970 photos in burst detection and date sorting, and counted tags and named people when applying **Keep Most Metadata**.
-- **Folder Manager Polish & Fixes:** Styled **Folder Manager** and its OCR and Private Lock sub-dialogs across all four themes (including dark titlebars, radio indicators, headers, and text inputs), fixed the OCR tree-column click to prompt when no OCR engine is configured, defaulted unset OCR flags to off, kept **Remove** and **Relink / Locate** button states synced with selection changes, and fixed folder relinking when names contain underscores (`_`).
-- **Grid, Focus Stage & Cleanup Reliability:** Immediately updated card heights when toggling **Show Card Details**, labeled exact matches with differing metadata as **Exact (meta diff)**, refreshed **Focus** view immediately when changing keep rules, matched cleanup confirmation titlebars to dark themes, moved matching `.xmp` sidecars when backing up duplicates, stayed in Duplicate Finder when more groups remain, and avoided reporting success or reclaimed space when moving files fails.
+- **Filmstrip & Navigation Polish:** Fixed hidden scroll arrows and matched scroll distance to filmstrip height, added a filmstrip toggle button to the video bar, and made single-clicking **Places** open the visual browser without expanding its sidebar tree.
+- **Duplicate Finder & Cleanup Fixes:** Excluded locked private folders and missing items consistently, included pre-1970 photos in burst detection, moved matching `.xmp` sidecars during cleanup, and avoided reporting success when file moves fail.
+- **Dialog & Theme Polish:** Styled **Export**, **Folder Manager**, and the **Choose Folder or Album** picker cleanly across all four app themes, fixed folder relinking/matching with underscores (`_`), and updated card heights immediately when toggling **Show Card Details**.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -216,31 +229,19 @@ Happy Holidays, as the year wraps up, **v0.46.0** brings a major **Year in Revie
 
 ## Essentials Photo Gallery v0.43.0
 
-**Essentials Photo Gallery 0.43.0** introduces visual **Places**, **Cameras**, and **Subjects** cover-card browsers and expands the built-in semantic subject catalog to 100 concepts, while making the **Home** tab **People** button open **People** view directly, refreshing the **Adjust Photo Location** dialog, improving offline city search ranking, and fixing reliability and pre-1970 timestamp issues.
+**v0.43.0** introduces visual **Places**, **Cameras**, and **Subjects** cover-card browsers, expands the built-in semantic subject catalog to 100 topics, and refreshes the **Adjust Photo Location** dialog.
 
 ### What's New
 
-- **100 Built-In Subjects:** Expanded the built-in semantic subject catalog from 70 to 100 concepts with new topics across **People & Events**, **Nature & Weather**, **Animals & Pets**, **Food & Drink**, **Places & Travel**, **Sports & Activities**, and **Documents & Objects**. Existing pinned subjects stay unchanged, and upgrades encode only the 30 newly added subject prompts.
-- **Visual Places, Cameras & Subjects Browsers:** Clicking the **Places**, **Cameras**, or **Subjects** heading in the left navigation bar now opens a shared cover-card browser with zoomable `16:10` photo tiles, clickable breadcrumbs, **View all** shortcuts, right-click cover cycling, **Open on World Map** for places, and category jump pills with sidebar pinning for subjects.
+- **Visual Places, Cameras & Subjects Browsers:** Click **Places**, **Cameras**, or **Subjects** in the left sidebar to browse zoomable cover-card tiles with breadcrumbs, cover cycling, **Open on World Map** for places, and category jump pills for subjects.
+- **100 Built-In Subjects:** Expanded the offline semantic subject catalog from 70 to 100 topics across people, nature, animals, food, travel, sports, and documents. Existing pinned subjects stay unchanged.
 
 ### Improvements & Fixes
 
-- **Home Ribbon People Button:** Clicking the top of the **People / ▾** split button on the **Home** tab now opens **People** view directly to browse named people and unnamed face groups. The dropdown arrow sits centered on a second line below **People**, and the menu keeps **Batch people tag**, **Single image face tagging**, **Review outliers**, **Missing face boxes**, and **Open People view**.
-- **Major-City Offline Location Search:** Fixed offline place searches such as **London**, **Paris**, **Rome**, **Dublin**, **Moscow**, **Amsterdam**, **Vienna**, and **Warsaw** ranking smaller namesake towns ahead of the major world cities when no proximity bias is active.
-- **Left Sidebar Smart Album Refresh:** Fixed an error when refreshing item counts for **Smart Albums** in the left navigation panel.
-- **Persistent Picasa Banner Dismissal:** Dismissing the **Found Google Picasa metadata** banner now stays dismissed across restarts unless new folders or updated `.picasa.ini` files are found. Clicking **Review & Import…** only hides the banner for the current session so canceling the dialog does not hide future reminders.
-- **Subjects Back & Forward Navigation:** Fixed clicking **Back** after opening a subject's photos (for example **Subjects → Kids**) skipping straight back past the **Subjects** view. Subject filters now record their own history step so **Back** and **Forward** move one step at a time and clear the subject filter when returning to a standard view.
-- **Left Navigation Polish:** Star rating rows now show uniform gold stars and a single item count (with tooltips keeping the full star label), single-clicking the **Ratings** heading expands or collapses it, single-clicking **Subjects** or **Cameras** opens their visual browsers without expanding the sidebar tree, and clicking **Descriptive tags** highlights all sub-tags under it.
-- **Photo-Layout Badge Positioning & Reset Speed:** Bottom status badges in **Tiles**, **Mosaic**, and **Masonry** layouts now sit directly above the rendered text instead of above the gradient fade headroom and clamp below the top badge row on short landscape tiles. Loading new results in **Mosaic** mode also avoids a duplicate layout pass caused by viewport margin updates.
-- **Subjects Custom Subject Button:** Fixed the **+ Custom Subject** button in **Subjects** view doing nothing, and refreshed the view immediately after saving custom or pinned subjects.
-- **Refreshed Adjust Photo Location Dialog:** Styled the **Adjust Photo Location** dialog to match all four app themes (including dark titlebars), replaced the plain map buttons with a segmented **Map | Street | Satellite** control, removed duplicate zoom buttons when the interactive map is shown, tightened the location label and coordinate rows above a clear **Apply Location** footer, centered ungeotagged photos on your library's home area, and matched the map's smooth loading, bounds, dark controls, and clean close behavior.
-- **Smooth Zoom Relayout & Icon Consistency:** Kept card rows and spacing aligned when resizing zoom across **Places**, **Cameras**, **Subjects**, **Visual Timeline**, and **Albums**; matched the **Home** tab **People** icon to **View → People**; and displayed literal `&` characters on **Subjects** category pills.
-- **Smart Albums Favourites & Flag Scope Fix:** Fixed opening **Smart Albums → Favourites** (or **Picked** / **Rejected** / **Unflagged**) showing no photos when a multi-folder selection or previous overlay filter was still active, and aligned sidebar counts with the grid by excluding missing files and collapsed stack members.
-- **Preserved Pending Metadata Edits on Transient Errors:** Kept unsaved metadata edits queued for retry instead of clearing them when a file is temporarily locked or fails to write back.
-- **Pre-1970 Timestamp & Import Safety:** Avoided rewriting pre-1970 photo file-modified times to `1970-01-01` when updating dates, and handled pre-1970 or out-of-range timestamps safely during folder imports.
-- **OneDrive Cloud-Only Watcher Protection:** Prevented background folder reconciliation from reading cloud-only placeholder files even when their modification timestamp or size changes.
-- **Semantic Database Cleanup & Watcher Shutdown:** Closed semantic search database connections opened on background worker threads during database reset/relocation, and deferred Win32 directory handle closure if a watcher thread is still unwinding.
-- **Consistent UTC Date Search & Face Centroids:** Standardized day-based search bounds on UTC across modern and pre-1970 dates, and added `float16` single-vector support when decoding face centroids.
+- **Home Ribbon People Button:** Clicking the **People** button on the **Home** tab now opens **People** view directly; the dropdown arrow below it keeps batch tagging, outlier review, and missing-face tools.
+- **Refreshed Adjust Photo Location Dialog:** Updated to match all four app themes with a **Map | Street | Satellite** toggle, cleaner layout, and home-area centering for ungeotagged photos.
+- **Better City Search & Navigation Fixes:** Fixed major cities (such as London, Paris, Rome, and Dublin) ranking behind smaller namesakes in offline search, fixed **Back** / **Forward** history for Subjects, fixed Smart Album **Favourites** / **Flag** scope clearing, and kept sidebar counts aligned with the grid.
+- **Badge, Persistence & Date Safety:** Repositioned bottom badges in Tiles, Mosaic, and Masonry layouts, made **Picasa** banner dismissals persist across restarts, preserved pending metadata edits on temporary file locks, guarded cloud-only OneDrive files, and fixed pre-1970 timestamp handling during imports and date updates.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -301,19 +302,15 @@ Happy Holidays, as the year wraps up, **v0.46.0** brings a major **Year in Revie
 
 ## Essentials Photo Gallery v0.42.1
 
-**Essentials Photo Gallery 0.42.1** fixes group order reversal across text and metadata groupings, protects pending metadata edits during library rescans, keeps **Recently Added** accessible in the left sidebar, restores stacked photo visibility in Visual Timeline, and improves overall database reliability.
+**v0.42.1** fixes ascending/descending group ordering, protects pending metadata edits during rescans, adds **Recently Added** to the left sidebar, and fixes several timeline and database reliability issues.
 
 ### Improvements & Fixes
 
-- **Group Ascending / Descending Ordering:** Fixed switching between **Ascending** and **Descending** order doing nothing when grouping by **Folder**, **Location**, **Camera**, **Lens**, or **Film Profile**.
-- **File Type & Unknown Group Placement:** Grouped dotless and dotted file extensions (such as `jpg` and `.jpeg`, or different RAW formats) into a single contiguous group, and kept unknown/unclassified and undated items at the bottom when reversing group order or browsing photos from around 1970.
-- **Recently Added in Sidebar:** Added **Recently Added** under **Smart Albums** in the left navigation bar with a live item count and a **Show Recently Added** toggle in the Smart Albums context menu (avoiding duplicates once opened).
-- **Safer Rescans & Rejected Flag Sync:** Preserved pending catalog edits (date taken, GPS coordinates, location, author, and rejected status) during rescans, avoided marking non-writable files for write-back, and synced **Rejected** flag changes while keeping catalog-only **Pick** flags write-free.
-- **Missing Files & Weekday Consistency:** Filtered missing files out of grid query results so counts match the sidebar and albums, aligned day-of-week and pre-1970 date filtering with UTC across Smart Search and Smart Albums, excluded unknown `0×0` dimensions from negated orientation filters, and escaped `_` / `%` wildcards in literal search and Smart Album text rules.
-- **Visual Timeline, Filmstrip & Cover Order:** Included RAW+JPEG and burst stack heads in Visual Timeline, calendar heatmap counts, and cover candidates while ignoring dismissed/ignored faces during cover framing; showed rejected flags and fallback modification dates in the bottom filmstrip; and respected album item priority order when picking cached cover thumbnails.
-- **Privacy, Folder Safety & Import Deduplication:** Excluded locked private and excluded folders from location autocomplete and home-centroid estimates, skipped `(0, 0)` Null Island coordinates during offline place refreshes, prevented moving a folder into its own descendant, and ignored undated `0` timestamps when deduplicating imports.
-- **Folder Rename & Face Rematch:** Fixed renaming folders containing underscores (`_`) so similarly named sibling folders are left untouched, and avoided blanking face suggestions while recalculating matches.
-- **Database & Startup Reliability:** Isolated thumbnail database writes onto their own write lock, prevented leaked temporary database attachments and stale worker connections after a database reset, skipped repeat location backfill scans on startup, avoided reading cloud-only OneDrive files during migrations, guarded moving the database folder into its own `Original Images` subfolder, and checkpointed the semantic search index before relocating databases.
+- **Group Sorting & File Type Placement:** Fixed ascending/descending order reversal when grouping by **Folder**, **Location**, **Camera**, **Lens**, or **Film Profile**. Merged dotted/dotless extensions into single groups and kept unknown or undated items at the bottom.
+- **Recently Added in Sidebar:** Added **Recently Added** under **Smart Albums** in the left sidebar with a live item count and a right-click show/hide toggle.
+- **Safer Rescans & Rejected Flag Sync:** Preserved pending catalog edits (date taken, GPS, location, author, and rejected status) during rescans, and synced **Rejected** flags without writing catalog-only **Pick** flags.
+- **Timeline, Search & Privacy Fixes:** Included RAW+JPEG and burst stack heads in **Visual Timeline** and the calendar heatmap, excluded missing files from grid counts, aligned UTC date/weekday filters across pre-1970 dates, and excluded locked private folders from location suggestions.
+- **Folder Rename & Database Reliability:** Fixed folder renames affecting sibling folders with underscores (`_`), isolated thumbnail DB writes on their own lock, skipped repeat startup location scans, and avoided reading cloud-only OneDrive files during migrations.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -350,27 +347,20 @@ Happy Holidays, as the year wraps up, **v0.46.0** brings a major **Year in Revie
 
 ## Essentials Photo Gallery v0.42.0
 
-**Essentials Photo Gallery 0.42.0** adds **Reload metadata from file**, permanent **Date added** tracking with a **Recently Added** view, a unified **Google Picasa** importer, **Import Workspace** and **Cloud Drives** improvements, ribbon quick toggles for theme and updates, and a polished **First-Run Setup Wizard**.
+**v0.42.0** adds **Reload metadata from file**, permanent **Date added** tracking, a unified **Google Picasa** importer, provider-grouped cloud drives in **Import**, and quick ribbon toggles for theme and updates.
 
 ### What's New
 
-- **Reload Metadata from File:** Right-click one or more photos or videos and choose **Scan → Reload metadata from file** to refresh ratings, rejected flags, captions, tags, GPS, and EXIF/XMP changes made in other apps (such as Lightroom, darktable, or Windows Explorer) without losing your albums, favourites, or edit history.
-- **Date Added Tracking & Recently Added:** Newly scanned and imported photos permanently record when they were added to your library, with a new **Sort by → Date added** option, a **Date added** rule in Smart Albums, and a built-in **Recently Added** view to find fresh imports regardless of capture date.
+- **Reload Metadata from File:** Right-click photos or videos and choose **Scan → Reload metadata from file** to pull external EXIF/XMP changes from Lightroom, darktable, or Windows Explorer without losing albums, favourites, or edit history.
+- **Date Added & Recently Added:** Newly scanned and imported photos record when they were added, adding **Sort by → Date added**, a **Date added** Smart Album rule, and a built-in **Recently Added** view.
+- **Unified Google Picasa Importer:** Merged the Picasa tools into one **Import from Google Picasa…** dialog with library/folder modes, a virtualized folder list, cancellable batch imports, and a quiet startup banner when indexed folders have pending Picasa metadata.
+- **Quick Light/Dark & Update Ribbon Controls:** Added a corner contrast toggle (**Light ↔ Dark**) beside Help/Options and a subtle **↑ vX.Y.Z** update indicator pill when a newer release is available.
 
 ### Improvements & Fixes
 
-- **Pre-1970 Date Handling Across the App:** Fixed Windows pre-1970 date crashes and missing dates across Smart Search (`19 april 1966`, `april 19 1966`), saving pre-1970 searches as Smart Albums, Duplicate Finder grouping and cards, Batch Rename tokens, Properties, Slideshow captions, Markup stamps, Collage, and Highlights / Year in Review.
-- **Keep View Tab When Returning to Gallery:** Clicking **Gallery**, toggling off **Albums**, **People**, or **World Map**, or pressing `Esc` from those views while on the **View** ribbon tab now keeps you on the **View** tab instead of switching back to **Home**.
-- **Low-Resolution Empty Search Message:** Fixed the **"No items match your current search."** message clipping and overlapping **Try searching all photos and videos** on narrow or high-DPI screens.
-- **Missing Add-on Prompts & Warnings:** Right-clicking to **Rescan for faces** or opening **Batch People Tagging** now warns clearly when InsightFace (or its face models) is missing, **Options → Re-scan All OCR** and **Folder Manager → Scan Folder for Text Now** prompt for RapidOCR without wiping existing OCR flags, and manual Semantic Search indexing reports a status message when the add-on is not installed.
-- **Right-Pane Folder Breadcrumb:** Clicking a folder in the right **Information** pane now selects that folder just like clicking it in the left pane, keeping your active search and filters instead of clearing them.
-- **People Suggestion Tooltip Contrast:** Fixed tooltips (such as hovering over a person's suggestion badge in **People** view) rendering with a black background behind dark text on Windows light themes.
-- **Import Workspace Polish & Dimmed Duplicates:** Already-imported photos now stay visible by default—dimmed, unchecked, and labeled **Imported ✓** / **In library ✓** with tooltips explaining why they are unchecked—paired with a **New Only** toggle in the ribbon and filter menu (plus a **Show All Items** button when all items are already imported), larger readable text and higher-contrast dark-theme warning labels in the right Destination pane, a clean destination path box that keeps the final folder name intact with right-click **Open in File Explorer** and **Copy path**, and live comma-aware tag autocomplete in **Apply on Import → Tags**.
-- **Provider-Grouped Cloud Drives in Import Sources:** The **Sources** sidebar now groups **OneDrive**, **Dropbox**, **Google Drive**, and **iCloud** under **Cloud Drives**, detects multiple Dropbox `Camera Uploads` folders, always shows mounted Google Drive roots even without a `Google Photos` folder, and adds a lazy-expandable folder tree with **Browse…**, **Pin to Sources**, and **Open in File Explorer** actions.
-- **Unified Google Picasa Importer:** Combined the two Picasa dialogs into one **Import from Google Picasa…** dialog with a **My Library** / **Specific Folder…** toggle, a fast virtualized folder list with live progress and checkboxes, singular/plural metadata counts, right-click folder actions, chunked cancellable batch imports that save progress as they go, database-backed import tracking (clearing large folder lists from the Windows Registry), and a quiet startup banner when already-indexed library folders have pending Picasa metadata.
-- **Quick Light/Dark Ribbon Toggle:** Added a compact contrast-circle button beside the Help and Options corner buttons in the ribbon to toggle between **Light Aero ↔ Dark Studio** and **Light Modern ↔ Dark Modern** while keeping your chosen icon pack unchanged.
-- **Ribbon Update Indicator:** Added a subtle corner **↑ vX.Y.Z** pill beside the Light/Dark toggle whenever a newer non-skipped release is detected in the background, staying visible if you choose **Later** and opening the update dialog when clicked.
-- **First-Run Setup Wizard Polish:** Step labels are now clickable buttons for jumping directly between steps, previewing a dark or light theme updates the Windows titlebar and add-on status badges live, the **Remove** folder button disables when nothing is selected, a short safety note confirms your folders and OneDrive cloud-only files stay untouched, and Step 3 now includes optional **ExifTool (~8 MB)** setup while disabling face model downloads when Face Recognition support is unavailable.
+- **Import Workspace & Cloud Drives:** Kept already-imported photos visible and dimmed by default (with a **New Only** filter), grouped **OneDrive**, **Dropbox**, **Google Drive**, and **iCloud** under **Cloud Drives**, improved dark-theme contrast, and added comma-aware tag autocomplete.
+- **Pre-1970 Dates & Add-on Warnings:** Fixed Windows pre-1970 date handling across search, duplicates, rename tokens, slideshows, and Year in Review. Added clear prompts when Face Recognition, OCR, or Semantic Search add-ons are missing.
+- **Navigation, Tooltip & Setup Wizard Polish:** Kept the **View** ribbon tab active when returning from Albums/People/Map, made **First-Run Setup Wizard** steps clickable with optional ExifTool setup, fixed empty-search overlap on narrow screens, and fixed dark tooltip contrast on light themes.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -417,22 +407,19 @@ Happy Holidays, as the year wraps up, **v0.46.0** brings a major **Year in Revie
 
 ## Essentials Photo Gallery v0.41.0
 
-**Essentials Photo Gallery 0.41.0** adds per-view scroll memory and metadata-ignoring JPEG duplicate matching, overhauls Google Picasa importing, aligns **Options → Import** and the Import Workspace filter bar with the rest of the app, fixes Folder Manager subfolder cascading, and hardens Recycle Bin deletion, metadata write-back safety, and shutdown cleanup.
+**v0.41.0** adds per-view scroll memory, metadata-ignoring JPEG duplicate matching, faster Google Picasa importing, and safer Recycle Bin and metadata write-back behaviour.
 
 ### What's New
 
-- **Per-View Scroll & Focus Memory:** Switching between folders, albums, tags, people, dates, and locations remembers your scroll position, selection, and focus during the session without flashing the scroll tooltip. Live text searches and visual similarity results still start at the top, and clearing a search restores your previous position.
-- **Ignore JPEG Metadata in Duplicate Finder:** Added an **Ignore JPEG metadata** toggle alongside **Exact** scanning so JPEG copies with identical image data match even when EXIF, XMP, IPTC, or comments differ. Motion Photo and Ultra HDR files with appended trailers stay distinct, and size-differing matches are labeled `Exact (meta diff)`.
+- **Per-View Scroll & Focus Memory:** Switching between folders, albums, tags, people, dates, and locations remembers your scroll position, selection, and focus during the session. Clearing a search returns you to where you left off.
+- **Ignore JPEG Metadata in Duplicate Finder:** Added an **Ignore JPEG metadata** toggle under **Exact** scanning to match JPEG copies with identical image pixels even when tags or EXIF differ (labeled `Exact (meta diff)`).
 
 ### Improvements & Fixes
 
-- **Faster, More Accurate Google Picasa Import:** Reused folder scan results to avoid extra disk walks, added improved decoding for older accented Picasa files, skipped OneDrive cloud-only placeholders, fixed ignored-face filtering and case-insensitive contact matching, batched database updates, and moved both Picasa dialogs to background workers with progress, cancel controls, `All` / `Pending only` filtering, `Locate contacts.xml…` prompts, `Updated` file tracking, and four-theme styling.
-- **Aligned Import Workspace Filter Bar & Options → Import:** Styled the Import Workspace filter bar to match the main Gallery Search bar, added filename and file-size sorting alongside date taken, moved **Hide already imported** into the **Filter** menu to remove the duplicate toggle, synced **Options → Import** defaults live with the Import Workspace, and retired the legacy modal import dialog.
-- **Folder Manager Subfolder Cascade Fix:** Fixed marking a folder Private or changing face, OCR, or AI policies with **Apply changes to subfolders automatically** so subfolders—including newly scanned or unlinked ones—inherit policies atomically.
-- **Safer Recycle Bin Deletion & Sidecar Cleanup:** Stopped silent permanent-delete fallbacks when the Recycle Bin is unavailable (such as on network drives), showed clear error summaries when deletion fails, and trashed matching `.xmp` sidecars and originals backups when deleting duplicates.
-- **Safer Metadata Write-Back & Conflict Detection:** Preserved Ultra HDR gain-map pointers in smartphone JPEGs, enforced atomic-only file replacement on write-back, and skipped files modified externally in other apps instead of overwriting them.
-- **Rejected Rating (`-1`) Interop & Zero-GPS Filtering:** Preserved standard `-1` Rejected ratings across apps like darktable and Lightroom, and ignored blank `0, 0` GPS coordinates on import.
-- **Faster Shutdown & Stability Fixes:** Coordinated background worker cleanup under a shared shutdown timeout, closed worker database connections on exit, fixed **Options → Database → Check Integrity** and RapidOCR download crashes, prevented Picasa policy changes from saving on **Cancel**, ignored `.picasaoriginals` backup folders, preserved lens metadata during live watching, skipped unchanged OneDrive placeholders, and fixed document/screenshot scoring during thumbnailing.
+- **Faster Google Picasa Import:** Reused scan results, batched database updates, moved Picasa dialogs to background workers with cancel controls, skipped OneDrive cloud-only placeholders, and improved accented-file decoding.
+- **Import Workspace & Folder Manager Polish:** Aligned the **Import** filter bar with the main search bar, added filename and size sorting, synced **Options → Import** live, and fixed subfolder policy cascading in **Folder Manager**.
+- **Safer Deletion & Metadata Write-Back:** Stopped silent permanent deletes when the Recycle Bin is unavailable, trashed matching `.xmp` sidecars and backups with deleted duplicates, preserved Ultra HDR gain-map pointers in JPEGs, and skipped files modified externally instead of overwriting them.
+- **Shutdown & Stability Fixes:** Coordinated worker shutdown timeouts, fixed **Options → Database → Check Integrity** and RapidOCR download crashes, synced `-1` Rejected ratings for darktable/Lightroom, ignored blank `0, 0` GPS coordinates, and ignored `.picasaoriginals` folders.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -463,24 +450,20 @@ Happy Holidays, as the year wraps up, **v0.46.0** brings a major **Year in Revie
 
 ## Essentials Photo Gallery v0.40.0
 
-**Essentials Photo Gallery 0.40.0** replaces the modal import wizard with a full-window **Import Workspace** featuring persistent duplicate tracking, cloud-safe source discovery, RAW+JPEG pairing, and safer camera transfers, alongside **per-layout detail overlays in Tiles, Mosaic, and Masonry** and broad stability and performance fixes.
+**v0.40.0** replaces the modal import wizard with a full-window **Import Workspace** featuring persistent duplicate tracking, cloud-safe source discovery, and RAW+JPEG pairing, plus per-layout detail overlays in **Tiles**, **Mosaic**, and **Masonry**.
 
 ### What's New
 
-- **Full-Window Import Workspace & Contextual Ribbon:** Introduces a three-pane virtualized workspace with an always-visible **Devices & Drives** section, collapsible grouping (**Date**, **Month**, **Source Folder**, or **None**), inline event naming with location suggestions, quick date filters, newest/oldest sorting, group-header context actions, a full-height three-column **Destination Preview** (`Exists ✓` / `New` with click-to-scroll), free disk space readout with low-space warning, card zoom, and a contextual **Import** ribbon tab.
-- **Persistent Import History & 3-Tier Duplicate Detection:** Remembers previously imported files so rescans distinguish new files, already-imported files (even if renamed or resized), exact library matches, and library files modified by tagging or editing.
-- **Cloud-Safe Source Discovery & Previews:** Detects cameras, phones, removable drives/SD cards (scoping `DCIM` by default with **Scan entire drive…**), OneDrive, Dropbox, Google Drive, iCloud Photos, pinned folders, and recent folders without downloading cloud-only placeholders, while loading OneDrive preview thumbnails on demand.
-- **RAW+JPEG Pairing & Custom Templates:** Pairs matching RAW and JPEG files into one card with Both / RAW only / JPEG only modes, puts single-layer folder presets first, supports case-insensitive `{YYYY}`, `{YY}`, `{MM}`, `{DD}`, `{MMM}`, and `{MMMM}` tokens, and saves custom folder and filename presets.
-- **Pre-Import Culling & Apply on Import:** Separates import checkmarks from review highlighting (`Ctrl+Click` / `Shift+Click`), adds `Spacebar` Quick Preview, `Ctrl+,`/`Ctrl+.` lossless rotation, `0–5` ratings, `Z`/`X` Pick and Reject shortcuts, collapsible **Apply on Import** and **More Options** drawers, and background catalog ingest with a **View Imported Photos** banner.
-- **Per-Layout Detail Overlays:** **View → Show details** now keeps separate saved profiles for **Grid** and **Tiles / Mosaic / Masonry**, wrapping file details onto two compact lines over a dark bottom gradient scrim while keeping the Ribbon and right-click menu in sync.
+- **Full-Window Import Workspace:** A new three-pane workspace with **Devices & Drives**, collapsible date/month/folder grouping, inline event naming, live **Destination Preview** with low-space warnings, and a contextual **Import** ribbon tab.
+- **Import History & Duplicate Detection:** Tracks previously imported files so rescans clearly separate new photos, already-imported items (even if renamed or resized), and exact library matches.
+- **Cloud-Safe Sources & RAW+JPEG Pairing:** Detects cameras, SD cards, and cloud folders (OneDrive, Dropbox, Google Drive, iCloud) without triggering downloads. Pairs matching RAW+JPEG files onto one card and supports custom folder/filename templates.
+- **Pre-Import Culling & Apply on Import:** Adds `Spacebar` Quick Preview, lossless rotation, star ratings, `Z`/`X` Pick and Reject shortcuts, and collapsible **Apply on Import** options before copying in the background.
+- **Per-Layout Detail Overlays:** **View → Show details** now saves separate preferences for **Grid** versus **Tiles / Mosaic / Masonry**, wrapping details neatly onto two lines over a dark bottom fade.
 
 ### Improvements & Fixes
 
-- **Safer MTP/PTP Camera Transfers & Resume:** Stages camera transfers into temporary files with size verification and retry before moving into place, cleans up partial files on error, shows an inline resume banner after USB disconnects, prioritizes `DCIM` during scans, and supports hot-plug detection.
-- **Large Cloud Source Banner:** Shows a non-blocking banner with **Select Last 30 Days Only** when a scanned source has more than 500 new items or over 10 GB selected.
-- **Icons, Chevrons & Tooltip Contrast:** Replaced Unicode emoji and arrow characters with vector icons and a shared chevron across Import, Batch People Tag, OCR, and Fine Tune drawers; redrew Classic Aero **Rotate Left/Right** icons; and fixed black tooltip backgrounds on Windows 11 light themes.
-- **Faster Import, 3D Cinematic & Colour Pop Opening:** Moved offline location lookup, folder collision checks, **3D Cinematic** depth prep, and **Colour Pop** subject detection to background workers, loaded the Import Workspace lazily, and added Windows Shell frame thumbnails for local videos.
-- **Search, Timeline & Crash Fixes:** Added a removable **Subject** chip to the Search bar, fixed the **Find → Date taken** popover reopening when clicked to close, fixed first-launch Timeline index clipping behind the scrollbar, fixed crashes in **Edit → Exposure/Colour** and large World Map clusters, fixed clipped welcome text on empty libraries, and merged legacy `%LOCALAPPDATA%\PhotoGallery` libraries safely even when only logs or an empty stub exist.
+- **Safer Camera Transfers:** Stages MTP/PTP camera copies in temporary files with verification and retry, supports resume after USB disconnects, and offers a **Select Last 30 Days Only** banner for large cloud sources.
+- **Icons, Performance & Crash Fixes:** Replaced remaining emoji/arrow characters with vector icons, fixed black light-theme tooltips, moved import lookups and **3D Cinematic / Colour Pop** prep to background workers, fixed **Find → Date taken** popover reopening, and fixed Timeline clipping and map cluster crashes.
 
 <details>
 <summary>Full Technical Changelog</summary>
@@ -508,21 +491,19 @@ Happy Holidays, as the year wraps up, **v0.46.0** brings a major **Year in Revie
 
 ## Essentials Photo Gallery v0.39.0
 
-**Essentials Photo Gallery 0.39.0** introduces **Gallery-mode Quick Adjustments with live hover previews**, a unified 15-look **Curated Film Looks** catalog, and reusable **Custom User Edit Presets**, alongside **Single Person View Masonry/Face Crops fixes**, four-theme People Directory polish, larger secondary-view zoom, Quick Access Toolbar updates, and unified `EssentialsPhotoGallery` app data storage.
+**v0.39.0** introduces **Gallery-mode Quick Adjustments** with live hover previews, a unified 15-look **Film Looks** catalog, and reusable **Custom Edit Presets**, alongside **People** view improvements and unified app data storage.
 
 ### What's New
 
-- **Gallery-Mode Quick Adjustments & Live Hover Previews:** Hid canvas-only tools from the Edit ribbon in Grid View while keeping Auto adjust, Straighten, Colour, Exposure, Copy/Paste edits, Effects, and Revert to original accessible. Hovering Effects, Exposure, Colour, or saved user presets previews changes live on up to 12 visible selected thumbnails without disk reads, with untouched originals backed up for revert.
-- **Curated Film Looks & Unified Catalog:** Unified the Ribbon **Effects** gallery and Fine Tune **Look** dropdown onto one 15-look catalog—upgrading **Classic Chrome**, **Warm Portrait**, **Vivid Landscape**, **Matte Vintage**, **Acros B&W**, and **Cool Cinema** while adding **Classic Neg**, **Kodak Gold 200**, **Soft Editorial**, **Grand Pastel**, **CineStill 800T**, and **Ilford HP5 B&W**.
-- **Custom User Edit Presets:** Save, rename, and delete reusable editing recipes from Fine Tune → **Presets**, preview and apply them from **My Presets** in the Ribbon **Effects** menu, and automatically preserve each photo's crop, straighten, perspective, and selective points.
+- **Gallery Quick Adjustments & Live Hover Previews:** Use Auto adjust, Straighten, Colour, Exposure, Copy/Paste edits, Effects, and Revert directly in Grid View. Hovering looks or presets previews them live on up to 12 selected thumbnails, with originals backed up for revert.
+- **Unified 15-Look Film Catalog:** Merged the **Edit** ribbon **Effects** gallery and **Fine Tune → Look** dropdown into 15 curated looks, adding *Classic Neg*, *Kodak Gold 200*, *Soft Editorial*, *Grand Pastel*, *CineStill 800T*, and *Ilford HP5 B&W*.
+- **Custom User Edit Presets:** Save, rename, and delete reusable edit recipes in **Fine Tune → Presets** and apply them from **Effects → My Presets** without overwriting each photo's crop, straighten, or perspective.
 
 ### Improvements & Fixes
 
-- **Single Person View Masonry & Face Crops:** Fixed blank thumbnails when scrolling large **Masonry** or **Mosaic** galleries, refreshed visible thumbnails after header resizes, synced the **Full Photos** / **Face Crops** toggle on refresh, and cleared stale scaled thumbnail caches on mode/layout changes.
-- **Person Header Suggestion Counts & Live Sync:** Inline confirm/reject actions now update the grid, header photo count, and Left Navigation counts together, show the true total pending suggestion count (*Showing 8 of N suggestions*), and decode cached face crops reliably.
-- **People Directory Theme Polish & Responsiveness:** Styled the person header bar, suggestion cards, sort dropdown, context menus, and **Merge People** dialogs across all four themes with dark title bars, moved merge centroid recalculation off the UI thread, aligned Named/Unnamed column spacing, closed worker DB connections, and made fallback avatar colors deterministic.
-- **Larger Secondary-View Zoom & QAT Menus:** Raised maximum card/avatar zoom by 30% in **Timeline**, **People**, and **Albums**, added **Albums View** and **People View** to Quick Access Toolbar customize/right-click menus, and fixed a ribbon height gap when toggling layouts or removing the scope bar.
-- **Gallery Quick-Edit, Storage & Date Dialog Fixes:** Fixed Gallery **Auto Straighten** angle saving, **Auto Adjust** option preservation, legacy look aliases, and missing `.cube` LUT detection; unified settings and local data under `%LOCALAPPDATA%\EssentialsPhotoGallery` with automatic first-launch migration; and expanded **Change Time Taken** filename parsing (day-first, WhatsApp, screenshot, `FB_IMG`) with a fixed `560 px` four-theme layout and decoupled modified-time updates.
+- **People & Masonry Fixes:** Fixed blank thumbnails while scrolling large **Single Person** Masonry/Mosaic views, kept **Full Photos / Face Crops** synced, updated suggestion and header counts live after confirm/reject actions, and styled **People Directory** and merge dialogs across all four themes.
+- **Larger Zoom & Ribbon Polish:** Increased maximum card zoom by 30% in **Timeline**, **People**, and **Albums**, added **Albums** and **People** to Quick Access Toolbar menus, and fixed a ribbon height gap when toggling layouts.
+- **Storage & Date Dialog Fixes:** Unified settings and local data under `%LOCALAPPDATA%\EssentialsPhotoGallery` with automatic migration, fixed Gallery **Auto Straighten** and legacy look aliases, and expanded **Change Time Taken** filename parsing with a cleaner four-theme layout.
 
 <details>
 <summary>Full Technical Changelog</summary>
