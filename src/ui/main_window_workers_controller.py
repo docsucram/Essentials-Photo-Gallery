@@ -474,6 +474,21 @@ def start_background_addon_download(self, addon_id: str, *, force_reinstall: boo
                 if mv is not None and hasattr(mv, "_refresh_lama_model_button"):
                     mv._refresh_lama_model_button()
                 self.show_status_message("AI Object Eraser (LaMa) installed and ready.", 5000)
+            elif key == "depth":
+                dock = getattr(self, "right_tag_dock", None)
+                if dock is not None and hasattr(dock, "refresh_depth_addon_hint"):
+                    dock.refresh_depth_addon_hint()
+                if (
+                    self._is_active_lazy_view("_media_viewer")
+                    and dock is not None
+                    and getattr(dock, "_current_mode", "") == "depth_light"
+                ):
+                    mv = getattr(self, "_media_viewer", None)
+                    if mv is not None and hasattr(mv, "_apply_depth_light_preview"):
+                        mv._apply_depth_light_preview()
+                    elif mv is not None and hasattr(mv, "apply_current_recipe"):
+                        mv.apply_current_recipe()
+                self.show_status_message("AI Depth Map (Depth Anything V2) installed and ready.", 5000)
             elif key == "rapidocr":
                 pending = getattr(self, "_pending_ocr_media_ids", None)
                 self._pending_ocr_media_ids = None

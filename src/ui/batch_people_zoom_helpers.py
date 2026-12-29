@@ -2,7 +2,52 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
+
+
+VIEWER_ZOOM_MAX = 4.0
+
+
+def slider_value_to_viewer_zoom(
+    size_px: int,
+    fit_scale: float,
+    slider_min: int = 72,
+    slider_max: int = 420,
+    max_zoom: float = VIEWER_ZOOM_MAX,
+) -> float:
+    """Map status-bar slider position onto [fit_scale, max_zoom] using a smooth sqrt curve."""
+    s_min = int(slider_min)
+    s_max = int(slider_max)
+    eff_fit = max(0.01, min(float(fit_scale), float(max_zoom)))
+    t = (float(size_px) - float(s_min)) / float(max(1, s_max - s_min))
+    t = max(0.0, min(1.0, t))
+    min_sqrt = math.sqrt(eff_fit)
+    max_sqrt = math.sqrt(float(max_zoom))
+    return (min_sqrt + t * (max_sqrt - min_sqrt)) ** 2.0
+
+
+def viewer_zoom_to_slider_value(
+    zoom_level: float,
+    fit_scale: float,
+    slider_min: int = 72,
+    slider_max: int = 420,
+    max_zoom: float = VIEWER_ZOOM_MAX,
+) -> int:
+    """Inverse-map a viewer zoom scale onto the status-bar slider integer range."""
+    s_min = int(slider_min)
+    s_max = int(slider_max)
+    eff_fit = max(0.01, min(float(fit_scale), float(max_zoom)))
+    z = float(zoom_level)
+    if z <= eff_fit * 1.005:
+        return s_min
+    min_sqrt = math.sqrt(eff_fit)
+    max_sqrt = math.sqrt(float(max_zoom))
+    span = max_sqrt - min_sqrt
+    if span <= 1e-6:
+        return s_min
+    t = (math.sqrt(max(eff_fit, min(float(max_zoom), z))) - min_sqrt) / span
+    return max(s_min, min(s_max, int(round(s_min + t * float(s_max - s_min)))))
 
 
 def enter_batch_people_zoom(win: Any) -> None:

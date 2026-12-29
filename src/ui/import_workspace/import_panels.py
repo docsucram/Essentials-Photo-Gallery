@@ -590,6 +590,53 @@ class ImportDestinationPanel(QFrame):
         lay.addWidget(self.folder_custom_row)
         self._rebuild_folder_template_combo(select_key=self._load_str_setting("import/folder_template", "ym"))
 
+        # File Naming (paired directly under Folder Organisation)
+        lay.addWidget(self._make_section_label("File Naming:", body))
+        file_cmb_row = QHBoxLayout()
+        file_cmb_row.setSpacing(4)
+        self.cmb_file_tpl = QComboBox(body)
+        self.cmb_file_tpl.currentIndexChanged.connect(self._on_file_tpl_changed)
+        file_cmb_row.addWidget(self.cmb_file_tpl, 1)
+        self.btn_delete_file_tpl = QPushButton("×", body)
+        self.btn_delete_file_tpl.setFixedSize(24, 24)
+        self.btn_delete_file_tpl.setToolTip("Delete saved preset")
+        self.btn_delete_file_tpl.setVisible(False)
+        self.btn_delete_file_tpl.clicked.connect(self._on_delete_file_tpl_clicked)
+        file_cmb_row.addWidget(self.btn_delete_file_tpl)
+        lay.addLayout(file_cmb_row)
+
+        self.file_custom_row = QWidget(body)
+        flr_lay = QHBoxLayout(self.file_custom_row)
+        flr_lay.setContentsMargins(0, 0, 0, 0)
+        flr_lay.setSpacing(4)
+        self.txt_file_custom = QLineEdit(self.file_custom_row)
+        self.txt_file_custom.setPlaceholderText("{YYYY}-{MM}-{DD}_{seq}")
+        self.txt_file_custom.setToolTip("Tokens: {YYYY} {YY} {MM} {DD} {MMM} {MMMM} {HH} {mm} {ss} {event} {orig} {seq}")
+        self.txt_file_custom.textChanged.connect(lambda _t: self.options_changed.emit())
+        flr_lay.addWidget(self.txt_file_custom, 1)
+        self.btn_save_file_tpl = QPushButton("Save", self.file_custom_row)
+        self.btn_save_file_tpl.setToolTip("Save custom filename template as a preset")
+        self.btn_save_file_tpl.clicked.connect(self._on_save_file_tpl_clicked)
+        flr_lay.addWidget(self.btn_save_file_tpl)
+        self.file_custom_row.setVisible(False)
+        lay.addWidget(self.file_custom_row)
+        self._rebuild_filename_template_combo(select_key=self._load_str_setting("import/filename_template", "original"))
+
+        # Transfer Mode (Option A: single Copy vs Move control covering folders & USB MTP)
+        lay.addWidget(self._make_section_label("Transfer Mode:", body))
+        self.cmb_transfer_mode = QComboBox(body)
+        self.cmb_transfer_mode.addItem("Copy files (keep originals)", "copy")
+        self.cmb_transfer_mode.addItem("Move files (delete originals after verified import)", "move")
+        default_move = self._load_bool_setting("import/delete_after_import", False)
+        self.cmb_transfer_mode.setCurrentIndex(1 if default_move else 0)
+        self.cmb_transfer_mode.currentIndexChanged.connect(self._on_transfer_mode_changed)
+        lay.addWidget(self.cmb_transfer_mode)
+
+        self.lbl_move_note = QLabel("Originals will be removed after verified import.", body)
+        self.lbl_move_note.setWordWrap(True)
+        self.lbl_move_note.setVisible(default_move)
+        lay.addWidget(self.lbl_move_note)
+
         # Live Destination Tree Preview (scrollable, fills available vertical space)
         self.lbl_preview_header = self._make_section_label("Destination Preview:", body)
         lay.addWidget(self.lbl_preview_header)
@@ -607,17 +654,19 @@ class ImportDestinationPanel(QFrame):
         self.preview_scroll.setWidget(self.preview_box)
         lay.addWidget(self.preview_scroll, 1)
 
-        # Collapsible Apply on Import Drawer (accordion header)
+        # Collapsible Apply on Import Drawer (expanded by default, state persisted)
+        apply_expanded = self._load_bool_setting("import/apply_drawer_expanded", True)
         self.btn_apply_drawer = QPushButton("Apply on Import", body)
         self.btn_apply_drawer.setCheckable(True)
+        self.btn_apply_drawer.setChecked(apply_expanded)
         self.btn_apply_drawer.setIconSize(QSize(12, 12))
-        self.btn_apply_drawer.setIcon(make_chevron_icon(expanded=False, color=self._tokens.text_secondary, size=12))
+        self.btn_apply_drawer.setIcon(make_chevron_icon(expanded=apply_expanded, color=self._tokens.text_secondary, size=12))
         self.btn_apply_drawer.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply_drawer.clicked.connect(self._toggle_apply_drawer)
         lay.addWidget(self.btn_apply_drawer)
 
         self.apply_drawer = QWidget(body)
-        self.apply_drawer.setVisible(False)
+        self.apply_drawer.setVisible(apply_expanded)
         alay = QVBoxLayout(self.apply_drawer)
         alay.setContentsMargins(2, 4, 2, 4)
         alay.setSpacing(6)
@@ -625,6 +674,7 @@ class ImportDestinationPanel(QFrame):
         alay.addWidget(self._make_section_label("Tags:", self.apply_drawer))
         self.txt_apply_tags = QLineEdit(self.apply_drawer)
         self.txt_apply_tags.setPlaceholderText("e.g. Holiday, Family")
+        self.txt_apply_tags.textChanged.connect(lambda _t: self._refresh_drawer_headers())
         self._tag_completer = CommaTagCompleter(self.txt_apply_tags)
         self._tag_completer.attach_to_line_edit(self.txt_apply_tags)
         alay.addWidget(self.txt_apply_tags)
@@ -639,6 +689,7 @@ class ImportDestinationPanel(QFrame):
         self.txt_new_album_name = QLineEdit(self.apply_drawer)
         self.txt_new_album_name.setPlaceholderText("New album name…")
         self.txt_new_album_name.setVisible(False)
+        self.txt_new_album_name.textChanged.connect(lambda _t: self._refresh_drawer_headers())
         alay.addWidget(self.txt_new_album_name)
 
         alay.addWidget(self._make_section_label("Author / Copyright:", self.apply_drawer))
@@ -651,89 +702,49 @@ class ImportDestinationPanel(QFrame):
         alay.addWidget(self._make_section_label("Look / Preset (Non-destructive):", self.apply_drawer))
         self.cmb_apply_preset = QComboBox(self.apply_drawer)
         self._populate_apply_presets()
+        self.cmb_apply_preset.currentIndexChanged.connect(lambda _i: self._refresh_drawer_headers())
         alay.addWidget(self.cmb_apply_preset)
+
+        clear_row = QHBoxLayout()
+        clear_row.setContentsMargins(0, 2, 0, 0)
+        clear_row.addStretch(1)
+        self.btn_clear_apply = QPushButton("Clear", self.apply_drawer)
+        self.btn_clear_apply.setToolTip("Clear tags, album, and look/preset for this import (keeps default author)")
+        self.btn_clear_apply.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_clear_apply.clicked.connect(self.clear_apply_on_import)
+        clear_row.addWidget(self.btn_clear_apply)
+        alay.addLayout(clear_row)
 
         lay.addWidget(self.apply_drawer)
 
-        # Collapsible More Options Drawer (accordion header)
-        self.btn_more_options = QPushButton("More Options", body)
-        self.btn_more_options.setCheckable(True)
-        self.btn_more_options.setIconSize(QSize(12, 12))
-        self.btn_more_options.setIcon(make_chevron_icon(expanded=False, color=self._tokens.text_secondary, size=12))
-        self.btn_more_options.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_more_options.clicked.connect(self._toggle_more_options)
-        lay.addWidget(self.btn_more_options)
+        # Gallery inclusion & optional backup (no redundant More Options drawer)
+        self.chk_add_to_gallery = QCheckBox("Include destination folder in gallery", body)
+        self.chk_add_to_gallery.setChecked(self._load_bool_setting("import/add_to_gallery", True))
+        self.chk_add_to_gallery.setToolTip(
+            "Adds new destination folders to your gallery automatically. "
+            "Subfolders of folders already in your gallery are always included under their parent."
+        )
+        self.chk_add_to_gallery.toggled.connect(self._on_add_to_gallery_toggled)
+        lay.addWidget(self.chk_add_to_gallery)
 
-        self.more_drawer = QWidget(body)
-        self.more_drawer.setVisible(False)
-        dlay = QVBoxLayout(self.more_drawer)
-        dlay.setContentsMargins(2, 4, 2, 4)
-        dlay.setSpacing(8)
-
-        dlay.addWidget(self._make_section_label("File Naming:", self.more_drawer))
-        file_cmb_row = QHBoxLayout()
-        file_cmb_row.setSpacing(4)
-        self.cmb_file_tpl = QComboBox(self.more_drawer)
-        self.cmb_file_tpl.currentIndexChanged.connect(self._on_file_tpl_changed)
-        file_cmb_row.addWidget(self.cmb_file_tpl, 1)
-        self.btn_delete_file_tpl = QPushButton("×", self.more_drawer)
-        self.btn_delete_file_tpl.setFixedSize(24, 24)
-        self.btn_delete_file_tpl.setToolTip("Delete saved preset")
-        self.btn_delete_file_tpl.setVisible(False)
-        self.btn_delete_file_tpl.clicked.connect(self._on_delete_file_tpl_clicked)
-        file_cmb_row.addWidget(self.btn_delete_file_tpl)
-        dlay.addLayout(file_cmb_row)
-
-        self.file_custom_row = QWidget(self.more_drawer)
-        flr_lay = QHBoxLayout(self.file_custom_row)
-        flr_lay.setContentsMargins(0, 0, 0, 0)
-        flr_lay.setSpacing(4)
-        self.txt_file_custom = QLineEdit(self.file_custom_row)
-        self.txt_file_custom.setPlaceholderText("{YYYY}-{MM}-{DD}_{seq}")
-        self.txt_file_custom.setToolTip("Tokens: {YYYY} {YY} {MM} {DD} {MMM} {MMMM} {HH} {mm} {ss} {event} {orig} {seq}")
-        self.txt_file_custom.textChanged.connect(lambda _t: self.options_changed.emit())
-        flr_lay.addWidget(self.txt_file_custom, 1)
-        self.btn_save_file_tpl = QPushButton("Save", self.file_custom_row)
-        self.btn_save_file_tpl.setToolTip("Save custom filename template as a preset")
-        self.btn_save_file_tpl.clicked.connect(self._on_save_file_tpl_clicked)
-        flr_lay.addWidget(self.btn_save_file_tpl)
-        self.file_custom_row.setVisible(False)
-        dlay.addWidget(self.file_custom_row)
-        self._rebuild_filename_template_combo(select_key=self._load_str_setting("import/filename_template", "original"))
-
-        dlay.addWidget(self._make_section_label("Transfer Mode:", self.more_drawer))
-        self.cmb_transfer_mode = QComboBox(self.more_drawer)
-        self.cmb_transfer_mode.addItem("Copy files (Recommended)", "copy")
-        self.cmb_transfer_mode.addItem("Move files (Remove from staging folder)", "move")
-        self.cmb_transfer_mode.currentIndexChanged.connect(self._on_transfer_mode_changed)
-        dlay.addWidget(self.cmb_transfer_mode)
-
-        self.lbl_mtp_note = QLabel("Move is disabled for USB MTP devices.", self.more_drawer)
-        self.lbl_mtp_note.setWordWrap(True)
-        self.lbl_mtp_note.setVisible(False)
-        dlay.addWidget(self.lbl_mtp_note)
-
-        self.chk_delete_after = QCheckBox("Delete from device after verified import", self.more_drawer)
-        self.chk_delete_after.setChecked(self._load_bool_setting("import/delete_after_import", False))
-        self.chk_delete_after.toggled.connect(lambda _c: self.options_changed.emit())
-        dlay.addWidget(self.chk_delete_after)
-
-        self.chk_backup = QCheckBox("Also back up copies to:", self.more_drawer)
+        self.chk_backup = QCheckBox("Also back up copies to:", body)
         self.chk_backup.toggled.connect(self._on_backup_toggled)
-        dlay.addWidget(self.chk_backup)
+        lay.addWidget(self.chk_backup)
 
-        bak_row = QHBoxLayout()
+        self.backup_path_row = QWidget(body)
+        bak_row = QHBoxLayout(self.backup_path_row)
+        bak_row.setContentsMargins(0, 0, 0, 0)
         bak_row.setSpacing(6)
-        self.lbl_backup_path = QLabel(self._format_elided_path(self._backup_root) if self._backup_root else "Not selected", self.more_drawer)
+        self.lbl_backup_path = QLabel(self._format_elided_path(self._backup_root) if self._backup_root else "Not selected", self.backup_path_row)
         self.lbl_backup_path.setObjectName("ImportBackupPathBox")
         self.lbl_backup_path.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         bak_row.addWidget(self.lbl_backup_path, 1)
-        self.btn_browse_backup = QPushButton("Browse…", self.more_drawer)
+        self.btn_browse_backup = QPushButton("Browse…", self.backup_path_row)
         self.btn_browse_backup.clicked.connect(self._on_browse_backup)
         bak_row.addWidget(self.btn_browse_backup)
-        dlay.addLayout(bak_row)
+        self.backup_path_row.setVisible(False)
+        lay.addWidget(self.backup_path_row)
 
-        lay.addWidget(self.more_drawer)
         self.scroll.setWidget(body)
         outer.addWidget(self.scroll, 1)
 
@@ -758,6 +769,11 @@ class ImportDestinationPanel(QFrame):
         self.lbl_disk_space.setWordWrap(True)
         flay.addWidget(self.lbl_disk_space)
 
+        self.lbl_backup_space = QLabel("", self.footer)
+        self.lbl_backup_space.setWordWrap(True)
+        self.lbl_backup_space.setVisible(False)
+        flay.addWidget(self.lbl_backup_space)
+
         self.btn_import = QPushButton("Import 0 Items", self.footer)
         self.btn_import.setEnabled(False)
         self.btn_import.clicked.connect(self.import_requested.emit)
@@ -770,6 +786,7 @@ class ImportDestinationPanel(QFrame):
 
         outer.addWidget(self.footer)
         self._sync_backup_controls()
+        self._refresh_drawer_headers()
         self.apply_theme_mode(self._tokens.name)
         self.update_disk_space(0)
 
@@ -877,11 +894,17 @@ class ImportDestinationPanel(QFrame):
         self._custom_filename_templates = self._load_custom_templates("import/custom_filename_templates")
         self._rebuild_folder_template_combo(select_key=self._load_str_setting("import/folder_template", "ym"))
         self._rebuild_filename_template_combo(select_key=self._load_str_setting("import/filename_template", "original"))
-        if hasattr(self, "chk_delete_after") and self.transfer_mode() == "copy":
-            self.chk_delete_after.blockSignals(True)
-            self.chk_delete_after.setChecked(self._load_bool_setting("import/delete_after_import", False))
-            self.chk_delete_after.blockSignals(False)
+        default_move = self._load_bool_setting("import/delete_after_import", False)
+        self.cmb_transfer_mode.blockSignals(True)
+        self.cmb_transfer_mode.setCurrentIndex(1 if default_move else 0)
+        self.cmb_transfer_mode.blockSignals(False)
+        self.lbl_move_note.setVisible(default_move)
+        if hasattr(self, "chk_add_to_gallery"):
+            self.chk_add_to_gallery.blockSignals(True)
+            self.chk_add_to_gallery.setChecked(self._load_bool_setting("import/add_to_gallery", True))
+            self.chk_add_to_gallery.blockSignals(False)
         self.update_disk_space()
+        self._refresh_drawer_headers()
         self.options_changed.emit()
 
     def backup_root(self) -> Path | None:
@@ -1052,23 +1075,16 @@ class ImportDestinationPanel(QFrame):
         return key
 
     def transfer_mode(self) -> str:
-        if self._is_mtp_source:
-            return "copy"
         return str(self.cmb_transfer_mode.currentData() or "copy")
 
     def delete_source_after(self) -> bool:
-        return bool(self.transfer_mode() == "copy" and self.chk_delete_after.isChecked())
+        return self.transfer_mode() == "move"
+
+    def add_to_gallery(self) -> bool:
+        return bool(self.chk_add_to_gallery.isChecked())
 
     def set_is_mtp_source(self, is_mtp: bool) -> None:
         self._is_mtp_source = bool(is_mtp)
-        if self._is_mtp_source:
-            self.cmb_transfer_mode.setCurrentIndex(0)
-        model = self.cmb_transfer_mode.model()
-        if model is not None and hasattr(model, "item"):
-            move_item = model.item(1)
-            if move_item is not None:
-                move_item.setEnabled(not self._is_mtp_source)
-        self.lbl_mtp_note.setVisible(self._is_mtp_source)
         self._on_transfer_mode_changed()
 
     def update_folder_preview(self, folder_summary: Sequence[dict[str, Any]], *, newest_first: bool | None = None) -> None:
@@ -1198,6 +1214,46 @@ class ImportDestinationPanel(QFrame):
             self.lbl_disk_space.setStyleSheet(
                 f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent;"
             )
+        self._update_backup_disk_space(needed)
+
+    def _update_backup_disk_space(self, needed: int) -> None:
+        if not hasattr(self, "lbl_backup_space"):
+            return
+        if not self.chk_backup.isChecked():
+            self.lbl_backup_space.setVisible(False)
+            self.lbl_backup_space.setText("")
+            return
+        tok = self._tokens
+        danger_fg = "#FCA5A5" if tok.is_dark else "#B91C1C"
+        self.lbl_backup_space.setVisible(True)
+        if self._backup_root is None:
+            self.lbl_backup_space.setText("Backup: select a backup folder")
+            self.lbl_backup_space.setStyleSheet(
+                f"color: {tok.warning}; font-size: 8.5pt; font-weight: 600; background: transparent;"
+            )
+            return
+        usage = self._probe_disk_usage(self._backup_root)
+        if usage is None:
+            self.lbl_backup_space.setText("Backup drive unavailable")
+            self.lbl_backup_space.setStyleSheet(
+                f"color: {danger_fg}; font-size: 8.5pt; font-weight: 600; background: transparent;"
+            )
+            return
+        bak_free, _bak_total = usage
+        bak_drive = self._backup_root.drive or str(self._backup_root.anchor or self._backup_root)
+        if needed > bak_free:
+            self.lbl_backup_space.setText(
+                f"Not enough backup space on {bak_drive} "
+                f"({_format_byte_size(needed)} needed, {_format_byte_size(bak_free)} free)"
+            )
+            self.lbl_backup_space.setStyleSheet(
+                f"color: {danger_fg}; font-size: 8.5pt; font-weight: 600; background: transparent;"
+            )
+        else:
+            self.lbl_backup_space.setText(f"Backup: {_format_byte_size(bak_free)} free on {bak_drive}")
+            self.lbl_backup_space.setStyleSheet(
+                f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent;"
+            )
 
     def update_import_button(self, count: int, total_bytes: int) -> None:
         self.update_disk_space(total_bytes)
@@ -1244,6 +1300,7 @@ class ImportDestinationPanel(QFrame):
                 get_app_settings().setValue("import/backup_root", str(self._backup_root))
             except Exception:
                 pass
+            self.update_disk_space()
             self.options_changed.emit()
 
     def _on_folder_tpl_changed(self) -> None:
@@ -1258,21 +1315,32 @@ class ImportDestinationPanel(QFrame):
         self._sync_file_tpl_controls()
         if data != "custom":
             self._save_str_setting("import/filename_template", data)
+        self._refresh_drawer_headers()
         self.options_changed.emit()
 
     def _on_transfer_mode_changed(self) -> None:
-        is_copy = self.transfer_mode() == "copy"
-        self.chk_delete_after.setEnabled(is_copy)
-        if not is_copy:
-            self.chk_delete_after.setChecked(False)
+        is_move = self.transfer_mode() == "move"
+        if hasattr(self, "lbl_move_note"):
+            self.lbl_move_note.setText("Originals will be removed after verified import.")
+            self.lbl_move_note.setVisible(is_move)
+        self.options_changed.emit()
+
+    def _on_add_to_gallery_toggled(self, checked: bool) -> None:
+        try:
+            get_app_settings().setValue("import/add_to_gallery", bool(checked))
+        except Exception:
+            pass
         self.options_changed.emit()
 
     def _on_backup_toggled(self) -> None:
         self._sync_backup_controls()
+        self.update_disk_space()
         self.options_changed.emit()
 
     def _sync_backup_controls(self) -> None:
         en = self.chk_backup.isChecked()
+        if hasattr(self, "backup_path_row"):
+            self.backup_path_row.setVisible(en)
         self.lbl_backup_path.setEnabled(en)
         self.btn_browse_backup.setEnabled(en)
 
@@ -1287,6 +1355,7 @@ class ImportDestinationPanel(QFrame):
             get_app_settings().setValue("import/default_author", text.strip())
         except Exception:
             pass
+        self._refresh_drawer_headers()
 
     def _populate_apply_presets(self) -> None:
         self.cmb_apply_preset.clear()
@@ -1370,18 +1439,60 @@ class ImportDestinationPanel(QFrame):
     def _on_apply_album_changed(self) -> None:
         is_new = self.cmb_apply_album.currentData() == "__new__"
         self.txt_new_album_name.setVisible(is_new)
+        self._refresh_drawer_headers()
+
+    def clear_apply_on_import(self) -> None:
+        """Clears per-import tags, album, and look/preset while keeping the default author."""
+        self.txt_apply_tags.clear()
+        self.cmb_apply_album.setCurrentIndex(0)
+        self.txt_new_album_name.clear()
+        self.cmb_apply_preset.setCurrentIndex(0)
+        self._refresh_drawer_headers()
+
+    def _refresh_drawer_headers(self) -> None:
+        if not hasattr(self, "btn_apply_drawer"):
+            return
+        apply_parts: list[str] = []
+        apply_tips: list[str] = []
+        tags = [t.strip() for t in self.txt_apply_tags.text().split(",") if t.strip()]
+        if tags:
+            apply_parts.append(f"{len(tags)} {'tag' if len(tags) == 1 else 'tags'}")
+            apply_tips.append(f"Tags: {', '.join(tags)}")
+        album_data = self.cmb_apply_album.currentData()
+        if isinstance(album_data, int):
+            apply_parts.append("Album")
+            apply_tips.append(f"Album: {self.cmb_apply_album.currentText()}")
+        elif album_data == "__new__" and self.txt_new_album_name.text().strip():
+            apply_parts.append("New album")
+            apply_tips.append(f"New album: {self.txt_new_album_name.text().strip()}")
+        author = self.txt_apply_author.text().strip()
+        if author:
+            apply_parts.append("Author")
+            apply_tips.append(f"Author: {author}")
+        preset_data = self.cmb_apply_preset.currentData()
+        if preset_data is not None:
+            apply_parts.append("Preset")
+            apply_tips.append(f"Preset: {self.cmb_apply_preset.currentText()}")
+
+        if apply_parts:
+            self.btn_apply_drawer.setText(f"Apply on Import · {', '.join(apply_parts)}")
+            self.btn_apply_drawer.setToolTip("\n".join(apply_tips))
+        else:
+            self.btn_apply_drawer.setText("Apply on Import")
+            self.btn_apply_drawer.setToolTip("Set tags, album, author, or look/preset to apply on import")
+
+        if hasattr(self, "btn_clear_apply"):
+            self.btn_clear_apply.setEnabled(bool(tags or isinstance(album_data, int) or (album_data == "__new__" and self.txt_new_album_name.text().strip()) or preset_data is not None))
 
     def _toggle_apply_drawer(self, checked: bool) -> None:
         self.apply_drawer.setVisible(checked)
         self.btn_apply_drawer.setIcon(
             make_chevron_icon(expanded=bool(checked), color=self._tokens.text_secondary, size=12)
         )
-
-    def _toggle_more_options(self, checked: bool) -> None:
-        self.more_drawer.setVisible(checked)
-        self.btn_more_options.setIcon(
-            make_chevron_icon(expanded=bool(checked), color=self._tokens.text_secondary, size=12)
-        )
+        try:
+            get_app_settings().setValue("import/apply_drawer_expanded", bool(checked))
+        except Exception:
+            pass
 
     def apply_theme_mode(self, theme_name: str) -> None:
         tok = get_theme_tokens(theme_name)
@@ -1435,7 +1546,7 @@ class ImportDestinationPanel(QFrame):
             cmb.setStyleSheet(cmb_qss)
         for btn in (self.btn_browse_dest, self.btn_browse_backup, self.btn_cancel):
             btn.setStyleSheet(button_qss("secondary", theme_name=tok.name))
-        for btn in (self.btn_save_folder_tpl, self.btn_delete_folder_tpl, self.btn_save_file_tpl, self.btn_delete_file_tpl):
+        for btn in (self.btn_save_folder_tpl, self.btn_delete_folder_tpl, self.btn_save_file_tpl, self.btn_delete_file_tpl, self.btn_clear_apply):
             btn.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))
         accordion_qss = (
             f"QPushButton {{ background: transparent; color: {tok.text_primary}; "
@@ -1444,16 +1555,11 @@ class ImportDestinationPanel(QFrame):
             f"QPushButton:hover {{ background: {tok.bg_hover}; }}"
         )
         self.btn_apply_drawer.setStyleSheet(accordion_qss)
-        self.btn_more_options.setStyleSheet(accordion_qss)
         self.btn_apply_drawer.setIcon(
             make_chevron_icon(expanded=self.btn_apply_drawer.isChecked(), color=tok.text_secondary, size=12)
         )
-        self.btn_more_options.setIcon(
-            make_chevron_icon(expanded=self.btn_more_options.isChecked(), color=tok.text_secondary, size=12)
-        )
         self.btn_import.setStyleSheet(button_qss("primary", theme_name=tok.name))
-        self.chk_delete_after.setStyleSheet(f"QCheckBox {{ color: {danger_fg}; font-size: 9pt; font-weight: 600; }}")
-        self.lbl_mtp_note.setStyleSheet(f"color: {tok.warning}; font-size: 8.5pt;")
+        self.lbl_move_note.setStyleSheet(f"color: {danger_fg}; font-size: 8.5pt; font-weight: 600;")
         self.lbl_progress.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
         self.progress_bar.setStyleSheet(
             f"QProgressBar {{ background: {tok.bg_input}; border: 1px solid {tok.border_subtle}; "

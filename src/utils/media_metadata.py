@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 
+from src.utils.export_metadata import format_lens_specification
 from src.utils.runtime_helpers import _to_degrees_from_exif_gps
 from src.utils.xmp_parser import (
     _ms_percent_to_stars,
@@ -26,6 +27,24 @@ from src.utils.xmp_parser import (
     parse_xmp_packet_bytes,
     read_xmp_from_file,
 )
+
+
+_CAMERA_BOILERPLATE_PREFIXES: tuple[str, ...] = (
+    "olympus digital camera",
+    "sony dsc",
+    "konica minolta digital camera",
+    "minolta digital camera",
+    "dcf 1.0",
+    "exif_jpeg_",
+    "default",
+)
+
+
+def _is_camera_boilerplate_description(text: str) -> bool:
+    low = text.strip().lower()
+    if not low:
+        return True
+    return any(low == p or low.startswith(p) for p in _CAMERA_BOILERPLATE_PREFIXES)
 
 
 def _format_rational(val: Any) -> float | None:
@@ -491,6 +510,7 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
         "duration_ms": None,
         "video_codec": None,
         "video_fps": None,
+        "is_hdr": 0,
         "hierarchical_tags": [],
         "people": [],
     }
@@ -499,6 +519,12 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
         exif_rating_val = 0
         raw_w: int | None = None
         raw_h: int | None = None
+        exif_img_desc: str = ""
+        try:
+            from src.imaging.hdr_detector import is_ultra_hdr_jpeg
+            meta["is_hdr"] = 1 if is_ultra_hdr_jpeg(file_path) else 0
+        except Exception:
+            meta["is_hdr"] = 0
         try:
             _ensure_heif_opener(file_path)
             with Image.open(file_path) as img:
@@ -507,6 +533,11 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
                 exif_raw = img.getexif()
                 if exif_raw:
                     readable, sub = _extract_exif_maps(exif_raw)
+                    raw_desc = readable.get("ImageDescription") or readable.get(0x010E)
+                    if raw_desc:
+                        desc_s = str(raw_desc).strip("\x00 ").strip()
+                        if desc_s and not _is_camera_boilerplate_description(desc_s):
+                            exif_img_desc = desc_s
                     orient = readable.get("Orientation")
                     if isinstance(orient, int) and 1 <= orient <= 8:
                         meta["orientation"] = orient
@@ -551,14 +582,24 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
                             meta.get("camera_make") or "",
                             meta.get("camera_model") or "",
                         )
-                        if "ISOSpeedRatings" in sub:
+                        iso_raw = sub.get("ISOSpeedRatings")
+                        if iso_raw is None:
+                            iso_raw = sub.get(0x8827)
+                        if iso_raw is None:
+                            iso_raw = sub.get("RecommendedExposureIndex") or sub.get(0x8832)
+                        if iso_raw is None:
+                            iso_raw = sub.get("StandardOutputSensitivity") or sub.get(0x8831)
+                        if iso_raw is not None:
                             try:
-                                iso_val = sub["ISOSpeedRatings"]
-                                meta["iso"] = int(iso_val[0] if isinstance(iso_val, tuple) else iso_val)
+                                meta["iso"] = int(iso_raw[0] if isinstance(iso_raw, tuple) else iso_raw)
                             except Exception:
                                 pass
                         if "LensModel" in sub and sub["LensModel"]:
                             meta["lens_model"] = str(sub["LensModel"]).strip("\x00 ")
+                        if not meta["lens_model"]:
+                            spec_raw = sub.get("LensSpecification") if sub.get("LensSpecification") is not None else sub.get(0xA432)
+                            make_raw = sub.get("LensMake") if sub.get("LensMake") is not None else sub.get(0xA435)
+                            meta["lens_model"] = format_lens_specification(spec_raw, make_raw)
 
                     # Check GPS IFD
                     try:
@@ -724,10 +765,10 @@ def extract_media_metadata(file_path: Path, is_video: bool) -> dict[str, Any]:
             meta["date_taken"] = xmp["date_taken"]
         if xmp.get("caption"):
             meta["caption"] = xmp["caption"]
+        elif not meta["caption"] and exif_img_desc:
+            meta["caption"] = exif_img_desc
         if xmp.get("hierarchical_tags"):
-            for t in xmp["hierarchical_tags"]:
-                if t not in meta["hierarchical_tags"]:
-                    meta["hierarchical_tags"].append(t)
+            meta["hierarchical_tags"] = list(xmp["hierarchical_tags"])
         if xmp.get("people"):
             meta["people"] = xmp["people"]
 

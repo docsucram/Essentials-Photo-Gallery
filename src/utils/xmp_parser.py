@@ -105,6 +105,48 @@ def transform_box_raw_to_display(
     return (rx, ry, rw, rh)
 
 
+def _parse_xmp_gps_coord(raw: str | None) -> float | None:
+    """Parse XMP GPSCoordinate (``DDD,MM.mmmmN``, ``DDD,MM,SS.ssW``) or signed decimal float."""
+    if not raw:
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    hemi = ""
+    if s[-1].upper() in ("N", "S", "E", "W"):
+        hemi = s[-1].upper()
+        s = s[:-1].strip()
+    sign = -1.0 if hemi in ("S", "W") else 1.0
+    if "," in s:
+        parts = [p.strip() for p in s.split(",") if p.strip()]
+        try:
+            if len(parts) == 2:
+                deg = float(parts[0])
+                mins = float(parts[1])
+                val = abs(deg) + (mins / 60.0)
+                if not hemi and deg < 0:
+                    sign = -1.0
+                return sign * val
+            if len(parts) == 3:
+                deg = float(parts[0])
+                mins = float(parts[1])
+                secs = float(parts[2])
+                val = abs(deg) + (mins / 60.0) + (secs / 3600.0)
+                if not hemi and deg < 0:
+                    sign = -1.0
+                return sign * val
+        except ValueError:
+            return None
+        return None
+    try:
+        val = float(s)
+        if hemi:
+            return sign * abs(val)
+        return val
+    except ValueError:
+        return None
+
+
 def parse_xmp_packet_bytes(
     xmp_bytes: bytes,
     image_width: int | None = None,
@@ -247,19 +289,28 @@ def parse_xmp_packet_bytes(
         if loc_el is not None and loc_el.text:
             result["location_name"] = loc_el.text.strip()
 
-        # GPS lat / lon
+        # GPS lat / lon (supports both XMP GPSCoordinate DDD,MM.mmmmN/W and legacy signed decimals,
+        # stored as either child elements or rdf:Description attributes)
+        lat_raw: str | None = None
+        lon_raw: str | None = None
         lat_el = root.find(".//exif:GPSLatitude", _XMP_NS)
         lon_el = root.find(".//exif:GPSLongitude", _XMP_NS)
         if lat_el is not None and lat_el.text:
-            try:
-                result["lat"] = float(lat_el.text.strip())
-            except ValueError:
-                pass
+            lat_raw = lat_el.text.strip()
         if lon_el is not None and lon_el.text:
-            try:
-                result["lon"] = float(lon_el.text.strip())
-            except ValueError:
-                pass
+            lon_raw = lon_el.text.strip()
+        if lat_raw is None or lon_raw is None:
+            for desc in root.findall(".//rdf:Description", _XMP_NS):
+                if lat_raw is None:
+                    la = desc.attrib.get(f"{{{_XMP_NS['exif']}}}GPSLatitude")
+                    if la:
+                        lat_raw = la.strip()
+                if lon_raw is None:
+                    lo = desc.attrib.get(f"{{{_XMP_NS['exif']}}}GPSLongitude")
+                    if lo:
+                        lon_raw = lo.strip()
+        result["lat"] = _parse_xmp_gps_coord(lat_raw)
+        result["lon"] = _parse_xmp_gps_coord(lon_raw)
         if (
             result["lat"] is not None
             and result["lon"] is not None

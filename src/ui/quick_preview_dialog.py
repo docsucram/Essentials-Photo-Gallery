@@ -243,6 +243,7 @@ class QuickPreviewDialog(QDialog):
     flag_set_requested = Signal(int, int)  # media_id, new_flag (1=Pick, -1=Reject, 0=Unflag)
     favourite_requested = Signal(int)      # media_id
     navigate_requested = Signal(int)       # -1 or +1
+    delete_requested = Signal(int)         # media_id
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -829,6 +830,10 @@ class QuickPreviewDialog(QDialog):
             if shift_held:
                 self._cull_flash_hud.flash_favourite(self._is_favourite)
                 self.navigate_requested.emit(1)
+            event.accept()
+            return
+        if key == Qt.Key.Key_Delete and self._current_media_id is not None:
+            self.delete_requested.emit(self._current_media_id)
             event.accept()
             return
         super().keyPressEvent(event)

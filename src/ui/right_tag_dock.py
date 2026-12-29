@@ -227,6 +227,7 @@ class TagAndCaptionDock(QDockWidget):
     depth_reset_requested = Signal()
     copy_subject_requested = Signal()
     remove_background_requested = Signal()
+    depth_addon_requested = Signal()
     mask_preview_toggled = Signal(bool)                      # live ruby mask overlay
     map_location_selected = Signal(list, str, float, float)  # media_ids, label, lat, lon
     adjust_geotag_requested = Signal()
@@ -531,6 +532,7 @@ class TagAndCaptionDock(QDockWidget):
             self.setMinimumWidth(295)
             self.mode_stack.setCurrentIndex(3)
         elif mode == "depth_light":
+            self.refresh_depth_addon_hint()
             self.setMinimumWidth(285)
             self.mode_stack.setCurrentIndex(2)
         elif mode == "fine_tune":
@@ -752,7 +754,8 @@ class TagAndCaptionDock(QDockWidget):
     def _build_info_page(self) -> QWidget:
         page_widget = QWidget()
         page_widget.setObjectName("InfoPage")
-        page_widget.setStyleSheet("background-color: #FFFFFF;")
+        page_widget.setObjectName(page_widget.objectName() or 'RightTagDock_page_widget')
+        page_widget.setStyleSheet("QWidget#" + page_widget.objectName() + " { " + ("background-color: #FFFFFF;") + " }")
         page_layout = QVBoxLayout(page_widget)
         page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.setSpacing(0)
@@ -768,10 +771,12 @@ class TagAndCaptionDock(QDockWidget):
         top_scroll.setWidgetResizable(True)
         top_scroll.setFrameShape(QFrame.NoFrame)
         top_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        top_scroll.setStyleSheet("background-color: #FFFFFF; border: none;")
+        top_scroll.setObjectName(top_scroll.objectName() or 'RightTagDock_top_scroll')
+        top_scroll.setStyleSheet("QWidget#" + top_scroll.objectName() + " { " + ("background-color: #FFFFFF; border: none;") + " }")
 
         top_content = QWidget(top_scroll)
-        top_content.setStyleSheet("background-color: #FFFFFF;")
+        top_content.setObjectName(top_content.objectName() or 'RightTagDock_top_content')
+        top_content.setStyleSheet("QWidget#" + top_content.objectName() + " { " + ("background-color: #FFFFFF;") + " }")
         top_vbox = QVBoxLayout(top_content)
         top_vbox.setContentsMargins(10, 2, 10, 8)
         top_vbox.setSpacing(6)
@@ -904,10 +909,12 @@ class TagAndCaptionDock(QDockWidget):
         bottom_scroll.setFrameShape(QFrame.NoFrame)
         bottom_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         bottom_scroll.setMinimumHeight(28)
-        bottom_scroll.setStyleSheet("background-color: #FFFFFF; border: none;")
+        bottom_scroll.setObjectName(bottom_scroll.objectName() or 'RightTagDock_bottom_scroll')
+        bottom_scroll.setStyleSheet("QWidget#" + bottom_scroll.objectName() + " { " + ("background-color: #FFFFFF; border: none;") + " }")
 
         bottom_content = QWidget(bottom_scroll)
-        bottom_content.setStyleSheet("background-color: #FFFFFF;")
+        bottom_content.setObjectName(bottom_content.objectName() or 'RightTagDock_bottom_content')
+        bottom_content.setStyleSheet("QWidget#" + bottom_content.objectName() + " { " + ("background-color: #FFFFFF;") + " }")
         bottom_vbox = QVBoxLayout(bottom_content)
         bottom_vbox.setContentsMargins(10, 4, 10, 10)
         bottom_vbox.setSpacing(4)
@@ -3029,7 +3036,8 @@ class TagAndCaptionDock(QDockWidget):
         signed: bool | None = None,
     ) -> QWidget:
         container = QWidget()
-        container.setStyleSheet("background: transparent; border: none;")
+        container.setObjectName(container.objectName() or 'RightTagDock_container')
+        container.setStyleSheet("QWidget#" + container.objectName() + " { " + ("background: transparent; border: none;") + " }")
         h_layout = QHBoxLayout(container)
         h_layout.setContentsMargins(0, 0, 0, 0)
         h_layout.setSpacing(4)
@@ -3174,6 +3182,13 @@ class TagAndCaptionDock(QDockWidget):
         vbox.setSpacing(6)
 
         self._active_relight_preset_id: str | None = None
+
+        from src.ui.right_dock_widgets import DepthAddonHintBanner
+
+        self._dl_depth_hint = DepthAddonHintBanner(content)
+        self._dl_depth_hint.clicked.connect(self.depth_addon_requested.emit)
+        self._dl_depth_hint.refresh_visibility()
+        vbox.addWidget(self._dl_depth_hint)
 
         # -------------------------------------------------------------
         # Group 1: Subject Mask & Cutout (Collapsible)
@@ -4979,7 +4994,10 @@ class TagAndCaptionDock(QDockWidget):
 
                 w = summary.get("width")
                 h = summary.get("height")
-                self.lbl_dimensions.setText(f"{w} × {h}" if (w and h) else "-")
+                dim_txt = f"{w} × {h}" if (w and h) else "-"
+                if summary.get("is_hdr"):
+                    dim_txt = f"{dim_txt} · Ultra HDR" if dim_txt != "-" else "Ultra HDR"
+                self.lbl_dimensions.setText(dim_txt)
                 self.lbl_published.setText("No")
 
                 from src.utils.media_metadata import format_camera_display_name
@@ -5686,7 +5704,13 @@ class TagAndCaptionDock(QDockWidget):
 
         tok = get_theme_tokens(theme_name)
         self._theme_name = tok.name
+        if hasattr(self, "_dl_depth_hint"):
+            self._dl_depth_hint.apply_theme(tok.name)
         self.set_dark_mode(tok.is_dark)
+
+    def refresh_depth_addon_hint(self) -> None:
+        if hasattr(self, "_dl_depth_hint"):
+            self._dl_depth_hint.refresh_visibility()
 
     def set_dark_mode(self, is_dark: bool) -> None:
         """Applies Dark Studio or standard light styling to the Right Tag & Caption / Fine-Tune Dock."""

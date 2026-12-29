@@ -57,6 +57,7 @@ def show_quick_preview(mw: Any, media_id: int | None = None) -> None:
         dlg.flag_set_requested.connect(mw._on_quick_preview_flag_set)
         dlg.favourite_requested.connect(mw._on_quick_preview_favourite)
         dlg.navigate_requested.connect(mw._on_quick_preview_navigate)
+        dlg.delete_requested.connect(mw._on_quick_preview_delete)
         mw._quick_preview_dialog = dlg
 
     dlg.show_media(
@@ -124,6 +125,46 @@ def _on_quick_preview_navigate(mw: Any, delta: int) -> None:
         sel_ids = mw.grid_view.selected_media_ids()
         if sel_ids:
             mw.show_quick_preview(int(sel_ids[-1]))
+
+
+def _on_quick_preview_delete(mw: Any, media_id: int) -> None:
+    """Move the currently previewed item to the Recycle Bin and advance Quick Preview."""
+    mid = int(media_id)
+    dlg = getattr(mw, "_quick_preview_dialog", None)
+    next_id: int | None = None
+    records = getattr(getattr(mw, "catalog_model", None), "_records", None) or []
+    cur_idx = mw.catalog_model.record_index_for_id(mid) if hasattr(mw, "catalog_model") else None
+    if cur_idx is not None and 0 <= cur_idx < len(records):
+        if cur_idx + 1 < len(records):
+            next_id = int(records[cur_idx + 1].id)
+        elif cur_idx - 1 >= 0:
+            next_id = int(records[cur_idx - 1].id)
+
+    was_visible = bool(dlg is not None and dlg.isVisible())
+    if was_visible:
+        dlg.hide()
+
+    # Keep Quick Preview's active item targeted even if grid focus changed.
+    mw._selected_ids = [mid]
+    deleted = mw.delete_selection_to_recycle_bin()
+    if deleted <= 0:
+        # Deletion cancelled or failed — reopen Quick Preview on the same item.
+        if was_visible and dlg is not None:
+            mw.show_quick_preview(mid)
+        return
+
+    new_records = getattr(getattr(mw, "catalog_model", None), "_records", None) or []
+    target_after: int | None = None
+    if next_id is not None and hasattr(mw, "catalog_model") and mw.catalog_model.record_index_for_id(next_id) is not None:
+        target_after = next_id
+    elif new_records:
+        fallback_idx = min(max(0, cur_idx or 0), len(new_records) - 1)
+        target_after = int(new_records[fallback_idx].id)
+
+    if target_after is not None:
+        if hasattr(mw, "grid_view") and hasattr(mw.grid_view, "select_media_id"):
+            mw.grid_view.select_media_id(target_after)
+        mw.show_quick_preview(target_after)
 
 
 def toggle_stack_expanded(mw: Any, head_id: int) -> None:

@@ -1695,7 +1695,8 @@ class DuplicateFocusStage(QWidget):
         )
         self.right_pane.setStyleSheet(f"background-color: {tok.bg_surface};")
         self.strip_scroll.setStyleSheet(f"QScrollArea {{ background: transparent; border: none; }} {sb_css}")
-        self.strip_host.setStyleSheet("background: transparent;")
+        self.strip_host.setObjectName(self.strip_host.objectName() or 'DuplicateFinderFocus_strip_host')
+        self.strip_host.setStyleSheet("QWidget#" + self.strip_host.objectName() + " { " + ("background: transparent;") + " }")
         self.triage_bar.setStyleSheet("QFrame#FocusTriageBar { background: transparent; border: none; }")
         status_col = "#CBD5E1" if tok.is_dark else tok.text_secondary
         self.lbl_group_status.setStyleSheet(f"color: {status_col}; background: transparent; border: none;")

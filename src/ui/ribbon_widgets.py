@@ -1066,6 +1066,7 @@ class _RibbonEffectsGallery(QFrame):
     effect_hovered = Signal(str)
     effect_unhovered = Signal()
     effect_hover_cleared = Signal()
+    effect_intensity_changed = Signal(float)
 
     CARD_WIDTH = 55
     CARD_HEIGHT = 66
@@ -1089,12 +1090,14 @@ class _RibbonEffectsGallery(QFrame):
 
         # Viewport widget that clips the cards horizontally to exact card boundaries
         self.viewport_widget = QWidget(self)
+        self.viewport_widget.setObjectName("EffectsViewport")
         self.viewport_widget.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.viewport_widget.setFixedHeight(68)
-        self.viewport_widget.setStyleSheet("background: transparent;")
+        self.viewport_widget.setStyleSheet("QWidget#EffectsViewport { background: transparent; }")
 
         self.cards_holder = QWidget(self.viewport_widget)
-        self.cards_holder.setStyleSheet("background: transparent;")
+        self.cards_holder.setObjectName("EffectsCardsHolder")
+        self.cards_holder.setStyleSheet("QWidget#EffectsCardsHolder { background: transparent; }")
         self.cards_layout = QHBoxLayout(self.cards_holder)
         self.cards_layout.setContentsMargins(0, 0, 0, 0)
         self.cards_layout.setSpacing(1)
@@ -1112,6 +1115,11 @@ class _RibbonEffectsGallery(QFrame):
         self.buttons: dict[str, _HoverableToolButton] = {}
         self._user_presets: list[Any] = []
         self._icons_initialized = False
+        self._effect_intensity: float = 100.0
+        self._intensity_slider: Any = None
+        self._intensity_label: QLabel | None = None
+        self._intensity_row: QWidget | None = None
+        self._last_effects_menu: QMenu | None = None
 
         card_btn_style = """
             QToolButton {
@@ -1460,12 +1468,13 @@ class _RibbonEffectsGallery(QFrame):
             menu.addAction(hdr_act)
 
         def _make_row_handlers(target_eff: str, item_widget: QWidget) -> None:
+            item_widget.setObjectName("EffectMenuRow")
             def enter(_ev: Any) -> None:
-                item_widget.setStyleSheet(f"background-color: {tok.bg_hover}; border-radius: 3px;")
+                item_widget.setStyleSheet(f"QWidget#EffectMenuRow {{ background-color: {tok.bg_hover}; border-radius: 3px; }}")
                 self.effect_hovered.emit(target_eff)
 
             def leave(_ev: Any) -> None:
-                item_widget.setStyleSheet("background-color: transparent;")
+                item_widget.setStyleSheet("QWidget#EffectMenuRow { background-color: transparent; }")
                 self._emit_hover_cleared()
 
             def click(_ev: Any) -> None:
@@ -1596,11 +1605,12 @@ class _RibbonEffectsGallery(QFrame):
 
             # Hover & Click handling
             def make_handlers(target_eff: str, item_widget: QWidget):
+                item_widget.setObjectName("EffectMenuRow")
                 def enter(ev):
-                    item_widget.setStyleSheet(f"background-color: {tok.bg_hover}; border-radius: 3px;")
+                    item_widget.setStyleSheet(f"QWidget#EffectMenuRow {{ background-color: {tok.bg_hover}; border-radius: 3px; }}")
                     self.effect_hovered.emit(target_eff)
                 def leave(ev):
-                    item_widget.setStyleSheet("background-color: transparent;")
+                    item_widget.setStyleSheet("QWidget#EffectMenuRow { background-color: transparent; }")
                     self._emit_hover_cleared()
                 def click(ev):
                     menu.close()
@@ -1614,6 +1624,81 @@ class _RibbonEffectsGallery(QFrame):
             action.setData(eff_id)
             action.triggered.connect(lambda checked=False, e=eff_id: self._select_from_menu(e))
             menu.addAction(action)
+
+        menu.addSeparator()
+        from PySide6.QtWidgets import QSlider
+
+        class _LookStrengthSlider(QSlider):
+            def mouseDoubleClickEvent(self, ev: QMouseEvent) -> None:
+                if self.isEnabled():
+                    self.setValue(100)
+                ev.accept()
+
+        is_look_active = active_eff not in ("none", "as_shot", "")
+        int_val = int(round(max(0.0, min(200.0, getattr(self, "_effect_intensity", 100.0)))))
+
+        strength_act = QWidgetAction(menu)
+        strength_row = QWidget(menu)
+        strength_row.setObjectName("EffectsStrengthRow")
+        strength_row.setFixedHeight(30)
+        strength_row.setStyleSheet("QWidget#EffectsStrengthRow { background: transparent; }")
+        s_layout = QHBoxLayout(strength_row)
+        s_layout.setContentsMargins(10, 2, 10, 2)
+        s_layout.setSpacing(8)
+
+        lbl_strength = QLabel("Strength", strength_row)
+        lbl_strength.setFont(QFont("Segoe UI", 8.5))
+        lbl_strength.setStyleSheet(f"color: {tok.text_secondary}; background: transparent;")
+        s_layout.addWidget(lbl_strength)
+
+        slider = _LookStrengthSlider(Qt.Orientation.Horizontal, strength_row)
+        slider.setRange(0, 200)
+        slider.setSingleStep(5)
+        slider.setPageStep(10)
+        slider.setValue(int_val)
+        slider.setFixedHeight(18)
+        slider.setStyleSheet(
+            f"QSlider::groove:horizontal {{ height: 3px; background: {tok.border_subtle}; border-radius: 1px; }}"
+            f"QSlider::sub-page:horizontal {{ height: 3px; background: {tok.accent}; border-radius: 1px; }}"
+            f"QSlider::sub-page:horizontal:disabled {{ background: {tok.border_subtle}; }}"
+            f"QSlider::handle:horizontal {{ width: 12px; height: 12px; margin: -5px 0; "
+            f"border-radius: 6px; background: {tok.bg_elevated}; border: 1.5px solid {tok.accent}; }}"
+            f"QSlider::handle:horizontal:disabled {{ background: {tok.bg_card}; border-color: {tok.border_subtle}; }}"
+        )
+        s_layout.addWidget(slider, 1)
+
+        lbl_val = QLabel(f"{int_val}%", strength_row)
+        lbl_val.setFixedWidth(38)
+        lbl_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lbl_val.setFont(QFont("Segoe UI", 8.5))
+        lbl_val.setStyleSheet(f"color: {tok.text_primary}; background: transparent;")
+        s_layout.addWidget(lbl_val)
+
+        tip_text = (
+            "Adjust look strength (double-click to reset to 100%)"
+            if is_look_active
+            else "Select a look first to adjust its strength"
+        )
+        strength_row.setToolTip(tip_text)
+        slider.setToolTip(tip_text)
+        strength_row.setEnabled(is_look_active)
+        slider.setEnabled(is_look_active)
+        lbl_strength.setEnabled(is_look_active)
+        lbl_val.setEnabled(is_look_active)
+
+        def _on_strength_changed(v: int) -> None:
+            self._effect_intensity = float(v)
+            lbl_val.setText(f"{v}%")
+            self.effect_intensity_changed.emit(float(v))
+
+        slider.valueChanged.connect(_on_strength_changed)
+        strength_act.setDefaultWidget(strength_row)
+        menu.addAction(strength_act)
+
+        self._intensity_row = strength_row
+        self._intensity_slider = slider
+        self._intensity_label = lbl_val
+        self._last_effects_menu = menu
 
         menu.hovered.connect(lambda act: self.effect_hovered.emit(str(act.data())) if act and act.data() else None)
         menu.aboutToHide.connect(self._emit_hover_cleared)
@@ -1635,6 +1720,25 @@ class _RibbonEffectsGallery(QFrame):
         self.set_active_effect(eff_id)
         self.effect_selected.emit(eff_id)
 
+    def set_effect_intensity(self, val: float) -> None:
+        """Sync the Effects dropdown Strength slider with the active look intensity (0..200%)."""
+        clamped = max(0.0, min(200.0, float(val)))
+        self._effect_intensity = clamped
+        slider = getattr(self, "_intensity_slider", None)
+        lbl = getattr(self, "_intensity_label", None)
+        if slider is not None:
+            try:
+                slider.blockSignals(True)
+                slider.setValue(int(round(clamped)))
+                slider.blockSignals(False)
+            except RuntimeError:
+                self._intensity_slider = None
+        if lbl is not None:
+            try:
+                lbl.setText(f"{int(round(clamped))}%")
+            except RuntimeError:
+                self._intensity_label = None
+
     def set_active_effect(self, eff_id: str) -> None:
         from src.imaging.look_catalog import canonical_look_id
 
@@ -1643,6 +1747,23 @@ class _RibbonEffectsGallery(QFrame):
         btn = self.buttons.get(target)
         if btn:
             btn.setChecked(True)
+        row = getattr(self, "_intensity_row", None)
+        slider = getattr(self, "_intensity_slider", None)
+        if row is not None and slider is not None:
+            try:
+                enabled = target not in ("none", "as_shot", "")
+                row.setEnabled(enabled)
+                slider.setEnabled(enabled)
+                tip = (
+                    "Adjust look strength (double-click to reset to 100%)"
+                    if enabled
+                    else "Select a look first to adjust its strength"
+                )
+                row.setToolTip(tip)
+                slider.setToolTip(tip)
+            except RuntimeError:
+                self._intensity_row = None
+                self._intensity_slider = None
 
     def update_live_thumbnails(self, pixmap_dict: dict[str, QPixmap]) -> None:
         """Updates the effect buttons with live thumbnail previews of the active image."""
@@ -1876,8 +1997,10 @@ class _FaceCarouselWidget(QWidget):
             }}
             """
         )
-        self.scroll.viewport().setStyleSheet(f"background: {bg};")
-        self.strip.setStyleSheet(f"background: {bg};")
+        self.scroll.viewport().setObjectName(self.scroll.viewport().objectName() or 'RibbonWidgets_viewport')
+        self.scroll.viewport().setStyleSheet("QWidget#" + self.scroll.viewport().objectName() + " { " + (f"background: {bg};") + " }")
+        self.strip.setObjectName(self.strip.objectName() or 'RibbonWidgets_strip')
+        self.strip.setStyleSheet("QWidget#" + self.strip.objectName() + " { " + (f"background: {bg};") + " }")
 
         # Draw classic ribbon gallery "More" icon (top line + down arrow)
         icon_col = QColor("#94A3B8" if self._is_dark else "#55687C")
@@ -2236,7 +2359,8 @@ class _WLPGPeopleDropdownPopup(QWidget):
         )
 
         self.scroll_content = QWidget()
-        self.scroll_content.setStyleSheet(f"background: {bg};")
+        self.scroll_content.setObjectName(self.scroll_content.objectName() or 'RibbonWidgets_scroll_content')
+        self.scroll_content.setStyleSheet("QWidget#" + self.scroll_content.objectName() + " { " + (f"background: {bg};") + " }")
         self.content_layout = QVBoxLayout(self.scroll_content)
         self.content_layout.setContentsMargins(4, 4, 4, 4)
         self.content_layout.setSpacing(4)
@@ -2282,7 +2406,8 @@ class _WLPGPeopleDropdownPopup(QWidget):
         )
 
         self.top_grid_widget = QWidget(self.scroll_content)
-        self.top_grid_widget.setStyleSheet("background: transparent;")
+        self.top_grid_widget.setObjectName("PeopleTopGrid")
+        self.top_grid_widget.setStyleSheet("QWidget#PeopleTopGrid { background: transparent; }")
         self.top_grid = QGridLayout(self.top_grid_widget)
         self.top_grid.setContentsMargins(0, 2, 0, 4)
         self.top_grid.setSpacing(2)
@@ -2315,7 +2440,8 @@ class _WLPGPeopleDropdownPopup(QWidget):
             self.content_layout.addWidget(self.lbl_other)
 
             self.other_grid_widget = QWidget(self.scroll_content)
-            self.other_grid_widget.setStyleSheet("background: transparent;")
+            self.other_grid_widget.setObjectName("PeopleOtherGrid")
+            self.other_grid_widget.setStyleSheet("QWidget#PeopleOtherGrid { background: transparent; }")
             self.other_grid = QGridLayout(self.other_grid_widget)
             self.other_grid.setContentsMargins(0, 2, 0, 4)
             self.other_grid.setSpacing(2)
@@ -2614,7 +2740,8 @@ class _WLPGPeopleMenuWidget(QWidget):
         )
 
         scroll_content = QWidget()
-        scroll_content.setStyleSheet("background: #FFFFFF;")
+        scroll_content.setObjectName(scroll_content.objectName() or 'RibbonWidgets_scroll_content')
+        scroll_content.setStyleSheet("QWidget#" + scroll_content.objectName() + " { " + ("background: #FFFFFF;") + " }")
         content_layout = QVBoxLayout(scroll_content)
         content_layout.setContentsMargins(4, 4, 4, 4)
         content_layout.setSpacing(4)
@@ -2629,7 +2756,8 @@ class _WLPGPeopleMenuWidget(QWidget):
         content_layout.addWidget(lbl_top)
 
         top_grid_widget = QWidget(scroll_content)
-        top_grid_widget.setStyleSheet("background: transparent;")
+        top_grid_widget.setObjectName("PeopleMenuTopGrid")
+        top_grid_widget.setStyleSheet("QWidget#PeopleMenuTopGrid { background: transparent; }")
         top_grid = QGridLayout(top_grid_widget)
         top_grid.setContentsMargins(0, 2, 0, 4)
         top_grid.setSpacing(2)
@@ -2677,7 +2805,8 @@ class _WLPGPeopleMenuWidget(QWidget):
             content_layout.addWidget(lbl_other)
 
             other_grid_widget = QWidget(scroll_content)
-            other_grid_widget.setStyleSheet("background: transparent;")
+            other_grid_widget.setObjectName("PeopleMenuOtherGrid")
+            other_grid_widget.setStyleSheet("QWidget#PeopleMenuOtherGrid { background: transparent; }")
             other_grid = QGridLayout(other_grid_widget)
             other_grid.setContentsMargins(0, 2, 0, 4)
             other_grid.setSpacing(2)
@@ -2709,8 +2838,9 @@ class _WLPGPeopleMenuWidget(QWidget):
 
         # 3. Pinned Bottom Actions
         bottom_frame = QFrame(self)
+        bottom_frame.setObjectName("PeopleBottomFrame")
         bottom_frame.setStyleSheet(
-            "background: #F6F9FD; border-top: 1px solid #D5E0EA;"
+            "QFrame#PeopleBottomFrame { background: #F6F9FD; border-top: 1px solid #D5E0EA; }"
         )
         b_vbox = QVBoxLayout(bottom_frame)
         b_vbox.setContentsMargins(6, 4, 6, 4)
@@ -2914,14 +3044,16 @@ class WLPGTagsMenuWidget(QWidget):
         )
         self.lbl_hdr_most_used.setStyleSheet(hdr_qss)
         self.lbl_hdr_all_tags.setStyleSheet(hdr_qss)
-        self.top_tags_container.setStyleSheet(f"background: {tok.bg_elevated};")
+        self.top_tags_container.setObjectName(self.top_tags_container.objectName() or 'RibbonWidgets_top_tags_container')
+        self.top_tags_container.setStyleSheet("QWidget#" + self.top_tags_container.objectName() + " { " + (f"background: {tok.bg_elevated};") + " }")
         self.list_all_tags.setStyleSheet(
             f"QListWidget {{ background: {tok.bg_elevated}; border: none; font-family: 'Segoe UI'; font-size: 8.5pt; color: {tok.text_primary}; padding: 1px 0; }}"
             f"QListWidget::item {{ height: 20px; padding-left: 8px; color: {tok.text_primary}; }}"
             f"QListWidget::item:hover {{ background: {tok.bg_hover}; border: 1px solid {tok.accent}; border-radius: 2px; }}"
             f"QListWidget::item:selected {{ background: {tok.selection_bg}; color: {tok.text_primary}; }}"
         )
-        self._bottom_frame.setStyleSheet(f"background: {tok.bg_surface}; border-top: 1px solid {tok.border_subtle};")
+        self._bottom_frame.setObjectName(self._bottom_frame.objectName() or 'RibbonWidgets_bottom_frame')
+        self._bottom_frame.setStyleSheet("QWidget#" + self._bottom_frame.objectName() + " { " + (f"background: {tok.bg_surface}; border-top: 1px solid {tok.border_subtle};") + " }")
         mode_qss = (
             f"QPushButton {{ text-align: left; border: 1px solid transparent; border-radius: 2px; background: transparent; "
             f"color: {tok.text_primary}; font-family: 'Segoe UI'; font-size: 8.5pt; padding: 2px 6px; }}"

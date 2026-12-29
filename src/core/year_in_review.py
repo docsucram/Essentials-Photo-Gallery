@@ -15,6 +15,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 from src.core.duplicate_finder import DOMINANT_COLOR_SWATCHES
@@ -417,6 +418,24 @@ def get_available_review_years(
     return sorted(years, reverse=True)
 
 
+def pick_default_review_year(
+    years: Sequence[int],
+    *,
+    current_year: int | None = None,
+) -> int | None:
+    """Return current_year if available, else the nearest previous year, else earliest available."""
+    if not years:
+        return None
+    vals = sorted({int(y) for y in years})
+    cur = int(current_year) if current_year is not None else datetime.date.today().year
+    if cur in vals:
+        return cur
+    prev = [y for y in vals if y < cur]
+    if prev:
+        return max(prev)
+    return vals[0]
+
+
 def _fetch_sharpness_and_colors(
     repo: Any,
     media_ids: list[int],
@@ -567,13 +586,14 @@ def _score_cached_semantic_subjects(
     scoped_still_ids: list[int],
     sharpness_by_id: dict[int, float],
     score_by_id: dict[int, float],
-) -> tuple[list[SubjectStat], set[int], dict[str, list[int]]]:
+) -> tuple[list[SubjectStat], set[int], dict[str, list[int]], set[int]]:
     """
     Score scoped still photos against cached subject vectors in one vectorized matmul.
+    Returns ``(top_subjects, selfie_hits, subj_pools, doc_hits)``.
     Never downloads models, never loads ONNX Runtime, and never creates a stray DB file.
     """
     if not scoped_still_ids:
-        return [], set(), {}
+        return [], set(), {}, set()
 
     sem_repo = getattr(repo, "semantic_repo", None)
     opened_locally = False
@@ -582,10 +602,10 @@ def _score_cached_semantic_subjects(
             engine = getattr(repo, "engine", None)
             cat_path = getattr(engine, "catalog_path", None) if engine is not None else None
             if not cat_path or str(cat_path) == ":memory:":
-                return [], set(), {}
+                return [], set(), {}, set()
             sem_db = Path(cat_path).parent / "semantic_vectors.db"
             if not sem_db.is_file():
-                return [], set(), {}
+                return [], set(), {}, set()
             from src.core.semantic_engine import SemanticVectorRepository
             sem_repo = SemanticVectorRepository(sem_db)
             opened_locally = True
@@ -593,7 +613,7 @@ def _score_cached_semantic_subjects(
         mat_ids, mat_vecs = sem_repo.load_matrix()
         subj_vecs = sem_repo.get_subject_vectors()
         if mat_ids is None or mat_vecs is None or mat_ids.size == 0 or not subj_vecs:
-            return [], set(), {}
+            return [], set(), {}, set()
 
         import numpy as np
         from src.core.subject_catalog import get_all_subject_presets
@@ -602,7 +622,7 @@ def _score_cached_semantic_subjects(
         id_set = set(int(m) for m in scoped_still_ids)
         mask = np.fromiter((int(mid) in id_set for mid in mat_ids), dtype=bool, count=int(mat_ids.size))
         if not np.any(mask):
-            return [], set(), {}
+            return [], set(), {}, set()
         sub_mids = mat_ids[mask]
         sub_vecs = mat_vecs[mask].astype(np.float32, copy=False)
 
@@ -610,12 +630,16 @@ def _score_cached_semantic_subjects(
         preset_by_key = {p.key: p for p in presets}
 
         eligible: list[tuple[str, str, float, np.ndarray]] = []
+        doc_eligible: list[tuple[float, np.ndarray]] = []
         for p in presets:
-            if p.category == "Documents" or p.key.startswith("doc_") or p.key in _DOC_SUBJECT_KEYS:
-                continue
             vec = subj_vecs.get(p.key)
-            if vec is not None and int(vec.size) == dim:
-                eligible.append((p.key, p.label, float(p.threshold), vec.astype(np.float32, copy=False)))
+            if vec is None or int(vec.size) != dim:
+                continue
+            vec_f = vec.astype(np.float32, copy=False)
+            if p.category == "Documents" or p.key.startswith("doc_") or p.key in _DOC_SUBJECT_KEYS:
+                doc_eligible.append((float(p.threshold), vec_f))
+                continue
+            eligible.append((p.key, p.label, float(p.threshold), vec_f))
 
         # Also check "selfies" alias vector if stored separately in cached subject_vectors.
         extra_selfie_vec = subj_vecs.get("selfies") if "selfie" not in subj_vecs else None
@@ -623,8 +647,16 @@ def _score_cached_semantic_subjects(
             s_thr = float(preset_by_key["selfie"].threshold) if "selfie" in preset_by_key else 0.145
             eligible.append(("selfies", "Selfies", s_thr, extra_selfie_vec.astype(np.float32, copy=False)))
 
+        doc_hits: set[int] = set()
+        if doc_eligible:
+            doc_mat = np.stack([item[1] for item in doc_eligible], axis=0)
+            doc_sims = sub_vecs @ doc_mat.T
+            for col_idx, (d_thr, _d_vec) in enumerate(doc_eligible):
+                for hi in np.flatnonzero(doc_sims[:, col_idx] >= d_thr):
+                    doc_hits.add(int(sub_mids[hi]))
+
         if not eligible:
-            return [], set(), {}
+            return [], set(), {}, doc_hits
 
         subj_mat = np.stack([item[3] for item in eligible], axis=0)
         sims = sub_vecs @ subj_mat.T
@@ -671,9 +703,9 @@ def _score_cached_semantic_subjects(
         scored_subjects.sort(key=lambda item: (-item[0], -item[1], item[2]))
         top4 = scored_subjects[:4]
         subj_pools = {item[3].subject_key: item[4] for item in top4}
-        return [item[3] for item in top4], selfie_hits, subj_pools
+        return [item[3] for item in top4], selfie_hits, subj_pools, doc_hits
     except Exception:
-        return [], set(), {}
+        return [], set(), {}, set()
     finally:
         if opened_locally and sem_repo is not None:
             try:
@@ -1149,6 +1181,7 @@ def build_year_in_review(
             COALESCE(m.location_city, '') AS location_city,
             COALESCE(m.location_country, '') AS location_country,
             COALESCE(m.caption, '') AS caption,
+            LENGTH(TRIM(COALESCE(m.ocr_text, ''))) AS ocr_len,
             m.camera_make,
             m.camera_model,
             m.lens_model,
@@ -1204,6 +1237,7 @@ def build_year_in_review(
                 "city": city,
                 "country": country,
                 "caption": str(r["caption"] or "").strip(),
+                "ocr_len": int(r["ocr_len"] or 0),
                 "camera_make": r["camera_make"],
                 "camera_model": r["camera_model"],
                 "lens_model": str(r["lens_model"] or "").strip(),
@@ -1518,20 +1552,55 @@ def build_year_in_review(
         if pcnt >= 2:
             report.top_pair = (person_names[pa], person_names[pb], pcnt)
 
-    # Optional zero-model-load cached semantic subjects & selfie signal
-    report.top_subjects, semantic_selfie_ids, subject_pools = _score_cached_semantic_subjects(
+    # Optional zero-model-load cached semantic subjects, selfie & document signal
+    report.top_subjects, semantic_selfie_ids, subject_pools, semantic_doc_ids = _score_cached_semantic_subjects(
         repo,
         still_id_list,
         sharpness_by_id,
         score_by_id,
     )
+    high_ocr_ids: set[int] = (
+        {int(r["id"]) for r in photo_rows if int(r.get("ocr_len") or 0) >= 180}
+        if exclude_docs_screenshots
+        else set()
+    )
+    extra_doc_ids: set[int] = (semantic_doc_ids | high_ocr_ids) if exclude_docs_screenshots else set()
+
+    def _drop_docs_keep_nonempty(seq: list[int]) -> list[int]:
+        if not extra_doc_ids or not seq:
+            return seq
+        filtered = [m for m in seq if int(m) not in extra_doc_ids]
+        return filtered if filtered else seq
+
+    if extra_doc_ids:
+        if report.favourites_media_ids:
+            fav_pool = _drop_docs_keep_nonempty(list(report.slide_candidate_pools.get("favourites", report.favourites_media_ids)))
+            report.slide_candidate_pools["favourites"] = fav_pool
+            report.favourites_media_ids = fav_pool[:9]
+        if report.top_person_spotlight_ids:
+            p1_pool = _drop_docs_keep_nonempty(list(report.slide_candidate_pools.get("person_spotlight", report.top_person_spotlight_ids)))
+            report.slide_candidate_pools["person_spotlight"] = p1_pool
+            report.top_person_spotlight_ids = p1_pool[:6]
+        if report.second_person_spotlight_ids:
+            p2_pool = _drop_docs_keep_nonempty(list(report.slide_candidate_pools.get("person_spotlight_2", report.second_person_spotlight_ids)))
+            report.slide_candidate_pools["person_spotlight_2"] = p2_pool
+            report.second_person_spotlight_ids = p2_pool[:6]
+        if report.core_memories:
+            cleaned_mems: list[CoreMemoryStat] = []
+            for cm in report.core_memories:
+                samples = _drop_docs_keep_nonempty(list(cm.sample_media_ids))
+                hero_id = cm.hero_media_id if cm.hero_media_id not in extra_doc_ids else (samples[0] if samples else cm.hero_media_id)
+                cleaned_mems.append(replace(cm, hero_media_id=hero_id, sample_media_ids=samples))
+            report.core_memories = cleaned_mems
+
     for skey, s_pool in subject_pools.items():
-        if s_pool:
-            report.slide_candidate_pools[f"subject:{skey}"] = s_pool
+        clean_s_pool = _drop_docs_keep_nonempty(list(s_pool))
+        if clean_s_pool:
+            report.slide_candidate_pools[f"subject:{skey}"] = clean_s_pool
 
     if report.top_subjects:
         top_skey = report.top_subjects[0].subject_key
-        s_raw_pool = list(subject_pools.get(top_skey, ()))
+        s_raw_pool = _drop_docs_keep_nonempty(list(subject_pools.get(top_skey, ())))
         if len(s_raw_pool) >= 4:
             s_rows = [still_rows_by_id[m] for m in s_raw_pool if m in still_rows_by_id]
             if len(s_rows) >= 4:
@@ -1730,8 +1799,11 @@ def build_year_in_review(
             )
         report.top_colours = top_colour_stats
 
+    hl_source_rows = [r for r in photo_rows if int(r["id"]) not in extra_doc_ids] if extra_doc_ids else photo_rows
+    if not hl_source_rows:
+        hl_source_rows = photo_rows
     full_highlights = pick_diverse_highlights(
-        photo_rows,
+        hl_source_rows,
         sharpness_by_id,
         people_media_ids,
         max_items=36,

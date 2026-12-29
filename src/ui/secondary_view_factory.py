@@ -8,6 +8,7 @@ such as `cv2` and `src.imaging.opencv_engine` — completely out of initial boot
 from __future__ import annotations
 
 import logging
+import os
 from PySide6.QtWidgets import QMessageBox
 
 logger = logging.getLogger(__name__)
@@ -162,7 +163,14 @@ def ensure_media_viewer(mw: Any) -> Any:
     dock.fine_tune_color_changed.connect(mv.set_color_parameters)
     dock.fine_tune_optics_changed.connect(mv.set_optics_parameters)
     dock.fine_tune_optics_ext_changed.connect(mv.set_optics_ext_parameters)
-    dock.fine_tune_look_profile_changed.connect(mv.set_look_profile_parameters)
+    def _on_look_profile_changed(eff: str, intensity: int) -> None:
+        mv.set_look_profile_parameters(eff, intensity)
+        eg = getattr(mw.ribbon, "effects_gallery", None)
+        if eg is not None:
+            eg.set_active_effect(eff)
+            eg.set_effect_intensity(float(intensity))
+
+    dock.fine_tune_look_profile_changed.connect(_on_look_profile_changed)
     from src.ui.edit_presets_ui import (
         apply_user_preset_to_viewer,
         handle_save_user_preset,
@@ -234,11 +242,14 @@ def ensure_media_viewer(mw: Any) -> Any:
     mv.image_changed.connect(dock.histogram_widget.set_histogram_data)
     mv.image_changed.connect(lambda _: mw._refresh_effects_gallery_thumbnails())
     mv.recipe_changed.connect(dock.sync_recipe)
-    mv.recipe_changed.connect(
-        lambda rec: mw.ribbon.effects_gallery.set_active_effect(rec.effect)
-        if hasattr(mw.ribbon, "effects_gallery")
-        else None
-    )
+    def _sync_ribbon_effects_from_recipe(rec: Any) -> None:
+        eg = getattr(mw.ribbon, "effects_gallery", None)
+        if eg is not None:
+            eg.set_active_effect(rec.effect)
+            if hasattr(eg, "set_effect_intensity"):
+                eg.set_effect_intensity(getattr(rec, "effect_intensity", 100.0))
+
+    mv.recipe_changed.connect(_sync_ribbon_effects_from_recipe)
     mv.zoom_percent_changed.connect(lambda _: mw._update_status_zoom_toggle_button())
     mv.zoom_percent_changed.connect(mw._sync_status_slider_from_viewer)
     mv.undo_stack.canUndoChanged.connect(lambda _: mw._update_undo_redo_enabled())
@@ -775,7 +786,16 @@ def ensure_import_workspace(mw: Any) -> Any:
     from src.ui.import_workspace import ImportWorkspaceView
 
     iw = ImportWorkspaceView(mw.catalog_repo, mw.central_stack)
-    iw.import_completed.connect(lambda _folders, _paths: (mw.refresh_navigation_and_autocomplete(), mw.rebuild_and_run_query()))
+    def _on_import_completed(_folders: Any, _paths: Any) -> None:
+        if getattr(mw, "folder_watcher", None) is not None:
+            try:
+                mw.folder_watcher.update_watched_paths()
+            except Exception:
+                pass
+        mw.refresh_navigation_and_autocomplete()
+        mw.rebuild_and_run_query()
+
+    iw.import_completed.connect(_on_import_completed)
     iw.view_imported_requested.connect(lambda folder, album_id: _jump_to_imported_photos(mw, folder, album_id))
     iw.summary_state_changed.connect(lambda _msg: mw._update_status_counts())
     iw.hide_imported_changed.connect(
@@ -820,18 +840,58 @@ def open_import_workspace(mw: Any, initial_source: Any = None) -> Any:
 
 
 def _jump_to_imported_photos(mw: Any, folder: Any, album_id: Any) -> None:
-    """Closes Import Workspace and jumps straight to the newly imported folder or album."""
+    """Closes Import Workspace and shows the exact newly imported photos (with folder/album fallback)."""
     close_import_workspace(mw)
     if hasattr(mw, "refresh_navigation_and_autocomplete"):
         mw.refresh_navigation_and_autocomplete()
-    if isinstance(album_id, int) and hasattr(mw, "_on_album_filter_selected"):
-        mw._on_album_filter_selected(album_id)
-    elif folder is not None and hasattr(mw, "left_nav_dock"):
+
+    iw = getattr(mw, "_import_workspace", None)
+    imported_ids = [
+        int(mid)
+        for mid in (getattr(iw, "_last_imported_media_ids", None) or ())
+        if mid is not None
+    ]
+    if imported_ids:
+        mw._favourites_only = False
+        mw._search_text = ""
+        if hasattr(mw, "_active_date_range"):
+            mw._active_date_range = None
+        if hasattr(mw, "_active_date_audit_filter"):
+            mw._active_date_audit_filter = None
+        if hasattr(mw, "left_nav_dock") and mw.left_nav_dock is not None and hasattr(mw.left_nav_dock, "clear_all_filters"):
+            mw.left_nav_dock.clear_all_filters(emit_signal=False)
+        if hasattr(mw, "_clear_scope_for_builtin_smart_album"):
+            mw._clear_scope_for_builtin_smart_album()
+        label = f"Imported Photos ({len(imported_ids):,})"
+        mw._active_map_media_ids = list(imported_ids)
+        mw._active_map_location_label = label
+        if hasattr(mw, "scope_bar") and mw.scope_bar is not None:
+            mw.scope_bar.set_search_text("")
+            mw.scope_bar.set_scope_label(label)
+        if hasattr(mw, "ribbon") and mw.ribbon is not None:
+            mw.ribbon.set_scope_label(label)
+        if hasattr(mw, "_update_scope_bar_visibility"):
+            mw._update_scope_bar_visibility()
+        if hasattr(mw, "rebuild_and_run_query"):
+            mw.rebuild_and_run_query()
+        if hasattr(mw, "show_status_message"):
+            mw.show_status_message(f"Showing {len(imported_ids):,} imported photo(s)", 4000)
+        return
+
+    nav = getattr(mw, "left_nav_dock", None)
+    if isinstance(album_id, int) and nav is not None and hasattr(nav, "_select_album_scope"):
+        nav._select_album_scope(album_id=album_id)
+        return
+    if folder is not None and nav is not None and hasattr(nav, "select_folder"):
         try:
-            finfo = mw.catalog_repo.get_folder_by_path(str(folder)) if hasattr(mw.catalog_repo, "get_folder_by_path") else None
-            if finfo and hasattr(mw, "_on_folder_selected"):
-                mw._on_folder_selected(int(finfo["id"]))
-                return
+            target_norm = os.path.normcase(os.path.normpath(str(folder)))
+            repo = getattr(mw, "catalog_repo", None)
+            folders = repo.get_folders() if repo is not None and hasattr(repo, "get_folders") else []
+            for f in folders:
+                fp = os.path.normcase(os.path.normpath(str(f.get("path") or "")))
+                if fp == target_norm:
+                    nav.select_folder(int(f["id"]))
+                    return
         except Exception:
             pass
     if hasattr(mw, "rebuild_and_run_query"):

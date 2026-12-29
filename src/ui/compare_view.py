@@ -1098,8 +1098,10 @@ class _ComparePane(QFrame):
         card_bg = pal["card_bg"]
 
         self.setStyleSheet(f"_ComparePane {{ border: {border_w}px solid {border_col}; background: {bar_bg}; }}")
-        self.header.setStyleSheet(f"background-color: {bar_bg}; color: {bar_fg}; border-bottom: 1px solid {pal['border_subtle']};")
-        self.footer.setStyleSheet(f"background-color: {bar_bg}; color: {bar_fg}; border-top: 1px solid {pal['border_subtle']};")
+        self.header.setObjectName(self.header.objectName() or 'CompareView_header')
+        self.header.setStyleSheet("QWidget#" + self.header.objectName() + " { " + (f"background-color: {bar_bg}; color: {bar_fg}; border-bottom: 1px solid {pal['border_subtle']};") + " }")
+        self.footer.setObjectName(self.footer.objectName() or 'CompareView_footer')
+        self.footer.setStyleSheet("QWidget#" + self.footer.objectName() + " { " + (f"background-color: {bar_bg}; color: {bar_fg}; border-top: 1px solid {pal['border_subtle']};") + " }")
         self.lbl_title.setStyleSheet(f"color: {pal['text_primary']}; border: none; background: transparent;")
 
         self.lbl_slot_badge.setStyleSheet(
@@ -1411,8 +1413,9 @@ class CompareMediaView(QWidget):
             f"#CompareMediaView QSplitter::handle {{ background-color: {bd}; }}\n"
             f"#CompareMediaView QSplitter::handle:hover {{ background-color: {pal['accent']}; }}"
         )
+        self.info_strip.setObjectName(self.info_strip.objectName() or "CompareView_info_strip")
         self.info_strip.setStyleSheet(
-            f"background-color: {bg}; border-top: 1px solid {bd}; color: {pal['text_secondary']};"
+            f"QWidget#{self.info_strip.objectName()} {{ background-color: {bg}; border-top: 1px solid {bd}; color: {pal['text_secondary']}; }}"
         )
         self.lbl_info_strip.setStyleSheet(f"color: {pal['text_secondary']}; border: none; background: transparent;")
         self.lbl_zoom_strip.setStyleSheet(f"color: {pal['text_primary']}; border: none; background: transparent;")

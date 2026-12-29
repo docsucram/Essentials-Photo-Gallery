@@ -2180,7 +2180,7 @@ def build_lama_addon_card(dialog: Any, parent: QWidget) -> QWidget:
         tok,
         "AI Inpainting (LaMa)",
         "Checking...",
-        "Upgrades Object Eraser, Crop AI Expand, Straighten, Panorama edge fill, and 3D Cinematic background fill.",
+        "Upgrades Object Eraser, Crop AI Expand, Straighten, and Panorama edge fill.",
     )
     dialog.lbl_lama_desc = lbl_desc
     dialog.lbl_opt_lama_status = lbl_status
@@ -2207,6 +2207,127 @@ def build_lama_addon_card(dialog: Any, parent: QWidget) -> QWidget:
     lama_btn_row.addWidget(dialog.btn_opt_lama_uninstall)
     lama_btn_row.addStretch(1)
     return card
+
+
+def build_depth_addon_card(dialog: Any, parent: QWidget) -> QWidget:
+    """Create the uniform AI Depth Map (Depth Anything V2) card inside Add-ons."""
+    from PySide6.QtWidgets import QCheckBox
+
+    tok = _resolve_dialog_tokens(dialog)
+    card, v_depth, lbl_status, lbl_desc, depth_btn_row = _create_addon_card(
+        parent,
+        tok,
+        "AI Depth Map (Depth Anything V2)",
+        "Checking...",
+        "Upgrades Depth & Light 2.0 with true 3D surface lighting, occlusion shadows, realistic depth bokeh, atmospheric haze, and cleaner sky masks.",
+    )
+    dialog.lbl_depth_desc = lbl_desc
+    dialog.lbl_opt_depth_status = lbl_status
+
+    dialog.chk_opt_depth_enabled = QCheckBox("Use AI depth map when installed", card)
+    dialog.chk_opt_depth_enabled.setToolTip(
+        "Uses the Depth Anything V2 Small model (depth_anything_v2_vits.onnx) for Depth & Light 2.0; uncheck to switch back to the fast built-in estimator without uninstalling."
+    )
+    dialog.chk_opt_depth_enabled.toggled.connect(
+        lambda checked: on_opt_depth_enabled_toggled(dialog, checked)
+    )
+    v_depth.insertWidget(2, dialog.chk_opt_depth_enabled)
+
+    dialog.btn_opt_depth_download = QPushButton("Download (~99 MB)", card)
+    dialog.btn_opt_depth_download.setToolTip(
+        "Downloads the offline Depth Anything V2 Small model (depth_anything_v2_vits.onnx, ~99 MB)."
+    )
+    dialog.btn_opt_depth_uninstall = QPushButton("Uninstall", card)
+    dialog.btn_opt_depth_uninstall.setToolTip(
+        "Removes the downloaded AI depth model to free disk space; Depth & Light 2.0 falls back to the built-in estimator."
+    )
+    dialog.btn_opt_depth_download.clicked.connect(lambda: on_opt_depth_download(dialog))
+    dialog.btn_opt_depth_uninstall.clicked.connect(lambda: on_opt_depth_uninstall(dialog))
+    depth_btn_row.addWidget(dialog.btn_opt_depth_download)
+    depth_btn_row.addWidget(dialog.btn_opt_depth_uninstall)
+    depth_btn_row.addStretch(1)
+    return card
+
+
+def probe_depth_addon_status(res: dict[str, Any]) -> None:
+    """Populate `res['depth_st']` / `res['depth_err']` off the GUI thread (zero onnxruntime import)."""
+    try:
+        from src.imaging.creative_effects import get_depth_model_status, is_depth_model_enabled
+
+        res["depth_st"] = get_depth_model_status()
+        res["depth_enabled"] = is_depth_model_enabled()
+    except Exception as exc:
+        res["depth_err"] = str(exc)
+
+
+def apply_depth_addon_status(dialog: Any, res: dict[str, Any]) -> None:
+    """Update the AI Depth Map add-on card from probe status dict."""
+    if not hasattr(dialog, "lbl_opt_depth_status"):
+        return
+    tok = _resolve_dialog_tokens(dialog)
+    green_style = f"color: {tok.success}; font-size: 8.5pt; font-weight: 600; background: transparent; border: none;"
+    muted_style = f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent; border: none;"
+
+    if "depth_err" in res:
+        dialog.lbl_opt_depth_status.setText("Unavailable")
+        dialog.lbl_opt_depth_status.setToolTip(f"Status unavailable: {res['depth_err']}")
+        dialog.lbl_opt_depth_status.setStyleSheet(muted_style)
+        return
+    if "depth_st" not in res:
+        return
+    st = res["depth_st"]
+    enabled = bool(res.get("depth_enabled", st.get("enabled", True)))
+    dialog.chk_opt_depth_enabled.blockSignals(True)
+    dialog.chk_opt_depth_enabled.setChecked(enabled)
+    dialog.chk_opt_depth_enabled.blockSignals(False)
+    size_mb = float(st.get("size_mb", 99) or 99)
+    if st.get("installed"):
+        state_txt = "Enabled" if enabled else "Disabled (using built-in estimator)"
+        dialog.lbl_opt_depth_status.setText(f"Installed · {size_mb:.0f} MB")
+        dialog.lbl_opt_depth_status.setToolTip(f"Model file: {st.get('filename')}\nState: {state_txt}")
+        dialog.lbl_opt_depth_status.setStyleSheet(green_style)
+        dialog.btn_opt_depth_download.setText("Reinstall / Repair")
+        dialog.btn_opt_depth_uninstall.setVisible(True)
+        dialog.btn_opt_depth_uninstall.setEnabled(True)
+    else:
+        dialog.lbl_opt_depth_status.setText(f"Not installed · ~{size_mb:.0f} MB")
+        dialog.lbl_opt_depth_status.setToolTip("Optional Depth Anything V2 Small ONNX model (depth_anything_v2_vits.onnx)")
+        dialog.lbl_opt_depth_status.setStyleSheet(muted_style)
+        dialog.btn_opt_depth_download.setText(f"Download (~{size_mb:.0f} MB)")
+        dialog.btn_opt_depth_uninstall.setVisible(False)
+        dialog.btn_opt_depth_uninstall.setEnabled(False)
+    owner = dialog.parent().window() if dialog.parent() is not None else None
+    if owner is not None and hasattr(owner, "get_active_addon_download"):
+        depth_dl = owner.get_active_addon_download("depth")
+        if depth_dl is not None:
+            dialog._attach_addon_dl_thread(
+                "depth",
+                depth_dl,
+                dialog.btn_opt_depth_download,
+                dialog.btn_opt_depth_uninstall,
+                dialog.lbl_opt_depth_status,
+            )
+
+
+def on_opt_depth_enabled_toggled(dialog: Any, checked: bool) -> None:
+    from src.imaging.creative_effects import set_depth_model_enabled
+
+    set_depth_model_enabled(bool(checked))
+    dialog._refresh_ai_downloads_tab()
+
+
+def on_opt_depth_download(dialog: Any) -> None:
+    dialog._start_or_cancel_opt_addon(
+        "depth", dialog.btn_opt_depth_download, dialog.btn_opt_depth_uninstall, dialog.lbl_opt_depth_status
+    )
+
+
+def on_opt_depth_uninstall(dialog: Any) -> None:
+    from src.imaging.creative_effects import uninstall_depth_model
+
+    if uninstall_depth_model():
+        QMessageBox.information(dialog, "Uninstalled", "AI Depth Map model removed from AppData.")
+    dialog._refresh_ai_downloads_tab()
 
 
 def build_ocr_addon_card(dialog: Any, parent: QWidget) -> QWidget:
@@ -2272,7 +2393,8 @@ def build_ocr_addon_card(dialog: Any, parent: QWidget) -> QWidget:
     rapid_dl_row.addStretch(1)
 
     custom_panel = QWidget(card)
-    custom_panel.setStyleSheet("background: transparent; border: none;")
+    custom_panel.setObjectName(custom_panel.objectName() or 'OptionsDialog_custom_panel')
+    custom_panel.setStyleSheet("QWidget#" + custom_panel.objectName() + " { " + ("background: transparent; border: none;") + " }")
     v_custom = QVBoxLayout(custom_panel)
     v_custom.setContentsMargins(0, 4, 0, 0)
     v_custom.setSpacing(6)
@@ -2387,12 +2509,14 @@ def build_addons_tab(dialog: Any) -> QWidget:
 
     v_ai.addWidget(build_face_addon_card(dialog, tab_ai))
     v_ai.addWidget(build_lama_addon_card(dialog, tab_ai))
+    v_ai.addWidget(build_depth_addon_card(dialog, tab_ai))
     v_ai.addWidget(build_ocr_addon_card(dialog, tab_ai))
     v_ai.addWidget(build_semantic_addon_card(dialog, tab_ai))
     v_ai.addWidget(build_exiftool_addon_card(dialog, tab_ai))
     v_ai.addStretch(1)
 
     dialog._opt_lama_dl_thread = None
+    dialog._opt_depth_dl_thread = None
     dialog._opt_rapid_dl_thread = None
     dialog._opt_semantic_dl_thread = None
     dialog._opt_exiftool_dl_thread = None

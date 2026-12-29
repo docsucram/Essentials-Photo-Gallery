@@ -1015,17 +1015,46 @@ def completer_popup_qss(
 def _build_tooltip_qss(tok: ThemeTokens) -> str:
     brd = tok.border_subtle or tok.border_strong
     return (
-        f"QToolTip, QTipLabel, QLabel#qtooltip_label {{ "
-        f"background: {tok.bg_elevated}; "
+        f"QTipLabel, QLabel#qtooltip_label {{ "
         f"background-color: {tok.bg_elevated}; "
+        f"background: {tok.bg_elevated}; "
         f"color: {tok.text_primary}; "
         f"border: 1px solid {brd}; "
         f"border-radius: 0px; "
         f"padding: 4px 8px; "
-        f"font-family: 'Segoe UI', sans-serif; "
+        f'font-family: "Segoe UI"; '
+        f"font-size: 9pt; "
         f"font-style: normal; "
         f"font-weight: normal; }}"
     )
+
+
+def _apply_tooltip_instance_style(w: Any, tok: ThemeTokens, *, force: bool = False) -> None:
+    """Apply palette, autoFillBackground, and direct scoped QSS to a QTipLabel safely."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QToolTip, QWidget
+
+    if getattr(w, "_epg_tip_styling", False):
+        return
+    try:
+        w._epg_tip_styling = True
+        if isinstance(w, QWidget):
+            w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+            w.setAutoFillBackground(True)
+        pal = _apply_tooltip_palette_roles(w.palette(), tok)
+        w.setPalette(pal)
+        QToolTip.setPalette(pal)
+        cur_ss = (w.styleSheet() or "").strip()
+        if force or w.property("_epg_tip_theme") != tok.name or cur_ss in ("", "/* */"):
+            w.setProperty("_epg_tip_theme", tok.name)
+            w.setStyleSheet(_build_tooltip_qss(tok))
+    except Exception:
+        pass
+    finally:
+        try:
+            w._epg_tip_styling = False
+        except Exception:
+            pass
 
 
 def _apply_tooltip_palette_roles(pal: Any, tok: ThemeTokens) -> Any:
@@ -1080,17 +1109,9 @@ def sync_app_tooltip_chrome(app: Any, tokens: ThemeTokens | None = None, *, them
     new_qss = popup_chrome_qss(tok)
     if cur_app.styleSheet() != new_qss:
         cur_app.setStyleSheet(new_qss)
-    tooltip_qss = _build_tooltip_qss(tok)
     for w in cur_app.topLevelWidgets():
         if _is_tooltip_label_widget(w):
-            try:
-                w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-                w.setAutoFillBackground(False)
-                w.setPalette(_apply_tooltip_palette_roles(w.palette(), tok))
-                if w.styleSheet() != tooltip_qss:
-                    w.setStyleSheet(tooltip_qss)
-            except Exception:
-                pass
+            _apply_tooltip_instance_style(w, tok, force=True)
 
 
 class UniversalToolTipFilter:
@@ -1110,12 +1131,14 @@ def install_universal_tooltip_filter(app: object = None) -> object:
     class _ToolTipFilter(QObject):
         def eventFilter(self, obj: QObject, event: QEvent) -> bool:
             ev_type = event.type()
-            if ev_type not in (QEvent.Type.Show, QEvent.Type.Polish):
+            if ev_type not in (QEvent.Type.Show, QEvent.Type.Polish, QEvent.Type.PaletteChange):
                 return False
             cur_app = QApplication.instance()
             if cur_app is None or cur_app.closingDown():
                 return False
             if isinstance(obj, QMenu):
+                if ev_type == QEvent.Type.PaletteChange:
+                    return False
                 if not obj.styleSheet() or getattr(obj, "_popup_chrome_managed", False):
                     cur_app = QApplication.instance()
                     t_name = getattr(cur_app, "_active_theme_name", None) if cur_app is not None else None
@@ -1129,6 +1152,8 @@ def install_universal_tooltip_filter(app: object = None) -> object:
                             pass
                 return False
             if isinstance(obj, QAbstractItemView) and obj.windowType() == Qt.WindowType.Popup:
+                if ev_type == QEvent.Type.PaletteChange:
+                    return False
                 if not obj.styleSheet() or getattr(obj, "_popup_chrome_managed", False):
                     cur_app = QApplication.instance()
                     t_name = getattr(cur_app, "_active_theme_name", None) if cur_app is not None else None
@@ -1155,20 +1180,12 @@ def install_universal_tooltip_filter(app: object = None) -> object:
                 cur_app = QApplication.instance()
                 t_name = getattr(cur_app, "_active_theme_name", None) if cur_app is not None else None
                 tok = get_theme_tokens(t_name)
-                tooltip_qss = _build_tooltip_qss(tok)
-                try:
-                    if isinstance(obj, QWidget):
-                        obj.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-                        obj.setAutoFillBackground(False)
-                    pal = _apply_tooltip_palette_roles(obj.palette(), tok)
-                    obj.setPalette(pal)
-                    QToolTip.setPalette(pal)
-                    if obj.styleSheet() != tooltip_qss:
-                        obj.setStyleSheet(tooltip_qss)
-                    if ev_type == QEvent.Type.Show and isinstance(obj, QWidget):
+                _apply_tooltip_instance_style(obj, tok)
+                if ev_type == QEvent.Type.Show and isinstance(obj, QWidget):
+                    try:
                         obj.adjustSize()
-                except Exception:
-                    pass
+                    except Exception:
+                        pass
             return False
 
     if app is None:

@@ -1,6 +1,6 @@
 """
 Shared non-blocking QThread worker for downloading optional AI add-ons
-(`lama`, `rapidocr`, `face`), with live byte progress, stage status updates,
+(`lama`, `depth`, `rapidocr`, `face`, `exiftool`), with live byte progress, stage status updates,
 thread-safe cooperative cancellation, and structured error reporting.
 """
 from __future__ import annotations
@@ -10,10 +10,11 @@ from typing import Literal
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-AddonId = Literal["lama", "rapidocr", "face", "exiftool"]
+AddonId = Literal["lama", "depth", "rapidocr", "face", "exiftool"]
 
 ADDON_DISPLAY_NAMES: dict[str, str] = {
     "lama": "AI Object Eraser (LaMa)",
+    "depth": "AI Depth Map (Depth Anything V2)",
     "rapidocr": "RapidOCR Text Recognition",
     "face": "Face Recognition Models (buffalo_l)",
     "exiftool": "ExifTool (Extended Metadata & MakerNotes)",
@@ -70,6 +71,16 @@ class AddonDownloadThread(QThread):
                 from src.imaging.creative_effects import download_lama_model
 
                 path = download_lama_model(
+                    progress_cb=_on_prog,
+                    cancel_cb=self.is_cancelled,
+                    status_cb=_on_status,
+                    error_out=error_out,
+                )
+                ok = path is not None
+            elif self.addon_id == "depth":
+                from src.imaging.creative_effects import download_depth_model
+
+                path = download_depth_model(
                     progress_cb=_on_prog,
                     cancel_cb=self.is_cancelled,
                     status_cb=_on_status,

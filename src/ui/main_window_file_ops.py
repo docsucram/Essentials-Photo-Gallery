@@ -84,11 +84,11 @@ def _rename_single_media_with_companions(self, mid: int, new_fname: str) -> tupl
                 paired_companions.append((comp_id, c_old_path, c_new_path, c_new_fname))
 
     def _rename_sidecars(src_p: Path, dst_p: Path) -> None:
-        for s_old, s_new in (
-            (src_p.with_name(src_p.name + ".xmp"), dst_p.with_name(dst_p.name + ".xmp")),
-            (src_p.with_suffix(".xmp"), dst_p.with_suffix(".xmp")),
-        ):
-            if s_old.exists() and s_old != src_p and not s_new.exists():
+        from src.utils.sidecars import find_sidecar_companions, sidecar_target_path
+
+        for s_old, kind in find_sidecar_companions(src_p):
+            s_new = sidecar_target_path(dst_p, kind)
+            if s_old != src_p and not s_new.exists():
                 try:
                     s_old.rename(s_new)
                 except OSError:

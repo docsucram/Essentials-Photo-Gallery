@@ -77,10 +77,26 @@ class ImageGraphicsView(QGraphicsView):
         elif zoom_mode == "fill":
             self.fill_in_view_with_zoom()
 
+    def _effective_min_zoom(self) -> float:
+        mw = self.main_window
+        if mw is not None and hasattr(mw, "compute_fit_scale"):
+            fit_scale = float(mw.compute_fit_scale() or 0.0)
+            if fit_scale > 0.0:
+                return min(MIN_ZOOM, fit_scale * 0.99)
+        return MIN_ZOOM
+
     def wheelEvent(self, event: QWheelEvent) -> None:
         if event.modifiers() == Qt.ControlModifier:
             super().wheelEvent(event)
             return
+        if event.angleDelta().y() < 0 and self.main_window is not None and hasattr(self.main_window, "compute_fit_scale"):
+            fit_scale = float(self.main_window.compute_fit_scale() or 0.0)
+            if fit_scale > 0.0 and self.zoom_level * (1.0 - ZOOM_STEP) <= fit_scale * 1.005:
+                if hasattr(self.main_window, "fit_to_window"):
+                    self.main_window.fit_to_window()
+                else:
+                    self.fit_in_view_with_zoom(allow_upscale=False)
+                return
         self.zoomModeSetToCustom.emit()
         self.zoom(1 + ZOOM_STEP if event.angleDelta().y() > 0 else 1 - ZOOM_STEP)
 
@@ -98,7 +114,7 @@ class ImageGraphicsView(QGraphicsView):
         self.set_zoom(self.zoom_level)
 
     def set_zoom(self, zoom_level: float) -> None:
-        self.zoom_level = max(MIN_ZOOM, min(zoom_level, MAX_ZOOM))
+        self.zoom_level = max(self._effective_min_zoom(), min(zoom_level, MAX_ZOOM))
         transform = QTransform()
         transform.scale(self.zoom_level, self.zoom_level)
         self.setTransform(transform)
@@ -109,10 +125,10 @@ class ImageGraphicsView(QGraphicsView):
             return
         sr = self.scene().sceneRect()
         vp = self.viewport().rect()
+        if vp.width() <= 0 or vp.height() <= 0:
+            return
         if (
             not allow_upscale
-            and vp.width() > 0
-            and vp.height() > 0
             and sr.width() <= vp.width()
             and sr.height() <= vp.height()
         ):

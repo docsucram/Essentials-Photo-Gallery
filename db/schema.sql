@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS media (
     metadata_dirty  INTEGER NOT NULL DEFAULT 0 CHECK (metadata_dirty IN (0, 1)),
     face_scan_version INTEGER NOT NULL DEFAULT 0,
     is_missing      INTEGER NOT NULL DEFAULT 0 CHECK (is_missing IN (0, 1)),
+    is_hdr          INTEGER NOT NULL DEFAULT 0 CHECK (is_hdr IN (0, 1)),
     doc_override    INTEGER DEFAULT NULL,
     film_mode       TEXT,
     shutter_count   INTEGER,

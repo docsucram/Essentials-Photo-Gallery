@@ -76,11 +76,11 @@ MIN_CARD_SIZE = 104
 MAX_CARD_SIZE = 280
 DEFAULT_CARD_SIZE = 152
 
-_CARD_PAD = 8
-_CARD_GAP = 8
+_CARD_PAD = 12
+_CARD_GAP = 10
 _FOOTER_H = 34
-_HEADER_H = 42
-_HEADER_GAP = 8
+_HEADER_H = 38
+_HEADER_GAP = 6
 _MAX_CACHE_ITEMS = 600
 
 
@@ -396,57 +396,62 @@ class _ImportGridDelegate(QStyledItemDelegate):
         hdr = hits["header"]
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setBrush(QColor(tok.bg_header or tok.bg_elevated))
-        p.setPen(QPen(QColor(tok.border_subtle), 1.0))
-        p.drawRoundedRect(QRectF(hdr), 6.0, 6.0)
 
-        # Chevron
+        # Borderless gallery-style header: chevron + checkbox + 13.5pt blue title + subtitle + single divider line
         draw_chevron(p, hits["chevron"], expanded=not g.collapsed, color=tok.text_secondary, size=8.0)
 
         # Group checkbox
         _paint_checkbox(p, hits["checkbox"], _group_check_state(g), tok)
 
-        # Date title + counts
-        title_font = QFont(p.font())
-        title_font.setPointSize(10)
-        title_font.setBold(True)
+        # Date title (matching main gallery Segoe UI section header)
+        title_font = QFont("Segoe UI", 13)
+        title_font.setBold(False)
         p.setFont(title_font)
-        p.setPen(QColor(tok.text_primary))
+        p.setPen(QColor("#60A5FA" if tok.is_dark else "#29588C"))
         tx = hits["checkbox"].right() + 10
         title_fm = QFontMetrics(title_font)
         title_w = title_fm.horizontalAdvance(g.title)
-        p.drawText(QRect(tx, hdr.top(), title_w + 6, hdr.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, g.title)
+        p.drawText(QRect(tx, hdr.top(), title_w + 8, hdr.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, g.title)
 
         new_cnt = sum(1 for it in g.items if it.dup_status == "new")
         sel_cnt = sum(1 for it in g.items if it.selected)
         if g.items and new_cnt == 0:
             sub_text = (
-                f"{len(g.items)} items · all imported · {sel_cnt} selected"
+                f"({len(g.items)} items · all imported · {sel_cnt} selected)"
                 if sel_cnt > 0
-                else f"{len(g.items)} items · all imported"
+                else f"({len(g.items)} items · all imported)"
             )
         elif new_cnt != len(g.items):
-            sub_text = f"{new_cnt} new · {sel_cnt} selected"
+            sub_text = f"({new_cnt} new · {sel_cnt} selected)"
         else:
-            sub_text = f"{len(g.items)} items · {sel_cnt} selected"
-        sub_font = QFont(p.font())
-        sub_font.setPointSize(9)
+            sub_text = f"({len(g.items)} items · {sel_cnt} selected)"
+        sub_font = QFont("Segoe UI", 9)
         sub_font.setBold(False)
         p.setFont(sub_font)
         p.setPen(QColor(tok.text_secondary))
-        sx = tx + title_w + 14
-        sw = max(0, hits["event_pill"].left() - sx - 10)
-        if sw > 24:
-            p.drawText(QRect(sx, hdr.top(), sw, hdr.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, sub_text)
-
-        # Event name pill
+        sub_fm = QFontMetrics(sub_font)
+        sub_w = sub_fm.horizontalAdvance(sub_text) + 6
+        sx = tx + title_w + 10
         pill = hits["event_pill"]
+        avail_sub = max(0, pill.left() - sx - 10)
+        if avail_sub > 24:
+            draw_w = min(sub_w, avail_sub)
+            p.drawText(QRect(sx, hdr.top() + 1, draw_w, hdr.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, sub_text)
+            # Subtle single horizontal divider line between subtitle and event pill
+            line_x = sx + draw_w + 10
+            line_right = pill.left() - 12
+            if line_x < line_right - 16:
+                line_y = hdr.center().y() + 2
+                p.setPen(QPen(QColor("#2E3440" if tok.is_dark else "#E5EEF7"), 1.0))
+                p.drawLine(line_x, line_y, line_right, line_y)
+
+        # Event name pill (subtle when empty, accented when set)
         has_ev = bool(g.event_name.strip())
-        pill_bg = QColor(tok.selection_bg) if has_ev else QColor(tok.bg_input)
+        pill_bg = QColor(tok.selection_bg) if has_ev else QColor(tok.bg_elevated)
         pill_border = QColor(tok.accent) if has_ev else QColor(tok.border_subtle)
         p.setBrush(pill_bg)
         p.setPen(QPen(pill_border, 1.0))
-        p.drawRoundedRect(QRectF(pill), 12.0, 12.0)
+        p.drawRoundedRect(QRectF(pill), 11.0, 11.0)
 
         ev_text = g.event_name.strip() or (f"📍 {g.suggested_location}" if g.suggested_location else "Add event name…")
         p.setPen(QColor(tok.text_primary if has_ev else tok.text_secondary))
@@ -458,31 +463,23 @@ class _ImportGridDelegate(QStyledItemDelegate):
     def _paint_tile(self, p: QPainter, rect: QRect, cand: ImportCandidate, tok: ThemeTokens) -> None:
         sz = self._view.card_size()
         thumb_rect = QRect(rect.left(), rect.top(), sz, sz)
-        footer_rect = QRect(rect.left() + 4, thumb_rect.bottom() + 2, sz - 8, _FOOTER_H - 4)
+        footer_rect = QRect(rect.left() + 2, thumb_rect.bottom() + 4, sz - 4, _FOOTER_H - 4)
 
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        # Card surface: calm 1px border for checked-only tiles; crisp 2.5px accent border + tinted footer for highlighted
+        # Borderless unselected tiles (matching main gallery); crisp highlight box only when focused/highlighted
         is_highlighted = self._view.is_item_highlighted(cand.item_id) or (
             not self._view.highlighted_item_ids() and self._view.focused_item_id() == cand.item_id
         )
-        card_border = QColor(tok.accent) if is_highlighted else QColor(tok.border_subtle)
-        p.setBrush(QColor(tok.bg_card))
-        p.setPen(QPen(card_border, 2.5 if is_highlighted else 1.0))
-        p.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5), 8.0, 8.0)
         if is_highlighted:
-            tint_rect = QRectF(rect.left() + 1.5, thumb_rect.bottom() + 0.5, rect.width() - 3.0, _FOOTER_H - 1.5)
-            p.save()
-            tint_clip = QPainterPath()
-            tint_clip.addRoundedRect(QRectF(rect).adjusted(1.5, 1.5, -1.5, -1.5), 7.0, 7.0)
-            p.setClipPath(tint_clip)
-            p.fillRect(tint_rect, QColor(tok.selection_bg))
-            p.restore()
+            p.setBrush(QColor(tok.selection_bg))
+            p.setPen(QPen(QColor(tok.accent), 2.0))
+            p.drawRoundedRect(QRectF(rect).adjusted(-2.0, -2.0, 2.0, 2.0), 6.0, 6.0)
 
-        # Clipped rounded thumbnail
+        # Clipped rounded thumbnail directly on canvas (no permanent outer card box)
         clip = QPainterPath()
-        clip.addRoundedRect(QRectF(thumb_rect).adjusted(2, 2, -2, -2), 6.0, 6.0)
+        clip.addRoundedRect(QRectF(thumb_rect), 4.0, 4.0)
         p.save()
         p.setClipPath(clip)
         p.fillRect(thumb_rect, QColor(tok.bg_input))
@@ -550,19 +547,20 @@ class _ImportGridDelegate(QStyledItemDelegate):
                 fg_col = QColor("#F8FAFC") if tok.is_dark else QColor("#FFFFFF")
             self._draw_pill(p, bottom_x, thumb_rect.bottom() - 22, dup_lbl, align_right=False, bg=bg_col, fg=fg_col)
 
-        # Filename & capture time footer
-        fn_font = QFont(p.font())
-        fn_font.setPointSize(8)
+        # Filename & capture time footer (Segoe UI matching main gallery)
+        fn_font = QFont("Segoe UI", 8.5)
         fn_font.setBold(False)
         p.setFont(fn_font)
         p.setPen(QColor(tok.text_secondary if cand.dup_status != "new" else tok.text_primary))
         fm = QFontMetrics(fn_font)
         fn_elided = fm.elidedText(cand.filename, Qt.TextElideMode.ElideMiddle, footer_rect.width())
-        p.drawText(QRect(footer_rect.left(), footer_rect.top(), footer_rect.width(), 15), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, fn_elided)
+        p.drawText(QRect(footer_rect.left(), footer_rect.top(), footer_rect.width(), 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, fn_elided)
 
+        time_font = QFont("Segoe UI", 8)
+        p.setFont(time_font)
         p.setPen(QColor(tok.text_secondary))
         time_str = cand.date_taken.strftime("%H:%M") if cand.date_taken else ""
-        p.drawText(QRect(footer_rect.left(), footer_rect.top() + 14, footer_rect.width(), 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, time_str)
+        p.drawText(QRect(footer_rect.left(), footer_rect.top() + 15, footer_rect.width(), 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, time_str)
         p.restore()
 
     def _draw_pill(self, p: QPainter, x: int, y: int, text: str, *, align_right: bool, bg: QColor, fg: QColor) -> int:
@@ -803,12 +801,12 @@ class ImportGridView(QListView):
         return [focused] if focused is not None else []
 
     def rotate_focused(self, delta_deg: int) -> None:
-        targets = self._action_target_candidates()
+        targets = [c for c in self._action_target_candidates() if not c.is_video]
         if not targets:
             return
         for c in targets:
             c.rotation_deg = (int(c.rotation_deg or 0) + int(delta_deg)) % 360
-            if c.companion_item is not None:
+            if c.companion_item is not None and not c.companion_item.is_video:
                 c.companion_item.rotation_deg = c.rotation_deg
         self.viewport().update()
         self.selection_changed.emit()
@@ -1158,12 +1156,21 @@ class ImportGridView(QListView):
             )
 
         menu.addSeparator()
-        menu.addAction(f"Rotate {n} highlighted Left\tCtrl+," if multi else "Rotate Left\tCtrl+,").triggered.connect(
-            lambda: self.rotate_focused(-90)
+        has_rotatable = any(not c.is_video for c in targets) if multi else not cand.is_video
+        act_rot_l = menu.addAction(
+            (f"Rotate {n} highlighted Left\tCtrl+," if multi else "Rotate Left\tCtrl+,")
+            if has_rotatable
+            else "Rotate Left (unavailable for videos)"
         )
-        menu.addAction(f"Rotate {n} highlighted Right\tCtrl+." if multi else "Rotate Right\tCtrl+.").triggered.connect(
-            lambda: self.rotate_focused(90)
+        act_rot_l.setEnabled(has_rotatable)
+        act_rot_l.triggered.connect(lambda: self.rotate_focused(-90))
+        act_rot_r = menu.addAction(
+            (f"Rotate {n} highlighted Right\tCtrl+." if multi else "Rotate Right\tCtrl+.")
+            if has_rotatable
+            else "Rotate Right (unavailable for videos)"
         )
+        act_rot_r.setEnabled(has_rotatable)
+        act_rot_r.triggered.connect(lambda: self.rotate_focused(90))
         menu.addSeparator()
         menu.addAction(f"Pick {n} highlighted\tZ" if multi else "Pick\tZ").triggered.connect(
             lambda: self.set_focused_flag(1)

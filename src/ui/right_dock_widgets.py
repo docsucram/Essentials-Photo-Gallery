@@ -121,6 +121,7 @@ class _AeroFineTuneSlider(QSlider):
 
     def mouseReleaseEvent(self, event: Any) -> None:
         super().mouseReleaseEvent(event)
+
         self.sliderReleased.emit()
 
     def mouseDoubleClickEvent(self, event: Any) -> None:
@@ -473,6 +474,7 @@ class HistogramWidget(QWidget):
             return
         super().mouseReleaseEvent(event)
 
+
     def mouseDoubleClickEvent(self, event) -> None:
         self.reset_points()
         self.points_changed.emit(0, 255)
@@ -744,6 +746,7 @@ class _ToneCurveCanvas(QWidget):
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
@@ -2531,5 +2534,54 @@ class _ClickableFolderLabel(QLabel):
         ):
             self.clicked.emit()
         super().mouseReleaseEvent(event)
+
+
+class DepthAddonHintBanner(QFrame):
+    """Compact one-row banner in Depth & Light 2.0 offering the optional Depth Anything V2 add-on."""
+
+    clicked = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("DepthAddonHintBanner")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 4, 6, 4)
+        lay.setSpacing(6)
+        self.lbl_text = QLabel("Fast depth estimate active", self)
+        self.lbl_text.setWordWrap(False)
+        lay.addWidget(self.lbl_text, 1)
+        self.btn_get = QPushButton("Get AI Depth…", self)
+        self.btn_get.setFlat(True)
+        self.btn_get.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_get.setToolTip("Download the optional Depth Anything V2 model (~99 MB) in Options → Add-ons.")
+        self.btn_get.clicked.connect(self.clicked.emit)
+        lay.addWidget(self.btn_get)
+        self.apply_theme("wlpg_aero")
+
+    def apply_theme(self, theme_name: str) -> None:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_name)
+        bg = "#232833" if tok.is_dark else "#F1F5F9"
+        self.setStyleSheet(
+            f"QFrame#DepthAddonHintBanner {{ background-color: {bg}; border: 1px solid {tok.border_subtle}; border-radius: 5px; }}"
+        )
+        self.lbl_text.setStyleSheet(
+            f"color: {tok.text_secondary}; font-size: 8pt; background: transparent; border: none;"
+        )
+        self.btn_get.setStyleSheet(
+            f"QPushButton {{ color: {tok.accent}; font-size: 8pt; font-weight: 600; background: transparent; border: none; padding: 1px 4px; }}"
+            f"QPushButton:hover {{ text-decoration: underline; }}"
+        )
+
+    def refresh_visibility(self) -> None:
+        try:
+            from src.imaging.relight_presets import get_depth_model_status
+
+            st = get_depth_model_status()
+            self.setVisible(not (bool(st.get("installed")) and bool(st.get("enabled", True))))
+        except Exception:
+            self.setVisible(False)
+
 
 

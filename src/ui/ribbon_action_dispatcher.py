@@ -441,6 +441,14 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
             if sel:
                 mw.open_single_viewer(sel[0])
         mw.toggle_right_pane("depth_light")
+    elif action_id.startswith("depth_preset:"):
+        preset_key = action_id.split(":", 1)[1].strip()
+        if mw._is_active_lazy_view("_media_viewer") and not getattr(
+            mw.media_viewer, "current_is_video", False
+        ):
+            mw.media_viewer.apply_quick_depth_light_preset(preset_key)
+        elif hasattr(mw, "show_status_message"):
+            mw.show_status_message("Open a photo to apply a Depth & Light preset.", 3000)
     elif action_id == "save_photo":
         ws = getattr(mw, "_active_create_workspace", None)
         if ws is not None:
@@ -862,7 +870,7 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         elif mw._is_active_lazy_view("_media_viewer"):
             mw.media_viewer.zoom_in()
         elif mw._is_active_lazy_view("_duplicate_finder_view"):
-            dfv._zoom_in()
+            mw.duplicate_finder_view._zoom_in()
         elif not __import__("src.ui.batch_people_zoom_helpers", fromlist=["step_batch_people_zoom"]).step_batch_people_zoom(mw, 16):
             mw.slider_status_zoom.setValue(
                 min(mw.slider_status_zoom.maximum(), mw.slider_status_zoom.value() + 25)
@@ -874,7 +882,7 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         elif mw._is_active_lazy_view("_media_viewer"):
             mw.media_viewer.zoom_out()
         elif mw._is_active_lazy_view("_duplicate_finder_view"):
-            dfv._zoom_out()
+            mw.duplicate_finder_view._zoom_out()
         elif not __import__("src.ui.batch_people_zoom_helpers", fromlist=["step_batch_people_zoom"]).step_batch_people_zoom(mw, -16):
             mw.slider_status_zoom.setValue(
                 max(mw.slider_status_zoom.minimum(), mw.slider_status_zoom.value() - 25)
@@ -915,8 +923,8 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         mw.open_color_pop_dialog()
     elif action_id == "portrait_bokeh":
         mw.open_portrait_bokeh_dialog()
-    elif action_id == "cinematic_motion":
-        mw.open_cinematic_motion_dialog()
+    elif action_id in ("photo_movie", "cinematic_motion"):
+        mw.open_photo_movie_dialog()
     elif action_id == "create_year_in_review":
         from src.ui.secondary_view_factory import open_year_in_review_workspace
         open_year_in_review_workspace(mw)

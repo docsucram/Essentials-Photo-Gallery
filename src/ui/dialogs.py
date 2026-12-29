@@ -804,7 +804,7 @@ class AppSettingsDialog(QDialog):
         del_default = raw_del if isinstance(raw_del, bool) else str(raw_del).strip().lower() in ("true", "1", "yes")
         self.chk_delete_after_import.setChecked(del_default)
         self.chk_delete_after_import.setToolTip(
-            "Pre-checks 'Delete from device after verified import' in the Import Workspace transfer options."
+            "Defaults Transfer Mode to 'Move files (delete originals after verified import)' in the Import Workspace."
         )
 
         imp_frame_layout.addWidget(self.chk_hide_imported)
@@ -1378,7 +1378,12 @@ class AppSettingsDialog(QDialog):
             res["sem_st"] = get_semantic_addon_status()
         except Exception as exc:
             res["sem_err"] = str(exc)
-        from src.ui.options_dialog import probe_exiftool_addon_status, probe_face_addon_status
+        from src.ui.options_dialog import (
+            probe_depth_addon_status,
+            probe_exiftool_addon_status,
+            probe_face_addon_status,
+        )
+        probe_depth_addon_status(res)
         probe_face_addon_status(res)
         probe_exiftool_addon_status(res)
         return res
@@ -1389,6 +1394,7 @@ class AppSettingsDialog(QDialog):
         for attr in (
             "lbl_opt_face_status",
             "lbl_opt_lama_status",
+            "lbl_opt_depth_status",
             "lbl_opt_ocr_status",
             "lbl_opt_semantic_status",
             "lbl_opt_exiftool_status",
@@ -1414,6 +1420,7 @@ class AppSettingsDialog(QDialog):
     def _apply_ai_downloads_probe_result(self, res: dict[str, Any]) -> None:
         from src.ui.options_dialog import (
             _resolve_dialog_tokens,
+            apply_depth_addon_status,
             apply_exiftool_addon_status,
             apply_face_addon_status,
         )
@@ -1538,6 +1545,7 @@ class AppSettingsDialog(QDialog):
                 rapid_dl = owner.get_active_addon_download("rapidocr")
                 if rapid_dl is not None:
                     self._attach_addon_dl_thread("rapidocr", rapid_dl, self.btn_opt_rapid_download, self.btn_opt_rapid_uninstall, self.lbl_opt_ocr_status)
+        apply_depth_addon_status(self, res)
         apply_face_addon_status(self, res)
         apply_exiftool_addon_status(self, res)
 
@@ -2584,6 +2592,7 @@ class UnsavedChangesDialog(QDialog):
         action_name: str = "navigate",
         is_dark: bool = False,
         parent: QWidget | None = None,
+        is_ultra_hdr: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("UnsavedChangesDialog")
@@ -2682,6 +2691,37 @@ class UnsavedChangesDialog(QDialog):
         )
         hint_lay.addWidget(self.lbl_backup_hint)
         vbox.addWidget(hint_frame)
+
+        # Inline Ultra HDR SDR-flattening notice (shown only for Ultra HDR gain-map JPEGs)
+        self._is_ultra_hdr = bool(is_ultra_hdr)
+        self.hdr_warning_frame: QFrame | None = None
+        self.lbl_hdr_warning: QLabel | None = None
+        if self._is_ultra_hdr:
+            hdr_frame = QFrame(self)
+            hdr_frame.setObjectName("UnsavedHdrWarning")
+            hdr_bg = tok.banner_info_bg or ("#2A2112" if self._is_dark else "#FEF3C7")
+            hdr_bd = tok.banner_info_border or tok.warning
+            hdr_fg = tok.banner_info_text or tok.text_primary
+            hdr_frame.setStyleSheet(
+                f"QFrame#UnsavedHdrWarning {{ background-color: {hdr_bg}; "
+                f"border: 1px solid {hdr_bd}; border-radius: 6px; }}"
+            )
+            hdr_lay = QHBoxLayout(hdr_frame)
+            hdr_lay.setContentsMargins(12, 8, 12, 8)
+            hdr_lbl = QLabel(
+                f"Ultra HDR photo: choosing Save flattens the edited file to standard SDR "
+                f"(your untouched Ultra HDR original remains safely backed up in {_backup_loc}).",
+                hdr_frame,
+            )
+            hdr_lbl.setWordWrap(True)
+            hdr_lbl.setStyleSheet(
+                f"font-family: 'Segoe UI', sans-serif; font-size: 8.5pt; font-weight: 600; "
+                f"color: {hdr_fg}; background: transparent; border: none;"
+            )
+            hdr_lay.addWidget(hdr_lbl)
+            vbox.addWidget(hdr_frame)
+            self.hdr_warning_frame = hdr_frame
+            self.lbl_hdr_warning = hdr_lbl
 
         # Remember preference checkbox (applies only to Save / Save as Copy)
         self.chk_remember = QCheckBox(

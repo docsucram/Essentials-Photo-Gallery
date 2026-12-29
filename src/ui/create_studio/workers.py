@@ -1,6 +1,6 @@
 """
 Shared background workers, canvas views, and layout helpers for the integrated
-Create Studio workspaces (Panorama, Collage, Photo Fuse, Colour Pop, Cinematic Motion).
+Create Studio workspaces (Panorama, Collage, Photo Fuse, Colour Pop, Photo Movie).
 """
 
 from __future__ import annotations
@@ -27,12 +27,7 @@ from src.imaging.create_tools import (
     detect_faces_with_landmarks,
     stitch_panorama_raw,
 )
-from src.imaging.creative_effects import (
-    compute_target_dimensions,
-    load_bgr_exif_safe,
-    render_3d_cinematic_motion_reel,
-    render_3d_cinematic_motion_video,
-)
+from src.imaging.creative_effects import load_bgr_exif_safe
 
 
 def _cv2_to_qpixmap(img_bgr: np.ndarray) -> QPixmap:
@@ -594,67 +589,62 @@ class ColourPopCanvasView(QGraphicsView):
         event.accept()
 
 
-class CinematicMotionWorker(QThread):
-    progress = Signal(int)
+class PhotoMovieWorker(QThread):
+    """Background exporter for Photo Movie MP4 (H.264), animated GIF, and animated WebP."""
+
+    progress = Signal(int, str)
     finished = Signal(bool, str)
 
     def __init__(
         self,
-        image_bgr: np.ndarray | list[np.ndarray],
+        clips: list[Any],
         out_path: Path,
-        duration: float,
-        motion_style: str = "orbital",
-        intensity: float = 0.5,
-        enable_bokeh: bool = True,
-        is_reel: bool = False,
+        config: Any,
+        *,
+        fmt: str = "mp4",
     ) -> None:
         super().__init__()
-        self.image_bgr = image_bgr
-        self.out_path = out_path
-        self.duration = duration
-        self.motion_style = motion_style
-        self.intensity = intensity
-        self.enable_bokeh = enable_bokeh
-        self.is_reel = is_reel
+        self.clips = list(clips)
+        self.out_path = Path(out_path)
+        self.config = config
+        self.fmt = str(fmt or "mp4").lower().strip(".")
 
     def run(self) -> None:
         try:
-            if self.is_reel and isinstance(self.image_bgr, list):
-                success = render_3d_cinematic_motion_reel(
-                    images_bgr=self.image_bgr,
-                    output_path=self.out_path,
-                    duration_per_clip=self.duration,
-                    transition_sec=0.8,
-                    fps=30,
-                    motion_style=self.motion_style,
-                    intensity=self.intensity,
-                    enable_bokeh=self.enable_bokeh,
-                    progress_callback=self.progress.emit,
+            from src.imaging.photo_movie import (
+                export_photo_movie_animated,
+                export_photo_movie_video,
+            )
+
+            if self.fmt in ("gif", "webp"):
+                result = export_photo_movie_animated(
+                    self.clips,
+                    self.out_path,
+                    self.config,
+                    fmt=self.fmt,
+                    progress_cb=lambda pct, msg: self.progress.emit(int(pct), str(msg)),
+                    cancel_cb=self.isInterruptionRequested,
                 )
             else:
-                img = self.image_bgr[0] if isinstance(self.image_bgr, list) else self.image_bgr
-                h, w = img.shape[:2]
-                target_res = compute_target_dimensions(w, h, max_long_edge=1920)
-                success = render_3d_cinematic_motion_video(
-                    image_bgr=img,
-                    output_path=self.out_path,
-                    duration_sec=self.duration,
-                    fps=30,
-                    resolution=target_res,
-                    motion_style=self.motion_style,
-                    intensity=self.intensity,
-                    enable_bokeh=self.enable_bokeh,
-                    progress_callback=self.progress.emit,
+                result = export_photo_movie_video(
+                    self.clips,
+                    self.out_path,
+                    self.config,
+                    progress_cb=lambda pct, msg: self.progress.emit(int(pct), str(msg)),
+                    cancel_cb=self.isInterruptionRequested,
                 )
-            self.finished.emit(success, "Video rendered successfully" if success else "Failed to open video encoder")
-        except Exception as e:
-            self.finished.emit(False, str(e))
+            if self.isInterruptionRequested() or result is None:
+                self.finished.emit(False, "Cancelled")
+            else:
+                self.finished.emit(True, "Photo Movie exported successfully")
+        except Exception as exc:
+            self.finished.emit(False, str(exc))
 
 
 __all__ = [
-    "CinematicMotionWorker",
     "ColourPopCanvasView",
     "PanoramaWorker",
+    "PhotoMovieWorker",
     "_BrushModeBadgeItem",
     "_InteractiveFaceItem",
     "_PhotoFuseWorker",

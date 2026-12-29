@@ -366,7 +366,8 @@ class PrintPicturesDialog(QDialog):
         # 3. Center Section: Left Canvas + Right Layout Templates
         # ---------------------------------------------------------------------
         center_widget = QWidget(self)
-        center_widget.setStyleSheet(f"background: {tok.bg_surface};")
+        center_widget.setObjectName(center_widget.objectName() or 'PrintDialog_center_widget')
+        center_widget.setStyleSheet("QWidget#" + center_widget.objectName() + " { " + (f"background: {tok.bg_surface};") + " }")
         c_hbox = QHBoxLayout(center_widget)
         c_hbox.setContentsMargins(12, 12, 12, 8)
         c_hbox.setSpacing(10)
@@ -427,7 +428,8 @@ class PrintPicturesDialog(QDialog):
         )
 
         holder_layouts = QWidget()
-        holder_layouts.setStyleSheet("background: transparent;")
+        holder_layouts.setObjectName(holder_layouts.objectName() or 'PrintDialog_holder_layouts')
+        holder_layouts.setStyleSheet("QWidget#" + holder_layouts.objectName() + " { " + ("background: transparent;") + " }")
         v_layouts = QVBoxLayout(holder_layouts)
         v_layouts.setContentsMargins(6, 6, 6, 6)
         v_layouts.setSpacing(6)

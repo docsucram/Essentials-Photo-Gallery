@@ -6,8 +6,8 @@ Guarantees:
 - Never silently falls back to permanent `Path.unlink()` when `send2trash` is
   unavailable or raises an exception.
 - Tracks explicit `(path, error)` failures for user-facing reporting.
-- Also moves matching `.xmp` sidecars and `Original Images` vault backups to
-  the Recycle Bin when a primary photo is trashed.
+- Also moves matching `.xmp`, `.dop`, `.pp3`, `.arp`, and `.gcd` sidecars
+  and `Original Images` vault backups to the Recycle Bin when a primary photo is trashed.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from src.core.originals_vault import delete_original_backup
+from src.utils.sidecars import find_sidecar_companions
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +71,8 @@ def trash_sidecars_and_backup(
 ) -> list[tuple[Path, str]]:
     """
     Best-effort moves an item's `Original Images` vault backup and matching
-    `.xmp` sidecars (`photo.ext.xmp` and `photo.xmp`) to the Recycle Bin.
-    Never falls back to `unlink()`. Returns any `(path, error)` failures.
+    external developer sidecars (`.xmp`, `.dop`, `.pp3`, `.arp`, `.gcd`) to
+    the Recycle Bin. Never falls back to `unlink()`. Returns any `(path, error)` failures.
     """
     p = Path(fpath)
     failures: list[tuple[Path, str]] = []
@@ -87,11 +88,10 @@ def trash_sidecars_and_backup(
             logger.warning("Failed to trash original backup for %s: %s", p, exc)
 
     trash_cb = send2trash_fn if send2trash_fn is not None else load_send2trash()
-    for xmp_cand in (p.with_name(p.name + ".xmp"), p.with_suffix(".xmp")):
-        if xmp_cand != p and xmp_cand.exists():
-            ok, err = trash_file_safe(xmp_cand, send2trash_fn=trash_cb)
-            if not ok and err is not None:
-                failures.append((xmp_cand, err))
+    for sidecar_path, _kind in find_sidecar_companions(p):
+        ok, err = trash_file_safe(sidecar_path, send2trash_fn=trash_cb)
+        if not ok and err is not None:
+            failures.append((sidecar_path, err))
     return failures
 
 

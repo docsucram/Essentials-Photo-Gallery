@@ -933,7 +933,8 @@ class PeopleDirectoryView(QWidget):
         )
 
         self.scroll_content = QWidget()
-        self.scroll_content.setStyleSheet("background-color: transparent;")
+        self.scroll_content.setObjectName(self.scroll_content.objectName() or 'PeopleDirectoryView_scroll_content')
+        self.scroll_content.setStyleSheet("QWidget#" + self.scroll_content.objectName() + " { " + ("background-color: transparent;") + " }")
         self.content_layout = QVBoxLayout(self.scroll_content)
         self.content_layout.setContentsMargins(20, 16, 20, 20)
         self.content_layout.setSpacing(22)
@@ -975,7 +976,8 @@ class PeopleDirectoryView(QWidget):
         v_sec2.addWidget(self.lbl_sec2_title)
 
         self.unnamed_grid_container = QWidget(self.sec2_container)
-        self.unnamed_grid_container.setStyleSheet("background-color: transparent;")
+        self.unnamed_grid_container.setObjectName(self.unnamed_grid_container.objectName() or 'PeopleDirectoryView_unnamed_grid_container')
+        self.unnamed_grid_container.setStyleSheet("QWidget#" + self.unnamed_grid_container.objectName() + " { " + ("background-color: transparent;") + " }")
         self.unnamed_grid_container.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.grid_unnamed = QGridLayout(self.unnamed_grid_container)
         self.grid_unnamed.setContentsMargins(0, 0, 0, 0)

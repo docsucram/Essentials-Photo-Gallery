@@ -1317,6 +1317,13 @@ def execute_import_plan(
     d_root = Path(dest_root) if dest_root else None
     seen_created: set[str] = set()
     should_delete_src = (transfer_mode == "move") or bool(delete_source)
+    copied_sidecar_dsts: set[str] = set()
+    copied_backup_sidecar_dsts: set[str] = set()
+    verified_sidecar_sources: dict[str, tuple[Path, str]] = {}
+    blocked_sidecar_unlinks: set[str] = set()
+    media_failed_for_sidecar: dict[str, bool] = {}
+
+    from src.utils.sidecars import find_sidecar_companions, sidecar_target_path
 
     mtp_sessions: dict[str, MtpDeviceSession] = {}
     try:
@@ -1326,6 +1333,7 @@ def execute_import_plan(
                 break
 
             cand = entry.candidate
+            is_mtp = bool(cand.mtp_device_id and cand.mtp_object_id)
             dest_path = entry.dest_path
             parent_key = os.path.normcase(str(dest_path.parent))
             if not dest_path.parent.exists() and parent_key not in seen_created:
@@ -1333,8 +1341,12 @@ def execute_import_plan(
                 summary.created_folders.append(dest_path.parent)
                 seen_created.add(parent_key)
 
+            entry_sidecars: list[tuple[Path, str]] = []
+            if not is_mtp:
+                entry_sidecars = find_sidecar_companions(cand.source_path)
+
             try:
-                if cand.mtp_device_id and cand.mtp_object_id:
+                if is_mtp:
                     sess = mtp_sessions.get(cand.mtp_device_id)
                     if sess is None:
                         sess = MtpDeviceSession(cand.mtp_device_id).__enter__()
@@ -1378,8 +1390,40 @@ def execute_import_plan(
                         capture_dt=cand.date_taken,
                     )
 
-                # Delete local source only AFTER primary (and backup, if configured) succeeded
-                if should_delete_src and not (cand.mtp_device_id and cand.mtp_object_id):
+                # Copy matching local companion sidecars (skipping MTP & cloud-only placeholders)
+                all_entry_sidecars_ok = True
+                if entry_sidecars:
+                    for sc_src, sc_kind in entry_sidecars:
+                        sc_src_key = os.path.normcase(os.path.normpath(str(sc_src)))
+                        if is_cloud_only_file(sc_src):
+                            blocked_sidecar_unlinks.add(sc_src_key)
+                            logger.debug("Skipping cloud-only sidecar placeholder: %s", sc_src)
+                            continue
+                        sc_dst = sidecar_target_path(dest_path, sc_kind)
+                        sc_dst_key = os.path.normcase(os.path.normpath(str(sc_dst)))
+                        if sc_src_key == sc_dst_key:
+                            blocked_sidecar_unlinks.add(sc_src_key)
+                            continue
+                        try:
+                            sc_size = int(sc_src.stat().st_size)
+                            if sc_dst_key not in copied_sidecar_dsts:
+                                _atomic_copy_file(sc_src, sc_dst, expected_size=sc_size)
+                                copied_sidecar_dsts.add(sc_dst_key)
+                            if backup_target is not None:
+                                sc_backup = sidecar_target_path(backup_target, sc_kind)
+                                sc_backup_key = os.path.normcase(os.path.normpath(str(sc_backup)))
+                                if sc_backup_key not in copied_backup_sidecar_dsts:
+                                    _atomic_copy_file(sc_dst, sc_backup, expected_size=sc_size)
+                                    copied_backup_sidecar_dsts.add(sc_backup_key)
+                            verified_sidecar_sources.setdefault(sc_src_key, (sc_src, sc_kind))
+                        except Exception as sc_exc:
+                            all_entry_sidecars_ok = False
+                            blocked_sidecar_unlinks.add(sc_src_key)
+                            summary.errors.append(f"{sc_src.name}: {sc_exc}")
+                            logger.warning("Failed copying sidecar %s: %s", sc_src, sc_exc)
+
+                # Delete local source only AFTER primary, backup, and sidecars succeeded
+                if should_delete_src and not is_mtp and all_entry_sidecars_ok:
                     try:
                         if cand.source_path.exists():
                             cand.source_path.unlink()
@@ -1406,12 +1450,37 @@ def execute_import_plan(
                 logger.warning("MTP device disconnected during import: %s", exc)
                 break
             except Exception as exc:
+                for sc_src, _sc_kind in entry_sidecars:
+                    sc_src_key = os.path.normcase(os.path.normpath(str(sc_src)))
+                    media_failed_for_sidecar[sc_src_key] = True
                 summary.failed += 1
                 summary.errors.append(f"{cand.filename}: {exc}")
                 logger.warning("Failed importing %s: %s", cand.filename, exc)
 
             if progress_cb is not None:
                 progress_cb(idx + 1, total, cand.filename)
+
+        # Remove verified source sidecars only after every referencing media entry succeeded
+        # and (for stem sidecars like <stem>.xmp) no sibling media file remains in the source folder.
+        if should_delete_src:
+            for sc_src_key, (sc_src, sc_kind) in verified_sidecar_sources.items():
+                if sc_src_key in blocked_sidecar_unlinks or media_failed_for_sidecar.get(sc_src_key):
+                    continue
+                try:
+                    if sc_kind.startswith("stem:") and sc_src.parent.is_dir():
+                        stem_low = sc_src.stem.lower()
+                        has_remaining_sibling = any(
+                            sib.is_file()
+                            and sib.stem.lower() == stem_low
+                            and sib.suffix.lower() in SUPPORTED_MEDIA_EXTS
+                            for sib in sc_src.parent.iterdir()
+                        )
+                        if has_remaining_sibling:
+                            continue
+                    if sc_src.exists():
+                        sc_src.unlink()
+                except OSError as del_exc:
+                    logger.warning("Failed to delete local source sidecar %s: %s", sc_src, del_exc)
     finally:
         for sess in mtp_sessions.values():
             try:

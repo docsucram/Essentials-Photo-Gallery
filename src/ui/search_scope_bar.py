@@ -635,7 +635,8 @@ class SearchScopeBar(QFrame):
         vbox.addWidget(div)
 
         self._row2_host = QWidget(self)
-        self._row2_host.setStyleSheet("background: transparent;")
+        self._row2_host.setObjectName(self._row2_host.objectName() or 'SearchScopeBar_row2_host')
+        self._row2_host.setStyleSheet("QWidget#" + self._row2_host.objectName() + " { " + ("background: transparent;") + " }")
         self._row2_host_layout = QHBoxLayout(self._row2_host)
         self._row2_host_layout.setContentsMargins(0, 0, 0, 0)
         self._row2_host_layout.setSpacing(6)
@@ -646,10 +647,12 @@ class SearchScopeBar(QFrame):
         self.r2_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.r2_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.r2_scroll.setFixedHeight(26)
-        self.r2_scroll.setStyleSheet("background: transparent; border: none;")
+        self.r2_scroll.setObjectName(self.r2_scroll.objectName() or 'SearchScopeBar_r2_scroll')
+        self.r2_scroll.setStyleSheet("QWidget#" + self.r2_scroll.objectName() + " { " + ("background: transparent; border: none;") + " }")
 
         r2_container = QWidget(self.r2_scroll)
-        r2_container.setStyleSheet("background: transparent;")
+        r2_container.setObjectName(r2_container.objectName() or 'SearchScopeBar_r2_container')
+        r2_container.setStyleSheet("QWidget#" + r2_container.objectName() + " { " + ("background: transparent;") + " }")
         self.r2_layout = QHBoxLayout(r2_container)
         self.r2_layout.setContentsMargins(0, 0, 0, 0)
         self.r2_layout.setSpacing(6)
@@ -701,7 +704,8 @@ class SearchScopeBar(QFrame):
 
         # Dynamic Chips Layout for Active Filter Facets (starts flush left on Row 2)
         self.chips_widget = QWidget(r2_container)
-        self.chips_widget.setStyleSheet("background: transparent;")
+        self.chips_widget.setObjectName(self.chips_widget.objectName() or 'SearchScopeBar_chips_widget')
+        self.chips_widget.setStyleSheet("QWidget#" + self.chips_widget.objectName() + " { " + ("background: transparent;") + " }")
         self.chips_layout = QHBoxLayout(self.chips_widget)
         self.chips_layout.setContentsMargins(0, 0, 0, 0)
         self.chips_layout.setSpacing(4)
@@ -709,7 +713,8 @@ class SearchScopeBar(QFrame):
 
         # Contextual Similarity Threshold Slider (visible only when Find Similar is active)
         self.similar_controls_widget = QWidget(r2_container)
-        self.similar_controls_widget.setStyleSheet("background: transparent;")
+        self.similar_controls_widget.setObjectName(self.similar_controls_widget.objectName() or 'SearchScopeBar_similar_controls_widget')
+        self.similar_controls_widget.setStyleSheet("QWidget#" + self.similar_controls_widget.objectName() + " { " + ("background: transparent;") + " }")
         sim_hbox = QHBoxLayout(self.similar_controls_widget)
         sim_hbox.setContentsMargins(6, 0, 4, 0)
         sim_hbox.setSpacing(5)
@@ -737,7 +742,8 @@ class SearchScopeBar(QFrame):
 
         # Inline non-blocking background indexing strip (visible only while indexing uncached photos)
         self.similar_progress_widget = QWidget(self.similar_controls_widget)
-        self.similar_progress_widget.setStyleSheet("background: transparent;")
+        self.similar_progress_widget.setObjectName(self.similar_progress_widget.objectName() or 'SearchScopeBar_similar_progress_widget')
+        self.similar_progress_widget.setStyleSheet("QWidget#" + self.similar_progress_widget.objectName() + " { " + ("background: transparent;") + " }")
         prog_hbox = QHBoxLayout(self.similar_progress_widget)
         prog_hbox.setContentsMargins(6, 0, 0, 0)
         prog_hbox.setSpacing(6)
@@ -780,7 +786,8 @@ class SearchScopeBar(QFrame):
         self._row2_vsep = QFrame(r2_container)
         self._row2_vsep.setFrameShape(QFrame.VLine)
         self._row2_vsep.setFixedHeight(16)
-        self._row2_vsep.setStyleSheet("background-color: #C9D8EA; border: none; max-width: 1px;")
+        self._row2_vsep.setObjectName(self._row2_vsep.objectName() or 'SearchScopeBar_row2_vsep')
+        self._row2_vsep.setStyleSheet("QWidget#" + self._row2_vsep.objectName() + " { " + ("background-color: #C9D8EA; border: none; max-width: 1px;") + " }")
         self._row2_vsep.setVisible(False)
         self.r2_layout.addWidget(self._row2_vsep)
 
@@ -943,7 +950,8 @@ class SearchScopeBar(QFrame):
         if self._interp_divider is not None:
             self._interp_divider.setStyleSheet(f"background-color: {div_col}; border: none;")
         if hasattr(self, "_row2_vsep"):
-            self._row2_vsep.setStyleSheet(f"background-color: {div_col}; border: none; max-width: 1px;")
+            self._row2_vsep.setObjectName(self._row2_vsep.objectName() or 'SearchScopeBar_row2_vsep')
+            self._row2_vsep.setStyleSheet("QWidget#" + self._row2_vsep.objectName() + " { " + (f"background-color: {div_col}; border: none; max-width: 1px;") + " }")
         self._apply_chip_theme_styles()
 
     def _apply_similar_controls_theme(self, is_dark: bool) -> None:

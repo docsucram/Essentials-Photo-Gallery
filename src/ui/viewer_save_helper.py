@@ -46,6 +46,13 @@ from src.imaging.recipe_persistence import (
     is_recipe_default,
     serialize_recipe_envelope,
 )
+from src.utils.export_metadata import (
+    EXPORT_META_FILE_ONLY,
+    _read_existing_xmp_bytes,
+    build_sanitized_export_exif,
+    embed_export_xmp,
+    update_xmp_regions_only,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -360,6 +367,122 @@ def resolve_copy_edit_recipe(main_win: Any) -> PhotoAdjustmentRecipe | None:
     return None
 
 
+WARN_HDR_FLATTEN_KEY = "ui/warn_hdr_flatten"
+
+
+def confirm_ultra_hdr_flatten(
+    parent: Any,
+    count: int = 1,
+    *,
+    theme_name: str | None = None,
+) -> bool:
+    """Confirm before saving pixel edits that flatten Ultra HDR gain-map JPEGs to SDR.
+
+    Returns True immediately if `ui/warn_hdr_flatten` is False in QSettings.
+    """
+    settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
+    if not settings.value(WARN_HDR_FLATTEN_KEY, True, type=bool):
+        return True
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import (
+        QCheckBox,
+        QDialog,
+        QHBoxLayout,
+        QLabel,
+        QPushButton,
+        QVBoxLayout,
+    )
+    from src.ui.theme_tokens import get_theme_tokens
+
+    is_dark = bool(getattr(parent, "_is_dark", False)) if parent is not None else False
+    t_name = theme_name or (getattr(parent, "_theme_name", None) if parent is not None else None)
+    tok = get_theme_tokens(t_name, is_dark=is_dark)
+
+    dlg = QDialog(parent)
+    dlg.setObjectName("UltraHdrFlattenDialog")
+    dlg.setWindowTitle("Ultra HDR — Save as SDR")
+    dlg.setWindowFlags(dlg.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+    dlg.setMinimumWidth(440)
+    dlg.setMaximumWidth(520)
+    dlg.setStyleSheet(
+        f"QDialog#UltraHdrFlattenDialog {{ background-color: {tok.bg_surface}; color: {tok.text_primary}; }}"
+    )
+
+    vbox = QVBoxLayout(dlg)
+    vbox.setContentsMargins(20, 18, 20, 16)
+    vbox.setSpacing(12)
+
+    title = QLabel(
+        "Flatten Ultra HDR photo to SDR?" if count <= 1 else f"Flatten {count} Ultra HDR photos to SDR?",
+        dlg,
+    )
+    title.setWordWrap(True)
+    title.setStyleSheet(
+        f"font-size: 11pt; font-weight: 600; color: {tok.text_primary}; background: transparent;"
+    )
+    vbox.addWidget(title)
+
+    msg = (
+        "This photo contains an Ultra HDR gain map. Saving pixel edits will flatten the edited "
+        "file to standard SDR (your untouched Ultra HDR original remains safely backed up in "
+        "Original Images)."
+        if count <= 1
+        else f"{count} selected photos contain an Ultra HDR gain map. Saving pixel edits will flatten "
+        "the edited files to standard SDR (your untouched Ultra HDR originals remain safely backed "
+        "up in Original Images)."
+    )
+    lbl_msg = QLabel(msg, dlg)
+    lbl_msg.setWordWrap(True)
+    lbl_msg.setStyleSheet(
+        f"font-size: 9pt; color: {tok.text_secondary}; background: transparent;"
+    )
+    vbox.addWidget(lbl_msg)
+
+    chk = QCheckBox("Don't warn me again", dlg)
+    chk.setStyleSheet(f"font-size: 8.5pt; color: {tok.text_secondary}; background: transparent;")
+    vbox.addWidget(chk)
+
+    btn_row = QHBoxLayout()
+    btn_row.setSpacing(8)
+    btn_row.addStretch(1)
+
+    btn_cancel = QPushButton("Cancel", dlg)
+    btn_cancel.setObjectName("btnHdrCancel")
+    btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn_cancel.setStyleSheet(
+        f"QPushButton {{ background-color: {tok.bg_card}; color: {tok.text_primary}; "
+        f"border: 1px solid {tok.border_subtle}; border-radius: 4px; padding: 6px 14px; font-size: 9pt; }}"
+    )
+    btn_cancel.clicked.connect(dlg.reject)
+    btn_row.addWidget(btn_cancel)
+
+    btn_ok = QPushButton("Save as SDR", dlg)
+    btn_ok.setObjectName("btnHdrSaveSdr")
+    btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn_ok.setDefault(True)
+    btn_ok.setAutoDefault(True)
+    btn_ok.setStyleSheet(
+        f"QPushButton {{ background-color: {tok.accent}; color: {tok.text_on_accent}; "
+        f"border: 1px solid {tok.accent}; border-radius: 4px; padding: 6px 16px; "
+        f"font-size: 9pt; font-weight: 600; }}"
+    )
+    btn_ok.clicked.connect(dlg.accept)
+    btn_row.addWidget(btn_ok)
+    vbox.addLayout(btn_row)
+
+    try:
+        from src.ui.win32_frame import apply_windows_dark_titlebar
+        apply_windows_dark_titlebar(dlg, bool(tok.is_dark))
+    except Exception:
+        pass
+
+    accepted = dlg.exec() == QDialog.DialogCode.Accepted
+    if accepted and chk.isChecked():
+        settings.setValue(WARN_HDR_FLATTEN_KEY, False)
+    return accepted
+
+
 def save_current_image_with_backup(viewer: Any) -> str | None:
     """
     Stashes the pristine original file into the centralized Original Images vault
@@ -390,6 +513,20 @@ def save_current_image_with_backup(viewer: Any) -> str | None:
 
     if viewer.current_file_path.suffix.lower() in (RAW_DOT_EXT_SET | JXR_DOT_EXT_SET):
         return viewer.save_as_copy()
+
+    was_ultra_hdr = bool(getattr(viewer, "is_ultra_hdr", False))
+    if not was_ultra_hdr and viewer.current_file_path.suffix.lower() in (".jpg", ".jpeg", ".jfif"):
+        try:
+            from src.imaging.hdr_detector import is_ultra_hdr_jpeg
+            was_ultra_hdr = is_ultra_hdr_jpeg(viewer.current_file_path)
+        except Exception:
+            was_ultra_hdr = False
+    already_confirmed = bool(getattr(viewer, "_hdr_flatten_already_confirmed", False))
+    if was_ultra_hdr and not already_confirmed:
+        if not confirm_ultra_hdr_flatten(
+            viewer, count=1, theme_name=getattr(viewer, "_theme_name", None)
+        ):
+            return None
 
     viewer.ensure_master_rendered()
     viewer._stop_animated_image()
@@ -440,32 +577,24 @@ def save_current_image_with_backup(viewer: Any) -> str | None:
         save_kwargs["quality"] = 95
     elif target_sfx in (".webp", ".jxl", ".avif", ".heic", ".heif"):
         save_kwargs["quality"] = 90
-    try:
-        with Image.open(backup_path if backup_path.exists() else viewer.current_file_path) as orig_pil:
-            orig_exif = orig_pil.getexif()
-            if orig_exif:
-                orig_exif[0x0112] = 1
-                if target_sfx == ".jxl":
-                    save_kwargs["exif"] = orig_exif.tobytes()
-                elif target_sfx not in (".png", ".tif", ".tiff"):
-                    save_kwargs["exif"] = orig_exif
-    except Exception:
-        pass
-    save_img.save(viewer.current_file_path, **save_kwargs)
-    viewer.current_orientation = 1
+    exif_src_path = backup_path if backup_path.exists() else viewer.current_file_path
+    orig_detail_for_save: dict[str, Any] = {}
     if hasattr(viewer, "catalog_repo") and viewer.catalog_repo and viewer.current_media_id is not None:
         try:
-            st = viewer.current_file_path.stat()
-            viewer.catalog_repo.update_media_metadata(
-                int(viewer.current_media_id),
-                orientation=1,
-                width=int(save_img.width),
-                height=int(save_img.height),
-                mtime=int(st.st_mtime),
-                size=int(st.st_size),
-            )
+            orig_detail_for_save = viewer.catalog_repo.get_media_detail(int(viewer.current_media_id)) or {}
         except Exception:
-            pass
+            orig_detail_for_save = {}
+    if target_sfx not in (".png", ".tif", ".tiff"):
+        sanitized_exif = build_sanitized_export_exif(
+            exif_src_path,
+            save_img.size,
+            EXPORT_META_FILE_ONLY,
+            catalog_detail=orig_detail_for_save,
+        )
+        if sanitized_exif:
+            save_kwargs["exif"] = sanitized_exif
+    save_img.save(viewer.current_file_path, **save_kwargs)
+    viewer.current_orientation = 1
 
     if norm_crop is not None and viewer.current_media_id is not None:
         if hasattr(viewer, "catalog_repo") and viewer.catalog_repo:
@@ -484,6 +613,50 @@ def save_current_image_with_backup(viewer: Any) -> str | None:
                 )
             except Exception:
                 pass
+
+    # Preserve existing XMP losslessly on JPEG/PNG/WebP (updating/stripping only regions if cropped)
+    if target_sfx in (".jpg", ".jpeg", ".jfif", ".png", ".webp"):
+        try:
+            existing_xmp = _read_existing_xmp_bytes(exif_src_path)
+            if existing_xmp:
+                if was_ultra_hdr:
+                    from src.imaging.hdr_detector import strip_hdr_gain_map_xmp_bytes
+                    existing_xmp = strip_hdr_gain_map_xmp_bytes(existing_xmp)
+                if norm_crop is not None:
+                    updated_people: list[dict[str, Any]] | None = None
+                    if hasattr(viewer, "catalog_repo") and viewer.catalog_repo and viewer.current_media_id is not None:
+                        updated_detail = viewer.catalog_repo.get_media_detail(int(viewer.current_media_id)) or {}
+                        updated_people = updated_detail.get("people") or []
+                    patched_xmp = update_xmp_regions_only(existing_xmp, updated_people, save_img.size)
+                    embed_export_xmp(
+                        viewer.current_file_path,
+                        out_size=save_img.size,
+                        metadata_mode=EXPORT_META_FILE_ONLY,
+                        existing_xmp_override=patched_xmp,
+                    )
+                else:
+                    embed_export_xmp(
+                        viewer.current_file_path,
+                        out_size=save_img.size,
+                        metadata_mode=EXPORT_META_FILE_ONLY,
+                        existing_xmp_override=existing_xmp,
+                    )
+        except Exception:
+            pass
+
+    if hasattr(viewer, "catalog_repo") and viewer.catalog_repo and viewer.current_media_id is not None:
+        try:
+            st = viewer.current_file_path.stat()
+            viewer.catalog_repo.update_media_metadata(
+                int(viewer.current_media_id),
+                orientation=1,
+                width=int(save_img.width),
+                height=int(save_img.height),
+                mtime=int(st.st_mtime),
+                size=int(st.st_size),
+            )
+        except Exception:
+            pass
 
     is_destructive = bool(getattr(viewer, "_has_destructive_pixel_edits", False)) or bool(
         getattr(viewer.current_recipe, "straighten_ai_fill", False)
@@ -546,6 +719,19 @@ def save_current_image_with_backup(viewer: Any) -> str | None:
         viewer._has_destructive_pixel_edits = False
         viewer._render_current_recipe()
         viewer.recipe_changed.emit(viewer.current_recipe)
+
+    if was_ultra_hdr:
+        viewer.is_ultra_hdr = False
+        if getattr(viewer, "catalog_repo", None) is not None and viewer.current_media_id is not None:
+            try:
+                viewer.catalog_repo.set_media_hdr_flag(int(viewer.current_media_id), False)
+            except Exception:
+                pass
+        try:
+            from src.ui.media_viewer_theme import position_hdr_badge
+            position_hdr_badge(viewer)
+        except Exception:
+            pass
 
     viewer._purge_all_transient_scene_items()
     viewer.update_revert_state()
@@ -686,6 +872,14 @@ def save_as_copy(viewer: Any, forced_target: str | None = None) -> str | None:
         if viewer.master_alpha is not None
         else None
     )
+    mid = int(viewer.current_media_id)
+    orig_detail: dict[str, Any] = {}
+    if getattr(viewer, "catalog_repo", None) is not None and mid:
+        try:
+            orig_detail = viewer.catalog_repo.get_media_detail(mid) or {}
+        except Exception:
+            orig_detail = {}
+
     cand_sfx = candidate.suffix.lower()
     save_img = build_save_pil_image(final_rendered, final_alpha, cand_sfx)
     save_kwargs: dict[str, Any] = {}
@@ -693,28 +887,34 @@ def save_as_copy(viewer: Any, forced_target: str | None = None) -> str | None:
         save_kwargs["quality"] = 95
     elif cand_sfx in (".webp", ".jxl", ".avif", ".heic", ".heif"):
         save_kwargs["quality"] = 90
-    if not is_readonly_source:
-        try:
-            with Image.open(viewer.current_file_path) as orig_pil:
-                orig_exif = orig_pil.getexif()
-                if orig_exif:
-                    orig_exif[0x0112] = 1
-                    if cand_sfx == ".jxl":
-                        save_kwargs["exif"] = orig_exif.tobytes()
-                    elif cand_sfx not in (".png", ".tif", ".tiff"):
-                        save_kwargs["exif"] = orig_exif
-        except Exception:
-            pass
+    if cand_sfx not in (".png", ".tif", ".tiff"):
+        sanitized_exif = build_sanitized_export_exif(
+            viewer.current_file_path,
+            save_img.size,
+            EXPORT_META_FILE_ONLY,
+            catalog_detail=orig_detail,
+        )
+        if sanitized_exif:
+            save_kwargs["exif"] = sanitized_exif
     save_img.save(candidate, **save_kwargs)
 
-    mid = int(viewer.current_media_id)
+    # Preserve existing XMP (from original file or .xmp sidecar) into saved JPEG/PNG/WebP copy
+    if cand_sfx in (".jpg", ".jpeg", ".jfif", ".png", ".webp"):
+        try:
+            embed_export_xmp(
+                candidate,
+                source_path=viewer.current_file_path,
+                out_size=save_img.size,
+                metadata_mode=EXPORT_META_FILE_ONLY,
+            )
+        except Exception:
+            pass
 
     # Synchronously register folder & media in database so new_mid is valid immediately (0ms)
     new_mid: int | None = None
     if getattr(viewer, "catalog_repo", None) is not None:
         try:
             p_dir = candidate.parent
-            orig_detail = viewer.catalog_repo.get_media_detail(mid) if mid else {}
             same_folder = False
             try:
                 same_folder = (
@@ -735,7 +935,7 @@ def save_as_copy(viewer: Any, forced_target: str | None = None) -> str | None:
             date_taken = orig_detail.get("date_taken")
             # New file has rendered raster pixels upright and normalized EXIF orientation=1
             orientation = 1
-            m_rows = viewer.catalog_repo.bulk_upsert_media([{
+            upsert_row: dict[str, Any] = {
                 "folder_id": folder_id,
                 "filename": candidate.name,
                 "file_size": candidate.stat().st_size,
@@ -745,7 +945,28 @@ def save_as_copy(viewer: Any, forced_target: str | None = None) -> str | None:
                 "is_video": False,
                 "orientation": orientation,
                 "date_taken": date_taken,
-            }])
+                "is_hdr": 0,
+            }
+            for field in (
+                "camera_make",
+                "camera_model",
+                "lens_model",
+                "exposure_time",
+                "f_number",
+                "focal_length",
+                "focal_length_35mm",
+                "iso",
+                "lat",
+                "lon",
+                "location_name",
+                "location_country",
+                "location_state",
+                "location_city",
+                "author",
+            ):
+                if orig_detail.get(field) is not None:
+                    upsert_row[field] = orig_detail[field]
+            m_rows = viewer.catalog_repo.bulk_upsert_media([upsert_row])
             new_mid = m_rows[0] if m_rows else None
 
             if new_mid is not None and getattr(viewer, "_current_people_regions", None):
@@ -835,10 +1056,18 @@ def save_as_copy(viewer: Any, forced_target: str | None = None) -> str | None:
         viewer._render_current_recipe()
         viewer._purge_all_transient_scene_items()
         viewer.update_revert_state()
-        viewer._show_status(f"Saved copy and switched to {candidate.name}", 3500)
+        viewer._show_status(
+            f"Saved copy and switched to {candidate.name}"
+            + (" (SDR copy — original Ultra HDR untouched)" if getattr(viewer, "is_ultra_hdr", False) else ""),
+            3500,
+        )
     else:
         # User chose not to switch: leave viewer and recipe on original image
-        viewer._show_status(f"Saved copy as {candidate.name}", 3500)
+        viewer._show_status(
+            f"Saved copy as {candidate.name}"
+            + (" (SDR copy — original Ultra HDR untouched)" if getattr(viewer, "is_ultra_hdr", False) else ""),
+            3500,
+        )
 
     viewer.pixel_edit_saved_as_copy.emit(mid, str(candidate))
     return str(candidate)
@@ -892,11 +1121,13 @@ def prompt_save_changes_if_needed(viewer: Any, action_name: str = "navigate") ->
 
     filename = viewer.current_file_path.name if viewer.current_file_path else "this photo"
     is_dark = bool(getattr(viewer, "_is_dark", False))
+    is_hdr = bool(getattr(viewer, "is_ultra_hdr", False))
     dlg = UnsavedChangesDialog(
         filename=filename,
         action_name=action_name,
         is_dark=is_dark,
         parent=viewer,
+        is_ultra_hdr=is_hdr,
     )
     dlg.exec()
 
@@ -906,7 +1137,11 @@ def prompt_save_changes_if_needed(viewer: Any, action_name: str = "navigate") ->
     if choice == "save":
         if remember:
             settings.setValue("unsaved_edits_action", "overwrite")
-        res = viewer.save_current_image_with_backup()
+        viewer._hdr_flatten_already_confirmed = True
+        try:
+            res = viewer.save_current_image_with_backup()
+        finally:
+            viewer._hdr_flatten_already_confirmed = False
         return res is not None
     elif choice == "copy":
         if remember:
@@ -996,6 +1231,11 @@ def execute_revert_to_original(
                     mtime=int(st.st_mtime),
                     size=int(st.st_size),
                 )
+                if hasattr(viewer.catalog_repo, "set_media_hdr_flag"):
+                    from src.imaging.hdr_detector import is_ultra_hdr_jpeg
+                    viewer.catalog_repo.set_media_hdr_flag(
+                        int(viewer.current_media_id), is_ultra_hdr_jpeg(viewer.current_file_path)
+                    )
             except Exception:
                 pass
         viewer._preserve_undo_on_load = True
@@ -1017,6 +1257,11 @@ def execute_revert_to_original(
                     mtime=int(st.st_mtime),
                     size=int(st.st_size),
                 )
+                if hasattr(viewer.catalog_repo, "set_media_hdr_flag"):
+                    from src.imaging.hdr_detector import is_ultra_hdr_jpeg
+                    viewer.catalog_repo.set_media_hdr_flag(
+                        int(viewer.current_media_id), is_ultra_hdr_jpeg(viewer.current_file_path)
+                    )
             except Exception:
                 pass
         viewer._preserve_undo_on_load = True

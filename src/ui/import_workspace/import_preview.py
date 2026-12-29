@@ -235,10 +235,10 @@ class ImportQuickPreviewDialog(QDialog):
 
     def _rotate(self, delta_deg: int) -> None:
         cand = self.current_candidate()
-        if cand is None:
+        if cand is None or cand.is_video:
             return
         cand.rotation_deg = (int(cand.rotation_deg or 0) + int(delta_deg)) % 360
-        if cand.companion_item is not None:
+        if cand.companion_item is not None and not cand.companion_item.is_video:
             cand.companion_item.rotation_deg = cand.rotation_deg
         self._render_pixmap()
         self.candidate_updated.emit(cand.item_id)
@@ -410,6 +410,15 @@ class ImportQuickPreviewDialog(QDialog):
         self.chk_include.blockSignals(False)
         self.btn_pick.setChecked(cand.flag == 1)
         self.btn_reject.setChecked(cand.flag == -1)
+        can_rotate = not cand.is_video
+        self.btn_rot_l.setEnabled(can_rotate)
+        self.btn_rot_r.setEnabled(can_rotate)
+        self.btn_rot_l.setToolTip(
+            "Rotate Left 90° (Ctrl+,)" if can_rotate else "Rotation is not available for videos"
+        )
+        self.btn_rot_r.setToolTip(
+            "Rotate Right 90° (Ctrl+.)" if can_rotate else "Rotation is not available for videos"
+        )
         self.btn_prev.setEnabled(self._index > 0)
         self.btn_next.setEnabled(self._index + 1 < len(self._candidates))
         tok = self._tokens

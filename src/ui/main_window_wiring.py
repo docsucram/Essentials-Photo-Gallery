@@ -356,6 +356,11 @@ def connect_signals(mw: Any) -> None:
     mw.left_nav_dock.save_filter_as_smart_album_requested.connect(
         mw._on_save_filter_as_smart_album_requested
     )
+    from src.ui.main_window_albums import create_photo_movie_from_album
+
+    mw.left_nav_dock.album_create_movie_requested.connect(
+        lambda kind, ident: create_photo_movie_from_album(mw, kind, ident)
+    )
     mw.left_nav_dock.folder_options_requested.connect(mw.open_folder_manager)
     if hasattr(mw.left_nav_dock, "folder_locate_requested"):
         mw.left_nav_dock.folder_locate_requested.connect(
@@ -586,6 +591,9 @@ def connect_signals(mw: Any) -> None:
     mw.right_tag_dock.analyze_noise_requested.connect(
         mw._on_analyze_noise_requested
     )
+    mw.right_tag_dock.depth_addon_requested.connect(
+        lambda: mw._open_settings_dialog(initial_tab="addons")
+    )
     mw.bottom_dock.media_selected.connect(mw._on_filmstrip_media_selected)
     mw.bottom_dock.close_requested.connect(mw._on_bottom_dock_close_requested)
 
@@ -745,3 +753,8 @@ def connect_signals(mw: Any) -> None:
     # Ribbon Effects gallery hover real-time preview connections
     mw.ribbon.effect_preview_requested.connect(mw._on_effect_hovered)
     mw.ribbon.effect_preview_cancelled.connect(mw._on_preview_cancelled)
+    from src.ui.grid_quick_edit_helper import on_effect_intensity_changed
+
+    mw.ribbon.effect_intensity_changed.connect(
+        lambda val: on_effect_intensity_changed(mw, val)
+    )

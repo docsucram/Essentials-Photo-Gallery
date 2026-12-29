@@ -1075,6 +1075,7 @@ class LeftNavigationDock(QDockWidget):
     delete_smart_album_requested = Signal(int, str)
     delete_smart_albums_requested = Signal(list)  # list[(smart_album_id, name)]
     save_filter_as_smart_album_requested = Signal()
+    album_create_movie_requested = Signal(str, object)  # (album_kind, album_identifier)
     folder_options_requested = Signal(int)  # folder_id
     folder_locate_requested = Signal(int, str, str)  # folder_id, folder_path, folder_name
     folder_best_shots_requested = Signal(int)  # folder_id
@@ -4138,6 +4139,14 @@ class LeftNavigationDock(QDockWidget):
                 menu_style=menu.styleSheet(),
             )
         elif ntype == "favourites":
+            empty = self._is_album_item_empty(item, ntype, payload)
+            act_movie = QAction(make_wlpg_icon("slideshow", 16), "Create Photo Movie…", menu)
+            act_movie.setEnabled(not empty)
+            act_movie.triggered.connect(
+                lambda _c=False: self.album_create_movie_requested.emit("builtin_smart", "favourites")
+            )
+            menu.addAction(act_movie)
+            menu.addSeparator()
             act_hide = QAction("Hide Favourites", menu)
             act_hide.triggered.connect(lambda _c=False: self.set_builtin_smart_albums_visibility(favourites=False))
             menu.addAction(act_hide)
@@ -4145,10 +4154,27 @@ class LeftNavigationDock(QDockWidget):
             flag_map = {1: ("Picked", "picked"), -1: ("Rejected", "rejected"), 0: ("Unflagged", "unflagged")}
             if payload in flag_map:
                 lbl, kw = flag_map[payload]
+                if payload == 1:
+                    empty = self._is_album_item_empty(item, ntype, payload)
+                    act_movie = QAction(make_wlpg_icon("slideshow", 16), "Create Photo Movie…", menu)
+                    act_movie.setEnabled(not empty)
+                    act_movie.triggered.connect(
+                        lambda _c=False: self.album_create_movie_requested.emit("builtin_smart", "picked")
+                    )
+                    menu.addAction(act_movie)
+                    menu.addSeparator()
                 act_hide = QAction(f"Hide {lbl}", menu)
                 act_hide.triggered.connect(lambda _c=False, k=kw: self.set_builtin_smart_albums_visibility(**{k: False}))
                 menu.addAction(act_hide)
         elif ntype == "smart_recently_added":
+            empty = self._is_album_item_empty(item, ntype, payload)
+            act_movie = QAction(make_wlpg_icon("slideshow", 16), "Create Photo Movie…", menu)
+            act_movie.setEnabled(not empty)
+            act_movie.triggered.connect(
+                lambda _c=False: self.album_create_movie_requested.emit("builtin_smart", "recently_added")
+            )
+            menu.addAction(act_movie)
+            menu.addSeparator()
             act_hide = QAction("Hide Recently Added", menu)
             act_hide.triggered.connect(lambda _c=False: self.set_builtin_smart_albums_visibility(recently_added=False))
             menu.addAction(act_hide)
@@ -4206,6 +4232,14 @@ class LeftNavigationDock(QDockWidget):
                     menu.addAction(act_del)
             elif ntype == "album":
                 aid, aname = int(payload[0]), str(payload[1])
+                empty = self._is_album_item_empty(item, ntype, payload)
+                act_movie = QAction(make_wlpg_icon("slideshow", 16), "Create Photo Movie…", menu)
+                act_movie.setEnabled(not empty)
+                act_movie.triggered.connect(
+                    lambda _c=False, i=aid: self.album_create_movie_requested.emit("static", i)
+                )
+                menu.addAction(act_movie)
+                menu.addSeparator()
                 act_ren = QAction(make_wlpg_icon("rename", 16), "Rename", menu)
                 act_ren.setShortcut("F2")
                 act_ren.triggered.connect(lambda _c=False, it=item: self._start_album_inline_rename(it))
@@ -4215,6 +4249,14 @@ class LeftNavigationDock(QDockWidget):
                 menu.addAction(act_del)
             else:
                 sid, sname = int(payload[0]), str(payload[1])
+                empty = self._is_album_item_empty(item, ntype, payload)
+                act_movie = QAction(make_wlpg_icon("slideshow", 16), "Create Photo Movie…", menu)
+                act_movie.setEnabled(not empty)
+                act_movie.triggered.connect(
+                    lambda _c=False, i=sid: self.album_create_movie_requested.emit("smart", i)
+                )
+                menu.addAction(act_movie)
+                menu.addSeparator()
                 act_edit = QAction("Edit Rules...", menu)
                 act_edit.triggered.connect(lambda _c=False, i=sid: self.edit_smart_album_requested.emit(i))
                 menu.addAction(act_edit)
@@ -4246,6 +4288,19 @@ class LeftNavigationDock(QDockWidget):
                 menu.addAction(act_reset)
 
         return menu
+
+    def _is_album_item_empty(self, item: QTreeWidgetItem, ntype: str, payload: Any) -> bool:
+        if ntype == "smart_album" and isinstance(payload, tuple) and payload:
+            cached = getattr(self, "_smart_album_count_cache", {}).get(int(payload[0]))
+            if cached is not None:
+                return int(cached) == 0
+        txt = str(item.text(0) or "").strip()
+        if txt.endswith("(0)"):
+            return True
+        col1 = str(item.text(1) or "").strip()
+        if col1 == "0":
+            return True
+        return False
 
     def _on_context_menu(self, pos) -> None:
         if time.monotonic() - getattr(self.tree, "_last_drag_end_time", 0.0) < 0.3:

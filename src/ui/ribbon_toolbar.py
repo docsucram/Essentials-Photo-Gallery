@@ -214,6 +214,7 @@ class RibbonToolbar(QWidget):
     color_adjustment_selected = Signal(float, float)        # (temperature, tint)
     effect_preview_requested = Signal(str)
     effect_preview_cancelled = Signal()
+    effect_intensity_changed = Signal(float)
     map_location_chosen = Signal(float, float, str)         # (lat, lon, label)
     map_location_search_requested = Signal(str)             # fallback text search
     map_filters_changed = Signal(object, object, object)    # (year, person_id, min_rating)
@@ -3745,10 +3746,8 @@ class RibbonToolbar(QWidget):
         self.btn_edit_fine_tune.clicked.connect(lambda: self.action_triggered.emit("fine_tune"))
         self.grp_edit_adjust.content_layout.addWidget(self.btn_edit_fine_tune)
 
-        self.btn_edit_depth_light = self._make_btn("Depth &\nlight", "depth_light", self.grp_edit_adjust, large=True, checkable=True)
-        self.btn_edit_depth_light.setToolTip("Portrait bokeh, 3D depth relighting, and atmospheric haze")
-        self.btn_edit_depth_light.clicked.connect(lambda: self.action_triggered.emit("depth_light_pane"))
-        self.grp_edit_adjust.content_layout.addWidget(self.btn_edit_depth_light)
+        self._depth_light_split_container, self.btn_edit_depth_light = self._make_split_depth_light_button(self.grp_edit_adjust)
+        self.grp_edit_adjust.content_layout.addWidget(self._depth_light_split_container)
 
         # Compact stacked small-icon Copy / Paste edits buttons
         cp_col = QVBoxLayout()
@@ -3785,6 +3784,7 @@ class RibbonToolbar(QWidget):
         )
         self.effects_gallery.effect_hovered.connect(self.effect_preview_requested.emit)
         self.effects_gallery.effect_hover_cleared.connect(self.effect_preview_cancelled.emit)
+        self.effects_gallery.effect_intensity_changed.connect(self.effect_intensity_changed.emit)
         self.grp_edit_effects.content_layout.addWidget(self.effects_gallery)
         hbox.addWidget(self.grp_edit_effects)
 
@@ -3841,6 +3841,100 @@ class RibbonToolbar(QWidget):
         self._set_edit_tab_mode("grid")
         return page
 
+    def _make_split_depth_light_button(self, parent: QWidget) -> tuple[QWidget, QToolButton]:
+        """Vertical split 'Depth & light' / '▾' button with 1-click quick presets."""
+        from src.imaging.relight_presets import QUICK_DEPTH_LIGHT_PRESETS, RELIGHT_LOOK_PRESETS
+        from src.ui.theme_tokens import menu_stylesheet
+
+        container = QWidget(parent)
+        container.setObjectName("BadgesSplitContainer")
+        container.setFixedSize(56, 73)
+        container._orig_w = 56
+        vbox = QVBoxLayout(container)
+        vbox.setContentsMargins(0, 0, 0, 0)
+        vbox.setSpacing(0)
+
+        btn_top = QToolButton(container)
+        btn_top.setObjectName("BadgesTopBtn")
+        btn_top.setFixedSize(56, 38)
+        btn_top.setCheckable(True)
+        btn_top.setCursor(Qt.PointingHandCursor)
+        btn_top.setIcon(make_wlpg_icon("depth_light", 32))
+        btn_top.setIconSize(QSize(30, 30))
+        btn_top.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        btn_top.setText("")
+        btn_top.setToolTip("Portrait bokeh, 3D depth relighting, and atmospheric haze")
+        btn_top.clicked.connect(lambda: self.action_triggered.emit("depth_light_pane"))
+        vbox.addWidget(btn_top)
+
+        btn_bot = QToolButton(container)
+        btn_bot.setObjectName("BadgesBottomBtn")
+        btn_bot.setFixedSize(56, 35)
+        btn_bot.setCursor(Qt.PointingHandCursor)
+        btn_bot.setText("Depth &\nlight ▾")
+        btn_bot.setToolTip("Quick Depth & Light presets")
+        btn_bot.setPopupMode(QToolButton.InstantPopup)
+
+        menu = QMenu(btn_bot)
+        menu.setFont(QFont("Segoe UI", 9))
+
+        def _sync_menu_style() -> None:
+            t_mode = getattr(self, "_current_theme_mode", "dark" if getattr(self, "_dark_mode", False) else "wlpg_aero")
+            menu.setStyleSheet(menu_stylesheet(theme_name=t_mode))
+
+        _sync_menu_style()
+        menu.aboutToShow.connect(_sync_menu_style)
+
+        def _add_header(title: str) -> None:
+            act_h = menu.addAction(title)
+            act_h.setEnabled(False)
+            hf = act_h.font()
+            hf.setBold(True)
+            hf.setPointSize(8)
+            act_h.setFont(hf)
+
+        _add_header("Portrait Blur")
+        for key in ("bokeh_subtle", "bokeh_medium", "bokeh_strong"):
+            label, _fields = QUICK_DEPTH_LIGHT_PRESETS[key]
+            act = menu.addAction(label)
+            act.setData(f"depth_preset:{key}")
+            act.triggered.connect(lambda _c=False, k=key: self.action_triggered.emit(f"depth_preset:{k}"))
+
+        menu.addSeparator()
+        _add_header("Atmospheric Mist")
+        for key in ("haze_cool", "haze_golden"):
+            label, _fields = QUICK_DEPTH_LIGHT_PRESETS[key]
+            act = menu.addAction(label)
+            act.setData(f"depth_preset:{key}")
+            act.triggered.connect(lambda _c=False, k=key: self.action_triggered.emit(f"depth_preset:{k}"))
+
+        menu.addSeparator()
+        _add_header("Studio Relight")
+        for preset in RELIGHT_LOOK_PRESETS:
+            pid = str(preset["id"])
+            pname = str(preset["name"])
+            act = menu.addAction(pname)
+            act.setData(f"depth_preset:{pid}")
+            act.triggered.connect(lambda _c=False, k=pid: self.action_triggered.emit(f"depth_preset:{k}"))
+
+        menu.addSeparator()
+        act_reset = menu.addAction("Reset Depth & Light")
+        act_reset.setData("depth_preset:reset")
+        act_reset.triggered.connect(lambda _c=False: self.action_triggered.emit("depth_preset:reset"))
+
+        btn_bot.setMenu(menu)
+        btn_top.btn_bottom = btn_bot
+        btn_top.container_widget = container
+        btn_top.menu = menu
+        btn_top._icon_kind = "depth_light"
+        btn_top._is_large = True
+        btn_top._icon_px = 30
+        if hasattr(self, "_all_themed_buttons"):
+            self._all_themed_buttons.append(btn_top)
+        self.menu_depth_light = menu
+        vbox.addWidget(btn_bot)
+        return container, btn_top
+
     def set_edit_pane_mode(self, mode: str) -> None:
         """Sync checked/selected appearance of Edit -> Fine tune and Depth & light buttons."""
         for attr, target_mode in (
@@ -3854,6 +3948,7 @@ class RibbonToolbar(QWidget):
                 btn.blockSignals(False)
 
     def _set_edit_tab_mode(self, mode: Literal["grid", "viewer"]) -> None:
+        self._edit_tab_mode = mode
         is_viewer = (mode == "viewer")
         if not is_viewer:
             self.set_edit_pane_mode("")
@@ -3863,7 +3958,7 @@ class RibbonToolbar(QWidget):
             ("btn_edit_crop", is_viewer), ("btn_edit_spot_fix", is_viewer),
             ("btn_edit_red_eye", is_viewer), ("btn_edit_retouch", is_viewer),
             ("btn_edit_markup", is_viewer), ("btn_edit_fine_tune", is_viewer),
-            ("btn_edit_depth_light", is_viewer), ("grp_edit_save", is_viewer),
+            ("_depth_light_split_container", is_viewer), ("grp_edit_save", is_viewer),
             ("btn_edit_view_file", not is_viewer), ("btn_edit_close_file", is_viewer),
         ):
             if hasattr(self, _attr):
@@ -4422,7 +4517,7 @@ class RibbonToolbar(QWidget):
             ("btn_photo_fuse", "Photo\nFuse", "photo_fuse", "photo_fuse", "Combine the best expressions and faces from 2–6 burst group shots into a single perfect photo."),
             ("btn_collage", "Collage", "collage", "collage", "Generate an interactive grid, vintage Polaroid scatter, or 'Then & Now' comparison card from selected photos."),
             ("btn_color_pop", "Colour\nPop", "color_spectrum", "color_pop", "Google Photos-Style Colour Pop: keep subject in vibrant colour while making background B&W."),
-            ("btn_cinematic_motion", "3D\nCinematic", "slideshow", "cinematic_motion", "Generate a 3D Cinematic Motion .mp4 virtual camera parallax video from a single photo."),
+            ("btn_photo_movie", "Photo\nMovie", "slideshow", "photo_movie", "Create an HD photo movie or motion clip with smooth Ken Burns motion, transitions, titles, and music."),
             ("btn_year_in_review", "Year in\nReview", "year_in_review", "create_year_in_review", "Explore your year's best moments, people, places, camera DNA, and highlights."),
         ):
             btn = self._make_btn(lbl, ico, grp_tools, large=True)

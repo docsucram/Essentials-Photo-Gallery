@@ -129,3 +129,124 @@ RELIGHT_LOOK_PRESETS: list[dict[str, Any]] = [
         ],
     },
 ]
+
+# Compact 1-click quick presets for the Depth & Light split-button menu (Qt-free, cv2-free).
+QUICK_DEPTH_LIGHT_PRESETS: dict[str, tuple[str, dict[str, float]]] = {
+    "bokeh_subtle": ("Subtle Portrait Blur", {"depth_blur": 32.0, "bokeh_glow": 12.0}),
+    "bokeh_medium": ("Medium Portrait Blur", {"depth_blur": 58.0, "bokeh_glow": 22.0}),
+    "bokeh_strong": ("Strong Portrait Blur", {"depth_blur": 82.0, "bokeh_glow": 32.0}),
+    "haze_cool": ("Cool Mist", {"depth_haze": 38.0, "depth_haze_warmth": -28.0}),
+    "haze_golden": ("Golden Haze", {"depth_haze": 42.0, "depth_haze_warmth": 45.0}),
+}
+
+# Pure-stdlib/disk-only depth add-on status helpers (Qt-free and cv2-free at import time).
+DEPTH_MODEL_FILENAMES: tuple[str, ...] = (
+    "depth_anything_v2_vits.onnx",
+    "depth_anything_v2.onnx",
+    "midas_v21_small_256.onnx",
+)
+DEPTH_MODEL_FILENAME = "depth_anything_v2_vits.onnx"
+DEPTH_MODEL_SIZE_MB = 99
+
+
+def _default_depth_model_search_dirs() -> list[Any]:
+    import os
+    from pathlib import Path
+
+    dirs: list[Path] = []
+    try:
+        from src.utils.paths import get_bundle_dir
+
+        b = get_bundle_dir() / "models"
+        if b not in dirs:
+            dirs.append(b)
+    except Exception:
+        pass
+    try:
+        from src.utils.paths import get_app_data_dir
+
+        a = get_app_data_dir() / "models"
+        if a not in dirs:
+            dirs.append(a)
+    except Exception:
+        pass
+    dirs.append(Path("models").resolve())
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        dirs.append(Path(local_app_data) / "EssentialsPhotoGallery" / "models")
+        dirs.append(Path(local_app_data) / "WindowsMediaGallery" / "models")
+    dirs.append(Path(__file__).resolve().parent.parent.parent / "models")
+    return dirs
+
+
+def find_depth_model_file() -> Any:
+    """Locate an installed monocular depth ONNX model without importing cv2 or onnxruntime."""
+    for d in _default_depth_model_search_dirs():
+        for fn in DEPTH_MODEL_FILENAMES:
+            cand = d / fn
+            if cand.is_file():
+                return cand
+    return None
+
+
+def is_depth_model_enabled() -> bool:
+    """Return True if the user has enabled the AI depth map model (default True)."""
+    try:
+        from PySide6.QtCore import QSettings
+
+        s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
+        return bool(s.value("ai/depth_model_enabled", True, type=bool))
+    except Exception:
+        return True
+
+
+def set_depth_model_enabled(enabled: bool) -> None:
+    """Enable or disable the AI depth map model without uninstalling it."""
+    import sys
+
+    try:
+        from PySide6.QtCore import QSettings
+
+        s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
+        s.setValue("ai/depth_model_enabled", bool(enabled))
+    except Exception:
+        pass
+    ce_mod = sys.modules.get("src.imaging.creative_effects")
+    engine = getattr(ce_mod, "_SHARED_DEPTH_ENGINE", None) if ce_mod is not None else None
+    if engine is not None:
+        engine.clear_cache()
+
+
+def get_depth_model_status() -> dict[str, Any]:
+    """Return installation status of the optional Depth Anything V2 ONNX model without importing cv2."""
+    import sys
+
+    ce_mod = sys.modules.get("src.imaging.creative_effects")
+    engine = getattr(ce_mod, "_SHARED_DEPTH_ENGINE", None) if ce_mod is not None else None
+    if engine is not None:
+        model_path = engine._find_model_file(DEPTH_MODEL_FILENAMES)
+    elif ce_mod is not None and hasattr(ce_mod, "DepthAndMatteEngine"):
+        model_path = ce_mod.DepthAndMatteEngine.find_depth_model_file()
+    else:
+        model_path = find_depth_model_file()
+    enabled = is_depth_model_enabled()
+    loaded = bool(engine is not None and engine._depth_session is not None)
+    if model_path is not None and model_path.is_file():
+        size_mb = round(model_path.stat().st_size / (1024 * 1024), 1)
+        return {
+            "installed": True,
+            "enabled": enabled,
+            "loaded": loaded,
+            "path": model_path,
+            "filename": model_path.name,
+            "size_mb": size_mb,
+        }
+    return {
+        "installed": False,
+        "enabled": enabled,
+        "loaded": False,
+        "path": None,
+        "filename": DEPTH_MODEL_FILENAME,
+        "size_mb": DEPTH_MODEL_SIZE_MB,
+    }
+

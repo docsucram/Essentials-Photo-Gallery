@@ -398,6 +398,23 @@ def _on_save_filter_as_smart_album_requested(mw: Any) -> None:
     mw._on_new_smart_album_requested(initial_name="", initial_rules=rules_dict)
 
 
+def _find_smart_album_id_by_name(repo: Any, target_name: str) -> int | None:
+    """Return the id of the first smart album matching target_name (case-insensitive)."""
+    needle = target_name.strip().lower()
+    engine = getattr(repo, "engine", None)
+    if engine is not None and hasattr(engine, "catalog_conn"):
+        row = engine.catalog_conn().execute(
+            "SELECT id FROM smart_albums WHERE LOWER(TRIM(name)) = ? ORDER BY id ASC LIMIT 1;",
+            (needle,),
+        ).fetchone()
+        return int(row[0]) if row is not None else None
+    if hasattr(repo, "get_smart_albums_with_counts"):
+        for r in repo.get_smart_albums_with_counts():
+            if str(r.get("name") or "").strip().lower() == needle:
+                return int(r["id"])
+    return None
+
+
 def activate_builtin_smart_album(mw: Any, key: str) -> None:
     """Activate a built-in Smart Album or Library Maintenance view and switch to Gallery Grid."""
     from src.db.library_maintenance_ops import normalize_maintenance_key
@@ -431,11 +448,10 @@ def activate_builtin_smart_album(mw: Any, key: str) -> None:
         repo = getattr(mw, "catalog_repo", None)
         if repo is None:
             return
-        sid = None
-        for row in repo.get_smart_albums():
-            if str(row.get("name") or "").strip().lower() == "recently added":
-                sid = int(row["id"])
-                break
+        mw._favourites_only = False
+        if hasattr(mw, "_clear_scope_for_builtin_smart_album"):
+            mw._clear_scope_for_builtin_smart_album()
+        sid = _find_smart_album_id_by_name(repo, "Recently Added")
         if sid is None:
             rules_json = _json.dumps(
                 {
@@ -445,8 +461,12 @@ def activate_builtin_smart_album(mw: Any, key: str) -> None:
                 }
             )
             sid = repo.create_smart_album("Recently Added", rules_json)
-        if hasattr(mw, "_on_nav_smart_album_selected"):
-            mw._on_nav_smart_album_selected(sid, "Recently Added")
+            if hasattr(mw, "refresh_navigation_and_autocomplete"):
+                mw.refresh_navigation_and_autocomplete()
+        if hasattr(mw, "_on_albums_view_smart_album_selected"):
+            mw._on_albums_view_smart_album_selected(sid, "Recently Added")
+        elif hasattr(mw, "left_nav_dock") and hasattr(mw.left_nav_dock, "_select_smart_album_scope"):
+            mw.left_nav_dock._select_smart_album_scope(smart_album_id=sid, smart_album_name="Recently Added")
         mw.show_grid_view()
         return
     else:
@@ -530,3 +550,83 @@ def apply_smart_album_view_defaults(mw: Any, smart_album_id: int) -> None:
                 getattr(mw, "_sort_by", "date"),
                 bool(getattr(mw, "_sort_reverse", False)),
             )
+
+
+def _resolve_album_media_and_title(mw: Any, album_kind: str, album_ident: Any) -> tuple[list[int], str]:
+    """Resolve eligible still-photo media IDs and display title for an album or built-in smart album."""
+    from src.db.repository import FilterQuerySpec
+
+    repo = getattr(mw, "catalog_repo", None)
+    if repo is None:
+        return [], ""
+
+    kind = str(album_kind or "").strip().lower()
+    spec_kwargs: dict[str, Any] = {
+        "media_type": "image",
+        "collapse_stacks": False,
+    }
+    album_title = ""
+    if kind == "static":
+        aid = int(album_ident)
+        spec_kwargs["album_id"] = aid
+        try:
+            for alb in repo.get_albums_with_counts():
+                if int(alb.get("id", -1)) == aid:
+                    album_title = str(alb.get("name") or "").strip()
+                    break
+        except Exception:
+            pass
+    elif kind == "smart":
+        sid = int(album_ident)
+        spec_kwargs["smart_album_id"] = sid
+        try:
+            sa = repo.get_smart_album(sid)
+            if sa:
+                album_title = str(sa.get("name") or "").strip()
+        except Exception:
+            pass
+    elif kind == "builtin_smart":
+        key = str(album_ident or "").strip().lower()
+        if key == "favourites":
+            spec_kwargs["favourites_only"] = True
+            album_title = "Favourites"
+        elif key == "picked":
+            spec_kwargs["flag_filter"] = 1
+            album_title = "Picked"
+        elif key == "recently_added":
+            album_title = "Recently Added"
+            sid = _find_smart_album_id_by_name(repo, "Recently Added")
+            if sid is not None:
+                spec_kwargs["smart_album_id"] = sid
+            else:
+                spec_kwargs["smart_album_rules"] = json.dumps(
+                    {
+                        "match_mode": "all",
+                        "rules": [{"field": "date_added", "op": "in_relative", "value": "last_30_days"}],
+                        "sort_by": "added_at",
+                    }
+                )
+            spec_kwargs["sort_by"] = "added_at"
+        else:
+            return [], ""
+    else:
+        return [], ""
+
+    records = repo.query_media_records(FilterQuerySpec(**spec_kwargs))
+    eligible_ids = [
+        int(r.id)
+        for r in records
+        if not bool(getattr(r, "is_video", 0)) and not bool(getattr(r, "is_offline", 0))
+    ]
+    return eligible_ids, album_title
+
+
+def create_photo_movie_from_album(mw: Any, album_kind: str, album_ident: Any) -> list[int]:
+    """Resolve eligible still-photo media IDs for an album and open Photo Movie."""
+    eligible_ids, _album_title = _resolve_album_media_and_title(mw, album_kind, album_ident)
+    if not eligible_ids:
+        if hasattr(mw, "show_status_message"):
+            mw.show_status_message("No available still photos in this album for Photo Movie.", 4000)
+        return []
+    mw.open_photo_movie_dialog(media_ids=eligible_ids)
+    return eligible_ids

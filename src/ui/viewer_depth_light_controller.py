@@ -691,6 +691,67 @@ def reset_depth_light(self) -> None:
     self.recipe_changed.emit(self.current_recipe)
 
 
+def apply_quick_depth_light_preset(self, preset_key: str) -> str | None:
+    """Apply a 1-click Depth & Light preset (or reset depth/relight fields only) stackably.
+
+    Preserves ``recipe.effect``, ``effect_intensity``, tone, colour, and crop untouched.
+    """
+    from src.imaging.relight_presets import (
+        QUICK_DEPTH_LIGHT_PRESETS,
+        RELIGHT_LOOK_PRESETS,
+    )
+
+    if getattr(self, "current_is_video", False):
+        return None
+    if hasattr(self, "hydrate_saved_recipe_if_needed"):
+        self.hydrate_saved_recipe_if_needed()
+
+    key = str(preset_key or "").strip()
+    before = self.current_recipe.copy()
+    new_rec = self.current_recipe.copy()
+    status_label = ""
+
+    if key == "reset":
+        new_rec.depth_blur = 0.0
+        new_rec.bokeh_glow = 0.0
+        new_rec.depth_haze = 0.0
+        new_rec.depth_haze_warmth = 0.0
+        new_rec.relight_ambient_dim = 0.0
+        new_rec.relight_near = 0.0
+        new_rec.relight_far = 0.0
+        new_rec.warmth_near = 0.0
+        new_rec.warmth_far = 0.0
+        new_rec.virtual_lights = []
+        undo_label = "Reset Depth & Light"
+        status_label = "Reset Depth & Light"
+    elif key in QUICK_DEPTH_LIGHT_PRESETS:
+        label, fields = QUICK_DEPTH_LIGHT_PRESETS[key]
+        for field_name, val in fields.items():
+            setattr(new_rec, field_name, float(val))
+        undo_label = f"Depth & Light: {label}"
+        status_label = f"Applied {label}"
+    else:
+        matched = next((p for p in RELIGHT_LOOK_PRESETS if p.get("id") == key), None)
+        if matched is None:
+            return None
+        label = str(matched.get("name") or key)
+        new_rec.relight_ambient_dim = float(matched.get("ambient_dim", 0.0))
+        new_rec.virtual_lights = [dict(lt) for lt in (matched.get("lights") or [])[:3]]
+        undo_label = f"Studio Relight: {label}"
+        status_label = f"Applied {label}"
+
+    if new_rec != before:
+        cmd = RecipeUndoCommand(self, before, new_rec, undo_label)
+        self.undo_stack.push(cmd)
+    self.current_recipe = new_rec
+    self._render_current_recipe()
+    self._sync_virtual_light_gizmos()
+    self.recipe_changed.emit(self.current_recipe)
+    if hasattr(self, "_show_status"):
+        self._show_status(status_label, 3500)
+    return status_label
+
+
 def copy_subject_to_clipboard(self) -> bool:
     """
     Extracts the foreground subject with a transparent background (RGBA) using DepthAndMatteEngine

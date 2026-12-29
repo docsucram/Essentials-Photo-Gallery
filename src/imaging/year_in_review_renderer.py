@@ -288,19 +288,42 @@ def fit_cover(
         if len(b) == 4 and float(b[2]) > 0.001 and float(b[3]) > 0.001
     ]
     if valid_boxes:
-        ux1 = min(max(0.0, float(b[0])) for b in valid_boxes) * nw
-        uy1 = min(max(0.0, float(b[1])) for b in valid_boxes) * nh
-        ux2 = max(min(1.0, float(b[0]) + float(b[2])) for b in valid_boxes) * nw
-        uy2 = max(min(1.0, float(b[1]) + float(b[3])) for b in valid_boxes) * nh
-        face_cx = (ux1 + ux2) * 0.5
-        face_h = max(1.0, uy2 - uy1)
-        left = int(round(face_cx - tw * 0.5))
+        # Weight toward dominant foreground faces so tiny distant bystanders cannot pull the crop away.
+        areas = [max(1e-6, float(b[2]) * float(b[3])) for b in valid_boxes]
+        max_area = max(areas)
+        primary = [
+            (b, a) for b, a in zip(valid_boxes, areas)
+            if a >= max_area * 0.18
+        ] or list(zip(valid_boxes, areas))
+
+        total_w = sum(a for _b, a in primary)
+        w_cx = sum((max(0.0, float(b[0])) + float(b[2]) * 0.5) * a for b, a in primary) / total_w * nw
+        w_cy = sum((max(0.0, float(b[1])) + float(b[3]) * 0.5) * a for b, a in primary) / total_w * nh
+
+        ux1 = min(max(0.0, float(b[0])) for b, _a in primary) * nw
+        uy1 = min(max(0.0, float(b[1])) for b, _a in primary) * nh
+        ux2 = max(min(1.0, float(b[0]) + float(b[2])) for b, _a in primary) * nw
+        uy2 = max(min(1.0, float(b[1]) + float(b[3])) for b, _a in primary) * nh
+        max_face_h = max(1.0, max(float(b[3]) * nh for b, _a in primary))
+        union_w = max(1.0, ux2 - ux1)
+        union_h = max(1.0, uy2 - uy1)
+
+        if union_w <= tw * 0.92:
+            left = int(round((ux1 + ux2) * 0.5 - tw * 0.5))
+        else:
+            left = int(round(w_cx - tw * 0.5))
         left = max(0, min(nw - tw, left))
-        # Bias upward so foreheads and hair headroom above top-most face are preserved.
-        headroom = max(th * 0.18, face_h * 0.55)
-        top = int(round(uy1 - headroom))
-        if top + th < uy2:
-            top = int(round((uy1 + uy2) * 0.5 - th * 0.42))
+
+        # Preserve hair/forehead headroom when faces fit; split margin cleanly for tight groups;
+        # center on the area-weighted centroid when faces span more than the crop height.
+        headroom = max(th * 0.14, max_face_h * 0.45)
+        if union_h + headroom <= th:
+            top = int(round(uy1 - headroom))
+        elif union_h <= th * 0.94:
+            slack = max(0.0, th - union_h)
+            top = int(round(uy1 - slack * 0.60))
+        else:
+            top = int(round(w_cy - th * 0.44))
         top = max(0, min(nh - th, top))
     else:
         left = max(0, (nw - tw) // 2)

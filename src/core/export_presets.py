@@ -16,6 +16,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from src.utils.export_metadata import (
+    EXPORT_META_FILE_ONLY,
+    EXPORT_META_STRIP_ALL,
+    normalize_export_metadata_mode,
+)
 from src.utils.paths import get_app_data_dir
 
 ExportMode = Literal["long_edge", "exact", "percent"]
@@ -47,6 +52,8 @@ class ExportPreset:
     out_format: ExportFormat = "same"
     quality: int = 90
     strip_metadata: bool = False
+    metadata_mode: str = EXPORT_META_FILE_ONLY
+    include_people_metadata: bool = False
     naming_pattern: str = "auto"
     dest_folder: str = ""
     naming_case: str = "keep"
@@ -56,6 +63,18 @@ class ExportPreset:
     naming_seq_start: int = 1
     naming_seq_digits: int = 3
     zip_output: bool = False
+
+    def __post_init__(self) -> None:
+        raw_mode = self.metadata_mode
+        if raw_mode == EXPORT_META_FILE_ONLY and self.strip_metadata:
+            norm_mode = EXPORT_META_STRIP_ALL
+        else:
+            norm_mode = normalize_export_metadata_mode(
+                raw_mode, strip_metadata=self.strip_metadata
+            )
+        object.__setattr__(self, "metadata_mode", norm_mode)
+        object.__setattr__(self, "strip_metadata", norm_mode == EXPORT_META_STRIP_ALL)
+        object.__setattr__(self, "include_people_metadata", bool(self.include_people_metadata))
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this preset to a plain JSON-compatible dictionary."""
@@ -79,6 +98,8 @@ BUILTIN_EXPORT_PRESETS: tuple[ExportPreset, ...] = (
         out_format="same",
         quality=90,
         strip_metadata=False,
+        metadata_mode=EXPORT_META_FILE_ONLY,
+        include_people_metadata=False,
         naming_pattern="auto",
         dest_folder="",
     ),
@@ -98,6 +119,8 @@ BUILTIN_EXPORT_PRESETS: tuple[ExportPreset, ...] = (
         out_format="jpeg",
         quality=85,
         strip_metadata=True,
+        metadata_mode=EXPORT_META_STRIP_ALL,
+        include_people_metadata=False,
         naming_pattern="{stem}_web",
         dest_folder="",
     ),
@@ -117,6 +140,8 @@ BUILTIN_EXPORT_PRESETS: tuple[ExportPreset, ...] = (
         out_format="jpeg",
         quality=82,
         strip_metadata=True,
+        metadata_mode=EXPORT_META_STRIP_ALL,
+        include_people_metadata=False,
         naming_pattern="{stem}_1024px",
         dest_folder="",
     ),
@@ -136,6 +161,8 @@ BUILTIN_EXPORT_PRESETS: tuple[ExportPreset, ...] = (
         out_format="jpeg",
         quality=92,
         strip_metadata=False,
+        metadata_mode=EXPORT_META_FILE_ONLY,
+        include_people_metadata=False,
         naming_pattern="{stem}_export",
         dest_folder="",
     ),
@@ -190,6 +217,12 @@ def _preset_from_dict(item: dict[str, Any], *, force_user: bool = True) -> Expor
     naming_replace = str(item.get("naming_replace") or "")
     naming_seq_start = _coerce_int(item.get("naming_seq_start", 1), 1, minimum=0, maximum=999999)
     naming_seq_digits = _coerce_int(item.get("naming_seq_digits", 3), 3, minimum=1, maximum=8)
+    raw_meta_mode = item.get("metadata_mode")
+    raw_strip = bool(item.get("strip_metadata", False))
+    meta_mode = normalize_export_metadata_mode(
+        raw_meta_mode if raw_meta_mode is not None else None,
+        strip_metadata=raw_strip,
+    )
     return ExportPreset(
         id=raw_id,
         name=name,
@@ -205,7 +238,9 @@ def _preset_from_dict(item: dict[str, Any], *, force_user: bool = True) -> Expor
         no_upscale=bool(item.get("no_upscale", True)),
         out_format=out_format,
         quality=quality,
-        strip_metadata=bool(item.get("strip_metadata", False)),
+        strip_metadata=(meta_mode == EXPORT_META_STRIP_ALL),
+        metadata_mode=meta_mode,
+        include_people_metadata=bool(item.get("include_people_metadata", False)),
         naming_pattern=naming_pattern,
         dest_folder=dest_folder,
         naming_case=naming_case,
@@ -280,6 +315,10 @@ def save_user_export_preset(
         existing_by_name = next((p for p in presets if p.name.lower() == clean_name.lower()), None)
         raw_id = existing_by_name.id if existing_by_name is not None else f"{_slugify_id(clean_name)}_{uuid.uuid4().hex[:6]}"
 
+    eff_meta_mode = normalize_export_metadata_mode(
+        getattr(preset, "metadata_mode", None),
+        strip_metadata=bool(preset.strip_metadata),
+    )
     saved = ExportPreset(
         id=raw_id,
         name=clean_name,
@@ -295,7 +334,9 @@ def save_user_export_preset(
         no_upscale=bool(preset.no_upscale),
         out_format=preset.out_format if preset.out_format in _VALID_FORMATS else "same",
         quality=_coerce_int(preset.quality, 90, minimum=1, maximum=100),
-        strip_metadata=bool(preset.strip_metadata),
+        strip_metadata=(eff_meta_mode == EXPORT_META_STRIP_ALL),
+        metadata_mode=eff_meta_mode,
+        include_people_metadata=bool(getattr(preset, "include_people_metadata", False)),
         naming_pattern=str(preset.naming_pattern or "auto").strip() or "auto",
         dest_folder=str(preset.dest_folder or "").strip(),
         naming_case=str(getattr(preset, "naming_case", "keep") or "keep"),

@@ -20,10 +20,12 @@ if (project_root / "RELEASES.md").is_file():
     datas.append((str(project_root / "RELEASES.md"), "."))
 _models_dir = project_root / "models"
 if _models_dir.exists():
-    # Bundle lightweight core models (e.g. u2netp.onnx); keep optional 208 MB LaMa ONNX
-    # weights out of the installer so users can download them on demand to AppData.
+    # Bundle lightweight core models (e.g. u2netp.onnx); keep optional large ONNX
+    # weights (LaMa, Depth Anything V2, MiDaS) out of the installer so users can
+    # download them on demand to AppData.
     for _mfile in _models_dir.iterdir():
-        if _mfile.is_file() and not _mfile.name.lower().startswith("lama"):
+        _mlow = _mfile.name.lower()
+        if _mfile.is_file() and not _mlow.startswith(("lama", "depth_anything", "midas")):
             datas.append((str(_mfile), "models"))
 
 # 2. Collect library data files & binaries
@@ -86,6 +88,7 @@ hiddenimports = [
     "onnxruntime",
 
     # Next-Gen Image Codecs (HEIF, JPEG XL; AVIF is built into Pillow 13+)
+    "PIL.AvifImagePlugin",
     "pillow_heif",
     "pillow_jxl",
     "pillow_jxl.JpegXLImagePlugin",

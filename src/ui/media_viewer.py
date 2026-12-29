@@ -1011,11 +1011,28 @@ class SingleMediaViewer(QWidget):
                     tb.setGeometry(max(10, (gw - sh.width()) // 2), 12, sh.width(), sh.height())
         self._position_tag_someone_popup()
         self._position_adjust_toolbar()
+        from src.ui.media_viewer_theme import position_hdr_badge
+        position_hdr_badge(self)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        mode = getattr(self, "current_zoom_mode", "fit")
+        if (
+            not getattr(self, "current_is_video", False)
+            and not self.is_zoom_locked()
+            and hasattr(self, "pixmap_item")
+            and self.pixmap_item is not None
+            and not self.pixmap_item.pixmap().isNull()
+        ):
+            if mode == "fit":
+                self.fit_to_window()
+            elif mode == "fit_window":
+                self.set_zoom_mode("fit_window")
+            elif mode == "fill":
+                self.set_zoom_mode("fill")
         self._position_floating_toolbars()
         self._update_filmstrip_toggle()
+        self._update_zoom_minimap()
         hud = getattr(self, "_cull_flash_hud", None)
         if hud is not None:
             hud.recenter()
@@ -1167,6 +1184,12 @@ class SingleMediaViewer(QWidget):
         scene_vis = self.graphics_view.mapToScene(vp.rect()).boundingRect()
         img_rect = self.pixmap_item.sceneBoundingRect()
         if img_rect.width() <= 0 or img_rect.height() <= 0:
+            mm.hide()
+            return
+        t = self.graphics_view.transform()
+        mapped_w = img_rect.width() * abs(t.m11())
+        mapped_h = img_rect.height() * abs(t.m22())
+        if mapped_w <= vp.width() + 2.0 and mapped_h <= vp.height() + 2.0:
             mm.hide()
             return
         x0 = max(0.0, (scene_vis.left() - img_rect.left()) / img_rect.width())
@@ -1505,6 +1528,9 @@ class SingleMediaViewer(QWidget):
         self.current_file_path = Path(file_path)
         self.current_is_video = bool(is_video)
         self.is_offline_preview = False
+        self.is_ultra_hdr = False
+        if hasattr(self, "lbl_hdr_badge") and self.lbl_hdr_badge is not None:
+            self.lbl_hdr_badge.hide()
         if hasattr(self, "_offline_pill") and self._offline_pill is not None:
             self._offline_pill.hide()
         self.set_split_compare_enabled(False)
@@ -1590,6 +1616,8 @@ class SingleMediaViewer(QWidget):
         # Draw face regions strictly for static images (is_video == 0)
         if not self.current_is_video:
             self.render_face_regions(people_regions or [])
+        from src.ui.media_viewer_theme import update_hdr_badge_for_media
+        update_hdr_badge_for_media(self)
         self.update_revert_state()
         return True
 
@@ -1668,7 +1696,8 @@ class SingleMediaViewer(QWidget):
             self.scene.crop_rect_item.set_image_rect(rect)
         mode = getattr(self, "current_zoom_mode", "fit")
         if mode in ("fit", "fit_window"):
-            self.graphics_view.fitInView(self.pixmap_item, Qt.KeepAspectRatio)
+            self.graphics_view.fit_in_view_with_zoom(allow_upscale=(mode == "fit_window"))
+            self._update_zoom_minimap()
         else:
             self.graphics_view.centerOn(self.pixmap_item)
 
@@ -1792,8 +1821,10 @@ class SingleMediaViewer(QWidget):
         if hasattr(self, "_split_curtain_overlay"): self._split_curtain_overlay.set_dark_mode(tok.is_dark)
         if hasattr(self, "_alpha_backdrop_item") and self._alpha_backdrop_item is not None:
             self._alpha_backdrop_item.setBrush(self._make_checkerboard_brush(tok.is_dark))
-        self.video_container.setStyleSheet(f"background-color: {bg_col}; border: none;")
-        self.video_widget.setStyleSheet(f"background-color: {bg_col}; border: none;")
+        self.video_container.setObjectName(self.video_container.objectName() or 'MediaViewer_video_container')
+        self.video_container.setStyleSheet("QWidget#" + self.video_container.objectName() + " { " + (f"background-color: {bg_col}; border: none;") + " }")
+        self.video_widget.setObjectName(self.video_widget.objectName() or 'MediaViewer_video_widget')
+        self.video_widget.setStyleSheet("QWidget#" + self.video_widget.objectName() + " { " + (f"background-color: {bg_col}; border: none;") + " }")
         pal = self.video_widget.palette()
         pal.setColor(QPalette.Window, QColor(bg_col))
         self.video_widget.setPalette(pal)
@@ -1809,6 +1840,9 @@ class SingleMediaViewer(QWidget):
             self.markup_toolbar.set_dark_mode(tok.is_dark)
         if hasattr(self, "_offline_pill") and self._offline_pill is not None:
             self._style_offline_pill(tok)
+        if hasattr(self, "lbl_hdr_badge") and self.lbl_hdr_badge is not None:
+            from src.ui.media_viewer_theme import style_hdr_badge
+            style_hdr_badge(self, tok)
         if hasattr(self, "video_transport"):
             transport_ss, time_ss = video_transport_qss(tok)
             self.video_transport.setStyleSheet(transport_ss)
@@ -1852,6 +1886,9 @@ class SingleMediaViewer(QWidget):
         self.current_file_path = Path(file_path)
         self.current_is_video = bool(is_video)
         self.is_offline_preview = True
+        self.is_ultra_hdr = False
+        if hasattr(self, "lbl_hdr_badge") and self.lbl_hdr_badge is not None:
+            self.lbl_hdr_badge.hide()
         self.set_split_compare_enabled(False)
         self._reset_viewer_modes_for_new_media(people_regions, is_video=is_video)
         self.release_video_source()
@@ -1886,12 +1923,40 @@ class SingleMediaViewer(QWidget):
     def _on_custom_zoom_set(self) -> None:
         self.current_zoom_mode = "custom"
 
+    def compute_fit_scale(self, *, allow_upscale: bool = False) -> float:
+        """Return the true Fit-to-Window scale from logical image dims and viewport size."""
+        sr = self.scene.sceneRect() if hasattr(self, "scene") else QRectF()
+        img_w = float(sr.width())
+        img_h = float(sr.height())
+        if img_w <= 0.0 or img_h <= 0.0:
+            log_sz = getattr(self, "_logical_image_size", None)
+            if log_sz and log_sz[0] > 0 and log_sz[1] > 0:
+                img_w, img_h = float(log_sz[0]), float(log_sz[1])
+            elif self.pixmap_item is not None and not self.pixmap_item.pixmap().isNull():
+                br = self.pixmap_item.sceneBoundingRect()
+                img_w, img_h = float(br.width()), float(br.height())
+        if img_w <= 0.0 or img_h <= 0.0:
+            return 1.0
+        vp = self.graphics_view.viewport().size()
+        vp_w = float(vp.width())
+        vp_h = float(vp.height())
+        if vp_w <= 0.0 or vp_h <= 0.0:
+            return 1.0
+        scale = min(vp_w / img_w, vp_h / img_h)
+        return scale if allow_upscale else min(1.0, scale)
+
+    def fit_to_window(self) -> None:
+        """Fit the full image inside the viewport (capped at 1:1 for small images)."""
+        self.set_zoom_mode("fit")
+
     def set_zoom_mode(self, mode: Literal["fit", "fit_window", "fill", "100", "custom"]) -> None:
         self.current_zoom_mode = mode
         if mode == "fit":
             self.graphics_view.fit_in_view_with_zoom(allow_upscale=False)
+            self._update_zoom_minimap()
         elif mode == "fit_window":
             self.graphics_view.fit_in_view_with_zoom(allow_upscale=True)
+            self._update_zoom_minimap()
         elif mode == "fill":
             self.graphics_view.fill_in_view_with_zoom()
         elif mode == "100":
@@ -1908,6 +1973,11 @@ class SingleMediaViewer(QWidget):
         self.graphics_view.zoom(1.25)
 
     def zoom_out(self) -> None:
+        fit_scale = self.compute_fit_scale()
+        cur_zoom = float(getattr(self.graphics_view, "zoom_level", 1.0) or 1.0)
+        if cur_zoom * 0.8 <= fit_scale * 1.005:
+            self.fit_to_window()
+            return
         self.current_zoom_mode = "custom"
         self.graphics_view.zoom(0.8)
 
@@ -2888,6 +2958,11 @@ class SingleMediaViewer(QWidget):
     def reset_depth_light(self) -> None:
         from src.ui.viewer_depth_light_controller import reset_depth_light
         return reset_depth_light(self)
+
+    def apply_quick_depth_light_preset(self, preset_key: str) -> str | None:
+        from src.ui.viewer_depth_light_controller import apply_quick_depth_light_preset
+        return apply_quick_depth_light_preset(self, preset_key)
+
     def copy_subject_to_clipboard(self) -> bool:
         from src.ui.viewer_depth_light_controller import copy_subject_to_clipboard
         return copy_subject_to_clipboard(self)

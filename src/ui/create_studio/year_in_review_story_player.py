@@ -17,17 +17,21 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetrics,
+    QIcon,
     QImage,
     QKeyEvent,
     QKeySequence,
     QLinearGradient,
     QPainter,
     QPainterPath,
+    QPen,
     QPixmap,
+    QPolygonF,
     QRadialGradient,
     QShortcut,
 )
@@ -56,6 +60,82 @@ _ASPECT_RATIOS: dict[str, tuple[float, float]] = {
 _TRANS_S = 0.45
 _OPEN_FADE_S = 0.50
 _CLOSE_FADE_S = 0.45
+
+
+def make_story_hud_icon(kind: str, color: str = "#F8FAFC", size: int = 16) -> QIcon:
+    """Draw a crisp 2x HiDPI vector icon for story player HUD controls."""
+    dpr = 2.0
+    px = max(16, int(round(size * dpr)))
+    pm = QPixmap(px, px)
+    pm.fill(Qt.GlobalColor.transparent)
+    pm.setDevicePixelRatio(dpr)
+
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    s = float(size)
+    col = QColor(color)
+    stroke = QPen(col, max(1.4, s * 0.115))
+    stroke.setCapStyle(Qt.PenCapStyle.RoundCap)
+    stroke.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+
+    if kind == "prev":
+        p.setPen(stroke)
+        p.drawPolyline(QPolygonF([QPointF(s * 0.62, s * 0.22), QPointF(s * 0.34, s * 0.50), QPointF(s * 0.62, s * 0.78)]))
+    elif kind == "next":
+        p.setPen(stroke)
+        p.drawPolyline(QPolygonF([QPointF(s * 0.38, s * 0.22), QPointF(s * 0.66, s * 0.50), QPointF(s * 0.38, s * 0.78)]))
+    elif kind == "play":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        p.drawPolygon(QPolygonF([QPointF(s * 0.30, s * 0.18), QPointF(s * 0.80, s * 0.50), QPointF(s * 0.30, s * 0.82)]))
+    elif kind == "pause":
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        bw = s * 0.20
+        p.drawRoundedRect(QRectF(s * 0.24, s * 0.20, bw, s * 0.60), 1.2, 1.2)
+        p.drawRoundedRect(QRectF(s * 0.56, s * 0.20, bw, s * 0.60), 1.2, 1.2)
+    elif kind in ("sound_on", "sound_off"):
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(col)
+        p.drawPolygon(
+            QPolygonF(
+                [
+                    QPointF(s * 0.14, s * 0.38),
+                    QPointF(s * 0.32, s * 0.38),
+                    QPointF(s * 0.52, s * 0.20),
+                    QPointF(s * 0.52, s * 0.80),
+                    QPointF(s * 0.32, s * 0.62),
+                    QPointF(s * 0.14, s * 0.62),
+                ]
+            )
+        )
+        p.setPen(stroke)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if kind == "sound_on":
+            p.drawArc(QRectF(s * 0.44, s * 0.33, s * 0.26, s * 0.34), -55 * 16, 110 * 16)
+            p.drawArc(QRectF(s * 0.42, s * 0.20, s * 0.44, s * 0.60), -52 * 16, 104 * 16)
+        else:
+            p.drawLine(QPointF(s * 0.64, s * 0.36), QPointF(s * 0.88, s * 0.64))
+            p.drawLine(QPointF(s * 0.88, s * 0.36), QPointF(s * 0.64, s * 0.64))
+    elif kind == "fullscreen":
+        p.setPen(stroke)
+        m = s * 0.18
+        ln = s * 0.22
+        p.drawPolyline(QPolygonF([QPointF(m, m + ln), QPointF(m, m), QPointF(m + ln, m)]))
+        p.drawPolyline(QPolygonF([QPointF(s - m - ln, m), QPointF(s - m, m), QPointF(s - m, m + ln)]))
+        p.drawPolyline(QPolygonF([QPointF(m, s - m - ln), QPointF(m, s - m), QPointF(m + ln, s - m)]))
+        p.drawPolyline(QPolygonF([QPointF(s - m - ln, s - m), QPointF(s - m, s - m), QPointF(s - m, s - m - ln)]))
+    elif kind == "exit_fullscreen":
+        p.setPen(stroke)
+        a = s * 0.16
+        b = s * 0.38
+        p.drawPolyline(QPolygonF([QPointF(a, b), QPointF(b, b), QPointF(b, a)]))
+        p.drawPolyline(QPolygonF([QPointF(s - b, a), QPointF(s - b, b), QPointF(s - a, b)]))
+        p.drawPolyline(QPolygonF([QPointF(a, s - b), QPointF(b, s - b), QPointF(b, s - a)]))
+        p.drawPolyline(QPolygonF([QPointF(s - b, s - a), QPointF(s - b, s - b), QPointF(s - a, s - b)]))
+
+    p.end()
+    return QIcon(pm)
 
 
 def _clamp01(t: float) -> float:
@@ -196,46 +276,53 @@ class YearInReviewStoryPlayer(QWidget):
         self._hud = QFrame(self)
         self._hud.setObjectName("StoryHudPill")
         self._hud.setStyleSheet(
-            "QFrame#StoryHudPill { background-color: rgba(12, 16, 26, 224); "
-            "border: 1px solid rgba(255, 255, 255, 46); border-radius: 19px; }"
+            "QFrame#StoryHudPill { background-color: rgba(12, 16, 26, 226); "
+            "border: 1px solid rgba(255, 255, 255, 48); border-radius: 19px; }"
             "QFrame#StoryHudPill QPushButton { background-color: rgba(30, 41, 59, 214); "
-            "color: #F8FAFC; border: 1px solid rgba(255, 255, 255, 48); border-radius: 13px; "
-            "padding: 4px 10px; font-size: 9pt; font-weight: 600; }"
+            "color: #F8FAFC; border: 1px solid rgba(255, 255, 255, 44); border-radius: 14px; "
+            "padding: 0px; }"
             "QFrame#StoryHudPill QPushButton:hover { background-color: #2563EB; border-color: #60A5FA; }"
             "QFrame#StoryHudPill QLabel { color: #F8FAFC; background: transparent; border: none; "
             "font-size: 9pt; font-weight: 600; padding: 0 6px; }"
         )
         hl = QHBoxLayout(self._hud)
-        hl.setContentsMargins(9, 5, 9, 5)
-        hl.setSpacing(6)
+        hl.setContentsMargins(7, 5, 7, 5)
+        hl.setSpacing(5)
 
-        self.btn_prev = QPushButton("‹ Prev", self._hud)
-        self.btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
+        def _make_hud_btn(icon_kind: str, tip: str) -> QPushButton:
+            b = QPushButton("", self._hud)
+            b.setFixedSize(28, 28)
+            b.setIcon(make_story_hud_icon(icon_kind, "#F8FAFC", 15))
+            b.setIconSize(QSize(15, 15))
+            b.setToolTip(tip)
+            b.setAccessibleName(tip)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            return b
+
+        self.btn_prev = _make_hud_btn("prev", "Previous slide (Left Arrow)")
         self.btn_prev.clicked.connect(lambda: self.step(-1))
         hl.addWidget(self.btn_prev)
 
-        self.btn_play = QPushButton("Pause", self._hud)
-        self.btn_play.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_play = _make_hud_btn("pause", "Pause (Space)")
         self.btn_play.clicked.connect(self.toggle_pause)
         hl.addWidget(self.btn_play)
 
-        self.btn_next = QPushButton("Next ›", self._hud)
-        self.btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_next = _make_hud_btn("next", "Next slide (Right Arrow)")
         self.btn_next.clicked.connect(lambda: self.step(1))
         hl.addWidget(self.btn_next)
 
+        self._raw_info_text = ""
         self.lbl_info = QLabel("", self._hud)
         hl.addWidget(self.lbl_info)
 
-        self.btn_mute = QPushButton("Sound On", self._hud)
-        self.btn_mute.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_mute = _make_hud_btn("sound_on", "Mute (M)")
         self.btn_mute.clicked.connect(self.toggle_mute)
         self.btn_mute.hide()
         hl.addWidget(self.btn_mute)
 
-        fs_label = "Exit FS" if self._is_fullscreen else "Fullscreen"
-        self.btn_fs = QPushButton(fs_label, self._hud)
-        self.btn_fs.setCursor(Qt.CursorShape.PointingHandCursor)
+        fs_kind = "exit_fullscreen" if self._is_fullscreen else "fullscreen"
+        fs_tip = "Exit Fullscreen (Esc / F)" if self._is_fullscreen else "Fullscreen (F)"
+        self.btn_fs = _make_hud_btn(fs_kind, fs_tip)
         self.btn_fs.clicked.connect(self._on_fs_clicked)
         hl.addWidget(self.btn_fs)
         self._hud.hide()
@@ -288,6 +375,18 @@ class YearInReviewStoryPlayer(QWidget):
             return self._scenes[self._index]["id"]
         return ""
 
+    def _sync_play_btn(self) -> None:
+        self.btn_play.setIcon(make_story_hud_icon("play" if self._paused else "pause", "#F8FAFC", 15))
+        tip = "Play (Space)" if self._paused else "Pause (Space)"
+        self.btn_play.setToolTip(tip)
+        self.btn_play.setAccessibleName(tip)
+
+    def _sync_mute_btn(self) -> None:
+        self.btn_mute.setIcon(make_story_hud_icon("sound_off" if self._muted else "sound_on", "#F8FAFC", 15))
+        tip = "Unmute (M)" if self._muted else "Mute (M)"
+        self.btn_mute.setToolTip(tip)
+        self.btn_mute.setAccessibleName(tip)
+
     def set_scenes(
         self,
         scenes: list[dict[str, Any]],
@@ -326,7 +425,7 @@ class YearInReviewStoryPlayer(QWidget):
         self._in_transition = False
         self._open_fade_s = 0.0
         self._paused = not bool(auto_play)
-        self.btn_play.setText("Play" if self._paused else "Pause")
+        self._sync_play_btn()
         self._replay.hide()
         self._layout_overlays()
         self.go_to(self._initial_index, transition=False)
@@ -352,7 +451,8 @@ class YearInReviewStoryPlayer(QWidget):
         self._last_tick_mono = time.monotonic()
 
         sc = self._scenes[self._index]
-        self.lbl_info.setText(f"{self._index + 1} / {len(self._scenes)} — {sc['title']}")
+        self._raw_info_text = f"{self._index + 1} / {len(self._scenes)} — {sc['title']}"
+        self.lbl_info.setText(self._raw_info_text)
         self._layout_overlays()
         self._show_hud()
         self.slide_changed.emit(sc["id"])
@@ -369,7 +469,7 @@ class YearInReviewStoryPlayer(QWidget):
 
     def set_paused(self, paused: bool) -> None:
         self._paused = bool(paused)
-        self.btn_play.setText("Play" if self._paused else "Pause")
+        self._sync_play_btn()
         if self._paused:
             self._tick_timer.stop()
             self._last_tick_mono = None
@@ -392,7 +492,7 @@ class YearInReviewStoryPlayer(QWidget):
         self._paused = False
         self._ended = False
         self._open_fade_s = 0.0
-        self.btn_play.setText("Pause")
+        self._sync_play_btn()
         self._rewind_audio()
         self.go_to(0, transition=False)
 
@@ -422,7 +522,7 @@ class YearInReviewStoryPlayer(QWidget):
                 self._music_player.setLoops(QMediaPlayer.Loops.Infinite)
             self._audio_output.setVolume(0.0 if self._muted else 0.72)
             self._music_player.setSource(QUrl.fromLocalFile(str(new_path.resolve())))
-            self.btn_mute.setText("Muted" if self._muted else "Sound On")
+            self._sync_mute_btn()
             self.btn_mute.show()
             self._layout_overlays()
             if not self._paused and not self._ended and self._scenes:
@@ -436,7 +536,7 @@ class YearInReviewStoryPlayer(QWidget):
         self._muted = not self._muted
         if self._audio_output is not None:
             self._audio_output.setVolume(0.0 if self._muted else 0.72)
-        self.btn_mute.setText("Muted" if self._muted else "Sound On")
+        self._sync_mute_btn()
 
     def cleanup(self) -> None:
         self._tick_timer.stop()
@@ -561,11 +661,27 @@ class YearInReviewStoryPlayer(QWidget):
         self._stage_rect = self._compute_stage_rect()
         sr = self._stage_rect
         self._replay.setGeometry(int(round(sr.x())), int(round(sr.y())), int(round(sr.width())), int(round(sr.height())))
+
+        n_vis_btns = 4 + (0 if self.btn_mute.isHidden() else 1)
+        buttons_w = 14 + n_vis_btns * 28 + (n_vis_btns - 1) * 5
+        avail_info_w = max(0, int(sr.width()) - 28 - buttons_w)
+        if self._scenes and avail_info_w >= 110:
+            fm = QFontMetrics(self.lbl_info.font())
+            cap_w = min(230, avail_info_w)
+            elided = fm.elidedText(self._raw_info_text, Qt.TextElideMode.ElideRight, max(40, cap_w - 14))
+            self.lbl_info.setText(elided)
+            self.lbl_info.show()
+        elif self._scenes and avail_info_w >= 46:
+            self.lbl_info.setText(f"{self._index + 1}/{len(self._scenes)}")
+            self.lbl_info.show()
+        else:
+            self.lbl_info.hide()
+
         self._hud.adjustSize()
-        hw = min(int(sr.width() - 24), self._hud.sizeHint().width())
-        hh = self._hud.sizeHint().height()
+        hw = min(max(buttons_w, int(sr.width() - 16)), self._hud.sizeHint().width())
+        hh = max(38, self._hud.sizeHint().height())
         hx = int(round(sr.center().x() - hw * 0.5))
-        hy = int(round(sr.bottom() - hh - 32))
+        hy = int(round(sr.bottom() - hh - 28))
         self._hud.setGeometry(hx, hy, hw, hh)
 
     def _on_tick(self) -> None:

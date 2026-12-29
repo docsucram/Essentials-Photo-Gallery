@@ -105,16 +105,12 @@ def _apply_dialog_dark_titlebar(dlg: QWidget, is_dark: bool) -> None:
 def _find_companions(file_path: Path) -> list[tuple[Path, str]]:
     """
     Find companion files that must move with ``file_path``:
-    - ``<stem>.xmp`` and ``<stem><ext>.xmp``
+    - External sidecars (``.xmp``, ``.dop``, ``.pp3``, ``.arp``, ``.gcd``)
     - ``<folder>/.OriginalFiles/<filename>``
     """
-    companions: list[tuple[Path, str]] = []
-    ext_xmp = file_path.with_suffix(file_path.suffix + ".xmp")
-    if ext_xmp.is_file():
-        companions.append((ext_xmp, "ext_xmp"))
-    stem_xmp = file_path.with_suffix(".xmp")
-    if stem_xmp.is_file() and stem_xmp != ext_xmp:
-        companions.append((stem_xmp, "stem_xmp"))
+    from src.utils.sidecars import find_sidecar_companions
+
+    companions: list[tuple[Path, str]] = find_sidecar_companions(file_path)
     backup = file_path.parent / ".OriginalFiles" / file_path.name
     if backup.is_file():
         companions.append((backup, "backup"))
@@ -122,11 +118,11 @@ def _find_companions(file_path: Path) -> list[tuple[Path, str]]:
 
 
 def _companion_target(new_file_path: Path, kind: str) -> Path:
-    if kind == "ext_xmp":
-        return new_file_path.with_suffix(new_file_path.suffix + ".xmp")
-    if kind == "stem_xmp":
-        return new_file_path.with_suffix(".xmp")
-    return new_file_path.parent / ".OriginalFiles" / new_file_path.name
+    if kind == "backup":
+        return new_file_path.parent / ".OriginalFiles" / new_file_path.name
+    from src.utils.sidecars import sidecar_target_path
+
+    return sidecar_target_path(new_file_path, kind)
 
 
 def build_batch_rename_plan(
@@ -566,7 +562,8 @@ class BatchRenameDialog(QDialog):
         scroll.setMinimumWidth(390)
         scroll.setMaximumWidth(450)
         scroll_inner = QWidget()
-        scroll_inner.setStyleSheet("background: transparent;")
+        scroll_inner.setObjectName(scroll_inner.objectName() or 'BatchRenameDialog_scroll_inner')
+        scroll_inner.setStyleSheet("QWidget#" + scroll_inner.objectName() + " { " + ("background: transparent;") + " }")
         left = QVBoxLayout(scroll_inner)
         left.setContentsMargins(0, 0, 6, 0)
         left.setSpacing(10)

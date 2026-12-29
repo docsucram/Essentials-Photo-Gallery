@@ -62,6 +62,70 @@ def _ensure_tag_id(catalog_repo: Any, tag_name: str) -> int | None:
     return None
 
 
+def _lookup_folder_id_by_path(conn: Any, folder_path: Path) -> int | None:
+    norm = os.path.normpath(str(folder_path))
+    row = conn.execute(
+        "SELECT id FROM folders WHERE LOWER(REPLACE(path, '/', '\\')) = LOWER(REPLACE(?, '/', '\\')) LIMIT 1;",
+        (norm,),
+    ).fetchone()
+    return int(row[0]) if row is not None else None
+
+
+def _ensure_folder_chain(
+    catalog_repo: Any,
+    dest_dir: Path,
+    *,
+    allow_new_root: bool = True,
+) -> int | None:
+    """
+    Returns the `folders.id` for `dest_dir`, nesting it under its nearest existing
+    ancestor folder in `catalog.db` when present (so subfolders of existing gallery
+    folders never appear as detached roots). When `dest_dir` is outside all existing
+    gallery folders and `allow_new_root` is False, returns None without adding it.
+    """
+    engine = catalog_repo.engine
+    with engine.write_lock:
+        conn = engine.catalog_conn()
+        existing_id = _lookup_folder_id_by_path(conn, dest_dir)
+        if existing_id is not None:
+            return existing_id
+
+        # Walk ancestors to find the nearest already-included parent folder
+        ancestors_to_create: list[Path] = [dest_dir]
+        ancestor_id: int | None = None
+        cur = dest_dir.parent
+        while cur != cur.parent:
+            found_id = _lookup_folder_id_by_path(conn, cur)
+            if found_id is not None:
+                ancestor_id = found_id
+                break
+            ancestors_to_create.append(cur)
+            cur = cur.parent
+
+    if ancestor_id is not None:
+        parent_id: int | None = ancestor_id
+        for seg_path in reversed(ancestors_to_create):
+            seg_norm = os.path.normpath(str(seg_path))
+            try:
+                seg_mtime = int(seg_path.stat().st_mtime)
+            except OSError:
+                seg_mtime = 0
+            parent_id = catalog_repo.upsert_folder(
+                seg_norm, seg_path.name or seg_norm, parent_id, seg_mtime
+            )
+        return parent_id
+
+    if not allow_new_root:
+        return None
+
+    dest_norm = os.path.normpath(str(dest_dir))
+    try:
+        d_mtime = int(dest_dir.stat().st_mtime)
+    except OSError:
+        d_mtime = 0
+    return catalog_repo.upsert_folder(dest_norm, dest_dir.name or dest_norm, None, d_mtime)
+
+
 def ingest_imported_entries(
     catalog_repo: Any,
     imported_entries: Sequence[tuple[Path, ImportPlanEntry]],
@@ -80,10 +144,11 @@ def ingest_imported_entries(
     author_opt = str(opts.get("author") or "").strip()
     album_id_opt = opts.get("album_id")
     new_album_name = str(opts.get("new_album_name") or "").strip()
+    add_to_gallery = bool(opts.get("add_to_gallery", True))
     preset_recipe_json = _build_recipe_json_for_preset(opts.get("preset"))
 
     engine = catalog_repo.engine
-    folder_id_cache: dict[str, int] = {}
+    folder_id_cache: dict[str, int | None] = {}
     ingested_ids: list[int] = []
 
     for dest_path, entry in imported_entries:
@@ -98,14 +163,13 @@ def ingest_imported_entries(
         parent = dest_path.parent
         parent_norm = os.path.normpath(str(parent))
         folder_key = os.path.normcase(parent_norm)
-        folder_id = folder_id_cache.get(folder_key)
+        if folder_key not in folder_id_cache:
+            folder_id_cache[folder_key] = _ensure_folder_chain(
+                catalog_repo, parent, allow_new_root=add_to_gallery
+            )
+        folder_id = folder_id_cache[folder_key]
         if folder_id is None:
-            try:
-                p_mtime = int(parent.stat().st_mtime)
-            except OSError:
-                p_mtime = 0
-            folder_id = catalog_repo.upsert_folder(parent_norm, parent.name or parent_norm, None, p_mtime)
-            folder_id_cache[folder_key] = folder_id
+            continue
 
         ext = dest_path.suffix.lower()
         is_video = ext in SUPPORTED_VIDEO_EXTS
@@ -202,6 +266,18 @@ def ingest_imported_entries(
                 (media_id, str(dest_path)),
             )
             conn.commit()
+
+        # Ingest any existing XMP hierarchical tags and face/people regions read from sidecars/embedded XMP
+        h_tags = meta.get("hierarchical_tags") or ()
+        people_list = meta.get("people") or ()
+        if h_tags or people_list:
+            try:
+                from src.workers.scanner_thumb_worker import _assign_tags_and_people_for_media
+
+                _assign_tags_and_people_for_media(catalog_repo, media_id, h_tags, people_list)
+            except Exception as exc:
+                logger.debug("Failed ingesting XMP tags/people for %s: %s", dest_path, exc)
+
         ingested_ids.append(media_id)
 
     # Apply Tags

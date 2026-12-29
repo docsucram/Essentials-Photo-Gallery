@@ -356,15 +356,16 @@ def _build_story_html_document(
     background: rgba(30, 41, 59, 0.82);
     color: #F8FAFC;
     border-radius: 999px;
-    padding: 4px 10px;
-    font-family: inherit;
-    font-size: 12px;
-    font-weight: 600;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    flex-shrink: 0;
     cursor: pointer;
-    white-space: nowrap;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
   }}
+  .hud button svg {{ width: 15px; height: 15px; display: block; }}
   .hud button:hover {{
     background: #2563EB;
     border-color: #60A5FA;
@@ -376,6 +377,8 @@ def _build_story_html_document(
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    min-width: 0;
+    flex-shrink: 1;
     max-width: 230px;
   }}
   @media (max-width: 560px) {{
@@ -397,12 +400,12 @@ def _build_story_html_document(
         <button type="button" class="replay-btn" id="btnReplay">Replay Story</button>
       </div>
       <div class="hud" id="hud">
-        <button type="button" id="btnPrev" title="Previous (Left Arrow)">&#x2039; Prev</button>
-        <button type="button" id="btnPlay" title="Pause / Play (Space)">Pause</button>
-        <button type="button" id="btnNext" title="Next (Right Arrow)">Next &#x203A;</button>
+        <button type="button" id="btnPrev" title="Previous (Left Arrow)" aria-label="Previous"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5"/></svg></button>
+        <button type="button" id="btnPlay" title="Pause (Space)" aria-label="Pause"></button>
+        <button type="button" id="btnNext" title="Next (Right Arrow)" aria-label="Next"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg></button>
         <span class="hud-info" id="hudInfo"></span>
-        <button type="button" id="btnMute" title="Mute / Unmute (M)">Sound On</button>
-        <button type="button" id="btnFs" title="Toggle Fullscreen (F)">Fullscreen</button>
+        <button type="button" id="btnMute" title="Mute (M)" aria-label="Mute"></button>
+        <button type="button" id="btnFs" title="Fullscreen (F)" aria-label="Fullscreen"></button>
       </div>
       <div class="progress-bar" id="progressBar" role="tablist" aria-label="Slides"></div>
     </main>
@@ -460,7 +463,32 @@ def _build_story_html_document(
   const initialIdx = Number.isFinite(hashSlideRaw)
     ? Math.max(0, Math.min(slides.length - 1, hashSlideRaw))
     : 0;
-  if (hashFs) btnFs.textContent = "Exit FS";
+  const SVG_PLAY = '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4.8 2.8L12.8 8l-8 5.2z"/></svg>';
+  const SVG_PAUSE = '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="3.8" y="3.2" width="3.1" height="9.6" rx="0.8"/><rect x="9.1" y="3.2" width="3.1" height="9.6" rx="0.8"/></svg>';
+  const SVG_SOUND_ON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 6.1h2.7L8.2 3.2v9.6L4.9 9.9H2.2z" fill="currentColor" stroke="none"/><path d="M10.5 5.4a3.4 3.4 0 0 1 0 5.2"/><path d="M12.6 3.5a6.2 6.2 0 0 1 0 9"/></svg>';
+  const SVG_SOUND_OFF = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 6.1h2.7L8.2 3.2v9.6L4.9 9.9H2.2z" fill="currentColor" stroke="none"/><path d="M10.3 5.8l4 4.4M14.3 5.8l-4 4.4"/></svg>';
+  const SVG_FS = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 6.2V2.8h3.4M9.8 2.8h3.4v3.4M2.8 9.8v3.4h3.4M9.8 13.2h3.4V9.8"/></svg>';
+  const SVG_EXIT_FS = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 6.1h3.5V2.6M9.9 2.6v3.5h3.5M2.6 9.9h3.5v3.5M9.9 13.4V9.9h3.5"/></svg>';
+  function syncPlayBtn() {{
+    btnPlay.innerHTML = paused ? SVG_PLAY : SVG_PAUSE;
+    const lbl = paused ? "Play (Space)" : "Pause (Space)";
+    btnPlay.title = lbl;
+    btnPlay.setAttribute("aria-label", lbl);
+  }}
+  function syncMuteBtn() {{
+    btnMute.innerHTML = muted ? SVG_SOUND_OFF : SVG_SOUND_ON;
+    const lbl = muted ? "Unmute (M)" : "Mute (M)";
+    btnMute.title = lbl;
+    btnMute.setAttribute("aria-label", lbl);
+  }}
+  function syncFsBtn(isFs) {{
+    btnFs.innerHTML = isFs ? SVG_EXIT_FS : SVG_FS;
+    const lbl = isFs ? "Exit Fullscreen (Esc / F)" : "Fullscreen (F)";
+    btnFs.title = lbl;
+    btnFs.setAttribute("aria-label", lbl);
+  }}
+  if (hashFs) syncFsBtn(true); else syncFsBtn(false);
+  syncMuteBtn();
   replayMeta.textContent = `${{slides.length}} chapters`;
 
   function fitStage() {{
@@ -805,7 +833,7 @@ def _build_story_html_document(
     muted = !!nextMuted;
     if (hasAudio) {{
       bgm.muted = muted;
-      btnMute.textContent = muted ? "Muted" : "Sound On";
+      syncMuteBtn();
       if (!muted && !paused && !ended) startAudio();
     }}
   }}
@@ -819,7 +847,7 @@ def _build_story_html_document(
       hasAudio = true;
       muted = false;
       bgm.muted = false;
-      btnMute.textContent = "Sound On";
+      syncMuteBtn();
       btnMute.style.display = "inline-flex";
       try {{ bgm.load(); }} catch (_e) {{}}
       if (!paused && !ended) startAudio();
@@ -888,7 +916,7 @@ def _build_story_html_document(
 
   function setPaused(nextPaused) {{
     paused = !!nextPaused;
-    btnPlay.textContent = paused ? "Play" : "Pause";
+    syncPlayBtn();
     if (paused) {{
       if (rafId !== null) {{
         cancelAnimationFrame(rafId);
@@ -913,7 +941,7 @@ def _build_story_html_document(
     paused = false;
     ended = false;
     openFadeMs = 0;
-    btnPlay.textContent = "Pause";
+    syncPlayBtn();
     if (hasAudio) {{
       try {{ bgm.currentTime = 0; bgm.volume = 1; }} catch (_e) {{}}
     }}
@@ -1007,7 +1035,7 @@ def _build_story_html_document(
   }});
 
   document.addEventListener("fullscreenchange", () => {{
-    btnFs.textContent = (document.fullscreenElement || hashFs) ? "Exit FS" : "Fullscreen";
+    syncFsBtn(!!(document.fullscreenElement || hashFs));
   }});
 
   window.__epgStory = {{
@@ -1055,7 +1083,7 @@ def _build_story_html_document(
     booted = true;
     openFadeMs = 0;
     goTo(initialIdx);
-    if (paused) btnPlay.textContent = "Play";
+    syncPlayBtn();
     warmRemainingSlides();
   }}
   decodeImgs(initialImgs).then(boot);

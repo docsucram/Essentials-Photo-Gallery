@@ -324,7 +324,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self._rhi_surface_anchor.setFixedSize(1, 1)
                 self._rhi_surface_anchor.move(-1000, -1000)
                 self._rhi_surface_anchor.lower()
-                QTimer.singleShot(250, self._rhi_surface_anchor.hide)
+                self._schedule_single_shot(250, self._rhi_surface_anchor.hide)
             except Exception:
                 pass
         record_startup_timing("rhi_anchor_done")
@@ -557,18 +557,18 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.right_tag_dock.hide()
             self.bottom_dock.hide()
             self.central_stack.setCurrentWidget(self.startup_loading_page)
-            QTimer.singleShot(40, self._complete_deferred_startup)
+            self._schedule_single_shot(40, self._complete_deferred_startup)
         else:
             self._finish_initial_hydration()
 
         # 8. Stagger background startup tasks so initial UI, thumbnails, and scrolling stay responsive
-        QTimer.singleShot(400, self._check_stale_scan_crash_trace)
-        QTimer.singleShot(1000, self._start_async_avatar_backfill)
-        QTimer.singleShot(1200, self.folder_watcher.start_startup_reconciliation)
+        self._schedule_single_shot(400, self._check_stale_scan_crash_trace)
+        self._schedule_single_shot(1000, self._start_async_avatar_backfill)
+        self._schedule_single_shot(1200, self.folder_watcher.start_startup_reconciliation)
         if "PYTEST_CURRENT_TEST" not in os.environ:
-            QTimer.singleShot(3000, self._run_startup_db_housekeeping)
-        QTimer.singleShot(8500, self._schedule_startup_integrity_check)
-        QTimer.singleShot(5400, self._schedule_startup_update_check)
+            self._schedule_single_shot(3000, self._run_startup_db_housekeeping)
+        self._schedule_single_shot(8500, self._schedule_startup_integrity_check)
+        self._schedule_single_shot(5400, self._schedule_startup_update_check)
 
         from src.utils.scan_logger import mark_startup_stage
         mark_startup_stage("main-window-ready")
@@ -616,8 +616,8 @@ class PhotoGalleryMainWindow(QMainWindow):
                 {"dates", "people", "ratings", "places", "cameras", "subjects"}
             )
             self.refresh_navigation_and_autocomplete(sections={"folders", "albums", "tags"})
-            QTimer.singleShot(300, lambda: self._hydrate_pending_nav_sections({"dates", "people", "ratings"}))
-            QTimer.singleShot(700, lambda: self._hydrate_pending_nav_sections({"places", "cameras", "subjects"}))
+            self._schedule_single_shot(300, lambda: self._hydrate_pending_nav_sections({"dates", "people", "ratings"}))
+            self._schedule_single_shot(700, lambda: self._hydrate_pending_nav_sections({"places", "cameras", "subjects"}))
         else:
             self.refresh_navigation_and_autocomplete()
         record_startup_timing("hydration_nav_done")
@@ -652,8 +652,8 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         record_startup_timing("deferred_hydration_done")
         if self._defer_initial_load and "PYTEST_CURRENT_TEST" not in os.environ:
-            QTimer.singleShot(600, self._init_folder_watcher_paths)
-            QTimer.singleShot(4000, self._schedule_picasa_library_banner_check)
+            self._schedule_single_shot(600, self._init_folder_watcher_paths)
+            self._schedule_single_shot(4000, self._schedule_picasa_library_banner_check)
         flush_startup_timings_log(
             theme=getattr(self, "current_theme", ""),
             icon_pack=getattr(self, "current_icon_theme", ""),
@@ -2717,6 +2717,9 @@ class PhotoGalleryMainWindow(QMainWindow):
     def _on_quick_preview_navigate(self, delta: int) -> None:
         return _mw_stacks._on_quick_preview_navigate(self, delta)
 
+    def _on_quick_preview_delete(self, media_id: int) -> None:
+        return _mw_stacks._on_quick_preview_delete(self, media_id)
+
     # -------------------------------------------------------------------------
     # Image Stacking & RAW+JPEG Pairs
     # -------------------------------------------------------------------------
@@ -4331,7 +4334,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         ):
             if btn is not None:
                 btn.setVisible(False)
-        has_canvas_zoom = getattr(workspace, "workspace_id", "") not in ("cinematic", "year_in_review")
+        has_canvas_zoom = getattr(workspace, "workspace_id", "") not in ("photo_movie", "cinematic", "year_in_review")
         if hasattr(self, "btn_status_fit") and self.btn_status_fit is not None:
             self.btn_status_fit.setVisible(has_canvas_zoom)
         if has_canvas_zoom and hasattr(workspace, "zoom_state_changed"):
@@ -4767,35 +4770,45 @@ class PhotoGalleryMainWindow(QMainWindow):
                 return
         self.toggle_right_pane("depth_light")
 
-    def open_cinematic_motion_dialog(self) -> None:
-        """Launches the integrated 3D Cinematic Motion Workspace."""
-        from src.ui.create_studio.cinematic_workspace import CinematicWorkspace
+    def open_photo_movie_dialog(self, media_ids: Sequence[int] | None = None) -> None:
+        """Launches the integrated Photo Movie / Motion Reel Workspace."""
+        from src.ui.create_studio.photo_movie_workspace import PhotoMovieWorkspace
 
-        paths, details = self._get_selected_photo_paths_and_details()
-        bgrs: list[Any] = []
-        valid_paths: list[Path] = []
-        if len(paths) > 1 or len(details) > 1:
-            import cv2
-            for idx, d in enumerate(details):
-                img = d.get("image_bgr")
-                fp = Path(d["file_path"]) if d.get("file_path") else (paths[idx] if idx < len(paths) else None)
-                if img is None and fp is not None and fp.is_file():
-                    img = cv2.imread(str(fp))
-                if img is not None:
-                    bgrs.append(img)
-                    if fp is not None:
-                        valid_paths.append(fp)
-        if len(bgrs) > 1:
-            ws = CinematicWorkspace(bgrs, valid_paths, self)
-            self.open_create_workspace(ws)
+        paths, details = self._get_selected_photo_paths_and_details(media_ids=media_ids)
+        clip_items: list[dict[str, Any]] = []
+        seen_paths: set[str] = set()
+        for idx, d in enumerate(details):
+            if bool(d.get("is_video")):
+                continue
+            fp_raw = d.get("file_path") or (paths[idx] if idx < len(paths) else None)
+            fp_str = str(fp_raw) if fp_raw else ""
+            if fp_str and fp_str in seen_paths:
+                continue
+            if fp_str:
+                seen_paths.add(fp_str)
+            clip_items.append(
+                {
+                    "file_path": fp_str or None,
+                    "image_bgr": d.get("image_bgr"),
+                    "date_taken": d.get("date_taken") or "",
+                    "location_name": d.get("location_name") or "",
+                    "caption": d.get("caption") or "",
+                }
+            )
+        if not clip_items:
+            for p in paths:
+                if p is not None and p.is_file():
+                    clip_items.append({"file_path": str(p)})
+
+        if not clip_items:
+            QMessageBox.information(
+                self,
+                "Photo Movie",
+                "Please select one or more photos to create a Photo Movie.",
+            )
             return
 
-        p, bgr = self._get_single_selected_photo_and_bgr()
-        if bgr is None:
-            QMessageBox.information(self, "3D Cinematic", "Please select a photo to generate 3D Cinematic Motion video.")
-            return
-
-        ws = CinematicWorkspace(bgr, p, self)
+        ws = PhotoMovieWorkspace(clip_items, parent=self)
         self.open_create_workspace(ws)
 
     def _select_file_in_grid(self, file_path: Path) -> None:
@@ -5155,9 +5168,17 @@ class PhotoGalleryMainWindow(QMainWindow):
 
         mv = getattr(self, "_media_viewer", None)
         if mv is not None and self.central_stack.currentWidget() == mv:
-            # Map status slider (72..420) to viewer zoom (0.2x..4.0x, 150 -> 1.0x)
-            factor = (size_px / 150.0) ** 2.0
-            zoom_lvl = max(0.2, min(factor, 4.0))
+            from src.ui.batch_people_zoom_helpers import slider_value_to_viewer_zoom
+            s_min = self.slider_status_zoom.minimum()
+            s_max = self.slider_status_zoom.maximum()
+            fit_scale = mv.compute_fit_scale() if hasattr(mv, "compute_fit_scale") else 0.2
+            if size_px <= s_min:
+                mv.fit_to_window() if hasattr(mv, "fit_to_window") else mv.set_zoom_mode("fit")
+                return
+            zoom_lvl = slider_value_to_viewer_zoom(size_px, fit_scale, s_min, s_max)
+            if zoom_lvl <= fit_scale * 1.005:
+                mv.fit_to_window() if hasattr(mv, "fit_to_window") else mv.set_zoom_mode("fit")
+                return
             mv.current_zoom_mode = "custom"
             mv.graphics_view.set_zoom(zoom_lvl)
             return
@@ -5171,11 +5192,15 @@ class PhotoGalleryMainWindow(QMainWindow):
         mv = getattr(self, "_media_viewer", None)
         if mv is None or self.central_stack.currentWidget() != mv:
             return
-        # Inverse mapping: factor = percent / 100.0, factor = (size_px / 150)^2 => size_px = 150 * sqrt(factor)
-        import math
-        zoom_lvl = max(0.2, min(percent / 100.0, 4.0))
-        size_px = int(round(150.0 * math.sqrt(zoom_lvl)))
-        clamped = max(72, min(size_px, 420))
+        from src.ui.batch_people_zoom_helpers import viewer_zoom_to_slider_value
+        s_min = self.slider_status_zoom.minimum()
+        s_max = self.slider_status_zoom.maximum()
+        if getattr(mv, "current_zoom_mode", "fit") == "fit":
+            clamped = s_min
+        else:
+            fit_scale = mv.compute_fit_scale() if hasattr(mv, "compute_fit_scale") else 0.2
+            actual_zoom = float(getattr(mv.graphics_view, "zoom_level", percent / 100.0) or (percent / 100.0))
+            clamped = viewer_zoom_to_slider_value(actual_zoom, fit_scale, s_min, s_max)
         self.slider_status_zoom.blockSignals(True)
         self.slider_status_zoom.setValue(clamped)
         self.slider_status_zoom.blockSignals(False)
@@ -5872,11 +5897,57 @@ class PhotoGalleryMainWindow(QMainWindow):
         from src.ui.app_state_helper import _restore_app_state
         return _restore_app_state(self, force)
 
+    def _schedule_single_shot(self, ms: int, cb: Any) -> None:
+        if getattr(self, "_is_shutting_down", False):
+            return
+        t = QTimer(self)
+        t.setSingleShot(True)
+        timers = getattr(self, "_startup_timers", None)
+        if timers is None:
+            timers = []
+            self._startup_timers = timers
+        timers.append(t)
+
+        def _fire() -> None:
+            if t in timers:
+                timers.remove(t)
+            t.deleteLater()
+            if not getattr(self, "_is_shutting_down", False):
+                cb()
+
+        t.timeout.connect(_fire)
+        t.start(int(ms))
+
     def shutdown(self) -> None:
         """Cleanly stops all background workers, flushes XMP queue, prunes backups, and closes SQLite."""
         if self._is_shutting_down:
             return
         self._is_shutting_down = True
+        for t in list(getattr(self, "_startup_timers", ())):
+            try:
+                t.stop()
+                t.deleteLater()
+            except Exception:
+                pass
+        if hasattr(self, "_startup_timers"):
+            self._startup_timers.clear()
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            rf = getattr(self, "_resize_filter", None)
+            if isinstance(rf, QObject):
+                try:
+                    app_inst.removeEventFilter(rf)
+                except TypeError:
+                    pass
+            if isinstance(self, QObject):
+                try:
+                    app_inst.removeEventFilter(self)
+                except TypeError:
+                    pass
+            try:
+                app_inst.clipboard().dataChanged.disconnect(self._on_clipboard_data_changed)
+            except Exception:
+                pass
         ws = getattr(self, "_active_create_workspace", None)
         if ws is not None:
             try:
@@ -5928,6 +5999,11 @@ class PhotoGalleryMainWindow(QMainWindow):
         mv_v = getattr(self, "_media_viewer", None)
         if mv_v is not None:
             mv_v._is_shutting_down = True
+            if hasattr(mv_v, "_prefetch_cache"):
+                try:
+                    mv_v._prefetch_cache.shutdown()
+                except Exception:
+                    pass
 
         # 2. Drop any queued (not-yet-started) runnables from all pools
         self.scanner_pool.clear()
@@ -6145,7 +6221,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             mv = getattr(self, "_media_viewer", None)
             if mv is not None and self.central_stack.currentWidget() == mv:
                 mv.graphics_view.setFocus()
-                QTimer.singleShot(0, mv.graphics_view.setFocus)
+                self._schedule_single_shot(0, mv.graphics_view.setFocus)
             elif self.central_stack.currentWidget() == getattr(self, "startup_loading_page", None):
                 pass
             else:
@@ -6156,16 +6232,16 @@ class PhotoGalleryMainWindow(QMainWindow):
                     self.ribbon.btn_toggle_nav_pane.setChecked(True)
                 if self.central_stack.currentWidget() == self.grid_view:
                     self.grid_view.setFocus()
-                    QTimer.singleShot(0, self.grid_view.setFocus)
+                    self._schedule_single_shot(0, self.grid_view.setFocus)
             if (
                 getattr(self, "find_people_enabled", True)
                 and "PYTEST_CURRENT_TEST" not in os.environ
                 and self.catalog_model.rowCount() > 0
             ):
-                QTimer.singleShot(9500, self._maybe_start_startup_face_scan)
+                self._schedule_single_shot(9500, self._maybe_start_startup_face_scan)
             if "PYTEST_CURRENT_TEST" not in os.environ:
-                QTimer.singleShot(450, self._maybe_show_first_run_setup_wizard)
-            QTimer.singleShot(5000, self._maybe_run_scheduled_catalog_backup)
+                self._schedule_single_shot(450, self._maybe_show_first_run_setup_wizard)
+            self._schedule_single_shot(5000, self._maybe_run_scheduled_catalog_backup)
 
     def nativeEvent(self, eventType, message):
         res = handle_win32_native_event(self, eventType, message)

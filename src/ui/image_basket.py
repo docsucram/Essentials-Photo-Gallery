@@ -292,7 +292,7 @@ class ImageBasketWidget(QWidget):
         self.btn_create = QPushButton("Create ▸", self.header_bar)
         self.btn_create.setObjectName("BasketActionBtn")
         self.btn_create.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_create.setToolTip("Create a Collage, Panorama, Photo Fuse, or Slide show from Basket photos")
+        self.btn_create.setToolTip("Create a Collage, Panorama, Photo Fuse, Photo Movie, or Slide show from Basket photos")
         self.btn_create.clicked.connect(self._show_create_menu)
         h_lay.addWidget(self.btn_create)
 
@@ -411,6 +411,9 @@ class ImageBasketWidget(QWidget):
         )
         menu.addAction(make_wlpg_icon("photo_fuse", 16), "Photo Fuse").triggered.connect(
             lambda: self.create_requested.emit("photo_fuse")
+        )
+        menu.addAction(make_wlpg_icon("slideshow", 16), "Photo Movie").triggered.connect(
+            lambda: self.create_requested.emit("photo_movie")
         )
         menu.addAction(make_wlpg_icon("slideshow", 16), "Slide show").triggered.connect(
             lambda: self.create_requested.emit("slideshow")
@@ -950,6 +953,8 @@ class ImageBasketController(QObject):
             self._mw.open_panorama_dialog(media_ids=ids)
         elif kind == "photo_fuse":
             self._mw.open_photo_fuse_dialog(media_ids=ids)
+        elif kind == "photo_movie":
+            self._mw.open_photo_movie_dialog(media_ids=ids)
         elif kind == "slideshow":
             records = self._fetch_records()
             if not records:

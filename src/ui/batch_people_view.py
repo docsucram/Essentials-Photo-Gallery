@@ -1640,8 +1640,10 @@ class _PeopleAvatarPickerStrip(QWidget):
     def _apply_theme(self) -> None:
         if self._is_dark:
             self.setStyleSheet("background-color: #171A20; border-bottom: 1px solid #2D323B;")
-            self.scroll_area.setStyleSheet("background: transparent; border: none;")
-            self.scroll_content.setStyleSheet("background: transparent;")
+            self.scroll_area.setObjectName(self.scroll_area.objectName() or 'BatchPeopleView_scroll_area')
+            self.scroll_area.setStyleSheet("QWidget#" + self.scroll_area.objectName() + " { " + ("background: transparent; border: none;") + " }")
+            self.scroll_content.setObjectName(self.scroll_content.objectName() or 'BatchPeopleView_scroll_content')
+            self.scroll_content.setStyleSheet("QWidget#" + self.scroll_content.objectName() + " { " + ("background: transparent;") + " }")
             chev_style = (
                 "QToolButton { border: 1px solid #374151; border-radius: 13px; background-color: #1F2937; "
                 "color: #D1D5DB; font-size: 16px; font-weight: bold; padding-bottom: 2px; } "
@@ -1651,8 +1653,10 @@ class _PeopleAvatarPickerStrip(QWidget):
             )
         else:
             self.setStyleSheet("background-color: #F8FAFC; border-bottom: 1px solid #D9E2EC;")
-            self.scroll_area.setStyleSheet("background: transparent; border: none;")
-            self.scroll_content.setStyleSheet("background: transparent;")
+            self.scroll_area.setObjectName(self.scroll_area.objectName() or 'BatchPeopleView_scroll_area')
+            self.scroll_area.setStyleSheet("QWidget#" + self.scroll_area.objectName() + " { " + ("background: transparent; border: none;") + " }")
+            self.scroll_content.setObjectName(self.scroll_content.objectName() or 'BatchPeopleView_scroll_content')
+            self.scroll_content.setStyleSheet("QWidget#" + self.scroll_content.objectName() + " { " + ("background: transparent;") + " }")
             chev_style = (
                 "QToolButton { border: 1px solid #CBD5E1; border-radius: 13px; background-color: #FFFFFF; "
                 "color: #475569; font-size: 16px; font-weight: bold; padding-bottom: 2px; } "
@@ -2034,7 +2038,8 @@ class BatchPeopleView(QWidget):
         # ---------------------------------------------------------------------
         self.action_bar = QFrame(self)
         self.action_bar.setFixedHeight(48)
-        self.action_bar.setStyleSheet("background-color: #F0F4F8; border-bottom: 1px solid #D0DBE5;")
+        self.action_bar.setObjectName(self.action_bar.objectName() or 'BatchPeopleView_action_bar')
+        self.action_bar.setStyleSheet("QWidget#" + self.action_bar.objectName() + " { " + ("background-color: #F0F4F8; border-bottom: 1px solid #D0DBE5;") + " }")
         h_bar = QHBoxLayout(self.action_bar)
         h_bar.setContentsMargins(12, 6, 12, 6)
         h_bar.setSpacing(8)
@@ -2283,7 +2288,8 @@ class BatchPeopleView(QWidget):
         """Applies Dark Studio or standard light styling to BatchPeopleView."""
         self._is_dark = bool(is_dark)
         if is_dark:
-            self.action_bar.setStyleSheet("background-color: #1B1E24; border-bottom: 1px solid #2D323B;")
+            self.action_bar.setObjectName(self.action_bar.objectName() or 'BatchPeopleView_action_bar')
+            self.action_bar.setStyleSheet("QWidget#" + self.action_bar.objectName() + " { " + ("background-color: #1B1E24; border-bottom: 1px solid #2D323B;") + " }")
             if hasattr(self, "lbl_sort"):
                 self.lbl_sort.setStyleSheet("color: #CBD5E1; font-size: 11px; background: transparent;")
             if hasattr(self, "cmb_sort"):
@@ -2321,12 +2327,14 @@ class BatchPeopleView(QWidget):
                 "QScrollArea { border: none; background-color: #121417; }\n"
                 + scrollbar_qss(is_dark=True, theme_name=tok.name)
             )
-            self.scroll_content.setStyleSheet("background-color: #121417;")
+            self.scroll_content.setObjectName(self.scroll_content.objectName() or 'BatchPeopleView_scroll_content')
+            self.scroll_content.setStyleSheet("QWidget#" + self.scroll_content.objectName() + " { " + ("background-color: #121417;") + " }")
             self.lbl_empty_state.setStyleSheet(
                 "color: #94A3B8; font-family: 'Segoe UI'; font-size: 11pt; padding: 48px 24px;"
             )
         else:
-            self.action_bar.setStyleSheet("background-color: #F0F4F8; border-bottom: 1px solid #D0DBE5;")
+            self.action_bar.setObjectName(self.action_bar.objectName() or 'BatchPeopleView_action_bar')
+            self.action_bar.setStyleSheet("QWidget#" + self.action_bar.objectName() + " { " + ("background-color: #F0F4F8; border-bottom: 1px solid #D0DBE5;") + " }")
             if hasattr(self, "lbl_sort"):
                 self.lbl_sort.setStyleSheet("color: #334155; font-size: 11px; background: transparent;")
             if hasattr(self, "cmb_sort"):

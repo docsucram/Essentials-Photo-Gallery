@@ -116,7 +116,7 @@ def tag_someone_popup_qss(tok: ThemeTokens) -> dict[str, str]:
         ),
         "close": (
             f"QToolButton {{ border: none; background: transparent; color: {tok.text_secondary}; "
-            "font-family: 'Segoe UI'; font-size: 9pt; font-weight: bold; }}"
+            "font-family: 'Segoe UI'; font-size: 9pt; font-weight: bold; }"
             f"QToolButton:hover {{ color: {tok.danger}; background: {close_hover_bg}; "
             f"border-radius: {tok.radius_sm}px; }}"
         ),
@@ -627,6 +627,103 @@ def _style_offline_pill(self, tok: Any) -> None:
         f"  padding: 5px 14px; font-size: 9pt; font-weight: 600;"
         f"}}"
     )
+
+
+def style_hdr_badge(viewer: Any, tok: Any) -> None:
+    """Apply ThemeTokens styling to the translucent viewer HDR pill badge."""
+    badge = getattr(viewer, "lbl_hdr_badge", None)
+    if badge is None:
+        return
+    bg = tok.bg_card
+    border = tok.border_strong or tok.border_subtle
+    fg = tok.text_primary
+    badge.setStyleSheet(
+        f"QLabel#ViewerHdrBadge {{"
+        f"  background-color: {bg}; color: {fg};"
+        f"  border: 1px solid {border}; border-radius: 9px;"
+        f"  padding: 2px 8px; font-size: 8pt; font-weight: 700;"
+        f"  letter-spacing: 0.6px;"
+        f"}}"
+    )
+
+
+def ensure_hdr_badge(viewer: Any) -> QLabel:
+    """Create the mouse-transparent HDR badge label on `viewer.graphics_view` if missing."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel
+    from src.ui.theme_tokens import get_theme_tokens
+
+    badge = getattr(viewer, "lbl_hdr_badge", None)
+    if badge is None:
+        badge = QLabel("HDR", viewer.graphics_view)
+        badge.setObjectName("ViewerHdrBadge")
+        badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        badge.setToolTip("Ultra HDR gain-map JPEG (displayed in SDR)")
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.hide()
+        viewer.lbl_hdr_badge = badge
+        tok = get_theme_tokens(getattr(viewer, "_theme_name", None), is_dark=bool(getattr(viewer, "_is_dark", False)))
+        style_hdr_badge(viewer, tok)
+    return badge
+
+
+def position_hdr_badge(viewer: Any) -> None:
+    """Place `viewer.lbl_hdr_badge` in the top-right corner clear of toolbars and other pills."""
+    badge = getattr(viewer, "lbl_hdr_badge", None)
+    if badge is None:
+        return
+    if not getattr(viewer, "is_ultra_hdr", False) or getattr(viewer, "is_offline_preview", False) or getattr(viewer, "current_is_video", False):
+        badge.hide()
+        return
+    badge.adjustSize()
+    gw = max(badge.width() + 28, viewer.graphics_view.width())
+    badge.move(max(12, gw - badge.width() - 14), 14)
+    badge.show()
+    badge.raise_()
+
+
+def update_hdr_badge_for_media(viewer: Any) -> None:
+    """Detect Ultra HDR status for the active JPEG (with one-time DB backfill) and update badge."""
+    viewer.is_ultra_hdr = False
+    badge = ensure_hdr_badge(viewer)
+    fpath = getattr(viewer, "current_file_path", None)
+    if (
+        fpath is None
+        or getattr(viewer, "current_is_video", False)
+        or getattr(viewer, "is_offline_preview", False)
+    ):
+        badge.hide()
+        return
+    if fpath.suffix.lower() not in (".jpg", ".jpeg", ".jfif"):
+        badge.hide()
+        return
+
+    is_hdr = False
+    mid = getattr(viewer, "current_media_id", None)
+    repo = getattr(viewer, "catalog_repo", None)
+    if mid is not None and repo is not None:
+        try:
+            detail = repo.get_media_detail(int(mid))
+            is_hdr = bool(detail.get("is_hdr", 0))
+        except Exception:
+            is_hdr = False
+
+    if not is_hdr:
+        try:
+            from src.imaging.hdr_detector import is_ultra_hdr_jpeg
+
+            if is_ultra_hdr_jpeg(fpath):
+                is_hdr = True
+                if mid is not None and repo is not None and hasattr(repo, "set_media_hdr_flag"):
+                    try:
+                        repo.set_media_hdr_flag(int(mid), True)
+                    except Exception:
+                        pass
+        except Exception:
+            is_hdr = False
+
+    viewer.is_ultra_hdr = is_hdr
+    position_hdr_badge(viewer)
 
 
 def _apply_floating_toolbar_theme(self, is_dark: bool, theme_name: str | None = None) -> None:

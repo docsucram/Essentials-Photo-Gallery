@@ -528,6 +528,8 @@ def _process_single_photo(
         envelope_json = serialize_recipe_envelope(recipe)
         repo.record_pixel_edit_backup(int(mid), str(backup_ref), edited_at=int(time.time()))
         repo.set_media_recipe(int(mid), envelope_json, new_sig)
+        if detail.get("is_hdr") and hasattr(repo, "set_media_hdr_flag"):
+            repo.set_media_hdr_flag(int(mid), False)
         return "applied"
     except Exception:
         logger.error("Quick edit failed for media_id=%s (%s)", mid, fpath, exc_info=True)
@@ -669,6 +671,20 @@ def apply_quick_edit_in_grid(
     )
     if not sel:
         return
+    hdr_count = 0
+    for mid in sel:
+        try:
+            d = mw.catalog_repo.get_media_detail(int(mid))
+            if d and d.get("is_hdr"):
+                hdr_count += 1
+        except Exception:
+            pass
+    if hdr_count >= 1:
+        from src.ui.viewer_save_helper import confirm_ultra_hdr_flatten
+        if not confirm_ultra_hdr_flatten(
+            mw, count=hdr_count, theme_name=getattr(mw, "_theme_name", None)
+        ):
+            return
     if auto_options is None and operation == "auto_adjust":
         ribbon = getattr(mw, "ribbon", None)
         if ribbon is not None and hasattr(ribbon, "get_auto_adjust_options"):
@@ -773,6 +789,12 @@ def revert_selection_in_grid(mw: Any, media_ids: list[int] | None = None) -> int
         if b_resolved is not None and b_resolved.is_file():
             shutil.copy2(b_resolved, fpath)
             delete_original_backup(b_raw, media_path=str(fpath), db_dir=db_dir)
+            if hasattr(repo, "set_media_hdr_flag"):
+                try:
+                    from src.imaging.hdr_detector import is_ultra_hdr_jpeg
+                    repo.set_media_hdr_flag(int(mid), is_ultra_hdr_jpeg(fpath))
+                except Exception:
+                    pass
             if hasattr(mw, "_on_pixel_edit_reverted"):
                 mw._on_pixel_edit_reverted(int(mid))
             else:
@@ -1076,3 +1098,20 @@ def _on_effect_hovered(self, eff_id: str) -> None:
         from src.ui.grid_quick_edit_helper import get_preview_controller
 
         get_preview_controller(self).preview_effect(eff_id)
+
+
+def on_effect_intensity_changed(mw: Any, val: float) -> None:
+    """Apply Effects dropdown Strength slider changes live in viewer mode and sync Fine Tune."""
+    int_val = int(round(max(0.0, min(200.0, float(val)))))
+    if mw._is_active_lazy_view("_media_viewer") and not getattr(
+        mw.media_viewer, "current_is_video", False
+    ):
+        mv = mw.media_viewer
+        eff = str(getattr(mv.current_recipe, "effect", "none") or "none")
+        mv.set_look_profile_parameters(eff, int_val)
+        dock = getattr(mw, "right_tag_dock", None)
+        if dock is not None and hasattr(dock, "ft_slider_look_amount"):
+            dock.ft_slider_look_amount.blockSignals(True)
+            dock.ft_slider_look_amount.setValue(int_val)
+            dock.ft_slider_look_amount.setEnabled(eff not in ("none", "as_shot", ""))
+            dock.ft_slider_look_amount.blockSignals(False)

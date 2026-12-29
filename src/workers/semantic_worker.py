@@ -87,8 +87,12 @@ class SemanticIndexWorker(QRunnable):
             # text ONNX encoder is never loaded synchronously on the main GUI thread.
             if hasattr(self.semantic_engine, "ensure_subject_vectors"):
                 self.semantic_engine.ensure_subject_vectors(
-                    self.semantic_repo, model_ver=eff_ver
+                    self.semantic_repo,
+                    model_ver=eff_ver,
+                    cancel_cb=lambda: self.cancel_flag.is_set,
                 )
+            if self.cancel_flag.is_set:
+                return
             if self.candidates is None:
                 rows = self.db_engine.catalog_conn().execute(
                     """

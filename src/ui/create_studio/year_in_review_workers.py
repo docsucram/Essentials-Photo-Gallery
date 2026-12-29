@@ -25,6 +25,7 @@ from src.core.year_in_review import (
     YearInReviewReport,
     build_year_in_review,
     get_available_review_years,
+    pick_default_review_year,
 )
 from src.imaging.year_in_review_renderer import (
     SlideImageResolver,
@@ -313,7 +314,7 @@ class _ReviewStatsWorker(QRunnable):
             if self.fetch_years:
                 years = get_available_review_years(self.repo, include_private=self.include_private)
                 if target_year is None and years:
-                    target_year = years[0]
+                    target_year = pick_default_review_year(years)
             if self.cancel_flag.is_set():
                 return
             report = build_year_in_review(

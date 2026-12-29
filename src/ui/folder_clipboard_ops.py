@@ -482,21 +482,17 @@ def handle_files_dropped_on_folder(
                     counter += 1
             try:
                 shutil.copy2(norm_fpath, dst_path)
-                # Copy .xmp sidecar alongside copied file if present
+                # Copy external developer sidecars (.xmp, .dop, .pp3, .arp, .gcd) alongside copied file
+                from src.utils.sidecars import find_sidecar_companions, sidecar_target_path
+
                 src_p = Path(norm_fpath)
                 dst_p = Path(dst_path)
-                for xmp_cand in (src_p.with_name(src_p.name + ".xmp"), src_p.with_suffix(".xmp")):
-                    if xmp_cand.exists() and xmp_cand != src_p:
-                        dst_xmp = (
-                            dst_p.with_name(dst_p.name + ".xmp")
-                            if xmp_cand.name == src_p.name + ".xmp"
-                            else dst_p.with_suffix(".xmp")
-                        )
-                        try:
-                            shutil.copy2(str(xmp_cand), str(dst_xmp))
-                        except OSError:
-                            pass
-                        break
+                for sc_src, kind in find_sidecar_companions(src_p):
+                    sc_dst = sidecar_target_path(dst_p, kind)
+                    try:
+                        shutil.copy2(str(sc_src), str(sc_dst))
+                    except OSError:
+                        pass
                 st = os.stat(dst_path)
                 upsert_batch.append(
                     {
@@ -613,8 +609,18 @@ def handle_files_dropped_on_folder(
                 dst_path = os.path.join(target_dir, f"{stem} ({counter}){ext}")
                 counter += 1
             try:
+                from src.utils.sidecars import find_sidecar_companions, sidecar_target_path
+
                 release_window_media_handles(win, [p])
+                sc_list = find_sidecar_companions(p)
                 safe_filesystem_op_with_retry(lambda src_p=str(p), dst_p=dst_path: shutil.move(src_p, dst_p))
+                for sc_src, kind in sc_list:
+                    sc_dst = sidecar_target_path(dst_path, kind)
+                    if not sc_dst.exists():
+                        try:
+                            shutil.move(str(sc_src), str(sc_dst))
+                        except OSError:
+                            pass
                 external_count += 1
             except Exception:
                 pass

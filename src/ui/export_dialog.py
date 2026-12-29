@@ -62,6 +62,19 @@ from src.ui.theme_tokens import (
     resolve_chevron_svg_url,
     scrollbar_qss,
 )
+from src.utils.export_metadata import (
+    EXPORT_META_ALL_WITH_CATALOG,
+    EXPORT_META_FILE_ONLY,
+    EXPORT_META_NO_GPS_WITH_CATALOG,
+    EXPORT_META_STRIP_ALL,
+    VALID_EXPORT_METADATA_MODES,
+    build_sanitized_export_exif,
+    embed_export_xmp,
+    normalize_export_metadata_mode,
+)
+
+_LAST_METADATA_MODE_KEY = "export/last_metadata_mode"
+_LAST_INCLUDE_PEOPLE_KEY = "export/last_include_people"
 
 _LEGACY_SETTINGS_KEY = "resize/custom_presets"
 _MIGRATED_FLAG_KEY = "resize/presets_migrated_v1"
@@ -262,7 +275,9 @@ def _export_batch_with_optional_zip(
     no_upscale: bool = True,
     out_format: str = "same",
     quality: int = 88,
-    strip_metadata: bool = False,
+    strip_metadata: bool | None = None,
+    metadata_mode: str | None = None,
+    include_people_metadata: bool = False,
     naming_pattern: str = "auto",
     in_memory_image: Image.Image | None = None,
     metadata_map: dict[str, dict[str, Any]] | None = None,
@@ -303,6 +318,8 @@ def _export_batch_with_optional_zip(
                     out_format=out_format,
                     quality=quality,
                     strip_metadata=strip_metadata,
+                    metadata_mode=metadata_mode,
+                    include_people_metadata=include_people_metadata,
                     naming_pattern=naming_pattern,
                     in_memory_image=mem_img,
                     seq_index=i,
@@ -493,9 +510,62 @@ def _fetch_catalog_metadata_map(
                 ).fetchall()
                 for r in rows:
                     row_dict = dict(r)
+                    row_dict.setdefault("tags", [])
+                    row_dict.setdefault("people", [])
                     fn_key = str(row_dict.get("filename") or "").lower()
                     for orig_p in name_to_paths.get(fn_key, ()):
                         meta_map[str(orig_p).lower()] = row_dict
+
+        # Batch-fetch descriptive tags & confirmed people in 2 chunked IN (...) queries
+        by_media_id: dict[int, list[dict[str, Any]]] = {}
+        for row_dict in meta_map.values():
+            mid_val = row_dict.get("id")
+            if mid_val is not None:
+                by_media_id.setdefault(int(mid_val), []).append(row_dict)
+
+        media_ids = list(by_media_id.keys())
+        for i in range(0, len(media_ids), 500):
+            chunk = media_ids[i : i + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            tag_rows = conn.execute(
+                f"""
+                SELECT mt.media_id, t.name, t.full_path
+                FROM media_tags mt
+                JOIN tags t ON t.id = mt.tag_id
+                WHERE mt.media_id IN ({placeholders})
+                ORDER BY t.full_path ASC;
+                """,
+                tuple(chunk),
+            ).fetchall()
+            for tr in tag_rows:
+                tag_entry = {
+                    "name": str(tr["name"] or ""),
+                    "full_path": str(tr["full_path"] or tr["name"] or ""),
+                }
+                for rd in by_media_id.get(int(tr["media_id"]), ()):
+                    rd["tags"].append(tag_entry)
+
+            ppl_rows = conn.execute(
+                f"""
+                SELECT mp.media_id, mp.person_id, p.name, mp.rect_x, mp.rect_y, mp.rect_w, mp.rect_h
+                FROM media_people mp
+                JOIN people p ON p.id = mp.person_id
+                WHERE mp.media_id IN ({placeholders}) AND COALESCE(mp.state, 1) = 1;
+                """,
+                tuple(chunk),
+            ).fetchall()
+            for pr in ppl_rows:
+                ppl_entry = {
+                    "person_id": int(pr["person_id"]),
+                    "name": str(pr["name"] or ""),
+                    "rect_x": float(pr["rect_x"] or 0.0),
+                    "rect_y": float(pr["rect_y"] or 0.0),
+                    "rect_w": float(pr["rect_w"] or 0.0),
+                    "rect_h": float(pr["rect_h"] or 0.0),
+                    "is_unconfirmed": False,
+                }
+                for rd in by_media_id.get(int(pr["media_id"]), ()):
+                    rd["people"].append(ppl_entry)
     except Exception:
         return meta_map
     return meta_map
@@ -585,7 +655,9 @@ def _process_single_resize(
     no_upscale: bool = True,
     out_format: str = "same",
     quality: int = 88,
-    strip_metadata: bool = False,
+    strip_metadata: bool | None = None,
+    metadata_mode: str | None = None,
+    include_people_metadata: bool = False,
     naming_pattern: str = "auto",
     in_memory_image: Image.Image | None = None,
     seq_index: int = 0,
@@ -598,18 +670,31 @@ def _process_single_resize(
     naming_seq_digits: int = 3,
 ) -> Path | None:
     """Resize/export one image (or in-memory rendered image) and write a non-destructive copy."""
+    from src.imaging.image_loader import (
+        RAW_DOT_EXT_SET,
+        build_save_pil_image,
+        decode_pil_to_srgb_and_alpha,
+        decode_raw_to_srgb,
+    )
     from src.utils.paths import is_cloud_only_stat
 
-    exif_bytes: bytes | None = None
+    eff_meta_mode = normalize_export_metadata_mode(
+        metadata_mode, strip_metadata=strip_metadata
+    )
+    is_strip = eff_meta_mode == EXPORT_META_STRIP_ALL
+    src_sfx = (src.suffix or "").lower()
+    is_raw_src = src_sfx in RAW_DOT_EXT_SET
+
+    source_exif: Any | None = None
     if in_memory_image is not None:
         img = in_memory_image.copy()
-        if not strip_metadata and src.exists():
+        if not is_strip and not is_raw_src and src.exists():
             try:
                 if not is_cloud_only_stat(src.stat()):
                     with Image.open(src) as disk_img:
-                        exif_bytes = disk_img.info.get("exif")
+                        source_exif = disk_img.getexif() or None
             except Exception:
-                exif_bytes = None
+                source_exif = None
     else:
         if not src.exists():
             return None
@@ -618,9 +703,21 @@ def _process_single_resize(
                 return None
         except OSError:
             return None
-        with Image.open(src) as opened:
-            exif_bytes = None if strip_metadata else opened.info.get("exif")
-            img = ImageOps.exif_transpose(opened).copy()
+        if is_raw_src:
+            rgb_raw = decode_raw_to_srgb(src)
+            if rgb_raw is None:
+                return None
+            img = Image.fromarray(rgb_raw)
+        else:
+            with Image.open(src) as opened:
+                if not is_strip:
+                    try:
+                        source_exif = opened.getexif() or None
+                    except Exception:
+                        source_exif = None
+                rgb_arr, alpha_arr = decode_pil_to_srgb_and_alpha(opened)
+                target_preview_ext = _resolve_output_format_and_ext(src_sfx or ".jpg", out_format)[1]
+                img = build_save_pil_image(rgb_arr, alpha_arr, target_preview_ext)
 
     src_w, src_h = img.size
     if resize_enabled:
@@ -678,13 +775,31 @@ def _process_single_resize(
     save_kwargs: dict[str, Any] = {"format": pil_fmt}
     if pil_fmt in ("JPEG", "WEBP"):
         save_kwargs["quality"] = max(1, min(100, int(quality)))
-    if strip_metadata:
+    if is_strip:
         for meta_key in ("exif", "XML:com.adobe.xmp", "xmp", "photoshop", "iptc"):
             res_img.info.pop(meta_key, None)
-    elif exif_bytes and pil_fmt in ("JPEG", "WEBP"):
-        save_kwargs["exif"] = exif_bytes
+    else:
+        exif_bytes = build_sanitized_export_exif(
+            src,
+            (out_w, out_h),
+            eff_meta_mode,
+            catalog_detail=file_meta,
+            source_exif=source_exif,
+        )
+        if exif_bytes and pil_fmt in ("JPEG", "WEBP"):
+            save_kwargs["exif"] = exif_bytes
 
     res_img.save(target, **save_kwargs)
+
+    if not is_strip and pil_fmt in ("JPEG", "PNG", "WEBP"):
+        embed_export_xmp(
+            target,
+            source_path=src if src.exists() else None,
+            out_size=(out_w, out_h),
+            metadata_mode=eff_meta_mode,
+            catalog_detail=file_meta,
+            include_people=bool(include_people_metadata),
+        )
     return target
 
 
@@ -709,7 +824,9 @@ class _ResizeWorker(QThread):
         no_upscale: bool = True,
         out_format: str = "same",
         quality: int = 88,
-        strip_metadata: bool = False,
+        strip_metadata: bool | None = None,
+        metadata_mode: str | None = None,
+        include_people_metadata: bool = False,
         naming_pattern: str = "auto",
         in_memory_image: Image.Image | None = None,
         metadata_map: dict[str, dict[str, Any]] | None = None,
@@ -736,7 +853,11 @@ class _ResizeWorker(QThread):
         self.no_upscale = no_upscale
         self.out_format = out_format
         self.quality = quality
-        self.strip_metadata = strip_metadata
+        self.metadata_mode = normalize_export_metadata_mode(
+            metadata_mode, strip_metadata=strip_metadata
+        )
+        self.strip_metadata = self.metadata_mode == EXPORT_META_STRIP_ALL
+        self.include_people_metadata = bool(include_people_metadata)
         self.naming_pattern = naming_pattern
         self.in_memory_image = in_memory_image
         self.metadata_map = metadata_map or {}
@@ -769,6 +890,8 @@ class _ResizeWorker(QThread):
                 out_format=self.out_format,
                 quality=self.quality,
                 strip_metadata=self.strip_metadata,
+                metadata_mode=self.metadata_mode,
+                include_people_metadata=self.include_people_metadata,
                 naming_pattern=self.naming_pattern,
                 in_memory_image=self.in_memory_image,
                 metadata_map=self.metadata_map,
@@ -1245,13 +1368,29 @@ class ResizePhotoDialog(QDialog):
         q_row.addWidget(self.lbl_quality_val)
         out_grid.addLayout(q_row, 0, 3)
 
-        self.chk_strip_metadata = QCheckBox("Strip GPS && EXIF metadata", out_group)
-        self.chk_strip_metadata.setChecked(False)
-        out_grid.addWidget(self.chk_strip_metadata, 1, 0, 1, 4)
+        out_grid.addWidget(QLabel("Metadata:", out_group), 1, 0)
+        self.cmb_metadata_mode = QComboBox(out_group)
+        self.cmb_metadata_mode.addItem("Keep original file metadata only", EXPORT_META_FILE_ONLY)
+        self.cmb_metadata_mode.addItem("All metadata (file + catalog)", EXPORT_META_ALL_WITH_CATALOG)
+        self.cmb_metadata_mode.addItem("Camera & catalog (No GPS)", EXPORT_META_NO_GPS_WITH_CATALOG)
+        self.cmb_metadata_mode.addItem("Strip all metadata (Privacy)", EXPORT_META_STRIP_ALL)
+        out_grid.addWidget(self.cmb_metadata_mode, 1, 1, 1, 3)
+
+        self._include_people_row = QWidget(out_group)
+        ppl_lay = QHBoxLayout(self._include_people_row)
+        ppl_lay.setContentsMargins(20, 0, 0, 0)
+        ppl_lay.setSpacing(6)
+        self.chk_include_people = QCheckBox("Include confirmed people tags", self._include_people_row)
+        self.chk_include_people.setChecked(False)
+        self.chk_include_people.setEnabled(False)
+        ppl_lay.addWidget(self.chk_include_people)
+        ppl_lay.addStretch(1)
+        self._include_people_row.setVisible(False)
+        out_grid.addWidget(self._include_people_row, 2, 0, 1, 4)
 
         self.chk_zip_output = QCheckBox("Package into a .zip archive", out_group)
         self.chk_zip_output.setChecked(bool(self._explicit_zip_output) if self._explicit_zip_output is not None else False)
-        out_grid.addWidget(self.chk_zip_output, 4, 0, 1, 4)
+        out_grid.addWidget(self.chk_zip_output, 5, 0, 1, 4)
 
         self._zip_name_row = QWidget(out_group)
         zip_lay = QHBoxLayout(self._zip_name_row)
@@ -1262,9 +1401,9 @@ class ResizePhotoDialog(QDialog):
         self.txt_zip_name.setPlaceholderText(_default_zip_name())
         zip_lay.addWidget(self.txt_zip_name, 1)
         self._zip_name_row.setVisible(self.chk_zip_output.isChecked())
-        out_grid.addWidget(self._zip_name_row, 5, 0, 1, 4)
+        out_grid.addWidget(self._zip_name_row, 6, 0, 1, 4)
 
-        out_grid.addWidget(QLabel("File name:", out_group), 2, 0)
+        out_grid.addWidget(QLabel("File name:", out_group), 3, 0)
         name_row = QHBoxLayout()
         name_row.setSpacing(6)
         self.cmb_naming = QComboBox(out_group)
@@ -1283,7 +1422,7 @@ class ResizePhotoDialog(QDialog):
         self.txt_naming_custom.setToolTip("Combine text with metadata tokens such as {stem}, {date}, {camera}, {city}, {seq}, {size}")
         self.txt_naming_custom.setVisible(False)
         name_row.addWidget(self.txt_naming_custom, 1)
-        out_grid.addLayout(name_row, 2, 1, 1, 3)
+        out_grid.addLayout(name_row, 3, 1, 1, 3)
 
         # Custom naming controls (shown only when File name is set to Custom…)
         self._custom_naming_panel = QWidget(out_group)
@@ -1338,7 +1477,7 @@ class ResizePhotoDialog(QDialog):
         cn_grid.addLayout(fr_row, 1, 0, 1, 5)
 
         self._custom_naming_panel.setVisible(False)
-        out_grid.addWidget(self._custom_naming_panel, 3, 1, 1, 3)
+        out_grid.addWidget(self._custom_naming_panel, 4, 1, 1, 3)
 
         vbox.addWidget(out_group)
 
@@ -1437,7 +1576,8 @@ class ResizePhotoDialog(QDialog):
         self.chk_no_upscale.toggled.connect(self._on_user_tweaked_setting)
         self.cmb_format.currentIndexChanged.connect(self._on_format_or_quality_changed)
         self.slider_quality.valueChanged.connect(self._on_format_or_quality_changed)
-        self.chk_strip_metadata.toggled.connect(self._on_user_tweaked_setting)
+        self.cmb_metadata_mode.currentIndexChanged.connect(self._on_metadata_mode_changed)
+        self.chk_include_people.toggled.connect(self._on_user_tweaked_setting)
         self.chk_zip_output.toggled.connect(self._on_zip_output_toggled)
         self.txt_zip_name.textChanged.connect(self._on_user_tweaked_setting)
         self.cmb_naming.currentIndexChanged.connect(self._on_naming_combo_changed)
@@ -1559,9 +1699,19 @@ class ResizePhotoDialog(QDialog):
             self.slider_quality.setValue(int(preset.quality))
             self.slider_quality.blockSignals(False)
 
-            self.chk_strip_metadata.blockSignals(True)
-            self.chk_strip_metadata.setChecked(bool(preset.strip_metadata))
-            self.chk_strip_metadata.blockSignals(False)
+            meta_mode = normalize_export_metadata_mode(
+                getattr(preset, "metadata_mode", None),
+                strip_metadata=bool(preset.strip_metadata),
+            )
+            mm_idx = self.cmb_metadata_mode.findData(meta_mode)
+            if mm_idx >= 0:
+                self.cmb_metadata_mode.blockSignals(True)
+                self.cmb_metadata_mode.setCurrentIndex(mm_idx)
+                self.cmb_metadata_mode.blockSignals(False)
+            self.chk_include_people.blockSignals(True)
+            self.chk_include_people.setChecked(bool(getattr(preset, "include_people_metadata", False)))
+            self.chk_include_people.blockSignals(False)
+            self._sync_include_people_visibility()
 
             p_zip = bool(getattr(preset, "zip_output", False))
             self.chk_zip_output.blockSignals(True)
@@ -1651,6 +1801,8 @@ class ResizePhotoDialog(QDialog):
             out_format=cfg["out_format"],
             quality=int(cfg["quality"]),
             strip_metadata=bool(cfg["strip_metadata"]),
+            metadata_mode=str(cfg["metadata_mode"]),
+            include_people_metadata=bool(cfg["include_people_metadata"]),
             naming_pattern=str(cfg["naming_pattern"]),
             dest_folder=self.txt_save_path.text().strip() if include_dest_folder else "",
             naming_case=str(cfg["naming_case"]),
@@ -1791,6 +1943,27 @@ class ResizePhotoDialog(QDialog):
         self._mark_preset_custom()
         self._update_preview_summary()
 
+    def _sync_include_people_visibility(self) -> None:
+        is_all = (
+            str(self.cmb_metadata_mode.currentData() or EXPORT_META_FILE_ONLY)
+            == EXPORT_META_ALL_WITH_CATALOG
+        )
+        self._include_people_row.setVisible(is_all)
+        self.chk_include_people.setEnabled(is_all)
+
+    def _on_metadata_mode_changed(self) -> None:
+        self._sync_include_people_visibility()
+        self._on_user_tweaked_setting()
+        self.adjustSize()
+
+    def _persist_metadata_preference(self, metadata_mode: str, include_people: bool) -> None:
+        try:
+            settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
+            settings.setValue(_LAST_METADATA_MODE_KEY, str(metadata_mode))
+            settings.setValue(_LAST_INCLUDE_PEOPLE_KEY, bool(include_people))
+        except Exception:
+            pass
+
     def _on_zip_output_toggled(self, checked: bool) -> None:
         self._zip_name_row.setVisible(bool(checked))
         self._mark_preset_custom()
@@ -1842,6 +2015,29 @@ class ResizePhotoDialog(QDialog):
     def _restore_session_state(self) -> None:
         st = ResizePhotoDialog._session_state
         if not isinstance(st, dict):
+            # Fresh dialog open: restore persisted user metadata preference if it differs from default
+            try:
+                settings = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
+                saved_mode_raw = settings.value(_LAST_METADATA_MODE_KEY, None)
+                saved_mode = str(saved_mode_raw).strip().lower() if saved_mode_raw is not None else ""
+                if saved_mode in VALID_EXPORT_METADATA_MODES and saved_mode != EXPORT_META_FILE_ONLY:
+                    saved_people = bool(settings.value(_LAST_INCLUDE_PEOPLE_KEY, False, type=bool))
+                    self._applying_preset = True
+                    try:
+                        mm_idx = self.cmb_metadata_mode.findData(saved_mode)
+                        if mm_idx >= 0:
+                            self.cmb_metadata_mode.blockSignals(True)
+                            self.cmb_metadata_mode.setCurrentIndex(mm_idx)
+                            self.cmb_metadata_mode.blockSignals(False)
+                        self.chk_include_people.blockSignals(True)
+                        self.chk_include_people.setChecked(saved_people)
+                        self.chk_include_people.blockSignals(False)
+                        self._sync_include_people_visibility()
+                    finally:
+                        self._applying_preset = False
+                    self._mark_preset_custom()
+            except Exception:
+                pass
             return
         self._applying_preset = True
         try:
@@ -1896,7 +2092,15 @@ class ResizePhotoDialog(QDialog):
             if fmt_idx >= 0:
                 self.cmb_format.setCurrentIndex(fmt_idx)
             self.slider_quality.setValue(int(st.get("quality", 90)))
-            self.chk_strip_metadata.setChecked(bool(st.get("strip_metadata", False)))
+            st_meta_mode = normalize_export_metadata_mode(
+                st.get("metadata_mode"),
+                strip_metadata=st.get("strip_metadata"),
+            )
+            mm_idx = self.cmb_metadata_mode.findData(st_meta_mode)
+            if mm_idx >= 0:
+                self.cmb_metadata_mode.setCurrentIndex(mm_idx)
+            self.chk_include_people.setChecked(bool(st.get("include_people_metadata", False)))
+            self._sync_include_people_visibility()
 
             n_idx = self.cmb_naming.findData(str(st.get("naming_data", "auto")))
             if n_idx >= 0:
@@ -1938,7 +2142,16 @@ class ResizePhotoDialog(QDialog):
             "no_upscale": self.chk_no_upscale.isChecked(),
             "out_format": str(self.cmb_format.currentData() or "same"),
             "quality": int(self.slider_quality.value()),
-            "strip_metadata": self.chk_strip_metadata.isChecked(),
+            "metadata_mode": str(self.cmb_metadata_mode.currentData() or EXPORT_META_FILE_ONLY),
+            "include_people_metadata": bool(
+                self.chk_include_people.isChecked()
+                and str(self.cmb_metadata_mode.currentData() or EXPORT_META_FILE_ONLY)
+                == EXPORT_META_ALL_WITH_CATALOG
+            ),
+            "strip_metadata": (
+                str(self.cmb_metadata_mode.currentData() or EXPORT_META_FILE_ONLY)
+                == EXPORT_META_STRIP_ALL
+            ),
             "naming_pattern": self._effective_naming_pattern(),
             "naming_case": str(self.cmb_naming_case.currentData() or "keep") if is_custom_naming else "keep",
             "naming_spaces": str(self.cmb_naming_spaces.currentData() or "keep") if is_custom_naming else "keep",
@@ -2045,6 +2258,7 @@ class ResizePhotoDialog(QDialog):
     def _on_resize_clicked(self) -> None:
         self._save_session_state()
         cfg = self._current_resize_config()
+        self._persist_metadata_preference(cfg["metadata_mode"], cfg["include_people_metadata"])
         out_dir = Path(self.txt_save_path.text().strip() or ".")
         try:
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -2071,6 +2285,8 @@ class ResizePhotoDialog(QDialog):
             out_format=cfg["out_format"],
             quality=cfg["quality"],
             strip_metadata=cfg["strip_metadata"],
+            metadata_mode=cfg["metadata_mode"],
+            include_people_metadata=cfg["include_people_metadata"],
             naming_pattern=cfg["naming_pattern"],
             in_memory_image=self._in_memory_image,
             metadata_map=self._catalog_meta_map,
@@ -2122,6 +2338,7 @@ class ResizePhotoDialog(QDialog):
         """Synchronously export all input photos using the current dialog configuration."""
         self._save_session_state()
         cfg = self._current_resize_config()
+        self._persist_metadata_preference(cfg["metadata_mode"], cfg["include_people_metadata"])
         out_dir = Path(self.txt_save_path.text().strip() or ".")
         generated = _export_batch_with_optional_zip(
             self.file_paths,
@@ -2140,6 +2357,8 @@ class ResizePhotoDialog(QDialog):
             out_format=cfg["out_format"],
             quality=cfg["quality"],
             strip_metadata=cfg["strip_metadata"],
+            metadata_mode=cfg["metadata_mode"],
+            include_people_metadata=cfg["include_people_metadata"],
             naming_pattern=cfg["naming_pattern"],
             in_memory_image=self._in_memory_image,
             metadata_map=self._catalog_meta_map,
@@ -2231,6 +2450,8 @@ def run_quick_export_preset(
         out_format=preset.out_format,
         quality=preset.quality,
         strip_metadata=preset.strip_metadata,
+        metadata_mode=preset.metadata_mode,
+        include_people_metadata=bool(getattr(preset, "include_people_metadata", False)),
         naming_pattern=preset.naming_pattern,
         metadata_map=metadata_map,
         naming_case=getattr(preset, "naming_case", "keep"),
@@ -2239,6 +2460,7 @@ def run_quick_export_preset(
         naming_replace=getattr(preset, "naming_replace", ""),
         naming_seq_start=int(getattr(preset, "naming_seq_start", 1) or 1),
         naming_seq_digits=int(getattr(preset, "naming_seq_digits", 3) or 3),
+        zip_output=bool(getattr(preset, "zip_output", False)),
     )
 
     def _finish(generated: list[Path]) -> None:

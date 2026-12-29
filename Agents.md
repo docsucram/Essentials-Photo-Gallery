@@ -50,3 +50,9 @@
 - **Website:** Pushing to `main` automatically triggers **`Deploy Website to GitHub Pages`** (`.github/workflows/pages.yml`), rebuilding and deploying `site/` with the updated `RELEASES.md`.
 - Local `.bat` build scripts (`1_build_exe.bat`, `2_test_exe.bat`, `3_build_installer.bat`) are strictly for optional local debugging only.
 
+## Git Checkpoints & Release Hygiene
+
+- **Per-Pass Checkpoint Commits:** After any feature pass or bugfix batch passes its targeted pytest suite, create a local checkpoint commit (`vX.Y.0-wip: <short description>`) so every pass has a clean rollback point in `git log`.
+- **Pre-Version Clean-Tree Gate:** Before starting any new `vX.Y.0 (Pre-release)` version, run `git status --short` and `git tag --points-at HEAD`; if the prior release is uncommitted or untagged, STOP and ask the user before making edits.
+- **Complete Release Finalization:** Release prompts must explicitly commit, create an annotated tag (`git tag -a vX.Y.Z -m "Release vX.Y.Z"`), push both `main` and the tag (`git push origin main vX.Y.Z`), and verify `git status --short` is clean and the tag exists on `origin`.
+

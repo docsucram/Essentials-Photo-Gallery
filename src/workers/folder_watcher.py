@@ -342,6 +342,7 @@ def _enrich_and_upsert_media(
                     "focal_length_35mm": meta.get("focal_length_35mm"),
                     "iso": meta.get("iso"),
                     "is_video": 1 if is_v else 0,
+                    "is_hdr": int(meta.get("is_hdr") or 0),
                     "duration_ms": meta.get("duration_ms"),
                     "video_codec": meta.get("video_codec"),
                     "video_fps": meta.get("video_fps"),

@@ -71,6 +71,7 @@ from src.core.year_in_review import (
     YearInReviewReport,
     build_report_with_slide_overrides,
     build_slide_specs,
+    pick_default_review_year,
     resolve_slide_gallery_target,
     slide_supports_photo_swap,
 )
@@ -83,6 +84,7 @@ from src.ui.create_studio.shared_widgets import StudioCardGroup, build_studio_pa
 from src.ui.create_studio.year_in_review_story_player import (
     YearInReviewFullscreenStoryDialog,
     YearInReviewStoryPlayer,
+    make_story_hud_icon,
 )
 from src.ui.create_studio.year_in_review_workers import (
     _ExportCompleteDialog,
@@ -900,7 +902,8 @@ class YearInReviewWorkspace(CreateWorkspaceBase):
         mode_row.addWidget(self._mode_bar)
         mode_row.addSpacing(8)
         self.btn_story_fullscreen = QPushButton("Fullscreen", self._preview_page)
-        self.btn_story_fullscreen.setToolTip("Play fullscreen (F)")
+        self.btn_story_fullscreen.setIconSize(QSize(14, 14))
+        self.btn_story_fullscreen.setToolTip("Play from beginning in fullscreen (F)")
         self.btn_story_fullscreen.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_story_fullscreen.clicked.connect(self.open_story_fullscreen)
         mode_row.addWidget(self.btn_story_fullscreen)
@@ -1046,12 +1049,12 @@ class YearInReviewWorkspace(CreateWorkspaceBase):
 
         # 3. Options
         grp_opts = StudioCardGroup("Options", self._inspector_root)
-        self.chk_privacy = QCheckBox("Hide names & places (Share safely)", grp_opts)
+        self.chk_privacy = QCheckBox("Hide names && places (Share safely)", grp_opts)
         self.chk_privacy.setChecked(self._privacy_mode)
         self.chk_privacy.toggled.connect(self.set_privacy_mode)
         grp_opts.body_layout.addWidget(self.chk_privacy)
 
-        self.chk_exclude_docs = QCheckBox("Exclude screenshots & documents", grp_opts)
+        self.chk_exclude_docs = QCheckBox("Exclude screenshots && documents", grp_opts)
         self.chk_exclude_docs.setChecked(self._exclude_docs)
         self.chk_exclude_docs.toggled.connect(self.set_exclude_docs)
         grp_opts.body_layout.addWidget(self.chk_exclude_docs)
@@ -1317,6 +1320,7 @@ class YearInReviewWorkspace(CreateWorkspaceBase):
                 f"QPushButton:hover {{ background-color: {tok.bg_hover}; color: {tok.text_primary}; }}"
             )
         if hasattr(self, "btn_story_fullscreen"):
+            self.btn_story_fullscreen.setIcon(make_story_hud_icon("fullscreen", tok.text_secondary, 14))
             self.btn_story_fullscreen.setStyleSheet(
                 f"QPushButton {{ background: transparent; color: {tok.text_secondary}; "
                 f"border: 1px solid {tok.border_subtle}; border-radius: 6px; padding: 4px 12px; font-weight: 600; font-size: 8.5pt; }}"
@@ -1644,7 +1648,7 @@ class YearInReviewWorkspace(CreateWorkspaceBase):
             return
         sel = self._selected_year
         if sel is None and years:
-            sel = int(years[0])
+            sel = pick_default_review_year(years)
         self._populate_year_combos(years, sel)
 
     def reshuffle_highlights(self) -> None:
@@ -1974,7 +1978,7 @@ class YearInReviewWorkspace(CreateWorkspaceBase):
                 self._story_player.prepared_scenes(),
                 aspect_id=self._aspect_id,
                 year_label=yr_label,
-                start_index=self._story_player.current_index(),
+                start_index=0,
                 music_path=self._music_path,
                 parent=self,
             )
@@ -2019,7 +2023,7 @@ class YearInReviewWorkspace(CreateWorkspaceBase):
             aspect_id=self._aspect_id,
             palette_id=self._palette_id,
             privacy_mode=self._privacy_mode,
-            start_index=start_idx,
+            start_index=0,
             music_path=self._music_path,
             parent=self,
         )

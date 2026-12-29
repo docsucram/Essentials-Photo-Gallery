@@ -1192,6 +1192,7 @@ class SemanticEngine:
         *,
         apply_template: bool = True,
         batch_size: int = 16,
+        cancel_cb: Callable[[], bool] | None = None,
     ) -> list[np.ndarray | None]:
         """Encode multiple prompts in mini-batches with safe per-item fallback."""
         cleaned = [
@@ -1220,6 +1221,8 @@ class SemanticEngine:
             )
             step = max(1, int(batch_size))
             for start in range(0, len(non_empty), step):
+                if cancel_cb is not None and cancel_cb():
+                    break
                 chunk = non_empty[start : start + step]
                 encoded = [tok.encode(txt, context_len=ctx) for _, txt in chunk]
                 ids_batch = np.concatenate([pair[0] for pair in encoded], axis=0)
@@ -1242,6 +1245,8 @@ class SemanticEngine:
                     pass
                 # Static-batch=1 fallback
                 for orig_idx, txt in chunk:
+                    if cancel_cb is not None and cancel_cb():
+                        break
                     results[orig_idx] = self.encode_text(txt, apply_template=False)
         except Exception as exc:
             logger.debug("Batch semantic text encoding failed: %s", exc)
@@ -1272,6 +1277,7 @@ class SemanticEngine:
         *,
         keys: list[str] | tuple[str, ...] | None = None,
         model_ver: str | None = None,
+        cancel_cb: Callable[[], bool] | None = None,
     ) -> dict[str, np.ndarray]:
         """
         Ensure requested subject concept text vectors (default: all built-in + custom presets)
@@ -1295,7 +1301,11 @@ class SemanticEngine:
             flat_prompts.extend(p.prompts)
             slices.append((p.key, s_idx, len(flat_prompts)))
 
-        encoded = self.encode_texts_batch(flat_prompts, apply_template=False, batch_size=16)
+        encoded = self.encode_texts_batch(
+            flat_prompts, apply_template=False, batch_size=16, cancel_cb=cancel_cb
+        )
+        if cancel_cb is not None and cancel_cb():
+            return existing
         computed: dict[str, np.ndarray] = {}
         for key, s_idx, e_idx in slices:
             valid_v = [v for v in encoded[s_idx:e_idx] if v is not None]

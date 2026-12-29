@@ -432,18 +432,23 @@ class _MoveFilesUndoCommand(QUndoCommand):
                 m["prev_backup_path"] = backup_path
                 m["curr_backup_path"] = new_backup_str
 
-            # Move .xmp sidecar if present
+            # Move external developer sidecars (.xmp, .dop, .pp3, .arp, .gcd) if present
+            from src.utils.sidecars import find_sidecar_companions, sidecar_target_path
+
             src_p = Path(src)
-            for xmp_cand in (src_p.with_name(src_p.name + ".xmp"), src_p.with_suffix(".xmp")):
-                if xmp_cand.exists() and xmp_cand != src_p:
-                    dst_xmp = Path(dst).with_name(Path(dst).name + ".xmp") if xmp_cand.name == src_p.name + ".xmp" else Path(dst).with_suffix(".xmp")
-                    try:
-                        self._safe_move(str(xmp_cand), str(dst_xmp))
-                        m["prev_xmp_path"] = str(xmp_cand)
-                        m["curr_xmp_path"] = str(dst_xmp)
-                    except OSError:
-                        pass
-                    break
+            dst_p = Path(dst)
+            moved_sidecars: list[tuple[str, str]] = []
+            for sc_src, kind in find_sidecar_companions(src_p):
+                sc_dst = sidecar_target_path(dst_p, kind)
+                if sc_dst.exists():
+                    continue
+                try:
+                    self._safe_move(str(sc_src), str(sc_dst))
+                    moved_sidecars.append((str(sc_src), str(sc_dst)))
+                except OSError:
+                    pass
+            if moved_sidecars:
+                m["moved_sidecars"] = moved_sidecars
 
             db_batch_moves.append((mid, int(m["dst_folder_id"]), str(m["dst_filename"]), new_backup_str))
             self.main_win._media_meta_lookup.pop(mid, None)
@@ -484,13 +489,12 @@ class _MoveFilesUndoCommand(QUndoCommand):
                 except OSError:
                     pass
 
-            curr_xmp = m.get("curr_xmp_path")
-            prev_xmp = m.get("prev_xmp_path")
-            if curr_xmp and prev_xmp and os.path.exists(curr_xmp):
-                try:
-                    self._safe_move(curr_xmp, prev_xmp)
-                except OSError:
-                    pass
+            for prev_sc, curr_sc in reversed(m.get("moved_sidecars") or ()):
+                if os.path.exists(curr_sc) and not os.path.exists(prev_sc):
+                    try:
+                        self._safe_move(curr_sc, prev_sc)
+                    except OSError:
+                        pass
 
             db_batch_moves.append((mid, int(m["src_folder_id"]), str(m["src_filename"]), restored_backup_str))
             self.main_win._media_meta_lookup.pop(mid, None)

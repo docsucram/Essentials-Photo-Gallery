@@ -1011,11 +1011,12 @@ class MediaCardDelegate(QStyledItemDelegate):
         is_live = bool(getattr(rec_meta, "is_live_photo", 0)) and bool(
             getattr(self, "show_motion_badges", True)
         )
+        is_hdr = bool(getattr(rec_meta, "is_hdr", 0))
         is_offline = bool(getattr(rec_meta, "is_offline", 0))
         stack_cnt = int(getattr(rec_meta, "stack_count", 1) or 1)
         show_grp = bool(getattr(self, "show_group_badges", True)) and stack_cnt > 1
         bottom_left_right_edge: int | None = None
-        if is_live or is_offline or show_grp:
+        if is_live or is_hdr or is_offline or show_grp:
             painter.save()
             painter.setRenderHint(QPainter.Antialiasing, True)
             group_rect: QRect | None = None
@@ -1068,6 +1069,15 @@ class MediaCardDelegate(QStyledItemDelegate):
                 painter.setBrush(QColor(15, 23, 42, 190))
                 painter.drawRoundedRect(QRectF(live_rect).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0)
                 self._draw_motion_photo_icon(painter, QRectF(live_rect).adjusted(3.0, 3.0, -3.0, -3.0), QColor("#F8FAFC"))
+            if is_hdr:
+                hx = (bottom_left_right_edge + 4) if bottom_left_right_edge is not None else (img_box.left() + 4)
+                hdr_rect = QRect(hx, img_box.bottom() - 26, 30, 18)
+                bottom_left_right_edge = hdr_rect.right()
+                painter.setPen(QPen(QColor(255, 255, 255, 85), 1.0))
+                painter.setBrush(QColor(15, 23, 42, 195))
+                painter.drawRoundedRect(QRectF(hdr_rect).adjusted(0.5, 0.5, -0.5, -0.5), 5.0, 5.0)
+                painter.setPen(QColor("#F8FAFC"))
+                painter.drawText(hdr_rect, Qt.AlignCenter, "HDR")
             if is_offline:
                 off_rect = QRect(img_box.left() + 4, img_box.top() + 24, 52, 15)
                 painter.setPen(QPen(QColor("#FBBF24"), 1))
@@ -4411,13 +4421,17 @@ class ThumbnailGridView(QListView):
             create_menu = menu.addMenu(make_wlpg_icon("collage", 16), "Create")
             menu._create_menu = create_menu
             create_menu.setFont(QFont("Segoe UI", 9))
-            act_pano = create_menu.addAction("Panoramic photo...")
-            act_fuse = create_menu.addAction("Photo Fuse...")
-            act_col = create_menu.addAction("Collage...")
+            act_pano = create_menu.addAction(make_wlpg_icon("panorama", 16), "Panoramic photo...")
+            act_fuse = create_menu.addAction(make_wlpg_icon("photo_fuse", 16), "Photo Fuse...")
+            act_col = create_menu.addAction(make_wlpg_icon("collage", 16), "Collage...")
+            act_movie = create_menu.addAction(make_wlpg_icon("slideshow", 16), "Photo Movie...")
             if is_mw:
                 act_pano.triggered.connect(main_win.open_panorama_dialog)
                 act_fuse.triggered.connect(main_win.open_photo_fuse_dialog)
                 act_col.triggered.connect(main_win.open_collage_dialog)
+                act_movie.triggered.connect(
+                    lambda _c=False, mids=list(target_mids): main_win.open_photo_movie_dialog(media_ids=mids)
+                )
 
             menu.addSeparator()
 

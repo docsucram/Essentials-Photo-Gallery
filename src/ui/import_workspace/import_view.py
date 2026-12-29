@@ -16,8 +16,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, Signal
-from PySide6.QtGui import QActionGroup
+from PySide6.QtCore import QObject, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtGui import QActionGroup, QDesktopServices
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -334,7 +334,7 @@ class ImportWorkspaceView(QWidget):
         self._sort_by: str = self._load_sort_by()  # "date" | "name" | "size"
         self._sort_newest_first: bool = self._load_sort_newest_first()
         self._hide_imported: bool = self._load_hide_imported()
-        self._raw_jpeg_mode: str = "both"  # "both" | "raw_only" | "jpg_only"
+        self._raw_jpeg_mode: str = self._load_raw_jpeg_mode()  # "both" | "raw_only" | "jpg_only"
         self._scan_gen: int = 0
         self._discovery_gen: int = 0
         self._scanning: bool = False
@@ -355,6 +355,8 @@ class ImportWorkspaceView(QWidget):
         self._current_plan: list[ImportPlanEntry] = []
         self._last_imported_folder: Path | None = None
         self._last_imported_album_id: int | None = None
+        self._last_imported_media_ids: list[int] = []
+        self._completion_dialog: QWidget | None = None
 
         self._build_ui()
         self.dest_panel.refresh_albums_list(self.catalog_repo)
@@ -535,6 +537,11 @@ class ImportWorkspaceView(QWidget):
             lambda: self.view_imported_requested.emit(self._last_imported_folder, self._last_imported_album_id)
         )
         blay.addWidget(self.btn_banner_view)
+        self.btn_banner_open_folder = QPushButton("Open Folder", self.banner)
+        self.btn_banner_open_folder.setVisible(False)
+        self.btn_banner_open_folder.setToolTip("Open the destination folder in File Explorer")
+        self.btn_banner_open_folder.clicked.connect(self._open_last_imported_folder)
+        blay.addWidget(self.btn_banner_open_folder)
         self.btn_banner_resume = QPushButton("Refresh & Resume", self.banner)
         self.btn_banner_resume.setVisible(False)
         self.btn_banner_resume.clicked.connect(lambda: (self.banner.setVisible(False), self.refresh_sources()))
@@ -542,6 +549,7 @@ class ImportWorkspaceView(QWidget):
         self.btn_banner_dismiss = QPushButton("Keep Importing", self.banner)
         self.btn_banner_dismiss.clicked.connect(lambda: self.banner.setVisible(False))
         blay.addWidget(self.btn_banner_dismiss)
+        self.banner.setVisible(False)
         clay.addWidget(self.banner)
 
         # Center stack: Grid vs Empty/No-Device state
@@ -675,6 +683,13 @@ class ImportWorkspaceView(QWidget):
         except Exception:
             return False
 
+    def _load_raw_jpeg_mode(self) -> str:
+        try:
+            raw = str(get_app_settings().value("import/raw_jpeg_mode", "both") or "both").strip().lower()
+            return raw if raw in ("both", "raw_only", "jpg_only") else "both"
+        except Exception:
+            return "both"
+
     def _load_group_by(self) -> str:
         try:
             raw = str(get_app_settings().value("import/group_by", "date") or "date").strip().lower()
@@ -695,6 +710,7 @@ class ImportWorkspaceView(QWidget):
             self.btn_sort_order.setText(self._sort_by_labels.get(self._sort_by, "Date taken"))
             self._rebuild_sort_menu()
         self._hide_imported = self._load_hide_imported()
+        self._raw_jpeg_mode = self._load_raw_jpeg_mode()
         self._sync_scope_menu_checks()
         if hasattr(self, "dest_panel") and hasattr(self.dest_panel, "reload_settings"):
             self.dest_panel.reload_settings()
@@ -828,7 +844,15 @@ class ImportWorkspaceView(QWidget):
     def set_raw_jpeg_mode(self, mode: str) -> None:
         if mode in ("both", "raw_only", "jpg_only"):
             self._raw_jpeg_mode = mode
+            try:
+                get_app_settings().setValue("import/raw_jpeg_mode", self._raw_jpeg_mode)
+            except Exception:
+                pass
             self._recompute_plan_and_totals()
+
+    def _open_last_imported_folder(self) -> None:
+        if self._last_imported_folder is not None and self._last_imported_folder.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._last_imported_folder)))
 
     def select_all_new(self) -> None:
         for c in self._all_candidates:
@@ -1371,6 +1395,9 @@ class ImportWorkspaceView(QWidget):
         self.dest_panel.set_transfer_progress(True, 0, len(entries), f"Starting import of {len(entries)} item(s)…")
         self.summary_state_changed.emit(f"Importing {len(entries)} items…")
 
+        apply_opts = self.dest_panel.apply_on_import_options()
+        apply_opts["add_to_gallery"] = self.dest_panel.add_to_gallery()
+
         worker = _ImportTransferWorker(
             entries=entries,
             catalog_repo=self.catalog_repo,
@@ -1378,7 +1405,7 @@ class ImportWorkspaceView(QWidget):
             delete_source=self.dest_panel.delete_source_after(),
             backup_root=self.dest_panel.backup_root(),
             dest_root=self.dest_panel.dest_root(),
-            apply_options=self.dest_panel.apply_on_import_options(),
+            apply_options=apply_opts,
             cancel_ev=self._transfer_cancel,
             signals=self._transfer_signals,
         )
@@ -1393,7 +1420,7 @@ class ImportWorkspaceView(QWidget):
         self.dest_panel.set_transfer_progress(True, done, total, msg)
         self.summary_state_changed.emit(msg)
 
-    def _on_transfer_finished(self, summary_obj: object, _ingested_ids: object = None, album_id: object = None) -> None:
+    def _on_transfer_finished(self, summary_obj: object, ingested_ids: object = None, album_id: object = None) -> None:
         self._transferring = False
         self.dest_panel.set_transfer_progress(False)
         if not isinstance(summary_obj, ImportTransferSummary):
@@ -1402,30 +1429,20 @@ class ImportWorkspaceView(QWidget):
         folder_count = len({str(p.parent) for p in summary_obj.imported_media_paths})
         self._last_imported_folder = summary_obj.imported_media_paths[0].parent if summary_obj.imported_media_paths else None
         self._last_imported_album_id = int(album_id) if isinstance(album_id, int) else None
+        self._last_imported_media_ids = (
+            [int(mid) for mid in ingested_ids if mid is not None]
+            if isinstance(ingested_ids, (list, tuple))
+            else []
+        )
+        has_ingested = bool(self._last_imported_media_ids)
 
         if summary_obj.disconnected:
-            self._show_banner(
-                f"⚠ Device disconnected — {summary_obj.imported} imported safely. "
-                f"Reconnect and click Refresh to resume remaining {summary_obj.remaining}.",
-                tone="warning",
-                show_resume=True,
-            )
             self.summary_state_changed.emit(
                 f"Disconnected after {summary_obj.imported} imported ({summary_obj.remaining} remaining)"
             )
         elif summary_obj.failed > 0:
-            self._show_banner(
-                f"Imported {summary_obj.imported} item(s) with {summary_obj.failed} error(s).",
-                tone="warning",
-                show_view=(summary_obj.imported > 0),
-            )
             self.summary_state_changed.emit(f"Imported {summary_obj.imported}, {summary_obj.failed} failed")
         else:
-            self._show_banner(
-                f"✓ Imported {summary_obj.imported} item(s) into {folder_count} folder(s)",
-                tone="success",
-                show_view=(summary_obj.imported > 0),
-            )
             self.summary_state_changed.emit(f"Imported {summary_obj.imported} item(s)")
 
         # Mark every successfully imported candidate (and its companion) as imported_before
@@ -1440,10 +1457,56 @@ class ImportWorkspaceView(QWidget):
                         comp.dup_status = "imported_before"
                         comp.selected = False
 
+        self.banner.setVisible(False)
         self.dest_panel.refresh_albums_list(self.catalog_repo)
         self.dest_panel.refresh_tags_list(self.catalog_repo)
         self.import_completed.emit(list(summary_obj.created_folders), list(summary_obj.imported_media_paths))
         self._rebuild_groups_and_refresh()
+        self._show_import_complete_dialog(
+            summary_obj,
+            folder_count=folder_count,
+            has_ingested=has_ingested,
+        )
+
+    def _show_import_complete_dialog(
+        self,
+        summary_obj: ImportTransferSummary,
+        *,
+        folder_count: int,
+        has_ingested: bool,
+    ) -> None:
+        if self._completion_dialog is not None:
+            try:
+                self._completion_dialog.close()
+            except RuntimeError:
+                pass
+            self._completion_dialog = None
+
+        from src.ui.import_workspace.import_complete_dialog import ImportCompleteDialog
+
+        dlg = ImportCompleteDialog(
+            summary_obj,
+            folder_count=folder_count,
+            last_folder=self._last_imported_folder,
+            has_ingested=has_ingested,
+            theme_name=self._tokens.name,
+            parent=self,
+        )
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.view_imported_requested.connect(
+            lambda: self.view_imported_requested.emit(
+                self._last_imported_folder, self._last_imported_album_id
+            )
+        )
+        dlg.open_folder_requested.connect(self._open_last_imported_folder)
+        dlg.refresh_resume_requested.connect(self.refresh_sources)
+        dlg.destroyed.connect(self._clear_completion_dialog_ref)
+        self._completion_dialog = dlg
+        dlg.open()
+
+    def _clear_completion_dialog_ref(self, _obj: object = None) -> None:
+        self._completion_dialog = None
 
     def _show_empty(self, title: str, subtitle: str, *, show_all_count: int = 0) -> None:
         self.lbl_empty_title.setText(title)
@@ -1482,6 +1545,7 @@ class ImportWorkspaceView(QWidget):
         )
         self.btn_banner_last_30d.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))
         self.btn_banner_view.setStyleSheet(button_qss("primary", theme_name=tok.name, compact=True))
+        self.btn_banner_open_folder.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))
         self.btn_banner_resume.setStyleSheet(button_qss("primary", theme_name=tok.name, compact=True))
         self.btn_banner_dismiss.setStyleSheet(button_qss(dismiss_role, theme_name=tok.name, compact=True))
 
@@ -1491,6 +1555,7 @@ class ImportWorkspaceView(QWidget):
         *,
         tone: str = "info",
         show_view: bool = False,
+        show_open_folder: bool | None = None,
         show_resume: bool = False,
         show_last_30d: bool = False,
     ) -> None:
@@ -1498,8 +1563,10 @@ class ImportWorkspaceView(QWidget):
         self.lbl_banner.setText(text)
         self.btn_banner_last_30d.setVisible(show_last_30d)
         self.btn_banner_view.setVisible(show_view)
+        open_vis = (show_view if show_open_folder is None else bool(show_open_folder)) and self._last_imported_folder is not None
+        self.btn_banner_open_folder.setVisible(open_vis)
         self.btn_banner_resume.setVisible(show_resume)
-        self.btn_banner_dismiss.setText("Keep Importing" if show_view else "Dismiss")
+        self.btn_banner_dismiss.setText("Keep Importing" if (show_view or open_vis) else "Dismiss")
         self._style_banner()
         self.banner.setVisible(True)
 
@@ -1508,9 +1575,23 @@ class ImportWorkspaceView(QWidget):
         self._scan_cancel.set()
         self._scanning = False
 
+    def cleanup(self) -> None:
+        """Stops active workers."""
+        self.shutdown_workers()
+
+    def closeEvent(self, event) -> None:
+        self.shutdown_workers()
+        super().closeEvent(event)
+
     def shutdown_workers(self) -> None:
         self._cancel_scan()
         self._transfer_cancel.set()
+        if self._completion_dialog is not None:
+            try:
+                self._completion_dialog.close()
+            except RuntimeError:
+                pass
+            self._completion_dialog = None
         self.grid_view.shutdown_workers()
         self._pool.waitForDone(300)
 
@@ -1567,3 +1648,8 @@ class ImportWorkspaceView(QWidget):
         self.sources_panel.apply_theme_mode(tok.name)
         self.grid_view.apply_theme_mode(tok.name)
         self.dest_panel.apply_theme_mode(tok.name)
+        if self._completion_dialog is not None and hasattr(self._completion_dialog, "apply_theme_mode"):
+            try:
+                self._completion_dialog.apply_theme_mode(tok.name)
+            except RuntimeError:
+                self._completion_dialog = None

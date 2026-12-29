@@ -1242,6 +1242,8 @@ class DualDatabaseEngine:
                 cur.execute("ALTER TABLE media ADD COLUMN ocr_text TEXT DEFAULT '';")
             if "is_live_photo" not in media_cols:
                 cur.execute("ALTER TABLE media ADD COLUMN is_live_photo INTEGER NOT NULL DEFAULT 0;")
+            if "is_hdr" not in media_cols:
+                cur.execute("ALTER TABLE media ADD COLUMN is_hdr INTEGER NOT NULL DEFAULT 0;")
             if "motion_offset" not in media_cols:
                 cur.execute("ALTER TABLE media ADD COLUMN motion_offset INTEGER NOT NULL DEFAULT 0;")
             if "live_video_path" not in media_cols:

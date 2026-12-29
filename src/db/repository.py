@@ -334,6 +334,7 @@ class MediaItemRecord:
     caption: str
     group_key: str
     is_live_photo: int = 0
+    is_hdr: int = 0
     is_offline: int = 0
     stack_count: int = 1
     stack_parent_id: int | None = None
@@ -1235,14 +1236,15 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                         lat, lon, location_name, location_country, location_state, location_city,
                         caption, camera_make, camera_model, lens_model, author, exposure_time,
                         f_number, focal_length, focal_length_35mm, iso, published,
-                        is_video, duration_ms, video_codec, video_fps, metadata_dirty
+                        is_video, duration_ms, video_codec, video_fps, metadata_dirty, is_hdr
                     ) VALUES (
                         :folder_id, :filename, :ext, :size, :mtime, :date_taken, :added_at,
                         :rating, :flag, :is_rejected, :width, :height, :orientation,
                         :lat, :lon, :location_name, :location_country, :location_state, :location_city,
                         :caption, :camera_make, :camera_model, :lens_model, :author, :exposure_time,
                         :f_number, :focal_length, :focal_length_35mm, :iso, :published,
-                        :is_video, :duration_ms, :video_codec, :video_fps, :metadata_dirty
+                        :is_video, :duration_ms, :video_codec, :video_fps, :metadata_dirty,
+                        COALESCE(:is_hdr, 0)
                     )
                     ON CONFLICT(folder_id, filename) DO UPDATE SET
                         size = excluded.size,
@@ -1288,7 +1290,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                         iso = COALESCE(excluded.iso, media.iso),
                         duration_ms = COALESCE(excluded.duration_ms, media.duration_ms),
                         video_codec = COALESCE(excluded.video_codec, media.video_codec),
-                        video_fps = COALESCE(excluded.video_fps, media.video_fps)
+                        video_fps = COALESCE(excluded.video_fps, media.video_fps),
+                        is_hdr = CASE WHEN :is_hdr IS NULL THEN media.is_hdr ELSE :is_hdr END
                     RETURNING id;
                     """,
                     {
@@ -1327,6 +1330,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                         "video_codec": r.get("video_codec"),
                         "video_fps": r.get("video_fps"),
                         "metadata_dirty": r.get("metadata_dirty", 0),
+                        "is_hdr": None if r.get("is_hdr") is None else int(bool(r.get("is_hdr"))),
                     },
                 ).fetchone()
                 if res:
@@ -2354,10 +2358,10 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 f"""
                 SELECT id, COALESCE(is_live_photo, 0), COALESCE(is_favourite, 0),
                        COALESCE(is_rejected, 0), stack_parent_id, LOWER(COALESCE(ext, '')),
-                       live_companion_for_id
+                       live_companion_for_id, COALESCE(is_hdr, 0)
                 FROM media
                 WHERE (id IN ({placeholders}) OR stack_parent_id IN ({placeholders}))
-                  AND (is_live_photo = 1 OR is_favourite = 1 OR is_rejected = 1 OR stack_parent_id IS NOT NULL);
+                  AND (is_live_photo = 1 OR is_favourite = 1 OR is_rejected = 1 OR is_hdr = 1 OR stack_parent_id IS NOT NULL);
                 """,
                 list(rec_ids) + list(rec_ids),
             ).fetchall()
@@ -2367,29 +2371,33 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 """
                 SELECT id, COALESCE(is_live_photo, 0), COALESCE(is_favourite, 0),
                        COALESCE(is_rejected, 0), stack_parent_id, LOWER(COALESCE(ext, '')),
-                       live_companion_for_id
+                       live_companion_for_id, COALESCE(is_hdr, 0)
                 FROM media
                 WHERE is_live_photo = 1
                    OR is_favourite = 1
                    OR is_rejected = 1
+                   OR is_hdr = 1
                    OR stack_parent_id IS NOT NULL;
                 """
             ).fetchall()
         live_ids: set[int] = set()
+        hdr_ids: set[int] = set()
         fav_ids: set[int] = set()
         rej_ids: set[int] = set()
         stack_rows: list[tuple[int, int, str]] = []
-        for mid_raw, lp, fav, rej, sp_raw, ext_raw, live_comp in meta_rows:
+        for mid_raw, lp, fav, rej, sp_raw, ext_raw, live_comp, hdr in meta_rows:
             mid = int(mid_raw)
             if lp:
                 live_ids.add(mid)
+            if hdr:
+                hdr_ids.add(mid)
             if fav:
                 fav_ids.add(mid)
             if rej:
                 rej_ids.add(mid)
             if sp_raw is not None and live_comp is None:
                 stack_rows.append((mid, int(sp_raw), str(ext_raw or "")))
-        if not offline_folders and not live_ids and not fav_ids and not rej_ids and not stack_rows:
+        if not offline_folders and not live_ids and not hdr_ids and not fav_ids and not rej_ids and not stack_rows:
             return records
 
         raw_exts = set(RAW_EXTENSIONS)
@@ -2416,6 +2424,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 rec.is_offline = 1
             if rec.id in live_ids:
                 rec.is_live_photo = 1
+            if rec.id in hdr_ids:
+                rec.is_hdr = 1
             if rec.id in fav_ids:
                 rec.is_favourite = 1
             if rec.id in rej_ids:
@@ -2563,7 +2573,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 SUM(CASE WHEN m.flag = 1 THEN 1 ELSE 0 END),
                 SUM(CASE WHEN m.is_rejected = 1 THEN 1 ELSE 0 END),
                 SUM(CASE WHEN COALESCE(m.flag, 0) = 0 AND COALESCE(m.is_rejected, 0) = 0 THEN 1 ELSE 0 END),
-                SUM(CASE WHEN COALESCE(m.added_at, m.mtime, 0) >= strftime('%s', 'now', '-30 days') THEN 1 ELSE 0 END)
+                SUM(CASE WHEN COALESCE(m.added_at, m.mtime, 0) >= CAST(strftime('%s', 'now', '-30 days') AS INTEGER) THEN 1 ELSE 0 END)
             FROM media m
             JOIN folders f ON f.id = m.folder_id
             WHERE m.live_companion_for_id IS NULL
@@ -2589,6 +2599,11 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 "UPDATE folders SET volume_offline = ? WHERE id = ?;",
                 (1 if offline else 0, int(folder_id)),
             )
+
+    def set_media_hdr_flag(self, media_id: int, is_hdr: bool) -> None:
+        """Updates `media.is_hdr` without setting `metadata_dirty = 1`."""
+        with self.engine.catalog_transaction() as conn:
+            conn.execute("UPDATE media SET is_hdr = ? WHERE id = ?;", (1 if is_hdr else 0, int(media_id)))
 
     def update_live_photo_metadata(
         self, updates: Sequence[tuple[int, int, str, int]]

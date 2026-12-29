@@ -767,7 +767,8 @@ class DupGroupCluster(QFrame):
         sv.addWidget(self.hdr_bar)
 
         self.row_container = QWidget(self)
-        self.row_container.setStyleSheet("background: transparent;")
+        self.row_container.setObjectName(self.row_container.objectName() or 'DuplicateFinderWidgets_row_container')
+        self.row_container.setStyleSheet("QWidget#" + self.row_container.objectName() + " { " + ("background: transparent;") + " }")
         self._flow_layout = _FlowLayout(self.row_container, margin=0, spacing=8)
 
         thumbs = preloaded_thumbs or {}

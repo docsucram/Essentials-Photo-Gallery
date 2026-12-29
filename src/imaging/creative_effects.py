@@ -2,7 +2,7 @@
 Creative Effects Engine:
 1. Google Photos-Style 'Color Pop' (Subject Color Splash) with bilateral & hue-aware matting.
 2. Portrait Depth Bokeh (spatially varying optical disc lens blur) & Foreground Fill Light.
-3. '3D Cinematic Motion' (Continuous Depth-Map Mesh Warping via cv2.remap with Parallax Presets).
+3. Optional Depth Anything V2 ONNX monocular depth & alpha matting engine for Depth & Light 2.0.
 4. Privacy Redaction (Mosaic pixelation and Gaussian blur).
 """
 
@@ -908,13 +908,91 @@ class DepthAndMatteEngine:
         if self._matte_session is None:
             self.ensure_depth_models(download_if_missing=True)
 
-    def _find_model_file(self, filenames: list[str]) -> Path | None:
+    _DEPTH_MODEL_FILENAMES: tuple[str, ...] = (
+        "depth_anything_v2_vits.onnx",
+        "depth_anything_v2.onnx",
+        "midas_v21_small_256.onnx",
+    )
+
+    @classmethod
+    def default_search_dirs(cls) -> list[Path]:
+        dirs: list[Path] = []
+        try:
+            from src.utils.paths import get_bundle_dir
+
+            b = get_bundle_dir() / "models"
+            if b not in dirs:
+                dirs.append(b)
+        except Exception:
+            pass
+        try:
+            from src.utils.paths import get_app_data_dir
+
+            a = get_app_data_dir() / "models"
+            if a not in dirs:
+                dirs.append(a)
+        except Exception:
+            pass
+        dirs.append(Path("models").resolve())
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            dirs.append(Path(local_app_data) / "EssentialsPhotoGallery" / "models")
+            dirs.append(Path(local_app_data) / "WindowsMediaGallery" / "models")
+        dirs.append(Path(__file__).resolve().parent.parent.parent / "models")
+        return dirs
+
+    @classmethod
+    def find_depth_model_file(cls) -> Path | None:
+        """Locate an installed monocular depth ONNX model without importing onnxruntime."""
+        for d in cls.default_search_dirs():
+            for fn in cls._DEPTH_MODEL_FILENAMES:
+                cand = d / fn
+                if cand.is_file():
+                    return cand
+        return None
+
+    def _find_model_file(self, filenames: list[str] | tuple[str, ...]) -> Path | None:
         for d in self.search_dirs:
             for fn in filenames:
                 cand = d / fn
                 if cand.is_file():
                     return cand
         return None
+
+    def reload_depth_session(self) -> bool:
+        """Load or reload the ONNX monocular depth session and clear cached depth maps."""
+        self.clear_cache()
+        self._depth_session = None
+        self._depth_model_name = None
+        depth_path = self._find_model_file(self._DEPTH_MODEL_FILENAMES)
+        if depth_path is None:
+            return False
+        try:
+            import onnxruntime as ort
+
+            providers = ort.get_available_providers()
+            prov_list = []
+            if "DmlExecutionProvider" in providers:
+                prov_list.append("DmlExecutionProvider")
+            prov_list.append("CPUExecutionProvider")
+
+            sess_opts = ort.SessionOptions()
+            sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            self._depth_session = ort.InferenceSession(str(depth_path), sess_opts, providers=prov_list)
+            self._depth_model_name = depth_path.name
+            logger.info("Depth session loaded: %s with providers %s", depth_path.name, prov_list)
+            return True
+        except Exception as ex:
+            logger.debug("Failed to initialize depth ONNX session from %s: %s", depth_path, ex)
+            self._depth_session = None
+            self._depth_model_name = None
+            return False
+
+    def unload_depth_session(self) -> None:
+        """Release the ONNX depth session and clear cached depth/normal maps."""
+        self._depth_session = None
+        self._depth_model_name = None
+        self.clear_cache()
 
     def _init_single_matte_session(self, matte_path: Path) -> bool:
         try:
@@ -1072,10 +1150,12 @@ class DepthAndMatteEngine:
         alpha_matte: np.ndarray | None = None
 
         # 1. Monocular 3D Depth Map
-        if self._depth_session is not None:
+        if self._depth_session is not None and is_depth_model_enabled():
             try:
-                input_name = self._depth_session.get_inputs()[0].name
-                in_shape = self._depth_session.get_inputs()[0].shape
+                inp = self._depth_session.get_inputs()[0]
+                input_name = inp.name
+                in_shape = inp.shape
+                in_type = str(getattr(inp, "type", "") or "")
                 target_h = in_shape[2] if len(in_shape) == 4 and isinstance(in_shape[2], int) and in_shape[2] > 0 else 518
                 target_w = in_shape[3] if len(in_shape) == 4 and isinstance(in_shape[3], int) and in_shape[3] > 0 else 518
 
@@ -1083,14 +1163,21 @@ class DepthAndMatteEngine:
                 mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
                 std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
                 blob = ((img_f - mean) / std).transpose(2, 0, 1)[None, ...]
+                if "float16" in in_type:
+                    blob = blob.astype(np.float16)
+                else:
+                    blob = blob.astype(np.float32)
 
                 out = self._depth_session.run(None, {input_name: blob})[0]
                 out_2d = out[0, 0] if out.ndim == 4 else (out[0] if out.ndim == 3 else out)
-                d_min, d_max = float(np.min(out_2d)), float(np.max(out_2d))
-                if d_max > d_min:
-                    norm_disp = (out_2d - d_min) / (d_max - d_min)
+                out_2d = np.asarray(out_2d, dtype=np.float32)
+                p_lo, p_hi = np.percentile(out_2d, (1.0, 99.0))
+                if p_hi <= p_lo:
+                    p_lo, p_hi = float(np.min(out_2d)), float(np.max(out_2d))
+                if p_hi > p_lo:
+                    norm_disp = np.clip((out_2d - float(p_lo)) / float(p_hi - p_lo), 0.0, 1.0)
                 else:
-                    norm_disp = np.zeros_like(out_2d)
+                    norm_disp = np.zeros_like(out_2d, dtype=np.float32)
 
                 norm_depth = 1.0 - norm_disp
                 depth_map = cv2.resize(norm_depth, (bw, bh), interpolation=cv2.INTER_LINEAR).astype(np.float32)
@@ -1847,7 +1934,7 @@ def apply_virtual_3d_relighting(
 
 
 # =============================================================================
-# 3. 3D Cinematic Motion (Continuous Depth-Map Mesh Warping via cv2.remap)
+# 3. Video Dimension Utilities
 # =============================================================================
 
 def compute_target_dimensions(w: int, h: int, max_long_edge: int = 1920) -> tuple[int, int]:
@@ -1862,568 +1949,6 @@ def compute_target_dimensions(w: int, h: int, max_long_edge: int = 1920) -> tupl
     tw = max(16, tw & ~1)
     th = max(16, th & ~1)
     return (tw, th)
-
-
-def inpaint_disocclusion_background(
-    image_bgr: np.ndarray,
-    subject_mask: np.ndarray,
-) -> np.ndarray:
-    """
-    Inpaints the background behind the subject so parallax virtual camera moves
-    reveal realistic background content rather than black holes.
-    Uses neural LaMa when available, otherwise falls back to fast Telea inpainting.
-    """
-    h, w = image_bgr.shape[:2]
-    bin_mask = (subject_mask > 0.25).astype(np.uint8) * 255
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
-    dilated_mask = cv2.dilate(bin_mask, kernel)
-
-    engine = get_lama_inpaint_engine()
-    if engine.has_neural_model() and np.any(dilated_mask > 0):
-        img_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-        inpainted_rgb = inpaint_object_lama(img_rgb, dilated_mask)
-        return cv2.cvtColor(inpainted_rgb, cv2.COLOR_RGB2BGR)
-
-    scale = max(1.0, max(h, w) / 600.0)
-    if scale > 1.2:
-        sw, sh = int(w / scale), int(h / scale)
-        small_img = cv2.resize(image_bgr, (sw, sh), interpolation=cv2.INTER_AREA)
-        small_mask = cv2.resize(dilated_mask, (sw, sh), interpolation=cv2.INTER_NEAREST)
-        inpainted_small = cv2.inpaint(small_img, small_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
-        return cv2.resize(inpainted_small, (w, h), interpolation=cv2.INTER_LINEAR)
-
-    return cv2.inpaint(image_bgr, dilated_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
-
-
-_CINEMATIC_SRGB_TO_LIN: np.ndarray = ((np.arange(256, dtype=np.float32) / 255.0) ** 2.2).astype(np.float32)
-_CINEMATIC_LIN_TO_SRGB: np.ndarray = np.clip(
-    (np.linspace(0.0, 1.0, 4096, dtype=np.float32) ** (1.0 / 2.2)) * 255.0 + 0.5, 0, 255
-).astype(np.uint8)
-
-
-def _decontaminate_foreground_edges(bgr: np.ndarray, alpha_matte: np.ndarray) -> np.ndarray:
-    """
-    Extends solid foreground colors slightly outward into semi-transparent matte edges
-    (hair, shoulders) so background colors do not bleed into the moving foreground cutout.
-    """
-    core_w = np.clip((alpha_matte - 0.55) / 0.35, 0.0, 1.0).astype(np.float32)
-    rim_mask = (alpha_matte > 0.02) & (alpha_matte < 0.92)
-    if not np.any(rim_mask) or not np.any(core_w > 0.1):
-        return bgr
-
-    h, w = bgr.shape[:2]
-    scale = max(1.0, max(h, w) / 720.0)
-    k = max(5, int(round(9 * scale)) | 1)
-    sigma = max(1.5, 3.0 * scale)
-
-    fg_f = bgr.astype(np.float32)
-    premult = fg_f * core_w[:, :, None]
-    num = cv2.GaussianBlur(premult, (k, k), sigmaX=sigma, sigmaY=sigma)
-    den = cv2.GaussianBlur(core_w, (k, k), sigmaX=sigma, sigmaY=sigma)[:, :, None]
-    valid = den[:, :, 0] > 1e-3
-    ext_fg = fg_f.copy()
-    ext_fg[valid] = num[valid] / den[valid]
-
-    # Blend extended foreground color into the soft matte rim only
-    rim_blend = np.where(rim_mask, np.clip(1.0 - core_w, 0.0, 1.0), 0.0)[:, :, None].astype(np.float32)
-    out_f = fg_f * (1.0 - rim_blend) + ext_fg * rim_blend
-    np.clip(out_f, 0.0, 255.0, out=out_f)
-    return out_f.astype(np.uint8)
-
-
-def _build_cinematic_bokeh_plate(
-    bg_canvas: np.ndarray,
-    depth_bg: np.ndarray,
-    focal_plane: float = 0.5,
-) -> np.ndarray:
-    """
-    Precomputes a linear-light optical bokeh background plate weighted by distance from focal_plane.
-    """
-    h_img, w_img = bg_canvas.shape[:2]
-    focus_z = float(np.clip(focal_plane, 0.0, 1.0))
-    defocus = np.clip(np.abs(depth_bg - focus_z) * 1.35, 0.0, 1.0)
-
-    # Blur in linear light on a <=640px buffer for photographic highlight bloom & speed
-    scale_blur = max(1.0, max(h_img, w_img) / 640.0)
-    bw = max(16, int(round(w_img / scale_blur)))
-    bh = max(16, int(round(h_img / scale_blur)))
-    small_bg = cv2.resize(bg_canvas, (bw, bh), interpolation=cv2.INTER_AREA) if scale_blur > 1.05 else bg_canvas
-    small_lin = _CINEMATIC_SRGB_TO_LIN[small_bg]
-
-    # Subtle specular highlight boost in linear space
-    lum = cv2.cvtColor(small_bg, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    glow = np.clip((lum - 195.0) / 60.0, 0.0, 1.0)[:, :, None]
-    small_lin = small_lin * (1.0 + glow * 0.6)
-
-    sigma_b = max(2.0, 6.0 / scale_blur) if scale_blur > 1.05 else 6.0
-    blurred_lin = cv2.GaussianBlur(small_lin, (0, 0), sigmaX=sigma_b, sigmaY=sigma_b)
-    indices = np.clip(blurred_lin * 4095.0, 0, 4095).astype(np.int32)
-    small_srgb = _CINEMATIC_LIN_TO_SRGB[indices]
-    blurred_srgb = (
-        cv2.resize(small_srgb, (w_img, h_img), interpolation=cv2.INTER_LINEAR)
-        if scale_blur > 1.05
-        else small_srgb
-    )
-
-    w_blend = (defocus * 0.72)[:, :, None]
-    bg_f = bg_canvas.astype(np.float32)
-    blur_f = blurred_srgb.astype(np.float32)
-    blur_f -= bg_f
-    blur_f *= w_blend
-    bg_f += blur_f
-    np.clip(bg_f, 0.0, 255.0, out=bg_f)
-    return bg_f.astype(np.uint8)
-
-
-def prepare_3d_parallax_layers(
-    bgr_array: np.ndarray,
-    face_rects: list[tuple[int, int, int, int]] | None = None,
-) -> dict[str, np.ndarray]:
-    """
-    Precomputes hybrid 2.5D layered depth-mesh parallax layers:
-    1. Obtains (depth_map, alpha_matte) via DepthAndMatteEngine (Depth-Anything-V2 + MODNet with fallback),
-       fusing near-depth foreground cues when MODNet has low coverage (non-portrait scenes).
-    2. Decontaminates soft foreground edges so background colors do not bleed into moving cutouts.
-    3. Constructs a clean background plate (bg_plate) by dilating the foreground mask
-       (alpha_matte > 0.15) and inpainting disocclusions at up to 1024px resolution.
-    4. Inpaints and smooths the background depth map (depth_bg) across the disocclusion zone.
-    """
-    if bgr_array is None or bgr_array.size == 0:
-        empty = np.zeros((10, 10, 3), dtype=np.uint8)
-        empty_f = np.zeros((10, 10), dtype=np.float32)
-        return {
-            "fg_image": empty,
-            "bg_plate": empty,
-            "depth_map": empty_f,
-            "depth_bg": empty_f,
-            "alpha_matte": empty_f,
-        }
-
-    h, w = bgr_array.shape[:2]
-    rgb = cv2.cvtColor(bgr_array, cv2.COLOR_BGR2RGB)
-    depth_engine = get_depth_and_matte_engine()
-    depth_map, alpha_matte = depth_engine.get_depth_and_matte(rgb)
-
-    # For non-portrait scenes where MODNet finds < 2% foreground, fuse near-depth foreground cues
-    if float(np.mean(alpha_matte > 0.25)) < 0.02:
-        depth_fg_cue = np.clip((0.40 - depth_map) / 0.18, 0.0, 1.0).astype(np.float32)
-        alpha_matte = np.maximum(alpha_matte, depth_fg_cue)
-
-    # Decontaminate foreground rim colors before warping
-    fg_clean = _decontaminate_foreground_edges(bgr_array, alpha_matte)
-
-    # Clean foreground mask (threshold at 0.15)
-    inpaint_scale = max(1.0, max(h, w) / 1024.0)
-    res_scale = max(1.0, max(h, w) / 600.0)
-    dilate_px = max(5, int(14 * res_scale))
-    ksize = dilate_px * 2 + 1
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
-    bin_mask = (alpha_matte > 0.15).astype(np.uint8) * 255
-    dilated_mask = cv2.dilate(bin_mask, kernel)
-
-    # Inpaint background plate (neural LaMa if available, otherwise Telea) and background depth map
-    lama_engine = get_lama_inpaint_engine()
-    if lama_engine.has_neural_model() and np.any(dilated_mask > 0):
-        bgr_rgb = cv2.cvtColor(bgr_array, cv2.COLOR_BGR2RGB)
-        bg_plate = cv2.cvtColor(inpaint_object_lama(bgr_rgb, dilated_mask), cv2.COLOR_RGB2BGR)
-        depth_u8 = (np.clip(depth_map, 0.0, 1.0) * 255.0).astype(np.uint8)
-        if inpaint_scale > 1.15:
-            sw, sh = max(16, int(w / inpaint_scale)), max(16, int(h / inpaint_scale))
-            small_mask = cv2.resize(dilated_mask, (sw, sh), interpolation=cv2.INTER_NEAREST)
-            small_depth = cv2.resize(depth_u8, (sw, sh), interpolation=cv2.INTER_AREA)
-            inpainted_depth_small = cv2.inpaint(small_depth, small_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
-            depth_bg_u8 = cv2.resize(inpainted_depth_small, (w, h), interpolation=cv2.INTER_LINEAR)
-        else:
-            depth_bg_u8 = cv2.inpaint(depth_u8, dilated_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
-        depth_bg = depth_bg_u8.astype(np.float32) / 255.0
-    elif inpaint_scale > 1.15:
-        sw, sh = max(16, int(w / inpaint_scale)), max(16, int(h / inpaint_scale))
-        small_img = cv2.resize(bgr_array, (sw, sh), interpolation=cv2.INTER_AREA)
-        small_mask = cv2.resize(dilated_mask, (sw, sh), interpolation=cv2.INTER_NEAREST)
-        inpainted_small = cv2.inpaint(small_img, small_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
-        bg_plate = cv2.resize(inpainted_small, (w, h), interpolation=cv2.INTER_LINEAR)
-
-        depth_u8 = (np.clip(depth_map, 0.0, 1.0) * 255.0).astype(np.uint8)
-        small_depth = cv2.resize(depth_u8, (sw, sh), interpolation=cv2.INTER_AREA)
-        inpainted_depth_small = cv2.inpaint(small_depth, small_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
-        depth_bg_u8 = cv2.resize(inpainted_depth_small, (w, h), interpolation=cv2.INTER_LINEAR)
-        depth_bg = depth_bg_u8.astype(np.float32) / 255.0
-    else:
-        bg_plate = cv2.inpaint(bgr_array, dilated_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
-        depth_u8 = (np.clip(depth_map, 0.0, 1.0) * 255.0).astype(np.uint8)
-        depth_bg_u8 = cv2.inpaint(depth_u8, dilated_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
-        depth_bg = depth_bg_u8.astype(np.float32) / 255.0
-
-    # Ensure depth_bg is smoothly continuous behind the subject
-    blur_k = max(7, (int(9 * res_scale) // 2) * 2 + 1)
-    blurred_depth = cv2.GaussianBlur(depth_bg, (blur_k, blur_k), 0)
-    blend_mask = (dilated_mask.astype(np.float32) / 255.0)
-    depth_bg = depth_bg * (1.0 - blend_mask) + blurred_depth * blend_mask
-
-    return {
-        "fg_image": fg_clean,
-        "bg_plate": bg_plate,
-        "depth_map": depth_map,
-        "depth_bg": depth_bg,
-        "alpha_matte": alpha_matte,
-    }
-
-
-def render_3d_cinematic_motion_frame(
-    foreground_bgr: np.ndarray | dict[str, np.ndarray],
-    background_bgr: np.ndarray | None = None,
-    subject_mask: np.ndarray | None = None,
-    t: float = 0.0,
-    canvas_size: tuple[int, int] | None = None,
-    depth_map: np.ndarray | None = None,
-    motion_style: str = "orbital",
-    intensity: float = 0.5,
-    focal_plane: float = 0.5,
-    enable_bokeh: bool = True,
-    depth_bg: np.ndarray | None = None,
-    overscan_scale: float = 1.04,
-) -> np.ndarray:
-    """
-    Renders a single frame of continuous 3D cinematic virtual camera parallax motion:
-    - 2.5D Layered separation: Background plate and foreground subject are warped independently,
-      completely eliminating single-mesh rubber edge stretching artifacts.
-    - Default 1.04x (4%) overscan prevents border reflection artifacts at the outer edges.
-    - motion_style: 'orbital' / '3d orbit', 'dolly_zoom' / 'dolly_in', 'parallax_drift' / 'pan_lr',
-      'cinematic_pan', 'breathe'.
-    - intensity: parallax displacement amplitude in [0.1, 1.0].
-    - enable_bokeh: applies subtle optical disc blur to background plate proportional to depth_bg.
-    """
-    if isinstance(foreground_bgr, dict):
-        fg_src = foreground_bgr["fg_image"]
-        bg_src = foreground_bgr.get("bg_plate", fg_src)
-        depth_fg = foreground_bgr.get("depth_map")
-        depth_bg_arr = foreground_bgr.get("depth_bg", depth_fg)
-        alpha_matte = foreground_bgr.get("alpha_matte")
-    else:
-        fg_src = foreground_bgr
-        bg_src = background_bgr if background_bgr is not None else foreground_bgr
-        depth_fg = depth_map
-        depth_bg_arr = depth_bg if depth_bg is not None else depth_map
-        alpha_matte = subject_mask
-
-    h, w = fg_src.shape[:2]
-    if canvas_size is None:
-        tw, th = w, h
-    else:
-        tw, th = canvas_size
-
-    # Ensure masks & depth exist
-    if alpha_matte is None:
-        alpha_matte = np.ones((h, w), dtype=np.float32)
-
-    if depth_fg is None:
-        depth_fg = estimate_depth_map(fg_src, subject_mask=alpha_matte)
-    if depth_bg_arr is None:
-        depth_bg_arr = depth_fg.copy()
-
-    intensity = max(0.05, min(1.0, float(intensity)))
-    max_disp = float(min(tw, th)) * 0.045 * intensity
-    cx, cy = tw * 0.5, th * 0.5
-
-    # Cache resized canvas layers & meshgrid inside dict when rendering multi-frame videos/previews
-    layers_dict = foreground_bgr if isinstance(foreground_bgr, dict) else None
-    canvas_cache = layers_dict.get("_canvas_cache") if layers_dict is not None else None
-    if canvas_cache is not None and canvas_cache[0] == (tw, th):
-        _, depth_fg, depth_bg_arr, fg_canvas, bg_canvas, alpha_canvas, xs, ys = canvas_cache
-    else:
-        if depth_fg.shape[:2] != (th, tw):
-            depth_fg = cv2.resize(depth_fg, (tw, th), interpolation=cv2.INTER_LINEAR)
-        if depth_bg_arr.shape[:2] != (th, tw):
-            depth_bg_arr = cv2.resize(depth_bg_arr, (tw, th), interpolation=cv2.INTER_LINEAR)
-        if fg_src.shape[:2] != (th, tw):
-            fg_canvas = cv2.resize(fg_src, (tw, th), interpolation=cv2.INTER_LINEAR)
-        else:
-            fg_canvas = fg_src
-        if bg_src.shape[:2] != (th, tw):
-            bg_canvas = cv2.resize(bg_src, (tw, th), interpolation=cv2.INTER_LINEAR)
-        else:
-            bg_canvas = bg_src
-        if alpha_matte.shape[:2] != (th, tw):
-            alpha_canvas = cv2.resize(alpha_matte, (tw, th), interpolation=cv2.INTER_LINEAR)
-        else:
-            alpha_canvas = alpha_matte
-        xs, ys = np.meshgrid(np.arange(tw, dtype=np.float32), np.arange(th, dtype=np.float32))
-        if layers_dict is not None:
-            layers_dict["_canvas_cache"] = (
-                (tw, th),
-                depth_fg,
-                depth_bg_arr,
-                fg_canvas,
-                bg_canvas,
-                alpha_canvas,
-                xs,
-                ys,
-            )
-
-    # Dynamic overscan eliminates outer border reflection artifacts even at intensity=1.0
-    overscan = max(float(overscan_scale), 1.0 + 0.065 * intensity)
-    base_x = cx + (xs - cx) / overscan
-    base_y = cy + (ys - cy) / overscan
-
-    # Relative depth displacement: near foreground (0.0) -> +0.5, far background (1.0) -> -0.5
-    rel_fg = 0.5 - depth_fg
-    rel_bg = 0.5 - depth_bg_arr
-
-    m_style = motion_style.lower()
-    if "dolly" in m_style or "vertigo" in m_style:
-        # Hitchcock Vertigo / Dolly Zoom: Foreground stays steady, background zooms in/out
-        cycle_t = 0.5 - 0.5 * math.cos(t * 2.0 * math.pi)
-        fg_zoom = 1.0 + 0.015 * cycle_t * intensity
-        bg_zoom = 1.0 + 0.08 * cycle_t * intensity
-        cam_x = math.sin(t * 2.0 * math.pi) * (max_disp * 0.3)
-        cam_y = math.sin(t * 2.0 * math.pi) * (max_disp * 0.15)
-        map_bg_x = cx + (base_x - cx) / bg_zoom + cam_x * rel_bg
-        map_bg_y = cy + (base_y - cy) / bg_zoom + cam_y * rel_bg
-        map_fg_x = cx + (base_x - cx) / fg_zoom + cam_x * rel_fg
-        map_fg_y = cy + (base_y - cy) / fg_zoom + cam_y * rel_fg
-
-    elif "drift" in m_style or "pan_lr" in m_style:
-        # Smooth horizontal / diagonal parallax drift
-        cam_x = math.sin(t * 2.0 * math.pi) * max_disp
-        cam_y = math.sin(t * 2.0 * math.pi) * (max_disp * 0.25)
-        map_bg_x = base_x + cam_x * rel_bg
-        map_bg_y = base_y + cam_y * rel_bg
-        map_fg_x = base_x + cam_x * rel_fg
-        map_fg_y = base_y + cam_y * rel_fg
-
-    elif "cinematic" in m_style or "pan" in m_style:
-        # Sweeping cinematic pan with subtle vertical arc
-        cam_x = math.sin(t * 2.0 * math.pi) * (max_disp * 1.3)
-        cam_y = (1.0 - math.cos(t * 2.0 * math.pi)) * (max_disp * 0.22)
-        zoom = 1.0 + 0.015 * (1.0 - math.cos(t * 2.0 * math.pi)) * intensity
-        map_bg_x = cx + (base_x - cx) / zoom + cam_x * rel_bg
-        map_bg_y = cy + (base_y - cy) / zoom + cam_y * rel_bg
-        map_fg_x = cx + (base_x - cx) / zoom + cam_x * rel_fg
-        map_fg_y = cy + (base_y - cy) / zoom + cam_y * rel_fg
-
-    elif "breathe" in m_style:
-        # Gentle floating breathe
-        cam_y = math.sin(t * 2.0 * math.pi) * (max_disp * 0.5)
-        zoom = 1.0 + 0.02 * math.sin(t * 2.0 * math.pi) * intensity
-        map_bg_x = cx + (base_x - cx) / zoom
-        map_bg_y = cy + (base_y - cy) / zoom + cam_y * rel_bg
-        map_fg_x = cx + (base_x - cx) / zoom
-        map_fg_y = cy + (base_y - cy) / zoom + cam_y * rel_fg
-
-    else:  # "3d orbit" / "orbital" (default)
-        cam_x = math.sin(t * 2.0 * math.pi) * max_disp
-        cam_y = math.cos(t * 2.0 * math.pi) * (max_disp * 0.45)
-        zoom = 1.0 + 0.025 * (0.5 - 0.5 * math.cos(t * 2.0 * math.pi)) * intensity
-        map_bg_x = cx + (base_x - cx) / zoom + cam_x * rel_bg
-        map_bg_y = cy + (base_y - cy) / zoom + cam_y * rel_bg
-        map_fg_x = cx + (base_x - cx) / zoom + cam_x * rel_fg
-        map_fg_y = cy + (base_y - cy) / zoom + cam_y * rel_fg
-
-    # Linear-light depth-weighted optical blur on background plate (precomputed once per focal_plane)
-    if enable_bokeh:
-        bokeh_key = (tw, th, round(float(focal_plane), 3))
-        bokeh_cache = layers_dict.get("_bokeh_cache") if layers_dict is not None else None
-        if bokeh_cache is not None and bokeh_cache[0] == bokeh_key:
-            bg_to_warp = bokeh_cache[1]
-        else:
-            bg_to_warp = _build_cinematic_bokeh_plate(bg_canvas, depth_bg_arr, focal_plane=focal_plane)
-            if layers_dict is not None:
-                layers_dict["_bokeh_cache"] = (bokeh_key, bg_to_warp)
-    else:
-        bg_to_warp = bg_canvas
-
-    # Warp background plate and foreground subject & matte independently (INTER_CUBIC keeps subject sharp)
-    warped_bg = cv2.remap(bg_to_warp, map_bg_x, map_bg_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
-    warped_fg = cv2.remap(fg_canvas, map_fg_x, map_fg_y, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
-    warped_alpha = cv2.remap(alpha_canvas, map_fg_x, map_fg_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
-
-    m3 = np.clip(warped_alpha, 0.0, 1.0)[..., None]
-    fg_f = warped_fg.astype(np.float32)
-    bg_f = warped_bg.astype(np.float32)
-    fg_f *= m3
-    bg_f *= (1.0 - m3)
-    fg_f += bg_f
-    np.clip(fg_f, 0.0, 255.0, out=fg_f)
-    return fg_f.astype(np.uint8)
-
-
-def render_3d_cinematic_motion_video(
-    image_bgr: np.ndarray,
-    output_path: Path | str,
-    duration_sec: float = 4.0,
-    fps: int = 30,
-    resolution: tuple[int, int] | None = None,
-    subject_mask: np.ndarray | None = None,
-    depth_map: np.ndarray | None = None,
-    motion_style: str = "orbital",
-    intensity: float = 0.5,
-    focal_plane: float = 0.5,
-    enable_bokeh: bool = True,
-    progress_callback: Any | None = None,
-) -> bool:
-    """
-    Renders a 3D Cinematic Motion .mp4 video from a single photo preserving native aspect ratio.
-    """
-    if image_bgr is None or image_bgr.size == 0:
-        return False
-
-    out_p = Path(output_path)
-    out_p.parent.mkdir(parents=True, exist_ok=True)
-
-    h, w = image_bgr.shape[:2]
-    if resolution is None:
-        target_size = compute_target_dimensions(w, h, max_long_edge=1920)
-    else:
-        target_size = (resolution[0] & ~1, resolution[1] & ~1)
-
-    tw, th = target_size
-
-    # Precompute hybrid 2.5D parallax layers once
-    layers = prepare_3d_parallax_layers(image_bgr)
-    if subject_mask is not None:
-        layers["alpha_matte"] = subject_mask
-    if depth_map is not None:
-        layers["depth_map"] = depth_map
-
-    total_frames = int(duration_sec * fps)
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(str(out_p), fourcc, float(fps), (tw, th))
-
-    if not writer.isOpened():
-        return False
-
-    try:
-        for frame_idx in range(total_frames):
-            t = frame_idx / float(max(1, total_frames - 1))
-            frame = render_3d_cinematic_motion_frame(
-                foreground_bgr=layers,
-                t=t,
-                canvas_size=(tw, th),
-                motion_style=motion_style,
-                intensity=intensity,
-                focal_plane=focal_plane,
-                enable_bokeh=enable_bokeh,
-            )
-            writer.write(frame)
-            if progress_callback:
-                progress_callback(int((frame_idx + 1) * 100 / total_frames))
-    finally:
-        writer.release()
-
-    return out_p.exists() and out_p.stat().st_size > 1000
-
-
-def render_3d_cinematic_motion_reel(
-    images_bgr: list[np.ndarray],
-    output_path: Path | str,
-    duration_per_clip: float = 4.0,
-    transition_sec: float = 0.8,
-    fps: int = 30,
-    resolution: tuple[int, int] | None = None,
-    motion_style: str = "orbital",
-    intensity: float = 0.5,
-    enable_bokeh: bool = True,
-    progress_callback: Any | None = None,
-) -> bool:
-    """
-    Renders a multi-photo 3D Memories Reel with smooth 0.8s cross-fades between photos.
-    """
-    valid_images = [img for img in images_bgr if img is not None and img.size > 0]
-    if not valid_images:
-        return False
-
-    if len(valid_images) == 1:
-        return render_3d_cinematic_motion_video(
-            valid_images[0],
-            output_path=output_path,
-            duration_sec=duration_per_clip,
-            fps=fps,
-            resolution=resolution,
-            motion_style=motion_style,
-            intensity=intensity,
-            enable_bokeh=enable_bokeh,
-            progress_callback=progress_callback,
-        )
-
-    out_p = Path(output_path)
-    out_p.parent.mkdir(parents=True, exist_ok=True)
-
-    # Base target canvas resolution on first image
-    h0, w0 = valid_images[0].shape[:2]
-    if resolution is None:
-        tw, th = compute_target_dimensions(w0, h0, max_long_edge=1920)
-    else:
-        tw, th = (resolution[0] & ~1, resolution[1] & ~1)
-
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    writer = cv2.VideoWriter(str(out_p), fourcc, float(fps), (tw, th))
-    if not writer.isOpened():
-        return False
-
-    clip_frames_count = max(30, int(duration_per_clip * fps))
-    trans_frames = max(6, int(transition_sec * fps))
-
-    # Pre-render or stream each photo clip
-    styles = [motion_style, "cinematic_pan", "dolly_zoom", "3d_orbit"]
-    num_clips = len(valid_images)
-    total_steps = num_clips * clip_frames_count
-    current_step = 0
-
-    try:
-        prev_tail_frames: list[np.ndarray] = []
-
-        for clip_idx, img in enumerate(valid_images):
-            style = styles[clip_idx % len(styles)] if motion_style == "orbital" else motion_style
-            layers = prepare_3d_parallax_layers(img)
-
-            clip_frames: list[np.ndarray] = []
-            for f_idx in range(clip_frames_count):
-                t = f_idx / float(max(1, clip_frames_count - 1))
-                frame = render_3d_cinematic_motion_frame(
-                    foreground_bgr=layers,
-                    t=t,
-                    canvas_size=(tw, th),
-                    motion_style=style,
-                    intensity=intensity,
-                    enable_bokeh=enable_bokeh,
-                )
-                clip_frames.append(frame)
-
-            # If not first clip, write cross-fade transition
-            if clip_idx > 0 and prev_tail_frames:
-                for step in range(trans_frames):
-                    alpha = (step + 1) / float(trans_frames + 1)
-                    blend = cv2.addWeighted(
-                        prev_tail_frames[step], 1.0 - alpha,
-                        clip_frames[step], alpha, 0.0
-                    )
-                    writer.write(blend)
-                    current_step += 1
-                    if progress_callback:
-                        progress_callback(min(99, int(current_step * 100 / total_steps)))
-
-                # Write remaining frames of this clip
-                for frame in clip_frames[trans_frames:-trans_frames if clip_idx < num_clips - 1 else None]:
-                    writer.write(frame)
-                    current_step += 1
-                    if progress_callback:
-                        progress_callback(min(99, int(current_step * 100 / total_steps)))
-            else:
-                # First clip: write up to tail
-                for frame in clip_frames[:-trans_frames]:
-                    writer.write(frame)
-                    current_step += 1
-                    if progress_callback:
-                        progress_callback(min(99, int(current_step * 100 / total_steps)))
-
-            prev_tail_frames = clip_frames[-trans_frames:]
-
-        if progress_callback:
-            progress_callback(100)
-    finally:
-        writer.release()
-
-    return out_p.exists() and out_p.stat().st_size > 1000
 
 
 # =============================================================================
@@ -3179,5 +2704,108 @@ def uninstall_lama_model() -> bool:
                 except Exception as e:
                     logger.warning("Could not delete %s: %s", p, e)
     return removed
+
+
+# =============================================================================
+# Optional Monocular Depth Add-on (Depth Anything V2 Small ONNX)
+# =============================================================================
+
+from src.imaging.relight_presets import (
+    DEPTH_MODEL_FILENAME,
+    DEPTH_MODEL_FILENAMES,
+    DEPTH_MODEL_SIZE_MB,
+    find_depth_model_file,
+    get_depth_model_status,
+    is_depth_model_enabled,
+    set_depth_model_enabled,
+)
+
+DEPTH_MODEL_URLS: tuple[str, ...] = (
+    "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx",
+    "https://github.com/fabio-sim/Depth-Anything-ONNX/releases/download/v2.0.0/depth_anything_v2_vits.onnx",
+)
+
+
+def download_depth_model(
+    progress_cb: Any = None,
+    cancel_cb: Any = None,
+    timeout: float = 30.0,
+    status_cb: Any = None,
+    error_out: dict[str, str] | None = None,
+) -> Path | None:
+    """
+    Download ``depth_anything_v2_vits.onnx`` (~99 MB) into user AppData ``models/``
+    atomically with HTTP Range resume, trying each mirror URL in ``DEPTH_MODEL_URLS``.
+    """
+    from src.utils.downloader import download_file_resumable
+
+    target_dir = _get_lama_appdata_dir()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = target_dir / DEPTH_MODEL_FILENAME
+
+    last_err: Exception | None = None
+    for idx, url in enumerate(DEPTH_MODEL_URLS):
+        try:
+            if status_cb is not None:
+                label = (
+                    "Downloading AI Depth Map (Depth Anything V2)..."
+                    if idx == 0
+                    else "Retrying AI Depth Map download from mirror..."
+                )
+                status_cb(label)
+            download_file_resumable(
+                url,
+                dest_path,
+                min_bytes=20_000_000,
+                timeout=timeout,
+                progress_cb=progress_cb,
+                cancel_cb=cancel_cb,
+                status_cb=status_cb,
+            )
+            if status_cb is not None:
+                status_cb("Initializing AI Depth Map...")
+            engine = _SHARED_DEPTH_ENGINE
+            if engine is not None:
+                engine.reload_depth_session()
+            return dest_path
+        except InterruptedError as e:
+            logger.info("Depth model download cancelled: %s", e)
+            if error_out is not None:
+                error_out["cancelled"] = "1"
+                error_out["message"] = str(e)
+            return None
+        except Exception as e:
+            last_err = e
+            logger.debug("Depth model download from %s failed: %s", url, e)
+
+    if last_err is not None:
+        logger.warning("Depth model download failed across all URLs: %s", last_err)
+        if error_out is not None:
+            error_out["message"] = str(last_err)
+    return None
+
+
+def uninstall_depth_model() -> bool:
+    """
+    Release the shared depth ONNX session and remove downloaded depth model files
+    from user AppData / local ``models/`` directories.
+    """
+    engine = _SHARED_DEPTH_ENGINE
+    search_dirs: list[Path] = list(engine.search_dirs) if engine is not None else DepthAndMatteEngine.default_search_dirs()
+    if engine is not None:
+        engine.unload_depth_session()
+
+    removed = False
+    for d in search_dirs + [_get_lama_appdata_dir()]:
+        for name in DepthAndMatteEngine._DEPTH_MODEL_FILENAMES:
+            p = d / name
+            if p.is_file():
+                try:
+                    p.unlink()
+                    removed = True
+                except Exception as e:
+                    logger.warning("Could not delete %s: %s", p, e)
+    return removed
+
 
 

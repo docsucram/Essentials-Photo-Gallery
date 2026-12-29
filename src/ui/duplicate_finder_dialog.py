@@ -356,7 +356,8 @@ class DuplicateFinderView(QWidget):
         if hasattr(self, "grid_stage"):
             self.grid_stage.apply_theme_mode(self._theme_name)
         if hasattr(self, "empty_state_widget"):
-            self.empty_state_widget.setStyleSheet(f"background-color: {tok.bg_surface}; border: none;")
+            self.empty_state_widget.setObjectName(self.empty_state_widget.objectName() or 'DuplicateFinderDialog_empty_state_widget')
+            self.empty_state_widget.setStyleSheet("QWidget#" + self.empty_state_widget.objectName() + " { " + (f"background-color: {tok.bg_surface}; border: none;") + " }")
         if hasattr(self, "empty_card"):
             self.empty_card.setStyleSheet(
                 f"QFrame#DupEmptyCard {{ background-color: {tok.bg_card}; border: 1px solid {tok.border_subtle}; border-radius: 12px; }}"
@@ -471,7 +472,8 @@ class DuplicateFinderView(QWidget):
         # ---------------------------------------------------------------------
         self.top_bar = QFrame(self)
         top_bar = self.top_bar
-        top_bar.setStyleSheet("background: transparent;")
+        top_bar.setObjectName(top_bar.objectName() or 'DuplicateFinderDialog_top_bar')
+        top_bar.setStyleSheet("QWidget#" + top_bar.objectName() + " { " + ("background: transparent;") + " }")
         top_layout = QVBoxLayout(top_bar)
         top_layout.setContentsMargins(0, 0, 0, 0)
         top_layout.setSpacing(6)
@@ -1606,7 +1608,8 @@ class DuplicateFinderView(QWidget):
             or not isValid(self._flat_flow_layout)
         ):
             self._flat_flow_container = QWidget(self.cards_container)
-            self._flat_flow_container.setStyleSheet("background: transparent;")
+            self._flat_flow_container.setObjectName(self._flat_flow_container.objectName() or 'DuplicateFinderDialog_flat_flow_container')
+            self._flat_flow_container.setStyleSheet("QWidget#" + self._flat_flow_container.objectName() + " { " + ("background: transparent;") + " }")
             self._flat_flow_layout = _FlowLayout(self._flat_flow_container, margin=2, spacing=10)
             self.cards_layout.addWidget(self._flat_flow_container)
         return self._flat_flow_layout
@@ -2060,7 +2063,8 @@ class DuplicateFinderView(QWidget):
                 active_wlpg_hdr.recycle_section_requested.connect(self._recycle_section_marked)
                 self.cards_layout.addWidget(active_wlpg_hdr)
                 active_flow_container = QWidget(self.cards_container)
-                active_flow_container.setStyleSheet("background: transparent;")
+                active_flow_container.setObjectName(active_flow_container.objectName() or 'DuplicateFinderDialog_active_flow_container')
+                active_flow_container.setStyleSheet("QWidget#" + active_flow_container.objectName() + " { " + ("background: transparent;") + " }")
                 active_flow_layout = _FlowLayout(active_flow_container, margin=2, spacing=10)
                 self.cards_layout.addWidget(active_flow_container)
                 active_wlpg_hdr.child_sections.append(active_flow_container)
@@ -2881,14 +2885,12 @@ class DuplicateFinderView(QWidget):
                     moved_count += 1
                     moved_bytes += int(it.file_size or 0)
                     deleted_mids.append(it.media_id)
-                    # Move matching .xmp sidecars if present alongside the moved file.
-                    for sc_src in (src.with_suffix(".xmp"), Path(f"{src}.xmp")):
-                        if sc_src.exists():
-                            sc_dst = (
-                                dst.with_suffix(".xmp")
-                                if sc_src == src.with_suffix(".xmp")
-                                else Path(f"{dst}.xmp")
-                            )
+                    # Move matching external developer sidecars (.xmp, .dop, .pp3, .arp, .gcd).
+                    from src.utils.sidecars import find_sidecar_companions, sidecar_target_path
+
+                    for sc_src, kind in find_sidecar_companions(src):
+                        sc_dst = sidecar_target_path(dst, kind)
+                        if not sc_dst.exists():
                             try:
                                 shutil.move(str(sc_src), str(sc_dst))
                             except Exception:

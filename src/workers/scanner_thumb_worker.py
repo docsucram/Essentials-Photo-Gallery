@@ -601,6 +601,7 @@ class FolderSyncWorker(QRunnable):
                         "focal_length_35mm": meta.get("focal_length_35mm"),
                         "iso": meta["iso"],
                         "is_video": 1 if is_vid else 0,
+                        "is_hdr": int(meta.get("is_hdr") or 0),
                         "duration_ms": meta["duration_ms"],
                         "video_codec": meta["video_codec"],
                         "video_fps": meta["video_fps"],

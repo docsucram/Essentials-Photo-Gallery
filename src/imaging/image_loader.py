@@ -40,7 +40,7 @@ def register_nextgen_codecs() -> dict[str, bool]:
     """
     Registers next-generation image codecs with Pillow:
       - `pillow_heif` for HEIC, HEIF, HIF
-      - `pillow_avif` for AVIF
+      - native Pillow 13 AVIF support (with `pillow_avif` fallback for older Pillow)
       - `pillow_jxl` for JPEG XL (.jxl)
     Returns a dict indicating the availability of each format.
     """
@@ -55,12 +55,20 @@ def register_nextgen_codecs() -> dict[str, bool]:
     except Exception:
         pass
 
-    # 2. AVIF
+    # 2. AVIF (built into Pillow 13+; optional pillow_avif fallback for older Pillow)
     try:
-        import pillow_avif  # registers AVIF plugin with Pillow on import
-        status["avif"] = True
+        from PIL import features as pil_features
+        if pil_features.check("avif"):
+            import PIL.AvifImagePlugin  # noqa: F401
+            status["avif"] = True
     except Exception:
         pass
+    if not status["avif"]:
+        try:
+            import pillow_avif  # registers AVIF plugin on older Pillow
+            status["avif"] = True
+        except Exception:
+            pass
 
     # 3. JPEG XL (.jxl)
     try:

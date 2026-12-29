@@ -65,7 +65,7 @@ _BUILTIN_SMART_DEFS: tuple[tuple[int, str, str, str], ...] = (
     (-2, "picked", "Picked", "COALESCE(m.flag, 0) = 1"),
     (-3, "rejected", "Rejected", "COALESCE(m.is_rejected, 0) = 1"),
     (-5, "unflagged", "Unflagged", "COALESCE(m.flag, 0) = 0 AND COALESCE(m.is_rejected, 0) = 0"),
-    (-4, "recently_added", "Recently Added", "COALESCE(m.added_at, m.mtime, 0) >= strftime('%s', 'now', '-30 days')"),
+    (-4, "recently_added", "Recently Added", "COALESCE(m.added_at, m.mtime, 0) >= CAST(strftime('%s', 'now', '-30 days') AS INTEGER)"),
 )
 
 _MAINTENANCE_CARD_IDS: dict[str, int] = {
