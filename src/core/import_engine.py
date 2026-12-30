@@ -42,7 +42,7 @@ from src.utils.wpd_mtp import (
 
 logger = logging.getLogger(__name__)
 
-SourceKind = Literal["mtp", "sd_card", "cloud_upload", "folder"]
+SourceKind = Literal["mtp", "sd_card", "cloud_upload", "phone_link", "folder"]
 DupStatus = Literal["new", "imported_before", "in_library_exact", "in_library_modified"]
 RawJpegMode = Literal["both", "raw_only", "jpg_only"]
 
@@ -673,6 +673,100 @@ def _discover_cloud_upload_folders() -> list[ImportSourceInfo]:
     return found
 
 
+def discover_phone_link_sources(
+    *, user_profile: Path | str | None = None
+) -> list[ImportSourceInfo]:
+    """
+    Shallowly discovers Windows 11 Phone Link (`CrossDevice` mounts and
+    `Downloads\\Phone Link`) via `os.scandir()` without recursing or hydrating
+    cloud-only placeholders. Runs on Windows or whenever `user_profile` is supplied.
+    """
+    if user_profile is None and sys.platform != "win32":
+        return []
+
+    if user_profile is not None:
+        profile_root = Path(user_profile)
+    else:
+        env_profile = os.environ.get("USERPROFILE", "").strip()
+        profile_root = Path(env_profile) if env_profile else Path.home()
+
+    found: list[ImportSourceInfo] = []
+    seen: set[str] = set()
+
+    # 1. %USERPROFILE%\CrossDevice\<DeviceName>\storage[\DCIM]
+    cross_dir = profile_root / "CrossDevice"
+    try:
+        if cross_dir.is_dir():
+            with os.scandir(cross_dir) as it:
+                entries = sorted(
+                    (e for e in it if not e.name.startswith(".")),
+                    key=lambda e: e.name.casefold(),
+                )
+            for entry in entries:
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                device_name = entry.name
+                storage_dir = Path(entry.path) / "storage"
+                try:
+                    if not storage_dir.is_dir():
+                        continue
+                except OSError:
+                    continue
+                dcim_path = storage_dir / "DCIM"
+                try:
+                    has_dcim = dcim_path.is_dir()
+                except OSError:
+                    has_dcim = False
+                target_path = dcim_path if has_dcim else storage_dir
+                norm = _real_path_key(target_path)
+                if norm in seen:
+                    continue
+                seen.add(norm)
+                found.append(
+                    ImportSourceInfo(
+                        source_id=f"phone_link:crossdevice:{norm}",
+                        label=f"{device_name} (Phone Link)",
+                        kind="phone_link",
+                        path=target_path,
+                        has_dcim=has_dcim,
+                        drive_root=storage_dir,
+                    )
+                )
+    except OSError as exc:
+        logger.debug("Phone Link CrossDevice discovery failed: %s", exc)
+
+    # 2. %USERPROFILE%\Downloads\Phone Link (only if non-empty with >=1 visible entry)
+    phone_link_dl = profile_root / "Downloads" / "Phone Link"
+    try:
+        if phone_link_dl.is_dir():
+            has_visible = False
+            with os.scandir(phone_link_dl) as it:
+                for entry in it:
+                    if not entry.name.startswith("."):
+                        has_visible = True
+                        break
+            if has_visible:
+                norm = _real_path_key(phone_link_dl)
+                if norm not in seen:
+                    seen.add(norm)
+                    found.append(
+                        ImportSourceInfo(
+                            source_id=f"phone_link:downloads:{norm}",
+                            label="Phone Link Downloads",
+                            kind="phone_link",
+                            path=phone_link_dl,
+                            has_dcim=False,
+                        )
+                    )
+    except OSError as exc:
+        logger.debug("Phone Link Downloads discovery failed: %s", exc)
+
+    return found
+
+
 def discover_import_sources(
     recent_folders: Sequence[Path | str] = (),
     *,
@@ -684,9 +778,10 @@ def discover_import_sources(
     Enumerates import sources in priority order:
     1. Connected MTP/PTP cameras & smartphones
     2. Removable drives / SD cards (DCIM drives prioritized)
-    3. Auto-detected cloud upload folders (OneDrive / Dropbox / Google Drive / iCloud)
-    4. User-pinned folders
-    5. Existing recent folders
+    3. Windows 11 Phone Link (`CrossDevice` & `Downloads\\Phone Link`)
+    4. Auto-detected cloud upload folders (OneDrive / Dropbox / Google Drive / iCloud)
+    5. User-pinned folders
+    6. Existing recent folders
     Deduplicates via realpath and disambiguates distinct folders that share a label.
     """
     sources: list[ImportSourceInfo] = []
@@ -729,7 +824,16 @@ def discover_import_sources(
             )
         )
 
-    # 3. Cloud upload folders
+    # 3. Windows 11 Phone Link sources
+    for pl_src in discover_phone_link_sources():
+        if pl_src.path is not None:
+            norm = _real_path_key(pl_src.path)
+            if norm in seen_paths:
+                continue
+            seen_paths.add(norm)
+        sources.append(pl_src)
+
+    # 4. Cloud upload folders
     for cloud_src in _discover_cloud_upload_folders():
         if cloud_src.path is not None:
             norm = _real_path_key(cloud_src.path)
@@ -864,6 +968,73 @@ def is_cloud_streaming_path(path: Path | str) -> bool:
     return False
 
 
+def build_single_file_candidate(
+    file_path: Path | str,
+    dedup_index: Mapping[str, Any] | None = None,
+    *,
+    source_key: str = "lan_wifi",
+    skip_exif_reads: bool = False,
+) -> ImportCandidate | None:
+    """
+    Builds an `ImportCandidate` for a single local media file (reused by both
+    `scan_folder_candidates()` and live Wi-Fi transfer ingestion).
+    Skips opening cloud-only placeholders so Files On-Demand items never hydrate.
+    """
+    fpath = Path(file_path)
+    fname = fpath.name
+    ext = fpath.suffix.lower()
+    if ext not in SUPPORTED_MEDIA_EXTS:
+        return None
+    try:
+        st = os.stat(fpath, follow_symlinks=False)
+    except OSError:
+        return None
+
+    file_size = int(st.st_size)
+    cloud_only = is_cloud_only_stat(st)
+    is_video = ext in SUPPORTED_VIDEO_EXTS
+    is_raw = ext in RAW_EXT_SET
+
+    dt: datetime | None = None
+    camera_model = ""
+    gps_lat: float | None = None
+    gps_lon: float | None = None
+
+    if not skip_exif_reads and not cloud_only and not is_video:
+        exif_dt, camera_model, gps_lat, gps_lon = _read_local_exif_metadata(fpath)
+        dt = exif_dt
+
+    if dt is None:
+        parsed_ts = parse_date_from_filename(fname)
+        if parsed_ts is not None:
+            parsed_dt = safe_fromtimestamp(parsed_ts, utc=True)
+            dt = parsed_dt.replace(tzinfo=None) if parsed_dt is not None else None
+        if dt is None:
+            dt = safe_fromtimestamp(st.st_mtime)
+
+    dup_status = classify_duplicate_status(fname, file_size, dt, dedup_index)
+    item_id = f"{source_key}|{os.path.normcase(str(fpath))}"
+
+    return ImportCandidate(
+        item_id=item_id,
+        source_key=source_key,
+        source_path=fpath,
+        filename=fname,
+        stem=fpath.stem,
+        ext=ext,
+        file_size=file_size,
+        date_taken=dt,
+        is_video=is_video,
+        is_raw=is_raw,
+        is_cloud_only=cloud_only,
+        dup_status=dup_status,
+        selected=(dup_status == "new"),
+        gps_lat=gps_lat,
+        gps_lon=gps_lon,
+        camera_model=camera_model,
+    )
+
+
 def scan_folder_candidates(
     source_dir: Path | str,
     dedup_index: Mapping[str, Any] | None = None,
@@ -902,61 +1073,15 @@ def scan_folder_candidates(
         for fname in filenames:
             if cancel_check and cancel_check():
                 break
-            ext = Path(fname).suffix.lower()
-            if ext not in SUPPORTED_MEDIA_EXTS:
-                continue
-
-            fpath = Path(dirpath) / fname
-            try:
-                st = os.stat(fpath, follow_symlinks=False)
-            except OSError:
-                continue
-
-            file_size = int(st.st_size)
-            cloud_only = is_cloud_only_stat(st)
-            is_video = ext in SUPPORTED_VIDEO_EXTS
-            is_raw = ext in RAW_EXT_SET
-
-            dt: datetime | None = None
-            camera_model = ""
-            gps_lat: float | None = None
-            gps_lon: float | None = None
-
-            if not eff_skip_exif and not cloud_only and not is_video:
-                exif_dt, camera_model, gps_lat, gps_lon = _read_local_exif_metadata(fpath)
-                dt = exif_dt
-
-            if dt is None:
-                parsed_ts = parse_date_from_filename(fname)
-                if parsed_ts is not None:
-                    parsed_dt = safe_fromtimestamp(parsed_ts, utc=True)
-                    dt = parsed_dt.replace(tzinfo=None) if parsed_dt is not None else None
-                if dt is None:
-                    dt = safe_fromtimestamp(st.st_mtime)
-
-            dup_status = classify_duplicate_status(fname, file_size, dt, dedup_index)
-            item_id = f"{eff_source_key}|{os.path.normcase(str(fpath))}"
-
-            results.append(
-                ImportCandidate(
-                    item_id=item_id,
-                    source_key=eff_source_key,
-                    source_path=fpath,
-                    filename=fname,
-                    stem=Path(fname).stem,
-                    ext=ext,
-                    file_size=file_size,
-                    date_taken=dt,
-                    is_video=is_video,
-                    is_raw=is_raw,
-                    is_cloud_only=cloud_only,
-                    dup_status=dup_status,
-                    selected=(dup_status == "new"),
-                    gps_lat=gps_lat,
-                    gps_lon=gps_lon,
-                    camera_model=camera_model,
-                )
+            cand = build_single_file_candidate(
+                Path(dirpath) / fname,
+                dedup_index,
+                source_key=eff_source_key,
+                skip_exif_reads=eff_skip_exif,
             )
+            if cand is None:
+                continue
+            results.append(cand)
             scanned += 1
             if progress_cb and scanned % 25 == 0:
                 progress_cb(scanned)

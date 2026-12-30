@@ -52,7 +52,15 @@
 
 ## Git Checkpoints & Release Hygiene
 
-- **Per-Pass Checkpoint Commits:** After any feature pass or bugfix batch passes its targeted pytest suite, create a local checkpoint commit (`vX.Y.0-wip: <short description>`) so every pass has a clean rollback point in `git log`.
-- **Pre-Version Clean-Tree Gate:** Before starting any new `vX.Y.0 (Pre-release)` version, run `git status --short` and `git tag --points-at HEAD`; if the prior release is uncommitted or untagged, STOP and ask the user before making edits.
-- **Complete Release Finalization:** Release prompts must explicitly commit, create an annotated tag (`git tag -a vX.Y.Z -m "Release vX.Y.Z"`), push both `main` and the tag (`git push origin main vX.Y.Z`), and verify `git status --short` is clean and the tag exists on `origin`.
+- **Local Milestone Checkpoints (Not Pixel Tweaks):**
+  - Create a local checkpoint commit (`vX.Y.0-wip: <short milestone>`) after completing a major feature pass whose targeted tests pass, so every major step has an instant rollback point in `git log`.
+  - For small follow-up visual tweaks or fixes to an already-checkpointed unpushed pass (e.g., adjusting padding, colors, or icon alignment), fold them into the latest unpushed local `wip` commit using `git commit --amend --no-edit` (ONLY when `HEAD` is strictly ahead of `origin/main` and unpushed) instead of creating noisy extra commits.
+  - Keep `wip` checkpoints local until release so GitHub Pages CI does not run unnecessarily on every pass.
+- **Pre-Version Clean-Tree Gate:** Before starting any new `vX.Y.0 (Pre-release)` version, run `git status --short` and `git tag --points-at HEAD`; if the prior release is uncommitted or untagged, STOP and confirm with the user before making edits.
+- **Squash & Complete Release Finalization:**
+  - Release prompts must explicitly finalize and ship the release:
+    - Fetch/check `git log origin/main..HEAD --oneline` to verify all commits ahead of `origin/main` are unpushed local `wip` checkpoints (and `origin/main` is an ancestor of `HEAD`).
+    - Squash all unpushed local `wip` commits plus final release edits into a single clean release commit: `git reset --soft origin/main`, `git add -A`, verify `git status --short` has no stray files, then `git commit -m "Release vX.Y.Z"`.
+    - Create an annotated tag (`git tag -a vX.Y.Z -m "Release vX.Y.Z"`), push branch and tag (`git push origin main vX.Y.Z`), and verify both `git ls-remote --tags origin vX.Y.Z` and an empty `git status --short`.
+  - Never run `git reset --soft` past `origin/main` or force-push `main`.
 

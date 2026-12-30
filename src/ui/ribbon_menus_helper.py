@@ -9,6 +9,41 @@ from PySide6.QtWidgets import QMenu, QToolButton
 from src.ui.icon_provider import make_wlpg_icon
 
 
+BADGE_MENU_ITEMS: tuple[tuple[str, str, bool] | None, ...] = (
+    ("flags", "Flags (Pick / Reject)", True),
+    ("favourites", "Favourites (Heart)", True),
+    ("groups", "Photo stacks", True),
+    ("motion", "Motion photos", True),
+    ("hdr", "HDR", False),
+    None,
+    ("geotagged", "Geotagged", False),
+    ("desc_tags", "Descriptive tagged", False),
+    ("people_tags", "People tagged", False),
+)
+
+
+def populate_badges_menu(
+    menu: QMenu,
+    on_toggle: Callable[[str, bool], None],
+    *,
+    checked_map: dict[str, bool] | None = None,
+) -> dict[str, QAction]:
+    """Populate a Badges menu with checkable overlay toggles (shared by Ribbon and Gallery menu)."""
+    actions: dict[str, QAction] = {}
+    for item in BADGE_MENU_ITEMS:
+        if item is None:
+            menu.addSeparator()
+            continue
+        key, label, default_val = item
+        act = menu.addAction(label)
+        act.setCheckable(True)
+        val = checked_map.get(key, default_val) if checked_map is not None else default_val
+        act.setChecked(bool(val))
+        act.toggled.connect(lambda chk, k=key: on_toggle(k, bool(chk)))
+        actions[key] = act
+    return actions
+
+
 def build_view_theme_menu(
     btn: QToolButton,
     on_theme: Callable[[str], None],
@@ -123,6 +158,7 @@ def build_media_type_menu(
         ("pictures_library", "Photos", "image"),
         ("camera", "RAW", "raw"),
         ("media_type", "Motion photos", "motion"),
+        ("media_type", "HDR", "hdr"),
         ("videos_library", "Video", "video"),
     ):
         menu.addAction(make_wlpg_icon(ico, 16), lbl, lambda _c=False, k=key: on_select(k))

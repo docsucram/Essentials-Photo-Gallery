@@ -753,19 +753,14 @@ def on_sync_finished(self, upserted_count: int, was_completed: bool) -> None:
     if upserted_count > 0 or was_completed:
         self._media_meta_lookup.clear()
     if was_completed and upserted_count > 0:
-        scope_fids = self._current_stack_scope_folder_ids()
-        if getattr(self, "auto_group_raw_jpeg", False):
-            try:
-                self.catalog_repo.auto_stack_raw_jpeg_pairs(folder_ids=scope_fids)
-            except Exception:
-                pass
-        if getattr(self, "auto_group_bursts", False):
-            try:
-                self.catalog_repo.auto_stack_bursts(
-                    max_gap_sec=2.0, folder_ids=scope_fids, thumb_repo=self.thumb_repo
-                )
-            except Exception:
-                pass
+        from src.ui.main_window_stacks import auto_stack_for_folder_paths
+
+        scanned_root = getattr(self, "_last_scanned_root", None)
+        auto_stack_for_folder_paths(
+            self,
+            [scanned_root] if scanned_root is not None else None,
+            include_subtrees=(scanned_root is not None),
+        )
     self.refresh_navigation_and_autocomplete()
     self.rebuild_and_run_query()
     if upserted_count > 0 or was_completed:
@@ -874,6 +869,10 @@ def _flush_folder_watcher_delta(self) -> None:
             self._mark_nav_dirty({"folders", "dates", "albums"})
         else:
             self.refresh_navigation_and_autocomplete()
+    if added > 0:
+        from src.ui.main_window_stacks import auto_stack_for_folder_paths
+
+        auto_stack_for_folder_paths(self, folders)
     if affects_scope:
         if self.central_stack.currentWidget() is not self.grid_view:
             self._grid_query_dirty = True

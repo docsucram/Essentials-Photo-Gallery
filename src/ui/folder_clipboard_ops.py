@@ -56,8 +56,8 @@ def build_file_clipboard_mime(
     urls = [QUrl.fromLocalFile(p) for p in norm_paths]
     effect_bytes = QByteArray(struct.pack("<I", DROPEFFECT_MOVE if is_cut else DROPEFFECT_COPY))
     mime = QMimeData()
+    # Omit setText() so Windows paste targets receive CF_HDROP files instead of plain-text paths.
     mime.setUrls(urls)
-    mime.setText("\r\n".join(norm_paths))
     mime.setData(PLAIN_DROP_EFFECT_MIME, effect_bytes)
     mime.setData(WIN_DROP_EFFECT_MIME, effect_bytes)
     if media_ids:

@@ -276,7 +276,7 @@ class FilterQuerySpec(HybridFilterSpecMixin):
     flag_filter: int | None = None  # 1 = flagged only, 0 = unflagged only, None = all
     edited_only: bool = False
     edited_filter: int | None = None  # 1 = edited only, 0 = unedited only, None = all
-    media_type: Literal["all", "image", "video", "raw", "motion", "docs_screenshots", "documents", "screenshots", "hide_screenshots"] = "all"
+    media_type: Literal["all", "image", "video", "raw", "motion", "hdr", "docs_screenshots", "documents", "screenshots", "hide_screenshots"] = "all"
     hide_docs_screenshots: bool = False
     screenshot_boost_ids: tuple[int, ...] = ()
     doc_boost_ids: tuple[int, ...] = ()
@@ -1560,6 +1560,8 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             where_clauses.append(f"(m.is_video = 0 AND ({raw_clauses}))")
         elif spec.media_type == "motion":
             where_clauses.append("(m.is_video = 0 AND COALESCE(m.is_live_photo, 0) = 1)")
+        elif spec.media_type == "hdr":
+            where_clauses.append("(m.is_video = 0 AND COALESCE(m.is_hdr, 0) = 1)")
         elif spec.media_type in ("docs_screenshots", "documents", "screenshots", "hide_screenshots"):
             from src.core.screenshot_detector import screenshot_doc_sql_clause
             mt_mode = "all" if spec.media_type in ("docs_screenshots", "hide_screenshots") else spec.media_type

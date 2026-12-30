@@ -318,6 +318,12 @@ def _compile_single_smart_rule(
             raw_set = ",".join(f"'{e}'" for e in RAW_EXTENSIONS)
             sql = f"({alias}.is_video = 0 AND LOWER(LTRIM(COALESCE({alias}.ext, ''), '.')) IN ({raw_set}))"
             return (f"NOT {sql}" if neg else sql), []
+        if mt == "hdr":
+            sql = f"({alias}.is_video = 0 AND COALESCE({alias}.is_hdr, 0) = 1)"
+            return (f"NOT {sql}" if neg else sql), []
+        if mt in ("motion", "live"):
+            sql = f"({alias}.is_video = 0 AND COALESCE({alias}.is_live_photo, 0) = 1)"
+            return (f"NOT {sql}" if neg else sql), []
         raw_set = ",".join(f"'{e}'" for e in RAW_EXTENSIONS)
         photo_sql = f"({alias}.is_video = 0 AND LOWER(LTRIM(COALESCE({alias}.ext, ''), '.')) NOT IN ({raw_set}))"
         return (f"NOT {photo_sql}" if neg else photo_sql), []

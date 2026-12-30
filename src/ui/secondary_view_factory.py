@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 from PySide6.QtWidgets import QMessageBox
 
 logger = logging.getLogger(__name__)
@@ -258,6 +259,7 @@ def ensure_media_viewer(mw: Any) -> Any:
     mv.face_suggestion_confirmed.connect(mw._on_dock_person_confirm_requested)
     mv.face_suggestion_rejected.connect(mw._on_dock_person_reject_suggestion_requested)
     mv.status_message_requested.connect(mw.show_status_message)
+    mv.video_trim_mode_changed.connect(mw.ribbon.set_video_trim_checked)
     mv.doc_override_requested.connect(mw._on_set_media_doc_override)
     dock.remove_background_requested.connect(mv.remove_background_cutout)
     dock.mask_preview_toggled.connect(mv.set_mask_overlay_preview)
@@ -777,6 +779,117 @@ def open_year_in_review_workspace(mw: Any, *, initial_year: int | None = None) -
     return ws
 
 
+def open_web_gallery_workspace(
+    mw: Any,
+    *,
+    media_ids: Any = None,
+    initial_title: str = "",
+) -> Any:
+    """Lazy-construct and open Create -> Web Gallery inside MainWindow."""
+    from pathlib import Path
+
+    from src.imaging.web_gallery import WebGalleryPhoto, format_photo_date_short
+    from src.ui.create_studio.web_gallery_workspace import WebGalleryWorkspace
+
+    repo = getattr(mw, "catalog_repo", None)
+    if repo is None:
+        return None
+
+    target_ids: list[int] = []
+    if media_ids is not None:
+        target_ids = [int(mid) for mid in media_ids]
+    elif hasattr(mw, "_is_active_lazy_view") and mw._is_active_lazy_view("_media_viewer"):
+        mv = mw.media_viewer
+        if not getattr(mv, "current_is_video", False) and getattr(mv, "current_media_id", None) is not None:
+            target_ids = [int(mv.current_media_id)]
+    else:
+        selected = [int(mid) for mid in (getattr(mw, "_selected_ids", None) or [])]
+        if len(selected) >= 2:
+            target_ids = selected
+        else:
+            model = getattr(mw, "catalog_model", None)
+            recs = list(getattr(model, "_records", None) or [])
+            visible_ids = [
+                int(r.id)
+                for r in recs
+                if not bool(getattr(r, "is_video", 0)) and not bool(getattr(r, "is_offline", 0))
+            ]
+            target_ids = visible_ids if visible_ids else selected
+
+    photos: list[WebGalleryPhoto] = []
+    seen_ids: set[int] = set()
+    for mid in target_ids:
+        if mid in seen_ids:
+            continue
+        seen_ids.add(mid)
+        try:
+            det = repo.get_media_detail(mid)
+        except Exception:
+            continue
+        if bool(det.get("is_video")):
+            continue
+        folder_p = det.get("folder_path") or ""
+        fname = str(det.get("filename") or "")
+        raw_path = det.get("file_path") or (Path(folder_p) / fname if folder_p and fname else None)
+        if not raw_path:
+            continue
+        src_p = Path(raw_path)
+
+        w = int(det.get("width") or 0)
+        h = int(det.get("height") or 0)
+        orient = int(det.get("orientation") or 1)
+        if orient in (5, 6, 7, 8) and w > 0 and h > 0:
+            w, h = h, w
+
+        date_epoch = det.get("date_taken") or det.get("mtime") or None
+        try:
+            date_epoch_f = float(date_epoch) if date_epoch else None
+        except (TypeError, ValueError):
+            date_epoch_f = None
+        date_lbl = format_photo_date_short(date_epoch_f)
+
+        loc_parts = [
+            str(det.get("location_name") or "").strip(),
+            str(det.get("location_city") or "").strip(),
+            str(det.get("location_country") or "").strip(),
+        ]
+        location_label = loc_parts[0] or ", ".join(p for p in loc_parts[1:] if p)
+
+        make = str(det.get("camera_make") or "").strip()
+        model_s = str(det.get("camera_model") or "").strip()
+        if make and model_s and model_s.lower().startswith(make.lower()):
+            camera_label = model_s
+        else:
+            camera_label = " ".join(p for p in (make, model_s) if p)
+
+        photos.append(
+            WebGalleryPhoto(
+                media_id=mid,
+                source_path=src_p,
+                filename=fname or src_p.name,
+                caption=str(det.get("caption") or "").strip(),
+                date_label=date_lbl,
+                date_epoch=date_epoch_f,
+                location_label=location_label,
+                camera_label=camera_label,
+                width=w,
+                height=h,
+            )
+        )
+
+    if not photos:
+        QMessageBox.information(
+            mw,
+            "Web Gallery",
+            "Please select or open one or more still photos to create a Web Gallery.",
+        )
+        return None
+
+    ws = WebGalleryWorkspace(photos, initial_title=initial_title, parent=mw)
+    mw.open_create_workspace(ws)
+    return ws
+
+
 def ensure_import_workspace(mw: Any) -> Any:
     """Lazy-construct ImportWorkspaceView and wire signals once (keeps cold boot clean)."""
     iw = getattr(mw, "_import_workspace", None)
@@ -787,6 +900,21 @@ def ensure_import_workspace(mw: Any) -> Any:
 
     iw = ImportWorkspaceView(mw.catalog_repo, mw.central_stack)
     def _on_import_completed(_folders: Any, _paths: Any) -> None:
+        dest_folders: list[Path] = []
+        if _folders:
+            for f in _folders:
+                if f:
+                    dest_folders.append(Path(f))
+        if _paths:
+            for p in _paths:
+                if p:
+                    dest_folders.append(Path(p).parent)
+        try:
+            from src.ui.main_window_stacks import auto_stack_for_folder_paths
+
+            auto_stack_for_folder_paths(mw, dest_folders)
+        except Exception:
+            pass
         if getattr(mw, "folder_watcher", None) is not None:
             try:
                 mw.folder_watcher.update_watched_paths()

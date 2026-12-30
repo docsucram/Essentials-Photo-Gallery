@@ -508,6 +508,7 @@ def _restore_app_state(self, force: bool = False) -> None:
             favourites=_to_bool(_get_val("badge_show_favourites", True), True),
             groups=_to_bool(_get_val("badge_show_groups", True), True),
             motion=_to_bool(_get_val("badge_show_motion", True), True),
+            hdr=_to_bool(_get_val("badge_show_hdr", False), False),
             geotagged=_to_bool(_get_val("badge_show_geotagged", False), False),
             desc_tags=_to_bool(_get_val("badge_show_desc_tags", False), False),
             people_tags=_to_bool(_get_val("badge_show_people_tags", False), False),

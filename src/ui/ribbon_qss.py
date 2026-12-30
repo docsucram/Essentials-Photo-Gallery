@@ -1457,27 +1457,31 @@ def build_corner_button_qss(is_dark: bool) -> tuple[str, str]:
 
 
 def build_update_badge_qss(theme_name: str = "wlpg_aero") -> str:
-    """Subtle accent-tinted pill style for the ribbon corner update indicator."""
+    """High-contrast solid accent capsule style for the ribbon corner update pill."""
     from src.ui.theme_tokens import get_theme_tokens
 
     tok = get_theme_tokens(theme_name)
     if tok.is_dark:
-        bg = "rgba(59, 130, 246, 46)"
-        fg = "#93C5FD"
-        bd = "rgba(96, 165, 250, 120)"
-        hbg = tok.accent
-        hfg = tok.text_on_accent
+        bg = "#2563EB"
+        hover_bg = "#3B82F6"
+        pressed_bg = "#1D4ED8"
+        bd = "#3B82F6"
+        hover_bd = "#60A5FA"
+        pressed_bd = "#1D4ED8"
     else:
-        bg = tok.selection_bg
-        fg = tok.accent_hover if tok.style_family == "modern" else "#0C4A6E"
-        bd = tok.nav_sel_accent_bar or tok.accent
-        hbg = tok.accent
-        hfg = tok.text_on_accent
+        bg = "#0067C0"
+        hover_bg = "#0078D4"
+        pressed_bg = "#005A9E"
+        bd = "#005A9E"
+        hover_bd = "#0067C0"
+        pressed_bd = "#004B87"
+    fg = "#FFFFFF"
     return (
-        f"QPushButton {{ background: {bg}; color: {fg}; border: 1px solid {bd}; "
-        f"border-radius: 9px; padding: 0px 8px; font-family: 'Segoe UI'; "
-        f"font-size: 7.5pt; font-weight: 600; }} "
-        f"QPushButton:hover {{ background: {hbg}; color: {hfg}; border: 1px solid {hbg}; }}"
+        f"QPushButton#RibbonUpdateBadge {{ background: {bg}; color: {fg}; border: 1px solid {bd}; "
+        f"border-radius: 10px; padding: 0px 9px; margin: 0px; font-family: 'Segoe UI'; "
+        f"font-size: 8pt; font-weight: 600; }} "
+        f"QPushButton#RibbonUpdateBadge:hover {{ background: {hover_bg}; color: {fg}; border: 1px solid {hover_bd}; }} "
+        f"QPushButton#RibbonUpdateBadge:pressed {{ background: {pressed_bg}; color: {fg}; border: 1px solid {pressed_bd}; }}"
     )
 
 

@@ -636,6 +636,8 @@ def _ensure_media_player(self) -> Any:
 def release_video_source(self) -> bool:
     """Stop playback and release QMediaPlayer's open OS/FFmpeg file handle."""
     self._is_playing_live_motion = False
+    from src.ui.video_trim_controller import reset_video_trim_mode
+    reset_video_trim_mode(self)
     released = release_media_player_source(self.media_player)
     if hasattr(self, "btn_play_pause"):
         self.btn_play_pause.setIcon(make_wlpg_icon("play", 16))
@@ -727,11 +729,11 @@ def _on_volume_changed(self, val: int) -> None:
         self.audio_output.setVolume(vol)
     is_muted = bool(self.audio_output.isMuted()) if self.audio_output is not None else False
     if val == 0 or is_muted:
-        self.btn_volume.setIcon(make_wlpg_icon("volume_mute", 14))
+        self.btn_volume.setIcon(make_wlpg_icon("volume_mute", 16))
     elif val < 50:
-        self.btn_volume.setIcon(make_wlpg_icon("volume_low", 14))
+        self.btn_volume.setIcon(make_wlpg_icon("volume_low", 16))
     else:
-        self.btn_volume.setIcon(make_wlpg_icon("volume", 14))
+        self.btn_volume.setIcon(make_wlpg_icon("volume", 16))
 
 
 def _toggle_mute(self) -> None:
@@ -739,13 +741,13 @@ def _toggle_mute(self) -> None:
     is_muted = not self.audio_output.isMuted()
     self.audio_output.setMuted(is_muted)
     if is_muted:
-        self.btn_volume.setIcon(make_wlpg_icon("volume_mute", 14))
+        self.btn_volume.setIcon(make_wlpg_icon("volume_mute", 16))
     else:
         val = self.slider_volume.value()
         if val < 50:
-            self.btn_volume.setIcon(make_wlpg_icon("volume_low", 14))
+            self.btn_volume.setIcon(make_wlpg_icon("volume_low", 16))
         else:
-            self.btn_volume.setIcon(make_wlpg_icon("volume", 14))
+            self.btn_volume.setIcon(make_wlpg_icon("volume", 16))
 
 
 def save_current_video_frame(self) -> Path | None:
@@ -887,6 +889,11 @@ def _show_video_context_menu(self, pos: QPoint) -> QMenu:
     act_save_frame = menu.addAction(make_wlpg_icon("camera", 16), "Save still frame as photo")
     act_save_frame.triggered.connect(self.save_current_video_frame)
 
+    from src.ui.video_trim_controller import can_trim_current_video, toggle_video_trim_mode
+    act_trim = menu.addAction(make_wlpg_icon("trim_video", 16), "Trim video…")
+    act_trim.setEnabled(can_trim_current_video(self))
+    act_trim.triggered.connect(lambda: toggle_video_trim_mode(self, True))
+
     menu.addSeparator()
 
     mid = self.current_media_id
@@ -971,7 +978,11 @@ def _on_video_position_changed(self, pos_ms: int) -> None:
         f"{pos_ms // 60000:02d}:{(pos_ms // 1000) % 60:02d} / "
         f"{dur_ms // 60000:02d}:{(dur_ms // 1000) % 60:02d}"
     )
+    from src.ui.video_trim_controller import handle_video_trim_position_changed
+    handle_video_trim_position_changed(self, pos_ms)
 
 
 def _on_video_duration_changed(self, dur_ms: int) -> None:
     self.slider_position.setRange(0, max(1, dur_ms))
+    from src.ui.video_trim_controller import handle_video_trim_duration_changed
+    handle_video_trim_duration_changed(self, dur_ms)

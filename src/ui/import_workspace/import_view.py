@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import threading
 from collections import defaultdict
 from collections.abc import Sequence
@@ -41,6 +42,7 @@ from src.core.import_engine import (
     ImportTransferSummary,
     SUPPORTED_PHOTO_EXTS,
     SUPPORTED_VIDEO_EXTS,
+    build_single_file_candidate,
     classify_duplicate_status,
     discover_cloud_roots,
     discover_import_sources,
@@ -50,6 +52,7 @@ from src.core.import_engine import (
     scan_folder_candidates,
     suggest_group_location_name,
 )
+from src.core.lan_phone_transfer import LanPhoneTransferServer, detect_local_lan_ips
 from src.ui.app_state_helper import get_app_settings
 from src.ui.icon_provider import make_wlpg_icon
 from src.ui.import_workspace.import_grid import (
@@ -60,9 +63,11 @@ from src.ui.import_workspace.import_grid import (
     ImportGroupData,
 )
 from src.ui.import_workspace.import_panels import (
+    LAN_WIFI_SOURCE_ID,
     ImportDestinationPanel,
     ImportSourcesPanel,
 )
+from src.ui.import_workspace.lan_transfer_panel import LanTransferPanel
 from src.ui.search_scope_bar import (
     make_scope_pill_icon,
     scope_bar_container_qss,
@@ -227,6 +232,10 @@ class _ImportScanWorker(QRunnable):
             pass
 
 
+class _LanSignals(QObject):
+    file_received = Signal(str)  # saved_path
+
+
 class _TransferSignals(QObject):
     progress = Signal(int, int, str)  # (done, total, filename)
     finished = Signal(object, object, object)  # (ImportTransferSummary, list[int] media_ids, int|None album_id)
@@ -331,6 +340,7 @@ class ImportWorkspaceView(QWidget):
         self._filter_mode: str = "all"  # "all" | "photos" | "raw" | "videos"
         self._date_filter: str = "all"  # "all" | "today" | "7d" | "30d" | "90d" | "this_month" | "this_year"
         self._group_by: str = self._load_group_by()  # "date" | "month" | "folder" | "none"
+        self._group_descending: bool = self._load_group_descending()
         self._sort_by: str = self._load_sort_by()  # "date" | "name" | "size"
         self._sort_newest_first: bool = self._load_sort_newest_first()
         self._hide_imported: bool = self._load_hide_imported()
@@ -352,6 +362,13 @@ class ImportWorkspaceView(QWidget):
         self._transfer_signals = _TransferSignals(self)
         self._transfer_signals.progress.connect(self._on_transfer_progress, Qt.ConnectionType.QueuedConnection)
         self._transfer_signals.finished.connect(self._on_transfer_finished, Qt.ConnectionType.QueuedConnection)
+        self._lan_signals = _LanSignals(self)
+        self._lan_signals.file_received.connect(self._on_lan_file_received, Qt.ConnectionType.QueuedConnection)
+        self._lan_server: LanPhoneTransferServer | None = None
+        self._lan_staging_dirs: list[Path] = []
+        self._lan_dedup_index: dict[str, Any] = {}
+        self._lan_received_count: int = 0
+        self._lan_received_bytes: int = 0
         self._current_plan: list[ImportPlanEntry] = []
         self._last_imported_folder: Path | None = None
         self._last_imported_album_id: int | None = None
@@ -384,6 +401,7 @@ class ImportWorkspaceView(QWidget):
         self.sources_panel.remove_recent_requested.connect(self.remove_recent_source)
         self.sources_panel.clear_recent_requested.connect(self.clear_recent_folders)
         self.sources_panel.scan_entire_drive_requested.connect(self.scan_entire_drive)
+        self.sources_panel.lan_transfer_requested.connect(self.start_lan_transfer)
 
         # Center Review Area
         center = QWidget(self.splitter)
@@ -486,15 +504,7 @@ class ImportWorkspaceView(QWidget):
         )
         self._group_by_menu = QMenu(self.btn_group_by)
         self._group_by_actions: dict[str, Any] = {}
-        grp_group = QActionGroup(self._group_by_menu)
-        grp_group.setExclusive(True)
-        for key, lbl in self._group_by_menu_labels:
-            act = self._group_by_menu.addAction(lbl)
-            act.setCheckable(True)
-            act.setChecked(self._group_by == key)
-            grp_group.addAction(act)
-            act.triggered.connect(lambda _c=False, gk=key: self.set_group_by(gk))
-            self._group_by_actions[key] = act
+        self._rebuild_group_menu()
         self.btn_group_by.setMenu(self._group_by_menu)
         flay.addWidget(self.btn_group_by)
 
@@ -551,6 +561,12 @@ class ImportWorkspaceView(QWidget):
         blay.addWidget(self.btn_banner_dismiss)
         self.banner.setVisible(False)
         clay.addWidget(self.banner)
+
+        # Inline Wi-Fi QR phone transfer panel (shown only during active LAN receive session)
+        self.lan_panel = LanTransferPanel(center)
+        self.lan_panel.setVisible(False)
+        self.lan_panel.stop_requested.connect(lambda: self.stop_lan_transfer(cleanup_staging=False))
+        clay.addWidget(self.lan_panel)
 
         # Center stack: Grid vs Empty/No-Device state
         self.center_stack = QStackedWidget(center)
@@ -658,6 +674,32 @@ class ImportWorkspaceView(QWidget):
             dir_grp.addAction(act)
             act.triggered.connect(lambda _c=False, nf=newest: self.set_sort_newest_first(nf))
 
+    def _rebuild_group_menu(self) -> None:
+        self._group_by_menu.clear()
+        self._group_by_actions = {}
+        hdr = self._group_by_menu.addAction("Group by")
+        hdr.setEnabled(False)
+        grp_group = QActionGroup(self._group_by_menu)
+        grp_group.setExclusive(True)
+        for key, lbl in self._group_by_menu_labels:
+            act = self._group_by_menu.addAction(lbl)
+            act.setCheckable(True)
+            act.setChecked(self._group_by == key)
+            grp_group.addAction(act)
+            act.triggered.connect(lambda _c=False, gk=key: self.set_group_by(gk))
+            self._group_by_actions[key] = act
+        self._group_by_menu.addSeparator()
+        dir_grp = QActionGroup(self._group_by_menu)
+        dir_grp.setExclusive(True)
+        dir_enabled = self._group_by != "none"
+        for lbl, desc in (("Newest / Descending", True), ("Oldest / Ascending", False)):
+            act = self._group_by_menu.addAction(lbl)
+            act.setCheckable(True)
+            act.setChecked(self._group_descending is desc)
+            act.setEnabled(dir_enabled)
+            dir_grp.addAction(act)
+            act.triggered.connect(lambda _c=False, d=desc: self.set_group_descending(d))
+
     def _load_sort_by(self) -> str:
         try:
             raw = str(get_app_settings().value("import/sort_by", "date") or "date").strip().lower()
@@ -697,13 +739,22 @@ class ImportWorkspaceView(QWidget):
         except Exception:
             return "date"
 
+    def _load_group_descending(self) -> bool:
+        try:
+            raw = get_app_settings().value("import/group_descending", True)
+            if isinstance(raw, bool):
+                return raw
+            return str(raw).strip().lower() not in ("false", "0", "no")
+        except Exception:
+            return True
+
     def reload_settings(self) -> None:
         """Reload Import Workspace defaults from app settings (called on Options OK/Apply)."""
         self._group_by = self._load_group_by()
+        self._group_descending = self._load_group_descending()
         if hasattr(self, "btn_group_by"):
             self.btn_group_by.setText(self._group_by_button_labels.get(self._group_by, "Date (Day)"))
-            for key, act in getattr(self, "_group_by_actions", {}).items():
-                act.setChecked(key == self._group_by)
+            self._rebuild_group_menu()
         self._sort_by = self._load_sort_by()
         self._sort_newest_first = self._load_sort_newest_first()
         if hasattr(self, "btn_sort_order"):
@@ -717,13 +768,21 @@ class ImportWorkspaceView(QWidget):
         self._rebuild_groups_and_refresh()
 
     def set_group_by(self, mode: str) -> None:
+        self.set_group_order(mode, self._group_descending)
+
+    def set_group_descending(self, descending: bool) -> None:
+        self.set_group_order(self._group_by, descending)
+
+    def set_group_order(self, mode: str, descending: bool) -> None:
         valid = ("date", "month", "folder", "none")
         self._group_by = mode if mode in valid else "date"
+        self._group_descending = bool(descending)
         self.btn_group_by.setText(self._group_by_button_labels.get(self._group_by, "Date (Day)"))
-        for key, act in getattr(self, "_group_by_actions", {}).items():
-            act.setChecked(key == self._group_by)
+        self._rebuild_group_menu()
         try:
-            get_app_settings().setValue("import/group_by", self._group_by)
+            settings = get_app_settings()
+            settings.setValue("import/group_by", self._group_by)
+            settings.setValue("import/group_descending", self._group_descending)
         except Exception:
             pass
         self._rebuild_groups_and_refresh()
@@ -732,15 +791,26 @@ class ImportWorkspaceView(QWidget):
         root = src.drive_root or src.path
         if root is None or not root.is_dir():
             return
-        drive_label = str(root).rstrip("\\/")
-        full_src = ImportSourceInfo(
-            source_id=f"{src.source_id}:full",
-            label=f"Removable Drive ({drive_label})",
-            kind="sd_card",
-            path=root,
-            has_dcim=src.has_dcim,
-            drive_root=None,
-        )
+        if src.kind == "phone_link":
+            base_name = src.label.replace(" (Phone Link)", "").strip() or "Phone"
+            full_src = ImportSourceInfo(
+                source_id=f"{src.source_id}:full",
+                label=f"{base_name} (Phone Link)",
+                kind="phone_link",
+                path=root,
+                has_dcim=src.has_dcim,
+                drive_root=None,
+            )
+        else:
+            drive_label = str(root).rstrip("\\/")
+            full_src = ImportSourceInfo(
+                source_id=f"{src.source_id}:full",
+                label=f"Removable Drive ({drive_label})",
+                kind="sd_card",
+                path=root,
+                has_dcim=src.has_dcim,
+                drive_root=None,
+            )
         self.select_source(full_src)
 
     def scroll_to_destination_folder(self, rel_path: str) -> None:
@@ -757,6 +827,8 @@ class ImportWorkspaceView(QWidget):
         self.btn_date_filter.setText(self._date_filter_labels.get(self._date_filter, "All dates"))
         for key, act in getattr(self, "_date_filter_actions", {}).items():
             act.setChecked(key == self._date_filter)
+        if self._date_filter != "all" and self.btn_banner_last_30d.isVisible():
+            self.banner.setVisible(False)
         self._rebuild_groups_and_refresh()
 
     def set_sort_by(self, sort_by: str) -> None:
@@ -855,7 +927,7 @@ class ImportWorkspaceView(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._last_imported_folder)))
 
     def select_all_new(self) -> None:
-        for c in self._all_candidates:
+        for c in self._filtered_candidates():
             val = (c.dup_status == "new")
             c.selected = val
             if c.companion_item is not None:
@@ -864,7 +936,7 @@ class ImportWorkspaceView(QWidget):
         self._recompute_plan_and_totals()
 
     def select_none(self) -> None:
-        for c in self._all_candidates:
+        for c in self._filtered_candidates():
             c.selected = False
             if c.companion_item is not None:
                 c.companion_item.selected = False
@@ -1084,15 +1156,111 @@ class ImportWorkspaceView(QWidget):
         self.sources_panel.set_active_source_id(src.source_id)
         self.select_source(src)
 
+    # ------------------------------------------------------------------
+    # Zero-Cable Local Wi-Fi Phone Transfer (LAN QR Upload)
+    # ------------------------------------------------------------------
+
+    def _emit_lan_file(self, saved_path: Path) -> None:
+        try:
+            self._lan_signals.file_received.emit(str(saved_path))
+        except RuntimeError:
+            pass
+
+    def _cleanup_lan_staging_dirs(self) -> None:
+        dirs = list(self._lan_staging_dirs)
+        self._lan_staging_dirs.clear()
+        for d in dirs:
+            if d.exists():
+                shutil.rmtree(d, ignore_errors=True)
+
+    def start_lan_transfer(self) -> None:
+        """Starts an ephemeral local Wi-Fi upload session and displays the QR panel."""
+        self._cancel_scan()
+        self.grid_view.cancel_thumbnails()
+        self.stop_lan_transfer(cleanup_staging=True)
+        self.banner.setVisible(False)
+        self._active_source = None
+        self.sources_panel.set_active_source_id(LAN_WIFI_SOURCE_ID)
+        self.dest_panel.set_is_mtp_source(False)
+        self.dest_panel.set_is_phone_link_source(False)
+        self._all_candidates = []
+        self._groups = []
+        self._group_events = {}
+        self._group_locations = {}
+        self._lan_received_count = 0
+        self._lan_received_bytes = 0
+        self.grid_view.set_groups([], clear_cache=True)
+
+        try:
+            self._lan_dedup_index = (
+                dict(self.catalog_repo.load_import_dedup_index())
+                if self.catalog_repo is not None
+                else {}
+            )
+        except Exception as exc:
+            logger.debug("Could not load dedup index for LAN transfer: %s", exc)
+            self._lan_dedup_index = {}
+
+        server = LanPhoneTransferServer(on_file_received=self._emit_lan_file)
+        server.start()
+        self._lan_server = server
+        self._lan_staging_dirs.append(server.staging_dir)
+
+        lan_ips = detect_local_lan_ips()
+        self.lan_panel.set_session(server.port, server.token, lan_ips)
+        self.lan_panel.setVisible(True)
+        self._show_empty(
+            "Waiting for photos from your phone",
+            "Scan the QR code above with your phone camera, then choose photos or videos to send over local Wi-Fi.",
+        )
+        self._recompute_plan_and_totals()
+        self.summary_state_changed.emit("Waiting for phone uploads…")
+
+    def stop_lan_transfer(self, *, cleanup_staging: bool = False) -> None:
+        """Stops the active LAN HTTP server; optionally deletes staged files."""
+        server = self._lan_server
+        self._lan_server = None
+        if server is not None:
+            server.stop(cleanup_staging=cleanup_staging)
+            if cleanup_staging and server.staging_dir in self._lan_staging_dirs:
+                self._lan_staging_dirs.remove(server.staging_dir)
+        if cleanup_staging:
+            self._cleanup_lan_staging_dirs()
+        if hasattr(self, "lan_panel"):
+            self.lan_panel.setVisible(False)
+        if not self._all_candidates and self._active_source is None:
+            self.summary_state_changed.emit("Ready")
+
+    def _on_lan_file_received(self, path_str: str) -> None:
+        fpath = Path(path_str)
+        cand = build_single_file_candidate(
+            fpath,
+            self._lan_dedup_index,
+            source_key="lan_wifi",
+        )
+        if cand is None:
+            return
+        self._all_candidates.append(cand)
+        self._lan_received_count += 1
+        self._lan_received_bytes += max(0, int(cand.file_size))
+        self.lan_panel.update_received_stats(self._lan_received_count, self._lan_received_bytes)
+        self._rebuild_groups_and_refresh()
+
     def select_source(self, source: ImportSourceInfo) -> None:
         self._cancel_scan()
         self.grid_view.cancel_thumbnails()
+        self.stop_lan_transfer(cleanup_staging=True)
         self.banner.setVisible(False)
         self._active_source = source
         if source.kind == "folder" and source.cloud_root is not None and source.path is not None:
             self._save_recent_folder(source.path)
         self.sources_panel.set_active_source_id(source.source_id)
         self.dest_panel.set_is_mtp_source(source.kind == "mtp")
+        is_crossdevice_phone_link = source.kind == "phone_link" and (
+            source.drive_root is not None
+            or "crossdevice" in str(source.path or "").lower()
+        )
+        self.dest_panel.set_is_phone_link_source(is_crossdevice_phone_link)
         self._all_candidates = []
         self._groups = []
         self.grid_view.set_groups([], clear_cache=True)
@@ -1227,7 +1395,7 @@ class ImportWorkspaceView(QWidget):
             by_month: dict[str, list[ImportCandidate]] = defaultdict(list)
             for c in filtered:
                 by_month[c.date_taken.strftime("%Y-%m")].append(c)
-            for month_key in sorted(by_month.keys(), reverse=self._sort_newest_first):
+            for month_key in sorted(by_month.keys(), reverse=self._group_descending):
                 items = self._sort_candidates(by_month[month_key])
                 try:
                     title = datetime.strptime(month_key, "%Y-%m").strftime("%B %Y")
@@ -1263,7 +1431,11 @@ class ImportWorkspaceView(QWidget):
                 if gkey not in by_folder:
                     by_folder[gkey] = (title, [])
                 by_folder[gkey][1].append(c)
-            for gkey in sorted(by_folder.keys(), key=lambda k: by_folder[k][0].lower()):
+            for gkey in sorted(
+                by_folder.keys(),
+                key=lambda k: by_folder[k][0].lower(),
+                reverse=self._group_descending,
+            ):
                 title, raw_items = by_folder[gkey]
                 items = self._sort_candidates(raw_items)
                 groups.append(
@@ -1278,7 +1450,7 @@ class ImportWorkspaceView(QWidget):
             by_day: dict[str, list[ImportCandidate]] = defaultdict(list)
             for c in filtered:
                 by_day[c.date_taken.strftime("%Y-%m-%d")].append(c)
-            for day_key in sorted(by_day.keys(), reverse=self._sort_newest_first):
+            for day_key in sorted(by_day.keys(), reverse=self._group_descending):
                 items = self._sort_candidates(by_day[day_key])
                 try:
                     title = datetime.strptime(day_key, "%Y-%m-%d").strftime("%d %b %Y")
@@ -1310,7 +1482,7 @@ class ImportWorkspaceView(QWidget):
         else:
             self.center_stack.setCurrentWidget(self.grid_view)
 
-        self._recompute_plan_and_totals()
+        self._recompute_plan_and_totals(visible_candidates=filtered)
 
     def _on_group_event_name_changed(self, group_key: str, text: str) -> None:
         self._group_events[group_key] = text
@@ -1323,20 +1495,34 @@ class ImportWorkspaceView(QWidget):
         total = len(self._all_candidates)
         if total == 0:
             return "No items"
+        shown = len(self._filtered_candidates())
+        noun = "item" if total == 1 else "items"
+        count_prefix = (
+            f"Showing {shown:,} of {total:,} {noun}"
+            if shown < total
+            else f"{total:,} {noun}"
+        )
         sel_entries = self._current_plan
         sel_count = len(sel_entries)
         total_bytes = sum(e.candidate.file_size for e in sel_entries)
         if sel_count <= 0:
-            return f"{total:,} {'item' if total == 1 else 'items'} · 0 selected"
+            return f"{count_prefix} · 0 selected"
         if total_bytes >= 1024 * 1024 * 1024:
             sz_txt = f"{total_bytes / (1024.0 ** 3):.1f} GB"
         elif total_bytes >= 1024 * 1024:
             sz_txt = f"{total_bytes / (1024.0 ** 2):.1f} MB"
         else:
             sz_txt = f"{max(1, total_bytes // 1024)} KB"
-        return f"{total:,} {'item' if total == 1 else 'items'} · {sel_count:,} selected ({sz_txt})"
+        return f"{count_prefix} · {sel_count:,} selected ({sz_txt})"
 
-    def _recompute_plan_and_totals(self) -> None:
+    def _recompute_plan_and_totals(
+        self, visible_candidates: Sequence[ImportCandidate] | None = None
+    ) -> None:
+        candidates = (
+            list(visible_candidates)
+            if visible_candidates is not None
+            else self._filtered_candidates()
+        )
         effective_events = dict(self._group_events)
         if self._group_by != "date":
             for g in self._groups:
@@ -1346,7 +1532,7 @@ class ImportWorkspaceView(QWidget):
                 for it in g.items:
                     effective_events[it.item_id] = ev
         entries, folder_summary = plan_import_destinations(
-            self._all_candidates,
+            candidates,
             self.dest_panel.dest_root(),
             folder_template=self.dest_panel.folder_template(),
             filename_template=self.dest_panel.filename_template(),
@@ -1355,7 +1541,10 @@ class ImportWorkspaceView(QWidget):
             backup_root=self.dest_panel.backup_root(),
         )
         self._current_plan = entries
-        self.dest_panel.update_folder_preview(folder_summary, newest_first=self._sort_newest_first)
+        self.dest_panel.update_folder_preview(
+            folder_summary,
+            newest_first=(self._sort_newest_first if self._group_by == "none" else self._group_descending),
+        )
         total_bytes = sum(e.candidate.file_size for e in entries)
         self.dest_panel.update_import_button(len(entries), total_bytes)
         if not self._scanning and not self._transferring:
@@ -1576,7 +1765,7 @@ class ImportWorkspaceView(QWidget):
         self._scanning = False
 
     def cleanup(self) -> None:
-        """Stops active workers."""
+        """Stops active workers, LAN upload server, and deletes staged Wi-Fi uploads."""
         self.shutdown_workers()
 
     def closeEvent(self, event) -> None:
@@ -1586,6 +1775,7 @@ class ImportWorkspaceView(QWidget):
     def shutdown_workers(self) -> None:
         self._cancel_scan()
         self._transfer_cancel.set()
+        self.stop_lan_transfer(cleanup_staging=True)
         if self._completion_dialog is not None:
             try:
                 self._completion_dialog.close()
@@ -1646,6 +1836,7 @@ class ImportWorkspaceView(QWidget):
         self.btn_empty_refresh.setStyleSheet(button_qss("secondary", theme_name=tok.name))
         self._style_filter_buttons()
         self.sources_panel.apply_theme_mode(tok.name)
+        self.lan_panel.apply_theme_mode(tok.name)
         self.grid_view.apply_theme_mode(tok.name)
         self.dest_panel.apply_theme_mode(tok.name)
         if self._completion_dialog is not None and hasattr(self._completion_dialog, "apply_theme_mode"):

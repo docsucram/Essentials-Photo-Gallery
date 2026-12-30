@@ -630,3 +630,16 @@ def create_photo_movie_from_album(mw: Any, album_kind: str, album_ident: Any) ->
         return []
     mw.open_photo_movie_dialog(media_ids=eligible_ids)
     return eligible_ids
+
+
+def create_web_gallery_from_album(mw: Any, album_kind: str, album_ident: Any) -> list[int]:
+    """Resolve eligible still-photo media IDs for an album and open Web Gallery pre-titled."""
+    from src.ui.secondary_view_factory import open_web_gallery_workspace
+
+    eligible_ids, album_title = _resolve_album_media_and_title(mw, album_kind, album_ident)
+    if not eligible_ids:
+        if hasattr(mw, "show_status_message"):
+            mw.show_status_message("No available still photos in this album for Web Gallery.", 4000)
+        return []
+    open_web_gallery_workspace(mw, media_ids=eligible_ids, initial_title=album_title)
+    return eligible_ids

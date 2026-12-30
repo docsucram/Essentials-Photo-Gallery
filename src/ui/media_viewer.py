@@ -281,6 +281,7 @@ class SingleMediaViewer(QWidget):
     status_message_requested = Signal(str, int)                  # (message, timeout_ms)
     markup_mode_changed = Signal(bool)                           # emitted when markup mode enters/exits
     crop_mode_changed = Signal(bool)                             # emitted when crop mode enters/exits
+    video_trim_mode_changed = Signal(bool)                       # emitted when video trim mode enters/exits
     crop_ui_state_changed = Signal()                             # emitted when crop ribbon controls need sync
     split_compare_changed = Signal(bool)                         # emitted when split-curtain compare toggles
     doc_override_requested = Signal(list, object)                # (media_ids, override: None | 0 | 1 | 2)
@@ -509,6 +510,7 @@ class SingleMediaViewer(QWidget):
 
         # Video Transport Bar (styled by media_viewer_theme.video_transport_qss)
         self.video_transport = QFrame(self.video_container)
+        self.video_transport.setObjectName("VideoTransportBar")
         transport = self.video_transport
         transport.setFixedHeight(38)
         t_hbox = QHBoxLayout(transport)
@@ -516,7 +518,7 @@ class SingleMediaViewer(QWidget):
         t_hbox.setSpacing(6)
 
         self.btn_play_pause = QPushButton(transport)
-        self.btn_play_pause.setFixedSize(28, 24)
+        self.btn_play_pause.setFixedSize(28, 26)
         self.btn_play_pause.setIcon(make_wlpg_icon("play", 16))
         self.btn_play_pause.setIconSize(QSize(16, 16))
         self.btn_play_pause.setToolTip("Play / Pause (Space)")
@@ -578,9 +580,9 @@ class SingleMediaViewer(QWidget):
 
         # Volume control with icon to the right of the seek bar
         self.btn_volume = QPushButton(transport)
-        self.btn_volume.setFixedSize(24, 24)
-        self.btn_volume.setIcon(make_wlpg_icon("volume", 14))
-        self.btn_volume.setIconSize(QSize(14, 14))
+        self.btn_volume.setFixedSize(28, 26)
+        self.btn_volume.setIcon(make_wlpg_icon("volume", 16))
+        self.btn_volume.setIconSize(QSize(16, 16))
         self.btn_volume.setToolTip("Mute / Unmute")
         self.btn_volume.setCursor(Qt.PointingHandCursor)
         self.btn_volume.clicked.connect(self._toggle_mute)
@@ -595,11 +597,16 @@ class SingleMediaViewer(QWidget):
         self.slider_volume.valueChanged.connect(self._on_volume_changed)
         t_hbox.addWidget(self.slider_volume)
 
+        self.video_transport_divider = QFrame(transport)
+        self.video_transport_divider.setObjectName("VideoTransportDivider")
+        self.video_transport_divider.setFixedSize(1, 14)
+        t_hbox.addWidget(self.video_transport_divider)
+
         self.btn_video_filmstrip = QPushButton(transport)
         self.btn_video_filmstrip.setObjectName("VideoFilmstripBtn")
         self.btn_video_filmstrip.setCheckable(True)
         self.btn_video_filmstrip.setFocusPolicy(Qt.NoFocus)
-        self.btn_video_filmstrip.setFixedSize(24, 24)
+        self.btn_video_filmstrip.setFixedSize(28, 26)
         self.btn_video_filmstrip.setIcon(make_wlpg_icon("filmstrip", 16))
         self.btn_video_filmstrip.setIconSize(QSize(16, 16))
         self.btn_video_filmstrip.setCursor(Qt.PointingHandCursor)
@@ -608,6 +615,8 @@ class SingleMediaViewer(QWidget):
         t_hbox.addWidget(self.btn_video_filmstrip)
 
         vid_vbox.addWidget(transport)
+        from src.ui.video_trim_controller import setup_video_trim_ui
+        setup_video_trim_ui(self, vid_vbox, transport)
         self.media_stack.addWidget(self.video_container)
 
         root_hbox.addWidget(self.media_stack, 1)
@@ -1086,11 +1095,18 @@ class SingleMediaViewer(QWidget):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        from src.ui.video_trim_controller import reset_video_trim_mode
+        reset_video_trim_mode(self, cancel_worker=True)
         self.release_video_source()
         self._stop_animated_image()
         btn = getattr(self, "btn_filmstrip_toggle", None)
         if btn is not None:
             btn.hide()
+
+    def closeEvent(self, event) -> None:
+        from src.ui.video_trim_controller import reset_video_trim_mode
+        reset_video_trim_mode(self, cancel_worker=True)
+        super().closeEvent(event)
 
     def _on_filmstrip_toggle_clicked(self) -> None:
         mw = getattr(self, "main_window", None) or self.window()
@@ -1491,6 +1507,8 @@ class SingleMediaViewer(QWidget):
     def _reset_viewer_modes_for_new_media(self, people_regions: list[dict] | None, *, is_video: bool) -> None:
         """Clears active editing modes, overlays, and transient scene items before loading media."""
         self._stop_animated_image()
+        from src.ui.video_trim_controller import reset_video_trim_mode
+        reset_video_trim_mode(self)
         self._update_alpha_backdrop(0, 0, False)
         if not getattr(self, "_preserve_undo_on_load", False):
             self.undo_stack.clear()
@@ -1848,6 +1866,8 @@ class SingleMediaViewer(QWidget):
             self.video_transport.setStyleSheet(transport_ss)
             if hasattr(self, "lbl_video_time"):
                 self.lbl_video_time.setStyleSheet(time_ss)
+        if getattr(self, "video_trim_bar", None) is not None:
+            self.video_trim_bar.apply_theme_mode(tok.name, is_dark=tok.is_dark)
         self._apply_floating_toolbar_theme(tok.is_dark, theme_name=tok.name)
 
     def _style_offline_pill(self, tok: Any) -> None:
@@ -3646,6 +3666,10 @@ class SingleMediaViewer(QWidget):
     def stop_video_playback(self) -> None:
         from src.ui.video_playback_helper import stop_video_playback
         return stop_video_playback(self)
+
+    def toggle_video_trim_mode(self, enabled: bool | None = None) -> bool:
+        from src.ui.video_trim_controller import toggle_video_trim_mode
+        return toggle_video_trim_mode(self, enabled)
 
     def seek_video_relative(self, delta_ms: int) -> bool:
         from src.ui.video_playback_helper import seek_video_relative

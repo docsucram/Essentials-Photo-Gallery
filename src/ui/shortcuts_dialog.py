@@ -51,6 +51,7 @@ SHORTCUT_CATALOG: list[tuple[str, str, str]] = [
     ("Single Image Viewer & Zoom", "Left / Right", "Previous / Next photo"),
     ("Single Image Viewer & Zoom", "Ctrl+Shift+F", "Show / hide bottom Filmstrip"),
     ("Single Image Viewer & Zoom", "Ctrl+Left / Ctrl+Right", "Skip video backward / forward 5 seconds"),
+    ("Single Image Viewer & Zoom", "I / O", "Set Video Trim In / Out point at current playhead"),
     ("Single Image Viewer & Zoom", "+ / =", "Zoom in"),
     ("Single Image Viewer & Zoom", "- / _", "Zoom out"),
     ("Single Image Viewer & Zoom", "Ctrl+0", "Fit image to window"),

@@ -122,7 +122,7 @@ def _cloud_provider_label(src: ImportSourceInfo) -> str:
 
 
 def _source_group_key(src: ImportSourceInfo) -> str:
-    if src.kind in ("mtp", "sd_card"):
+    if src.kind in ("mtp", "phone_link", "sd_card"):
         return "devices"
     if src.kind == "folder" and src.is_pinned:
         return "pinned"
@@ -132,11 +132,16 @@ def _source_group_key(src: ImportSourceInfo) -> str:
 def _source_icon_key(src: ImportSourceInfo) -> str:
     if src.kind == "mtp":
         return "camera"
+    if src.kind == "phone_link":
+        return "phone_link"
     if src.kind == "sd_card":
         return "folder"
     if src.kind == "cloud_upload":
         return "cloud"
     return "folder_open"
+
+
+LAN_WIFI_SOURCE_ID = "__lan_wifi__"
 
 
 class ImportSourcesPanel(QFrame):
@@ -155,6 +160,7 @@ class ImportSourcesPanel(QFrame):
     remove_recent_requested = Signal(object)  # ImportSourceInfo
     clear_recent_requested = Signal()
     scan_entire_drive_requested = Signal(object)  # ImportSourceInfo
+    lan_transfer_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -333,6 +339,17 @@ class ImportSourcesPanel(QFrame):
                 act_exp.triggered.connect(
                     lambda _chk=False, p=src.path: QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
                 )
+        elif src.kind == "phone_link" and src.path is not None:
+            if src.drive_root is not None and src.drive_root != src.path:
+                act_full = menu.addAction("Scan entire phone storage…")
+                act_full.triggered.connect(
+                    lambda _chk=False, s=src: self.scan_entire_drive_requested.emit(s)
+                )
+                menu.addSeparator()
+            act_exp = menu.addAction("Open in File Explorer")
+            act_exp.triggered.connect(
+                lambda _chk=False, p=src.path: QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+            )
         elif src.kind == "sd_card" and src.path is not None:
             if src.drive_root is not None and src.drive_root != src.path:
                 drive_label = str(src.drive_root).rstrip("\\/")
@@ -357,6 +374,7 @@ class ImportSourcesPanel(QFrame):
                 self._expanded_providers.discard(pkey)
         self._provider_cards.clear()
         self._source_buttons.clear()
+        self.btn_lan_transfer: QPushButton | None = None
         while self._list_lay.count() > 0:
             item = self._list_lay.takeAt(0)
             w = item.widget()
@@ -367,7 +385,8 @@ class ImportSourcesPanel(QFrame):
         for group_key, section_title in _SOURCE_GROUPS:
             group_items = [s for s in self._sources if _source_group_key(s) == group_key]
             if group_key == "devices":
-                group_items.sort(key=lambda s: 0 if s.kind == "mtp" else 1)
+                _dev_order = {"mtp": 0, "phone_link": 1, "sd_card": 2}
+                group_items.sort(key=lambda s: _dev_order.get(s.kind, 3))
             elif group_key == "cloud_upload":
                 provider_entries = build_provider_entries(self._cloud_roots, group_items)
                 if not provider_entries:
@@ -408,15 +427,14 @@ class ImportSourcesPanel(QFrame):
             )
             self._list_lay.addWidget(sec_lbl)
 
-            if not group_items:
+            if group_key == "devices" and not group_items:
                 empty_dev = QLabel("No cameras, phones, or drives connected", self._list_host)
                 empty_dev.setWordWrap(True)
                 empty_dev.setStyleSheet(
                     f"color: {tok.text_secondary}; font-size: 8.5pt; font-style: italic; "
-                    f"padding: 2px 4px 6px 4px;"
+                    f"padding: 2px 4px 4px 4px;"
                 )
                 self._list_lay.addWidget(empty_dev)
-                continue
 
             for src in group_items:
                 btn = QPushButton(src.label, self._list_host)
@@ -434,8 +452,27 @@ class ImportSourcesPanel(QFrame):
                 self._source_buttons[src.source_id] = btn
                 self._list_lay.addWidget(btn)
 
+            if group_key == "devices":
+                wifi_btn = QPushButton("Receive from Phone (Wi-Fi QR)…", self._list_host)
+                wifi_btn.setObjectName("BtnLanPhoneTransfer")
+                wifi_btn.setIcon(make_wlpg_icon("wifi_phone", 16))
+                wifi_btn.setIconSize(QSize(16, 16))
+                wifi_btn.setCheckable(True)
+                wifi_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                wifi_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                wifi_btn.setToolTip("Start a local Wi-Fi QR upload session to receive photos and videos from your phone browser")
+                wifi_btn.clicked.connect(self._on_lan_transfer_clicked)
+                self.btn_lan_transfer = wifi_btn
+                self._source_buttons[LAN_WIFI_SOURCE_ID] = wifi_btn
+                self._list_lay.addWidget(wifi_btn)
+
         self._list_lay.addStretch(1)
         self._style_source_buttons()
+
+    def _on_lan_transfer_clicked(self) -> None:
+        self._active_source_id = LAN_WIFI_SOURCE_ID
+        self._style_source_buttons()
+        self.lan_transfer_requested.emit()
 
     def _on_source_clicked(self, src: ImportSourceInfo) -> None:
         self._active_source_id = src.source_id
@@ -500,6 +537,7 @@ class ImportDestinationPanel(QFrame):
         self._dest_root: Path = self._load_dest_root()
         self._backup_root: Path | None = self._load_backup_root()
         self._is_mtp_source: bool = False
+        self._is_phone_link_source: bool = False
         self._transferring: bool = False
         self._newest_first: bool = True
         self._last_total_bytes: int = 0
@@ -1087,6 +1125,10 @@ class ImportDestinationPanel(QFrame):
         self._is_mtp_source = bool(is_mtp)
         self._on_transfer_mode_changed()
 
+    def set_is_phone_link_source(self, is_phone_link: bool) -> None:
+        self._is_phone_link_source = bool(is_phone_link)
+        self._on_transfer_mode_changed()
+
     def update_folder_preview(self, folder_summary: Sequence[dict[str, Any]], *, newest_first: bool | None = None) -> None:
         if newest_first is not None:
             self._newest_first = bool(newest_first)
@@ -1321,7 +1363,10 @@ class ImportDestinationPanel(QFrame):
     def _on_transfer_mode_changed(self) -> None:
         is_move = self.transfer_mode() == "move"
         if hasattr(self, "lbl_move_note"):
-            self.lbl_move_note.setText("Originals will be removed after verified import.")
+            if is_move and self._is_phone_link_source:
+                self.lbl_move_note.setText("Moving from Phone Link deletes photos from your phone")
+            else:
+                self.lbl_move_note.setText("Originals will be removed after verified import.")
             self.lbl_move_note.setVisible(is_move)
         self.options_changed.emit()
 

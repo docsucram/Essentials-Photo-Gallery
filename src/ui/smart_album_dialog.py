@@ -354,6 +354,7 @@ SMART_FIELD_SPECS: list[tuple[str, str, list[tuple[str, str]], str, Any]] = [
             ("photo", "Photo"),
             ("video", "Video"),
             ("raw", "RAW Photo"),
+            ("hdr", "HDR Photo"),
             ("docs_screenshots", "All Docs & Screenshots"),
             ("documents", "Documents & Receipts"),
             ("screenshots", "Screenshots"),

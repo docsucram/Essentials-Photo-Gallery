@@ -2405,7 +2405,8 @@ def populate_export_menu(
 
     menu.addSeparator()
     for preset in get_all_export_presets(presets_path):
-        act = menu.addAction(preset.name)
+        label = str(preset.name or "").replace("&", "&&")
+        act = menu.addAction(label)
         if on_run_preset is not None:
             act.triggered.connect(lambda _checked=False, p=preset: on_run_preset(p))
     return menu

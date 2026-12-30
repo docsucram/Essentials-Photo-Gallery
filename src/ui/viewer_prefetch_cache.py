@@ -814,6 +814,11 @@ def _on_glide_settle(mw: Any) -> None:
     if needs_full:
         mw.open_single_viewer(int(mid))
         return
+    is_vid = bool(getattr(mw.media_viewer, "current_is_video", False))
+    if hasattr(mw.ribbon, "set_video_viewer_mode"):
+        mw.ribbon.set_video_viewer_mode(is_vid)
+    if hasattr(mw.right_tag_dock, "set_video_mode"):
+        mw.right_tag_dock.set_video_mode(is_vid)
     summary = mw.catalog_repo.get_selection_summary([int(mid)])
     mw.right_tag_dock.bind_selection([int(mid)], summary)
     from src.ui.exiftool_enrichment_helper import schedule_exiftool_enrichment

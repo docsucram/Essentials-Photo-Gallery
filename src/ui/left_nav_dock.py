@@ -515,8 +515,8 @@ class _LeftNavTree(QTreeWidget):
             "application/x-photogallery64-drag-button",
             b"right" if drag_button == Qt.RightButton else b"left",
         )
+        # Omit setText() so Windows OLE targets receive CF_HDROP instead of plain-text paths.
         mime.setUrls([QUrl.fromLocalFile(fpath)])
-        mime.setText(fpath)
         drag.setMimeData(mime)
 
         pix = self._create_folder_drag_pixmap(fname)
@@ -1076,6 +1076,7 @@ class LeftNavigationDock(QDockWidget):
     delete_smart_albums_requested = Signal(list)  # list[(smart_album_id, name)]
     save_filter_as_smart_album_requested = Signal()
     album_create_movie_requested = Signal(str, object)  # (album_kind, album_identifier)
+    album_create_web_gallery_requested = Signal(str, object)  # (album_kind, album_identifier)
     folder_options_requested = Signal(int)  # folder_id
     folder_locate_requested = Signal(int, str, str)  # folder_id, folder_path, folder_name
     folder_best_shots_requested = Signal(int)  # folder_id
@@ -4146,6 +4147,12 @@ class LeftNavigationDock(QDockWidget):
                 lambda _c=False: self.album_create_movie_requested.emit("builtin_smart", "favourites")
             )
             menu.addAction(act_movie)
+            act_web = QAction(make_wlpg_icon("export_html_story", 16), "Create Web Gallery…", menu)
+            act_web.setEnabled(not empty)
+            act_web.triggered.connect(
+                lambda _c=False: self.album_create_web_gallery_requested.emit("builtin_smart", "favourites")
+            )
+            menu.addAction(act_web)
             menu.addSeparator()
             act_hide = QAction("Hide Favourites", menu)
             act_hide.triggered.connect(lambda _c=False: self.set_builtin_smart_albums_visibility(favourites=False))
@@ -4162,6 +4169,12 @@ class LeftNavigationDock(QDockWidget):
                         lambda _c=False: self.album_create_movie_requested.emit("builtin_smart", "picked")
                     )
                     menu.addAction(act_movie)
+                    act_web = QAction(make_wlpg_icon("export_html_story", 16), "Create Web Gallery…", menu)
+                    act_web.setEnabled(not empty)
+                    act_web.triggered.connect(
+                        lambda _c=False: self.album_create_web_gallery_requested.emit("builtin_smart", "picked")
+                    )
+                    menu.addAction(act_web)
                     menu.addSeparator()
                 act_hide = QAction(f"Hide {lbl}", menu)
                 act_hide.triggered.connect(lambda _c=False, k=kw: self.set_builtin_smart_albums_visibility(**{k: False}))
@@ -4174,6 +4187,12 @@ class LeftNavigationDock(QDockWidget):
                 lambda _c=False: self.album_create_movie_requested.emit("builtin_smart", "recently_added")
             )
             menu.addAction(act_movie)
+            act_web = QAction(make_wlpg_icon("export_html_story", 16), "Create Web Gallery…", menu)
+            act_web.setEnabled(not empty)
+            act_web.triggered.connect(
+                lambda _c=False: self.album_create_web_gallery_requested.emit("builtin_smart", "recently_added")
+            )
+            menu.addAction(act_web)
             menu.addSeparator()
             act_hide = QAction("Hide Recently Added", menu)
             act_hide.triggered.connect(lambda _c=False: self.set_builtin_smart_albums_visibility(recently_added=False))
@@ -4239,6 +4258,12 @@ class LeftNavigationDock(QDockWidget):
                     lambda _c=False, i=aid: self.album_create_movie_requested.emit("static", i)
                 )
                 menu.addAction(act_movie)
+                act_web = QAction(make_wlpg_icon("export_html_story", 16), "Create Web Gallery…", menu)
+                act_web.setEnabled(not empty)
+                act_web.triggered.connect(
+                    lambda _c=False, i=aid: self.album_create_web_gallery_requested.emit("static", i)
+                )
+                menu.addAction(act_web)
                 menu.addSeparator()
                 act_ren = QAction(make_wlpg_icon("rename", 16), "Rename", menu)
                 act_ren.setShortcut("F2")
@@ -4256,6 +4281,12 @@ class LeftNavigationDock(QDockWidget):
                     lambda _c=False, i=sid: self.album_create_movie_requested.emit("smart", i)
                 )
                 menu.addAction(act_movie)
+                act_web = QAction(make_wlpg_icon("export_html_story", 16), "Create Web Gallery…", menu)
+                act_web.setEnabled(not empty)
+                act_web.triggered.connect(
+                    lambda _c=False, i=sid: self.album_create_web_gallery_requested.emit("smart", i)
+                )
+                menu.addAction(act_web)
                 menu.addSeparator()
                 act_edit = QAction("Edit Rules...", menu)
                 act_edit.triggered.connect(lambda _c=False, i=sid: self.edit_smart_album_requested.emit(i))
@@ -5607,6 +5638,8 @@ class LeftNavigationDock(QDockWidget):
             parts.append("RAW")
         elif self._media_type == "motion":
             parts.append("Motion photos")
+        elif self._media_type == "hdr":
+            parts.append("HDR")
         elif self._media_type == "docs_screenshots":
             parts.append("Docs & Screenshots")
         elif self._media_type == "documents":

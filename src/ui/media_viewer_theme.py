@@ -181,52 +181,57 @@ def video_transport_qss(tok: ThemeTokens) -> tuple[str, str]:
         handle_border = tok.accent_hover
 
     transport_ss = f"""
-        QFrame {{
+        QFrame#VideoTransportBar {{
             background: {frame_bg};
             border-top: 1px solid {frame_border};
             color: {tok.text_primary};
         }}
-        QPushButton {{
-            background: {btn_bg};
-            border: 1px solid {btn_border};
-            border-radius: {tok.radius_sm}px;
-            padding: 2px 10px;
+        QFrame#VideoTransportBar QPushButton {{
+            background: transparent;
+            border: 1px solid transparent;
+            border-radius: 4px;
+            padding: 0px;
             color: {tok.text_primary};
             font-family: 'Segoe UI';
             font-size: 8.5pt;
         }}
-        QPushButton:hover {{
+        QFrame#VideoTransportBar QPushButton:hover {{
             background: {btn_hover_bg};
-            border: 1px solid {btn_hover_border};
+            border: 1px solid transparent;
         }}
-        QPushButton#VideoFilmstripBtn {{
-            padding: 0px;
+        QFrame#VideoTransportBar QPushButton:pressed {{
+            background: {tok.selection_bg};
+            border: 1px solid transparent;
         }}
-        QPushButton#VideoFilmstripBtn:checked {{
+        QFrame#VideoTransportBar QPushButton#VideoFilmstripBtn:checked {{
             background: {tok.selection_bg};
             border: 1px solid {tok.accent};
         }}
-        QPushButton#VideoFilmstripBtn:checked:hover {{
+        QFrame#VideoTransportBar QPushButton#VideoFilmstripBtn:checked:hover {{
             background: {btn_hover_bg};
             border: 1px solid {tok.accent_hover};
         }}
-        QLabel {{
+        QFrame#VideoTransportBar QFrame#VideoTransportDivider {{
+            background-color: {tok.border_subtle};
+            border: none;
+        }}
+        QFrame#VideoTransportBar QLabel {{
             color: {tok.text_primary};
             font-family: 'Segoe UI';
             font-size: 8.5pt;
             background: transparent;
             border: none;
         }}
-        QSlider::groove:horizontal {{
+        QFrame#VideoTransportBar QSlider::groove:horizontal {{
             height: 4px;
             background: {groove_bg};
             border-radius: 2px;
         }}
-        QSlider::sub-page:horizontal {{
+        QFrame#VideoTransportBar QSlider::sub-page:horizontal {{
             background: {sub_page_bg};
             border-radius: 2px;
         }}
-        QSlider::handle:horizontal {{
+        QFrame#VideoTransportBar QSlider::handle:horizontal {{
             background: {handle_bg};
             border: 1px solid {handle_border};
             width: 10px;

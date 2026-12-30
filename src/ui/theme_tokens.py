@@ -521,10 +521,11 @@ def draw_chevron(
     painter: QPainter,
     rect: QRectF | QRect,
     *,
-    expanded: bool,
+    expanded: bool = True,
     color: str | QColor,
     size: float = 8.0,
     stroke: float = 1.6,
+    direction: str | None = None,
 ) -> None:
     """Draw a crisp, antialiased, symmetric 90° polyline chevron centered in *rect*."""
     from PySide6.QtCore import QPointF, QRectF, Qt
@@ -534,11 +535,24 @@ def draw_chevron(
     cx, cy = rf.center().x(), rf.center().y()
     half = float(size) * 0.5
     q = float(size) * 0.25
-    if expanded:
+    eff = (direction or ("down" if expanded else "right")).lower()
+    if eff == "down":
         poly = QPolygonF([
             QPointF(cx - half, cy - q),
             QPointF(cx, cy + q),
             QPointF(cx + half, cy - q),
+        ])
+    elif eff == "up":
+        poly = QPolygonF([
+            QPointF(cx - half, cy + q),
+            QPointF(cx, cy - q),
+            QPointF(cx + half, cy + q),
+        ])
+    elif eff == "left":
+        poly = QPolygonF([
+            QPointF(cx + q, cy - half),
+            QPointF(cx - q, cy),
+            QPointF(cx + q, cy + half),
         ])
     else:
         poly = QPolygonF([
@@ -558,7 +572,13 @@ def draw_chevron(
 
 
 @functools.lru_cache(maxsize=64)
-def make_chevron_icon(*, expanded: bool, color: str, size: int = 12) -> QIcon:
+def make_chevron_icon(
+    *,
+    expanded: bool = True,
+    color: str,
+    size: int = 12,
+    direction: str | None = None,
+) -> QIcon:
     """Render draw_chevron() onto a 2x DPR transparent QPixmap and return a cached QIcon."""
     from PySide6.QtCore import QRectF, Qt
     from PySide6.QtGui import QIcon, QPainter, QPixmap
@@ -577,6 +597,7 @@ def make_chevron_icon(*, expanded: bool, color: str, size: int = 12) -> QIcon:
             color=str(color),
             size=max(5.0, float(size) * 0.62),
             stroke=1.6,
+            direction=direction,
         )
     finally:
         painter.end()

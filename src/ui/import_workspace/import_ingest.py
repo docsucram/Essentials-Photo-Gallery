@@ -211,10 +211,10 @@ def ingest_imported_entries(
                     rating, flag, width, height, orientation,
                     lat, lon, caption, camera_make, camera_model, author,
                     exposure_time, f_number, focal_length, iso,
-                    is_video, duration_ms, metadata_dirty, is_missing,
+                    is_video, duration_ms, metadata_dirty, is_missing, is_hdr,
                     recipe_json, recipe_file_sig
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
                 ON CONFLICT(folder_id, filename) DO UPDATE SET
                     size = excluded.size,
                     mtime = excluded.mtime,
@@ -226,6 +226,7 @@ def ingest_imported_entries(
                     author = COALESCE(excluded.author, media.author),
                     metadata_dirty = CASE WHEN excluded.metadata_dirty = 1 THEN 1 ELSE media.metadata_dirty END,
                     is_missing = 0,
+                    is_hdr = excluded.is_hdr,
                     recipe_json = COALESCE(excluded.recipe_json, media.recipe_json),
                     recipe_file_sig = COALESCE(excluded.recipe_file_sig, media.recipe_file_sig)
                 RETURNING id;
@@ -256,6 +257,7 @@ def ingest_imported_entries(
                     1 if is_video else 0,
                     meta.get("duration_ms"),
                     metadata_dirty,
+                    1 if meta.get("is_hdr") else 0,
                     recipe_json,
                     recipe_sig,
                 ),

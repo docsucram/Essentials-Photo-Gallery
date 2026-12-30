@@ -107,6 +107,8 @@ def _media_type_clause(
         return f"(m.is_video = 0 AND ({raw_cl}))"
     if mt == "motion":
         return "(m.is_video = 0 AND COALESCE(m.is_live_photo, 0) = 1)"
+    if mt == "hdr":
+        return "(m.is_video = 0 AND COALESCE(m.is_hdr, 0) = 1)"
     if mt in ("docs_screenshots", "documents", "screenshots"):
         from src.core.screenshot_detector import screenshot_doc_sql_clause
 

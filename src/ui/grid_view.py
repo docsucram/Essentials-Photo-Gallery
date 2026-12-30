@@ -586,6 +586,7 @@ class MediaCardDelegate(QStyledItemDelegate):
         self.show_favourite_badges: bool = True
         self.show_group_badges: bool = True
         self.show_motion_badges: bool = True
+        self.show_hdr_badges: bool = False
         self.show_geotag_badges: bool = False
         self.show_desc_tag_badges: bool = False
         self.show_people_tag_badges: bool = False
@@ -1011,7 +1012,9 @@ class MediaCardDelegate(QStyledItemDelegate):
         is_live = bool(getattr(rec_meta, "is_live_photo", 0)) and bool(
             getattr(self, "show_motion_badges", True)
         )
-        is_hdr = bool(getattr(rec_meta, "is_hdr", 0))
+        is_hdr = bool(getattr(rec_meta, "is_hdr", 0)) and bool(
+            getattr(self, "show_hdr_badges", False)
+        )
         is_offline = bool(getattr(rec_meta, "is_offline", 0))
         stack_cnt = int(getattr(rec_meta, "stack_count", 1) or 1)
         show_grp = bool(getattr(self, "show_group_badges", True)) and stack_cnt > 1
@@ -3416,10 +3419,9 @@ class ThumbnailGridView(QListView):
             p.end()
 
         mime_data = QMimeData()
+        # Omit setText() so Windows OLE targets like Quick Share receive CF_HDROP files
+        # instead of CF_UNICODETEXT plain-text path strings.
         mime_data.setUrls(urls)
-        local_paths = [u.toLocalFile() for u in urls if u.isLocalFile()]
-        if local_paths:
-            mime_data.setText("\r\n".join(local_paths))
         mime_data.setData(
             "application/x-photogallery64-drag-button",
             b"right" if drag_button == Qt.RightButton else b"left",
@@ -4634,6 +4636,41 @@ class ThumbnailGridView(QListView):
         act_only.toggled.connect(lambda chk: _dispatch(f"toggle_stacks_only:{1 if chk else 0}"))
         return stacks_menu
 
+    def _add_badges_submenu(self, menu: QMenu, main_win: Any) -> QMenu:
+        """Add the ribbon-synced 'Badges' submenu to the Gallery background context menu."""
+        from src.ui.icon_provider import make_wlpg_icon
+        from src.ui.ribbon_menus_helper import BADGE_MENU_ITEMS, populate_badges_menu
+
+        badges_menu = menu.addMenu(make_wlpg_icon("badges", 16), "Badges")
+        badges_menu.setFont(QFont("Segoe UI", 9))
+        menu._badges_menu = badges_menu
+
+        ribbon = getattr(main_win, "ribbon", None)
+
+        def _dispatch(action_id: str) -> None:
+            if ribbon is not None and hasattr(ribbon, "action_triggered"):
+                ribbon.action_triggered.emit(action_id)
+            elif hasattr(main_win, "on_ribbon_action"):
+                main_win.on_ribbon_action(action_id)
+
+        checked_map: dict[str, bool] = {}
+        for item in BADGE_MENU_ITEMS:
+            if item is None:
+                continue
+            key, _label, default_val = item
+            act_ref = getattr(ribbon, f"act_badge_{key}", None) if ribbon is not None else None
+            if act_ref is not None:
+                checked_map[key] = bool(act_ref.isChecked())
+            else:
+                checked_map[key] = bool(getattr(main_win, f"_badge_show_{key}", default_val))
+
+        populate_badges_menu(
+            badges_menu,
+            lambda k, chk: _dispatch(f"toggle_badge_{k}:{1 if chk else 0}"),
+            checked_map=checked_map,
+        )
+        return badges_menu
+
     def _on_toggle_group_action(self, group_key: str) -> None:
         if self.catalog_model is not None:
             self.catalog_model.toggle_group_collapsed(group_key)
@@ -4887,7 +4924,8 @@ class ThumbnailGridView(QListView):
             act_sort_desc.triggered.connect(lambda: main_win.set_sort_by(getattr(main_win, "_sort_by", "date"), True))
 
         stacks_menu = self._add_stacks_submenu(menu, main_win)
-        menu._submenus = [view_menu, group_menu, sort_menu, stacks_menu]
+        badges_menu = self._add_badges_submenu(menu, main_win)
+        menu._submenus = [view_menu, group_menu, sort_menu, stacks_menu, badges_menu]
 
         menu.addSeparator()
 

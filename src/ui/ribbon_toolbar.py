@@ -176,7 +176,7 @@ class RibbonToolbar(QWidget):
     edited_filter_selected = Signal(bool)
     edited_filter_mode_selected = Signal(object)            # int | None: 1 = edited, 0 = not edited, None = all
     orientation_filter_selected = Signal(str)               # "all" | "landscape" | "portrait"
-    media_type_filter_selected = Signal(str)                # "all" | "image" | "video" | "raw" | "motion" | "docs_screenshots" | "documents" | "screenshots"
+    media_type_filter_selected = Signal(str)                # "all" | "image" | "video" | "raw" | "motion" | "hdr" | "docs_screenshots" | "documents" | "screenshots"
     hide_docs_toggled = Signal(bool)                        # orthogonal Hide Docs & Screenshots toggle
     person_boolean_mode_changed = Signal(str)               # "AND" | "OR"
     people_special_filter_selected = Signal(str)            # "all_people" | "detected_untagged" | "untagged"
@@ -771,17 +771,19 @@ class RibbonToolbar(QWidget):
 
         # Right Corner: Update badge, Light/Dark toggle, Help, Settings, Minimize Ribbon button
         right_corner = QWidget(self.tab_widget)
+        right_corner.setMinimumHeight(26)
         rc_layout = QHBoxLayout(right_corner)
-        rc_layout.setContentsMargins(2, 0, 8, 0)
-        rc_layout.setSpacing(4)
+        rc_layout.setContentsMargins(2, 2, 8, 2)
+        rc_layout.setSpacing(5)
 
         self._available_update_version: str | None = None
         self.btn_ribbon_update_badge = QPushButton(right_corner)
+        self.btn_ribbon_update_badge.setObjectName("RibbonUpdateBadge")
         self.btn_ribbon_update_badge.setFixedHeight(20)
         self.btn_ribbon_update_badge.setCursor(Qt.PointingHandCursor)
         self.btn_ribbon_update_badge.setVisible(False)
         self.btn_ribbon_update_badge.clicked.connect(lambda: self.action_triggered.emit("open_available_update"))
-        rc_layout.addWidget(self.btn_ribbon_update_badge)
+        rc_layout.addWidget(self.btn_ribbon_update_badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.btn_ribbon_theme_toggle = QPushButton(right_corner)
         self.btn_ribbon_theme_toggle.setFixedSize(22, 22)
@@ -789,7 +791,7 @@ class RibbonToolbar(QWidget):
         self.btn_ribbon_theme_toggle.setIconSize(QSize(15, 15))
         self.btn_ribbon_theme_toggle.setCursor(Qt.PointingHandCursor)
         self.btn_ribbon_theme_toggle.clicked.connect(lambda: self.action_triggered.emit("toggle_light_dark_theme"))
-        rc_layout.addWidget(self.btn_ribbon_theme_toggle)
+        rc_layout.addWidget(self.btn_ribbon_theme_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.btn_ribbon_help = QPushButton(right_corner)
         self.btn_ribbon_help.setFixedSize(22, 22)
@@ -798,7 +800,7 @@ class RibbonToolbar(QWidget):
         self.btn_ribbon_help.setToolTip("Keyboard Shortcuts (F1)")
         self.btn_ribbon_help.setCursor(Qt.PointingHandCursor)
         self.btn_ribbon_help.clicked.connect(lambda: self.action_triggered.emit("show_shortcuts"))
-        rc_layout.addWidget(self.btn_ribbon_help)
+        rc_layout.addWidget(self.btn_ribbon_help, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.btn_ribbon_settings = QPushButton(right_corner)
         self.btn_ribbon_settings.setFixedSize(22, 22)
@@ -807,7 +809,7 @@ class RibbonToolbar(QWidget):
         self.btn_ribbon_settings.setToolTip("Options / Settings")
         self.btn_ribbon_settings.setCursor(Qt.PointingHandCursor)
         self.btn_ribbon_settings.clicked.connect(lambda: self.action_triggered.emit("open_settings"))
-        rc_layout.addWidget(self.btn_ribbon_settings)
+        rc_layout.addWidget(self.btn_ribbon_settings, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.btn_collapse_ribbon = QPushButton("▲", right_corner)
         self.btn_collapse_ribbon.setFixedSize(22, 22)
@@ -815,7 +817,7 @@ class RibbonToolbar(QWidget):
         self.btn_collapse_ribbon.setToolTip("Minimize the Ribbon (Ctrl+F1)")
         self.btn_collapse_ribbon.setCursor(Qt.PointingHandCursor)
         self.btn_collapse_ribbon.clicked.connect(self._toggle_ribbon_collapse)
-        rc_layout.addWidget(self.btn_collapse_ribbon)
+        rc_layout.addWidget(self.btn_collapse_ribbon, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._apply_corner_buttons_theme(bool(getattr(self, "_dark_mode", False)))
 
@@ -1573,56 +1575,20 @@ class RibbonToolbar(QWidget):
         menu = QMenu(btn_bot)
         menu.setFont(QFont("Segoe UI", 9))
 
-        self.act_badge_flags = menu.addAction("Flags (Pick / Reject)")
-        self.act_badge_flags.setCheckable(True)
-        self.act_badge_flags.setChecked(True)
-        self.act_badge_flags.toggled.connect(
-            lambda chk: self.action_triggered.emit(f"toggle_badge_flags:{1 if chk else 0}")
-        )
+        from src.ui.ribbon_menus_helper import populate_badges_menu
 
-        self.act_badge_favourites = menu.addAction("Favourites (Heart)")
-        self.act_badge_favourites.setCheckable(True)
-        self.act_badge_favourites.setChecked(True)
-        self.act_badge_favourites.toggled.connect(
-            lambda chk: self.action_triggered.emit(f"toggle_badge_favourites:{1 if chk else 0}")
+        badge_acts = populate_badges_menu(
+            menu,
+            lambda k, chk: self.action_triggered.emit(f"toggle_badge_{k}:{1 if chk else 0}"),
         )
-
-        self.act_badge_groups = menu.addAction("Photo stacks")
-        self.act_badge_groups.setCheckable(True)
-        self.act_badge_groups.setChecked(True)
-        self.act_badge_groups.toggled.connect(
-            lambda chk: self.action_triggered.emit(f"toggle_badge_groups:{1 if chk else 0}")
-        )
-
-        self.act_badge_motion = menu.addAction("Motion photos")
-        self.act_badge_motion.setCheckable(True)
-        self.act_badge_motion.setChecked(True)
-        self.act_badge_motion.toggled.connect(
-            lambda chk: self.action_triggered.emit(f"toggle_badge_motion:{1 if chk else 0}")
-        )
-
-        menu.addSeparator()
-
-        self.act_badge_geotagged = menu.addAction("Geotagged")
-        self.act_badge_geotagged.setCheckable(True)
-        self.act_badge_geotagged.setChecked(False)
-        self.act_badge_geotagged.toggled.connect(
-            lambda chk: self.action_triggered.emit(f"toggle_badge_geotagged:{1 if chk else 0}")
-        )
-
-        self.act_badge_desc_tags = menu.addAction("Descriptive tagged")
-        self.act_badge_desc_tags.setCheckable(True)
-        self.act_badge_desc_tags.setChecked(False)
-        self.act_badge_desc_tags.toggled.connect(
-            lambda chk: self.action_triggered.emit(f"toggle_badge_desc_tags:{1 if chk else 0}")
-        )
-
-        self.act_badge_people_tags = menu.addAction("People tagged")
-        self.act_badge_people_tags.setCheckable(True)
-        self.act_badge_people_tags.setChecked(False)
-        self.act_badge_people_tags.toggled.connect(
-            lambda chk: self.action_triggered.emit(f"toggle_badge_people_tags:{1 if chk else 0}")
-        )
+        self.act_badge_flags = badge_acts["flags"]
+        self.act_badge_favourites = badge_acts["favourites"]
+        self.act_badge_groups = badge_acts["groups"]
+        self.act_badge_motion = badge_acts["motion"]
+        self.act_badge_hdr = badge_acts["hdr"]
+        self.act_badge_geotagged = badge_acts["geotagged"]
+        self.act_badge_desc_tags = badge_acts["desc_tags"]
+        self.act_badge_people_tags = badge_acts["people_tags"]
 
         btn_bot.setMenu(menu)
         vbox.addWidget(btn_bot)
@@ -1650,6 +1616,7 @@ class RibbonToolbar(QWidget):
         show_favourites: bool,
         show_groups: bool,
         show_motion: bool = True,
+        show_hdr: bool = False,
         show_geotagged: bool = False,
         show_desc_tags: bool = False,
         show_people_tags: bool = False,
@@ -1660,6 +1627,7 @@ class RibbonToolbar(QWidget):
             (getattr(self, "act_badge_favourites", None), show_favourites),
             (getattr(self, "act_badge_groups", None), show_groups),
             (getattr(self, "act_badge_motion", None), show_motion),
+            (getattr(self, "act_badge_hdr", None), show_hdr),
             (getattr(self, "act_badge_geotagged", None), show_geotagged),
             (getattr(self, "act_badge_desc_tags", None), show_desc_tags),
             (getattr(self, "act_badge_people_tags", None), show_people_tags),
@@ -1676,6 +1644,7 @@ class RibbonToolbar(QWidget):
                     or show_favourites
                     or show_groups
                     or show_motion
+                    or show_hdr
                     or show_geotagged
                     or show_desc_tags
                     or show_people_tags
@@ -2823,33 +2792,49 @@ class RibbonToolbar(QWidget):
         if hasattr(self, "btn_edit_paste_edits"):
             self.btn_edit_paste_edits.setEnabled(bool(enabled))
 
-    def set_video_viewer_mode(self, is_video: bool) -> None:
-        """Disables/greys out photo-only editing controls while viewing a video."""
-        vid = bool(is_video)
-        self._is_video_viewer_mode = vid
-        from PySide6.QtWidgets import QGraphicsOpacityEffect
+    def set_video_trim_checked(self, checked: bool) -> None:
+        """Keep Edit -> Video -> Trim video toggle synced with viewer Trim Mode."""
+        btn = getattr(self, "btn_edit_trim_video", None)
+        if btn is not None:
+            btn.blockSignals(True)
+            btn.setChecked(bool(checked))
+            btn.blockSignals(False)
 
-        for grp_attr in ("grp_edit_adjust", "grp_edit_effects"):
-            grp = getattr(self, grp_attr, None)
+    def set_video_viewer_mode(self, is_video: bool) -> None:
+        """Swap photo editing groups with the Video group cleanly without opacity flicker."""
+        vid = bool(is_video)
+        if vid == getattr(self, "_is_video_viewer_mode", None):
+            return
+        self._is_video_viewer_mode = vid
+        is_viewer = getattr(self, "_edit_tab_mode", "grid") == "viewer"
+        off = bool(getattr(self, "_is_offline_viewer_mode", False))
+        show_vid = is_viewer and vid
+        show_photo = (not is_viewer) or (not vid)
+        if hasattr(self, "grp_edit_video"):
+            self.grp_edit_video.setVisible(show_vid)
+            self.grp_edit_video.setEnabled(not off)
+        for attr in ("grp_edit_adjust", "grp_edit_effects", "grp_edit_revert"):
+            grp = getattr(self, attr, None)
             if grp is not None:
-                grp.setEnabled(not vid)
-        for target_attr in ("grp_edit_adjust", "effects_gallery"):
-            tw = getattr(self, target_attr, None)
-            if tw is not None:
-                if vid:
-                    eff = QGraphicsOpacityEffect(tw)
-                    eff.setOpacity(0.40)
-                    tw.setGraphicsEffect(eff)
-                else:
+                grp.setVisible(show_photo)
+                grp.setEnabled((not off) and show_photo)
+        if hasattr(self, "grp_edit_save"):
+            self.grp_edit_save.setVisible(is_viewer and not vid)
+        if not off and not vid:
+            for tw_attr in ("grp_edit_adjust", "effects_gallery"):
+                tw = getattr(self, tw_attr, None)
+                if tw is not None and tw.graphicsEffect() is not None:
                     tw.setGraphicsEffect(None)
         for attr in ("btn_edit_rot_l", "btn_edit_rot_r", "btn_edit_people_tag"):
             btn = getattr(self, attr, None)
             if btn is not None:
-                btn.setEnabled(not vid)
+                btn.setEnabled((not vid) and (not off))
         if vid:
             self.set_save_enabled(False)
             self.set_save_copy_enabled(False)
             self.set_revert_enabled(False)
+        else:
+            self.set_video_trim_checked(False)
 
     def set_offline_viewer_mode(self, is_offline: bool) -> None:
         """Disables disk-dependent editing/export/save actions while browsing a cached offline preview."""
@@ -2857,7 +2842,7 @@ class RibbonToolbar(QWidget):
         self._is_offline_viewer_mode = off
         from PySide6.QtWidgets import QGraphicsOpacityEffect
 
-        for grp_attr in ("grp_edit_adjust", "grp_edit_effects"):
+        for grp_attr in ("grp_edit_adjust", "grp_edit_effects", "grp_edit_video"):
             grp = getattr(self, grp_attr, None)
             if grp is not None:
                 grp.setEnabled(not off)
@@ -2880,6 +2865,8 @@ class RibbonToolbar(QWidget):
             "btn_edit_auto_adjust",
             "btn_edit_fine_tune",
             "btn_edit_depth_light",
+            "btn_edit_trim_video",
+            "btn_edit_save_frame",
             "btn_edit_save",
             "btn_edit_save_copy",
             "btn_edit_revert",
@@ -3776,6 +3763,19 @@ class RibbonToolbar(QWidget):
         self.grp_edit_adjust.content_layout.addLayout(cp_col)
         hbox.addWidget(self.grp_edit_adjust)
 
+        # 5b. Video Group (shown in-place only when viewing a video in Single Image View)
+        self.grp_edit_video = _RibbonGroupBox("Video", page)
+        self.btn_edit_trim_video = self._make_btn("Trim\nvideo", "trim_video", self.grp_edit_video, large=True, checkable=True)
+        self.btn_edit_trim_video.setToolTip("Trim video to a lossless copy")
+        self.btn_edit_trim_video.clicked.connect(lambda: self.action_triggered.emit("trim_video"))
+        self.grp_edit_video.content_layout.addWidget(self.btn_edit_trim_video)
+        self.btn_edit_save_frame = self._make_btn("Save\nframe", "camera", self.grp_edit_video, large=True)
+        self.btn_edit_save_frame.setToolTip("Save the current video frame as a JPEG photo")
+        self.btn_edit_save_frame.clicked.connect(lambda: self.action_triggered.emit("save_video_frame"))
+        self.grp_edit_video.content_layout.addWidget(self.btn_edit_save_frame)
+        self.grp_edit_video.hide()
+        hbox.addWidget(self.grp_edit_video)
+
         # 6. Effects Group (Thumbnail preview gallery)
         self.grp_edit_effects = _RibbonGroupBox("Effects", page)
         self.effects_gallery = _RibbonEffectsGallery(self.grp_edit_effects)
@@ -3950,15 +3950,19 @@ class RibbonToolbar(QWidget):
     def _set_edit_tab_mode(self, mode: Literal["grid", "viewer"]) -> None:
         self._edit_tab_mode = mode
         is_viewer = (mode == "viewer")
+        is_vid = is_viewer and bool(getattr(self, "_is_video_viewer_mode", False))
         if not is_viewer:
             self.set_edit_pane_mode("")
+            self.set_video_trim_checked(False)
         for _attr, _vis in (
             ("grp_edit_iterate", is_viewer), ("col_grid_manage", not is_viewer),
             ("grp_edit_properties", not is_viewer), ("grp_edit_organize", is_viewer),
+            ("grp_edit_video", is_vid), ("grp_edit_adjust", not is_vid),
+            ("grp_edit_effects", not is_vid), ("grp_edit_revert", not is_vid),
             ("btn_edit_crop", is_viewer), ("btn_edit_spot_fix", is_viewer),
             ("btn_edit_red_eye", is_viewer), ("btn_edit_retouch", is_viewer),
             ("btn_edit_markup", is_viewer), ("btn_edit_fine_tune", is_viewer),
-            ("_depth_light_split_container", is_viewer), ("grp_edit_save", is_viewer),
+            ("_depth_light_split_container", is_viewer), ("grp_edit_save", is_viewer and not is_vid),
             ("btn_edit_view_file", not is_viewer), ("btn_edit_close_file", is_viewer),
         ):
             if hasattr(self, _attr):
@@ -4518,6 +4522,7 @@ class RibbonToolbar(QWidget):
             ("btn_collage", "Collage", "collage", "collage", "Generate an interactive grid, vintage Polaroid scatter, or 'Then & Now' comparison card from selected photos."),
             ("btn_color_pop", "Colour\nPop", "color_spectrum", "color_pop", "Google Photos-Style Colour Pop: keep subject in vibrant colour while making background B&W."),
             ("btn_photo_movie", "Photo\nMovie", "slideshow", "photo_movie", "Create an HD photo movie or motion clip with smooth Ken Burns motion, transitions, titles, and music."),
+            ("btn_web_gallery", "Web\nGallery", "export_html_story", "create_web_gallery", "Create an offline interactive HTML photo gallery to share as a folder, ZIP, or single file."),
             ("btn_year_in_review", "Year in\nReview", "year_in_review", "create_year_in_review", "Explore your year's best moments, people, places, camera DNA, and highlights."),
         ):
             btn = self._make_btn(lbl, ico, grp_tools, large=True)

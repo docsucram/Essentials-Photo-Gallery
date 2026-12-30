@@ -356,10 +356,13 @@ def connect_signals(mw: Any) -> None:
     mw.left_nav_dock.save_filter_as_smart_album_requested.connect(
         mw._on_save_filter_as_smart_album_requested
     )
-    from src.ui.main_window_albums import create_photo_movie_from_album
+    from src.ui.main_window_albums import create_photo_movie_from_album, create_web_gallery_from_album
 
     mw.left_nav_dock.album_create_movie_requested.connect(
         lambda kind, ident: create_photo_movie_from_album(mw, kind, ident)
+    )
+    mw.left_nav_dock.album_create_web_gallery_requested.connect(
+        lambda kind, ident: create_web_gallery_from_album(mw, kind, ident)
     )
     mw.left_nav_dock.folder_options_requested.connect(mw.open_folder_manager)
     if hasattr(mw.left_nav_dock, "folder_locate_requested"):

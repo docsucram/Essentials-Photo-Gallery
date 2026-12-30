@@ -451,7 +451,7 @@ class SearchScopeBar(QFrame):
     color_clear_requested = Signal(str)
     similarity_threshold_changed = Signal(int)  # 70..98 %
     similar_scan_stop_requested = Signal()
-    quick_filter_selected = Signal(str)         # "all", "favourites", "flag_picked", "flag_rejected", "image", "video", "raw", "docs_screenshots", "documents", "screenshots"
+    quick_filter_selected = Signal(str)         # "all", "favourites", "flag_picked", "flag_rejected", "image", "video", "raw", "hdr", "docs_screenshots", "documents", "screenshots"
     hide_docs_toggled = Signal(bool)            # orthogonal sticky Hide Docs & Screenshots toggle
     quick_sort_selected = Signal(str, bool)     # (sort_by, reverse)
     quick_group_selected = Signal(str, bool)    # (group_by, reverse)
@@ -1409,6 +1409,8 @@ class SearchScopeBar(QFrame):
                 m_label = "RAW"
             elif m_val in ("motion", "live"):
                 m_label = "Motion photos"
+            elif m_val == "hdr":
+                m_label = "HDR"
             elif m_val == "docs_screenshots":
                 m_label = "Docs & Screenshots"
             elif m_val == "documents":
@@ -1712,6 +1714,7 @@ class SearchScopeBar(QFrame):
         _add(menu, "Images Only", "image", "pictures_library")
         _add(menu, "Videos Only", "video", "videos_library")
         _add(menu, "RAW Only", "raw", "camera")
+        _add(menu, "HDR Only", "hdr", "media_type")
         docs_sub = menu.addMenu(make_wlpg_icon("text_search", 16), "Docs && Screenshots")
         docs_sub.setFont(QFont("Segoe UI", 9))
         _add(docs_sub, "All Docs && Screenshots", "docs_screenshots", "text_search")
@@ -1834,6 +1837,7 @@ class SearchScopeBar(QFrame):
             "image": "Images",
             "video": "Videos",
             "raw": "RAW",
+            "hdr": "HDR",
             "docs_screenshots": "Docs && Screenshots",
             "documents": "Documents",
             "screenshots": "Screenshots",

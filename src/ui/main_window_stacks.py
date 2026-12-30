@@ -371,11 +371,13 @@ def set_stacks_only_filter(mw: Any, enabled: bool) -> None:
 
 
 def toggle_all_badges(mw: Any) -> None:
+    hdr_on = bool(getattr(mw, "_badge_show_hdr", False))
     any_on = bool(
         mw._badge_show_flags
         or mw._badge_show_favourites
         or mw._badge_show_groups
         or mw._badge_show_motion
+        or hdr_on
         or mw._badge_show_geotagged
         or mw._badge_show_desc_tags
         or mw._badge_show_people_tags
@@ -386,6 +388,7 @@ def toggle_all_badges(mw: Any) -> None:
             bool(mw._badge_show_favourites),
             bool(mw._badge_show_groups),
             bool(mw._badge_show_motion),
+            hdr_on,
             bool(mw._badge_show_geotagged),
             bool(mw._badge_show_desc_tags),
             bool(mw._badge_show_people_tags),
@@ -395,25 +398,30 @@ def toggle_all_badges(mw: Any) -> None:
             favourites=False,
             groups=False,
             motion=False,
+            hdr=False,
             geotagged=False,
             desc_tags=False,
             people_tags=False,
         )
         mw.show_status_message("Thumbnail badges hidden", 2000)
     else:
-        saved = getattr(mw, "_saved_badge_prefs", (True, True, True, True, False, False, False))
-        if len(saved) < 7:
-            saved = tuple(saved) + (False,) * (7 - len(saved))
+        default_prefs = (True, True, True, True, False, False, False, False)
+        saved = getattr(mw, "_saved_badge_prefs", default_prefs)
+        if len(saved) == 7:
+            saved = (*saved[:4], False, *saved[4:])
+        elif len(saved) < 8:
+            saved = tuple(saved) + (False,) * (8 - len(saved))
         if not any(saved):
-            saved = (True, True, True, True, False, False, False)
+            saved = default_prefs
         mw.set_badge_visibility(
             flags=saved[0],
             favourites=saved[1],
             groups=saved[2],
             motion=saved[3],
-            geotagged=saved[4],
-            desc_tags=saved[5],
-            people_tags=saved[6],
+            hdr=saved[4],
+            geotagged=saved[5],
+            desc_tags=saved[6],
+            people_tags=saved[7],
         )
         mw.show_status_message("Thumbnail badges shown", 2000)
 
@@ -425,6 +433,7 @@ def set_badge_visibility(
     favourites: bool | None = None,
     groups: bool | None = None,
     motion: bool | None = None,
+    hdr: bool | None = None,
     geotagged: bool | None = None,
     desc_tags: bool | None = None,
     people_tags: bool | None = None,
@@ -441,6 +450,8 @@ def set_badge_visibility(
         mw._badge_show_groups = bool(groups)
     if motion is not None:
         mw._badge_show_motion = bool(motion)
+    if hdr is not None:
+        mw._badge_show_hdr = bool(hdr)
     if geotagged is not None:
         need_geo = bool(geotagged) and not mw._badge_show_geotagged
         mw._badge_show_geotagged = bool(geotagged)
@@ -468,6 +479,7 @@ def set_badge_visibility(
         mw.card_delegate.show_favourite_badges = mw._badge_show_favourites
         mw.card_delegate.show_group_badges = mw._badge_show_groups
         mw.card_delegate.show_motion_badges = mw._badge_show_motion
+        mw.card_delegate.show_hdr_badges = bool(getattr(mw, "_badge_show_hdr", False))
         mw.card_delegate.show_geotag_badges = mw._badge_show_geotagged
         mw.card_delegate.show_desc_tag_badges = mw._badge_show_desc_tags
         mw.card_delegate.show_people_tag_badges = mw._badge_show_people_tags
@@ -477,6 +489,7 @@ def set_badge_visibility(
             show_favourites=mw._badge_show_favourites,
             show_groups=mw._badge_show_groups,
             show_motion=mw._badge_show_motion,
+            show_hdr=bool(getattr(mw, "_badge_show_hdr", False)),
             show_geotagged=mw._badge_show_geotagged,
             show_desc_tags=mw._badge_show_desc_tags,
             show_people_tags=mw._badge_show_people_tags,
@@ -487,6 +500,7 @@ def set_badge_visibility(
         settings.setValue("badge_show_favourites", mw._badge_show_favourites)
         settings.setValue("badge_show_groups", mw._badge_show_groups)
         settings.setValue("badge_show_motion", mw._badge_show_motion)
+        settings.setValue("badge_show_hdr", bool(getattr(mw, "_badge_show_hdr", False)))
         settings.setValue("badge_show_geotagged", mw._badge_show_geotagged)
         settings.setValue("badge_show_desc_tags", mw._badge_show_desc_tags)
         settings.setValue("badge_show_people_tags", mw._badge_show_people_tags)
@@ -526,6 +540,81 @@ def _current_stack_scope_folder_ids(mw: Any) -> list[int] | None:
         if fids:
             return fids
     return None
+
+
+def auto_stack_for_folder_paths(
+    mw: Any,
+    folder_paths: Sequence[str | Path] | None = None,
+    *,
+    include_subtrees: bool = False,
+) -> None:
+    """Run enabled auto-stackers (RAW+JPEG and/or bursts) for the given folder paths."""
+    repo = getattr(mw, "catalog_repo", None)
+    if repo is None:
+        return
+    want_raw = bool(getattr(mw, "auto_group_raw_jpeg", False))
+    want_bursts = bool(getattr(mw, "auto_group_bursts", False))
+    if not want_raw and not want_bursts:
+        return
+
+    import os
+
+    norm_paths: list[str] = []
+    seen_low: set[str] = set()
+    for p in folder_paths or ():
+        s = str(p or "").strip()
+        if not s:
+            continue
+        np = os.path.normpath(s).replace("/", "\\").rstrip("\\")
+        if not np:
+            continue
+        low = np.lower()
+        if low not in seen_low:
+            seen_low.add(low)
+            norm_paths.append(np)
+
+    fids: list[int] | None = None
+    if norm_paths:
+        resolved: set[int] = set()
+        try:
+            conn = repo.engine.catalog_conn()
+            for np in norm_paths:
+                esc = np.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                if include_subtrees:
+                    rows = conn.execute(
+                        "SELECT id FROM folders WHERE LOWER(REPLACE(path, '/', '\\')) = LOWER(?) "
+                        "OR LOWER(REPLACE(path, '/', '\\')) LIKE LOWER(?) || '\\\\%' ESCAPE '\\';",
+                        (np, esc),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT id FROM folders WHERE LOWER(REPLACE(path, '/', '\\')) = LOWER(?);",
+                        (np,),
+                    ).fetchall()
+                for r in rows:
+                    resolved.add(int(r[0]))
+        except Exception:
+            resolved.clear()
+        if resolved:
+            fids = sorted(resolved)
+
+    if fids is None:
+        fids = mw._current_stack_scope_folder_ids() if hasattr(mw, "_current_stack_scope_folder_ids") else None
+
+    if want_raw:
+        try:
+            repo.auto_stack_raw_jpeg_pairs(folder_ids=fids)
+        except Exception:
+            pass
+    if want_bursts:
+        try:
+            repo.auto_stack_bursts(
+                max_gap_sec=2.0,
+                folder_ids=fids,
+                thumb_repo=getattr(mw, "thumb_repo", None),
+            )
+        except Exception:
+            pass
 
 
 def auto_stack_raw_jpeg_pairs(mw: Any, *, entire_library: bool = False) -> None:

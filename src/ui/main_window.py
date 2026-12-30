@@ -481,10 +481,11 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._badge_show_favourites: bool = True
         self._badge_show_groups: bool = True
         self._badge_show_motion: bool = True
+        self._badge_show_hdr: bool = False
         self._badge_show_geotagged: bool = False
         self._badge_show_desc_tags: bool = False
         self._badge_show_people_tags: bool = False
-        self._saved_badge_prefs: tuple[bool, ...] = (True, True, True, True, False, False, False)
+        self._saved_badge_prefs: tuple[bool, ...] = (True, True, True, True, False, False, False, False)
         try:
             from src.core.semantic_engine import SemanticEngine, SemanticVectorRepository
 
@@ -1661,7 +1662,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.ribbon.btn_find_favourites.setChecked(self._favourites_only)
             self.ribbon.btn_find_favourites.blockSignals(False)
         flag_val = 1 if key == "flag_picked" else (-1 if key == "flag_rejected" else None)
-        media_val = key if key in ("image", "video", "raw", "docs_screenshots", "documents", "screenshots") else "all"
+        media_val = key if key in ("image", "video", "raw", "hdr", "docs_screenshots", "documents", "screenshots") else "all"
         self.left_nav_dock.blockSignals(True)
         try:
             self.left_nav_dock.set_flag_filter(flag_val)
@@ -2757,12 +2758,13 @@ class PhotoGalleryMainWindow(QMainWindow):
         favourites: bool | None = None,
         groups: bool | None = None,
         motion: bool | None = None,
+        hdr: bool | None = None,
         geotagged: bool | None = None,
         desc_tags: bool | None = None,
         people_tags: bool | None = None,
         save: bool = True,
     ) -> None:
-        return _mw_stacks.set_badge_visibility(self, flags=flags, favourites=favourites, groups=groups, motion=motion, geotagged=geotagged, desc_tags=desc_tags, people_tags=people_tags, save=save)
+        return _mw_stacks.set_badge_visibility(self, flags=flags, favourites=favourites, groups=groups, motion=motion, hdr=hdr, geotagged=geotagged, desc_tags=desc_tags, people_tags=people_tags, save=save)
 
     def _current_stack_scope_folder_ids(self) -> list[int] | None:
         return _mw_stacks._current_stack_scope_folder_ids(self)
@@ -4334,7 +4336,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         ):
             if btn is not None:
                 btn.setVisible(False)
-        has_canvas_zoom = getattr(workspace, "workspace_id", "") not in ("photo_movie", "cinematic", "year_in_review")
+        has_canvas_zoom = getattr(workspace, "workspace_id", "") not in ("photo_movie", "cinematic", "year_in_review", "web_gallery")
         if hasattr(self, "btn_status_fit") and self.btn_status_fit is not None:
             self.btn_status_fit.setVisible(has_canvas_zoom)
         if has_canvas_zoom and hasattr(workspace, "zoom_state_changed"):

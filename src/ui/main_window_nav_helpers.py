@@ -608,7 +608,7 @@ def _update_scope_bar_visibility(self) -> None:
         else "flag_picked" if state.get("flag_filter") == 1
         else "flag_rejected" if state.get("flag_filter") == -1
         else str(state.get("media_type") or "all")
-        if str(state.get("media_type") or "all") in ("image", "video", "raw", "docs_screenshots", "documents", "screenshots", "hide_screenshots")
+        if str(state.get("media_type") or "all") in ("image", "video", "raw", "hdr", "docs_screenshots", "documents", "screenshots", "hide_screenshots")
         else "all"
     )
     self.scope_bar.sync_quick_filter_state(qf_key, hide_docs=bool(getattr(self, "_hide_docs_screenshots", False)))

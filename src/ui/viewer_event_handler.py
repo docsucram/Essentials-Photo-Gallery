@@ -8,7 +8,7 @@ import math
 import os
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt
 from PySide6.QtGui import QFont, QKeyEvent, QTransform
-from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QPlainTextEdit, QTextEdit
+from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QPlainTextEdit, QTextEdit, QWidget
 from src.ui.icon_provider import make_wlpg_icon
 from src.ui.markup_overlay import (MarkupElement, get_markup_element_bounds, get_markup_element_unrotated_rect, make_round_rotation_cursor, render_markup_element_pixmap, scale_markup_element, translate_markup_element)
 from src.ui.viewer_face_tagging import _FaceHoverRegionItem, _FaceNameBadgeItem
@@ -80,6 +80,11 @@ def handle_escape_key(self) -> bool:
         self.stop_face_adjust_mode()
         self._last_esc_consumed_time = now
         return True
+    from src.ui.video_trim_controller import is_video_trim_active, toggle_video_trim_mode
+    if is_video_trim_active(self):
+        toggle_video_trim_mode(self, False)
+        self._last_esc_consumed_time = now
+        return True
     self._last_esc_consumed_time = now
     self.request_close()
     return True
@@ -97,6 +102,7 @@ def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         gv_vp,
         getattr(self, "video_widget", None),
         getattr(self, "video_container", None),
+        getattr(self, "video_trim_bar", None),
         getattr(self, "slider_position", None),
         getattr(self, "slider_crop_straighten", None),
         getattr(self, "lbl_crop_straighten", None),
@@ -164,7 +170,7 @@ def eventFilter(self, watched: QObject, event: QEvent) -> bool:
                         self.markup_toolbar.set_magnifier_zoom(new_zoom)
                     event.accept()
                     return True
-            res = super().eventFilter(watched, event)
+            res = QWidget.eventFilter(self, watched, event)
             if getattr(self, "is_markup_mode", False):
                 self._update_markup_cursor()
             elif getattr(self, "is_retouch_mode", False) or getattr(self, "is_red_eye_mode", False):
@@ -831,6 +837,24 @@ def eventFilter(self, watched: QObject, event: QEvent) -> bool:
             self.toggle_video_playback()
             event.accept()
             return True
+
+        if (
+            getattr(self, "current_is_video", False)
+            and event.modifiers() in (Qt.NoModifier, Qt.KeypadModifier)
+            and event.key() in (Qt.Key_I, Qt.Key_O)
+        ):
+            from src.ui.video_trim_controller import (
+                is_video_trim_active,
+                set_trim_in_to_playhead,
+                set_trim_out_to_playhead,
+            )
+            if is_video_trim_active(self):
+                if event.key() == Qt.Key_I:
+                    set_trim_in_to_playhead(self)
+                else:
+                    set_trim_out_to_playhead(self)
+                event.accept()
+                return True
 
         if self.is_crop_mode:
             if event.key() in (Qt.Key_Return, Qt.Key_Enter):

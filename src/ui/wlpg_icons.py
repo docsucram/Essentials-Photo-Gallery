@@ -3511,6 +3511,81 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.setBrush(QColor(255, 255, 255, 165))
         p.drawEllipse(QRectF(s * 0.32, s * 0.30, s * 0.26, s * 0.14))
 
+    elif kind == "wifi_phone":
+        # Smartphone body on lower-left with glowing Wi-Fi arcs top-right
+        phone_rect = QRectF(s * 0.16, s * 0.24, s * 0.42, s * 0.66)
+        body_grad = QLinearGradient(phone_rect.left(), phone_rect.top(), phone_rect.right(), phone_rect.bottom())
+        body_grad.setColorAt(0.0, QColor("#334155"))
+        body_grad.setColorAt(1.0, QColor("#0F172A"))
+        p.setPen(QPen(QColor("#0F172A"), max(0.9, s * 0.045)))
+        p.setBrush(body_grad)
+        p.drawRoundedRect(phone_rect, s * 0.07, s * 0.07)
+        scr_grad = QLinearGradient(0, s * 0.30, 0, s * 0.78)
+        scr_grad.setColorAt(0.0, QColor("#BAE6FD"))
+        scr_grad.setColorAt(1.0, QColor("#0EA5E9"))
+        p.setPen(Qt.NoPen)
+        p.setBrush(scr_grad)
+        p.drawRoundedRect(QRectF(s * 0.21, s * 0.31, s * 0.32, s * 0.46), s * 0.03, s * 0.03)
+        p.setBrush(QColor("#E2E8F0"))
+        p.drawEllipse(QPointF(s * 0.37, s * 0.83), max(0.8, s * 0.03), max(0.8, s * 0.03))
+        # Wi-Fi signal arcs top-right
+        arc_pen = QPen(QColor("#0284C7"), max(1.2, s * 0.075), Qt.SolidLine, Qt.RoundCap)
+        p.setPen(arc_pen)
+        p.setBrush(Qt.NoBrush)
+        ox, oy = s * 0.62, s * 0.48
+        p.drawArc(QRectF(ox - s * 0.14, oy - s * 0.14, s * 0.28, s * 0.28), 20 * 16, 100 * 16)
+        p.drawArc(QRectF(ox - s * 0.26, oy - s * 0.26, s * 0.52, s * 0.52), 20 * 16, 100 * 16)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#0284C7"))
+        p.drawEllipse(QPointF(ox, oy), max(1.0, s * 0.055), max(1.0, s * 0.055))
+
+    elif kind == "phone_link":
+        # Monitor/PC card behind a linked smartphone on the lower-right
+        pc_rect = QRectF(s * 0.10, s * 0.20, s * 0.62, s * 0.46)
+        pc_grad = QLinearGradient(0, s * 0.20, 0, s * 0.66)
+        pc_grad.setColorAt(0.0, QColor("#E0F2FE"))
+        pc_grad.setColorAt(1.0, QColor("#38BDF8"))
+        p.setPen(QPen(QColor("#0369A1"), max(0.9, s * 0.05)))
+        p.setBrush(pc_grad)
+        p.drawRoundedRect(pc_rect, s * 0.06, s * 0.06)
+        p.setPen(QPen(QColor("#475569"), max(1.0, s * 0.065), Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(s * 0.26, s * 0.74), QPointF(s * 0.52, s * 0.74))
+        p.drawLine(QPointF(s * 0.39, s * 0.66), QPointF(s * 0.39, s * 0.74))
+        # Overlapping smartphone bottom-right
+        ph_rect = QRectF(s * 0.54, s * 0.34, s * 0.34, s * 0.56)
+        p.setPen(QPen(QColor("#0F172A"), max(0.9, s * 0.045)))
+        p.setBrush(QColor("#1E293B"))
+        p.drawRoundedRect(ph_rect, s * 0.06, s * 0.06)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#7DD3FC"))
+        p.drawRoundedRect(QRectF(s * 0.59, s * 0.41, s * 0.24, s * 0.36), s * 0.025, s * 0.025)
+        p.setBrush(QColor("#E2E8F0"))
+        p.drawEllipse(QPointF(s * 0.71, s * 0.83), max(0.7, s * 0.026), max(0.7, s * 0.026))
+
+    elif kind == "trim_video":
+        # Film timeline strip with crisp scissors cutting across the clip
+        p.setPen(QPen(QColor("#64748B"), max(0.8, s * 0.04)))
+        p.setBrush(QColor("#E2E8F0"))
+        p.drawRoundedRect(QRectF(s * 0.10, s * 0.62, s * 0.80, s * 0.24), s * 0.04, s * 0.04)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#0078D7"))
+        p.drawRoundedRect(QRectF(s * 0.24, s * 0.64, s * 0.44, s * 0.20), s * 0.03, s * 0.03)
+        # Handle brackets
+        p.setBrush(QColor("#005A9E"))
+        p.drawRect(QRectF(s * 0.22, s * 0.59, max(1.4, s * 0.08), s * 0.30))
+        p.drawRect(QRectF(s * 0.66, s * 0.59, max(1.4, s * 0.08), s * 0.30))
+        # Scissors blades
+        blade_pen = QPen(QColor("#334155"), max(1.1, s * 0.07), Qt.SolidLine, Qt.RoundCap)
+        p.setPen(blade_pen)
+        p.drawLine(QPointF(s * 0.32, s * 0.24), QPointF(s * 0.72, s * 0.48))
+        p.drawLine(QPointF(s * 0.72, s * 0.24), QPointF(s * 0.32, s * 0.48))
+        # Scissors finger rings
+        ring_pen = QPen(QColor("#0078D4"), max(1.1, s * 0.065))
+        p.setPen(ring_pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(s * 0.26, s * 0.22), s * 0.10, s * 0.10)
+        p.drawEllipse(QPointF(s * 0.26, s * 0.49), s * 0.10, s * 0.10)
+
     elif kind == "crop_reset":
         p.setPen(QPen(QColor("#2563EB"), max(1.3, s * 0.085), Qt.SolidLine, Qt.RoundCap))
         p.setBrush(Qt.NoBrush)

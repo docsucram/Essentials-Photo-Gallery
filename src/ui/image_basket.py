@@ -18,6 +18,8 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QRect,
+    QRectF,
+    QSize,
     Qt,
     QThreadPool,
     QTimer,
@@ -27,6 +29,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -46,7 +49,12 @@ from src.ui.bottom_filmstrip_dock import (
     _FilmstripThumbWorker,
 )
 from src.ui.icon_provider import make_wlpg_icon
-from src.ui.theme_tokens import get_theme_tokens, menu_stylesheet
+from src.ui.theme_tokens import (
+    draw_chevron,
+    get_theme_tokens,
+    make_chevron_icon,
+    menu_stylesheet,
+)
 
 _GRID_MEDIA_IDS_MIME = "application/x-photogallery64-media-ids"
 
@@ -100,6 +108,47 @@ class _BasketItemDelegate(_FilmstripItemDelegate):
         painter.restore()
 
 
+class _ChevronPushButton(QPushButton):
+    """Push button rendering natural left-to-right text with a crisp vector chevron on the right."""
+
+    def __init__(
+        self,
+        text: str,
+        parent: QWidget | None = None,
+        *,
+        direction: str = "up",
+        chevron_size: float = 7.0,
+    ) -> None:
+        super().__init__(text, parent)
+        self.setAutoDefault(False)
+        self.setDefault(False)
+        self._chevron_direction = direction
+        self._chevron_size = float(chevron_size)
+        self._chevron_color = "#475569"
+        self._chevron_disabled_color = "#94A3B8"
+
+    def set_chevron_colors(self, color: str, disabled_color: str | None = None) -> None:
+        self._chevron_color = str(color)
+        self._chevron_disabled_color = str(disabled_color if disabled_color is not None else color)
+        self.update()
+
+    def paintEvent(self, event: Any) -> None:
+        super().paintEvent(event)
+        col = self._chevron_color if self.isEnabled() else self._chevron_disabled_color
+        p = QPainter(self)
+        try:
+            draw_chevron(
+                p,
+                QRectF(float(self.width() - 17), 0.0, 10.0, float(self.height())),
+                direction=self._chevron_direction,
+                color=col,
+                size=self._chevron_size,
+                stroke=1.5,
+            )
+        finally:
+            p.end()
+
+
 class _BasketListView(QListView):
     """Horizontal virtualized strip supporting drag-in, hover ``×``, and middle-click remove."""
 
@@ -116,6 +165,7 @@ class _BasketListView(QListView):
         super().__init__(parent)
         self._model = model
         self._delegate = delegate
+        self._hint_color: QColor = QColor("#475569")
         self.setObjectName("ImageBasketListView")
         self.setFlow(QListView.Flow.LeftToRight)
         self.setWrapping(False)
@@ -133,6 +183,43 @@ class _BasketListView(QListView):
         self.viewport().setAcceptDrops(True)
         self.setModel(model)
         self.setItemDelegate(delegate)
+
+    def set_hint_color(self, color_hex: str) -> None:
+        self._hint_color = QColor(color_hex)
+        self.viewport().update()
+
+    def paintEvent(self, event: Any) -> None:
+        super().paintEvent(event)
+        row_count = self._model.rowCount()
+        if row_count > 0:
+            last_rect = self.visualRect(self._model.index(row_count - 1, 0))
+            if last_rect.isValid():
+                content_right = last_rect.right() + 1
+            else:
+                content_right = row_count * int(self._delegate.ITEM_W)
+        else:
+            content_right = 12
+        vp_rect = self.viewport().rect()
+        left_x = max(16, content_right + 18)
+        avail_w = vp_rect.width() - left_x - 16
+        if avail_w >= 260:
+            hint = "Drag photos here or press Shift+B · Double-click to view"
+            p = QPainter(self.viewport())
+            try:
+                f = QFont("Segoe UI")
+                f.setPointSizeF(8.5)
+                p.setFont(f)
+                c = QColor(self._hint_color)
+                c.setAlpha(135)
+                p.setPen(c)
+                elided = p.fontMetrics().elidedText(hint, Qt.TextElideMode.ElideRight, avail_w)
+                p.drawText(
+                    QRect(left_x, 0, avail_w, vp_rect.height()),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    elided,
+                )
+            finally:
+                p.end()
 
     def wheelEvent(self, event: Any) -> None:
         sb = self.horizontalScrollBar()
@@ -268,7 +355,7 @@ class ImageBasketWidget(QWidget):
         outer.setContentsMargins(6, 3, 6, 3)
         outer.setSpacing(2)
 
-        # Compact header + actions bar
+        # Compact header + actions bar (left-aligned workflow group, right-anchored dismiss controls)
         self.header_bar = QWidget(self)
         self.header_bar.setObjectName("ImageBasketHeader")
         h_lay = QHBoxLayout(self.header_bar)
@@ -280,7 +367,10 @@ class ImageBasketWidget(QWidget):
         self.lbl_title.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
         h_lay.addWidget(self.lbl_title)
 
-        h_lay.addStretch(1)
+        self.header_divider = QFrame(self.header_bar)
+        self.header_divider.setObjectName("BasketHeaderDivider")
+        self.header_divider.setFixedSize(1, 14)
+        h_lay.addWidget(self.header_divider)
 
         self.btn_compare = QPushButton("Compare", self.header_bar)
         self.btn_compare.setObjectName("BasketActionBtn")
@@ -289,15 +379,17 @@ class ImageBasketWidget(QWidget):
         self.btn_compare.clicked.connect(self.compare_requested.emit)
         h_lay.addWidget(self.btn_compare)
 
-        self.btn_create = QPushButton("Create ▸", self.header_bar)
-        self.btn_create.setObjectName("BasketActionBtn")
+        self.btn_create = _ChevronPushButton("Create", self.header_bar, direction="up")
+        self.btn_create.setObjectName("BasketMenuBtn")
+        self.btn_create.setProperty("menuOpen", False)
         self.btn_create.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_create.setToolTip("Create a Collage, Panorama, Photo Fuse, Photo Movie, or Slide show from Basket photos")
+        self.btn_create.setToolTip("Create a Collage, Panorama, Photo Fuse, Photo Movie, Web Gallery, or Slide show from Basket photos")
         self.btn_create.clicked.connect(self._show_create_menu)
         h_lay.addWidget(self.btn_create)
 
-        self.btn_export = QPushButton("Export ▸", self.header_bar)
-        self.btn_export.setObjectName("BasketActionBtn")
+        self.btn_export = _ChevronPushButton("Export", self.header_bar, direction="up")
+        self.btn_export.setObjectName("BasketMenuBtn")
+        self.btn_export.setProperty("menuOpen", False)
         self.btn_export.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_export.setToolTip("Export Basket photos using dialog or a 1-click preset")
         self.btn_export.clicked.connect(self._show_export_menu)
@@ -310,12 +402,14 @@ class ImageBasketWidget(QWidget):
         self.btn_save_album.clicked.connect(self.save_album_requested.emit)
         h_lay.addWidget(self.btn_save_album)
 
-        self.btn_more = QPushButton("More ▸", self.header_bar)
-        self.btn_more.setObjectName("BasketActionBtn")
-        self.btn_more.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_more.setToolTip("More Basket actions")
-        self.btn_more.clicked.connect(self._show_more_menu)
-        h_lay.addWidget(self.btn_more)
+        self.btn_batch_rename = QPushButton("Batch Rename…", self.header_bar)
+        self.btn_batch_rename.setObjectName("BasketActionBtn")
+        self.btn_batch_rename.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_batch_rename.setToolTip("Batch rename Basket photos")
+        self.btn_batch_rename.clicked.connect(self.batch_rename_requested.emit)
+        h_lay.addWidget(self.btn_batch_rename)
+
+        h_lay.addStretch(1)
 
         self.btn_clear = QPushButton("Clear", self.header_bar)
         self.btn_clear.setObjectName("BasketSubtleBtn")
@@ -327,8 +421,9 @@ class ImageBasketWidget(QWidget):
         self.btn_collapse = QPushButton("", self.header_bar)
         self.btn_collapse.setObjectName("BasketIconBtn")
         self.btn_collapse.setFixedSize(24, 22)
+        self.btn_collapse.setIconSize(QSize(12, 12))
         self.btn_collapse.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_collapse.setToolTip("Hide Basket tray")
+        self.btn_collapse.setToolTip("Hide Basket (keeps items)")
         self.btn_collapse.clicked.connect(self.collapse_requested.emit)
         h_lay.addWidget(self.btn_collapse)
 
@@ -337,11 +432,13 @@ class ImageBasketWidget(QWidget):
             self.btn_create,
             self.btn_export,
             self.btn_save_album,
-            self.btn_more,
+            self.btn_batch_rename,
             self.btn_clear,
             self.btn_collapse,
         ):
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.setAutoDefault(False)
+            b.setDefault(False)
 
         outer.addWidget(self.header_bar)
 
@@ -386,7 +483,7 @@ class ImageBasketWidget(QWidget):
         self.btn_create.setEnabled(has_items)
         self.btn_export.setEnabled(has_items)
         self.btn_save_album.setEnabled(has_items)
-        self.btn_more.setEnabled(has_items)
+        self.btn_batch_rename.setEnabled(has_items)
         self.btn_clear.setEnabled(has_items)
 
     def _on_item_double_clicked(self, index: QModelIndex) -> None:
@@ -400,6 +497,42 @@ class ImageBasketWidget(QWidget):
         menu = QMenu(self)
         menu.setStyleSheet(menu_stylesheet(theme_name=self._theme_name))
         return menu
+
+    def _set_menu_open(self, btn: QPushButton, is_open: bool) -> None:
+        btn.setProperty("menuOpen", bool(is_open))
+        st = btn.style()
+        if st is not None:
+            st.unpolish(btn)
+            st.polish(btn)
+        btn.update()
+
+    def _compute_popup_pos_above(self, btn: QWidget, menu: QMenu) -> QPoint:
+        sz = menu.sizeHint()
+        menu_w = max(1, sz.width())
+        menu_h = max(1, sz.height())
+        pos = btn.mapToGlobal(QPoint(0, -menu_h - 4))
+        screen = btn.screen() or QApplication.primaryScreen()
+        x = pos.x()
+        y = pos.y()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            max_x = max(avail.left(), avail.right() - menu_w + 1)
+            x = max(avail.left(), min(x, max_x))
+            if y < avail.top():
+                y = btn.mapToGlobal(QPoint(0, btn.height() + 4)).y()
+                max_y = max(avail.top(), avail.bottom() - menu_h + 1)
+                y = max(avail.top(), min(y, max_y))
+        return QPoint(x, y)
+
+    def _exec_menu_above_button(self, btn: QPushButton, menu: QMenu) -> None:
+        if self._suppress_menu_exec:
+            return
+        self._set_menu_open(btn, True)
+        menu.aboutToHide.connect(lambda _b=btn: self._set_menu_open(_b, False))
+        try:
+            menu.exec(self._compute_popup_pos_above(btn, menu))
+        finally:
+            self._set_menu_open(btn, False)
 
     def _show_create_menu(self) -> QMenu:
         menu = self._build_styled_menu()
@@ -415,12 +548,13 @@ class ImageBasketWidget(QWidget):
         menu.addAction(make_wlpg_icon("slideshow", 16), "Photo Movie").triggered.connect(
             lambda: self.create_requested.emit("photo_movie")
         )
+        menu.addAction(make_wlpg_icon("export_html_story", 16), "Web Gallery").triggered.connect(
+            lambda: self.create_requested.emit("web_gallery")
+        )
         menu.addAction(make_wlpg_icon("slideshow", 16), "Slide show").triggered.connect(
             lambda: self.create_requested.emit("slideshow")
         )
-        if not self._suppress_menu_exec:
-            pos = self.btn_create.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 2))
-            menu.exec(pos)
+        self._exec_menu_above_button(self.btn_create, menu)
         return menu
 
     def _show_export_menu(self) -> QMenu:
@@ -433,22 +567,7 @@ class ImageBasketWidget(QWidget):
             on_run_preset=lambda preset: self.export_preset_requested.emit(preset),
             on_export_zip=self.export_zip_requested.emit,
         )
-        if not self._suppress_menu_exec:
-            pos = self.btn_export.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 2))
-            menu.exec(pos)
-        return menu
-
-    def _show_more_menu(self) -> QMenu:
-        menu = self._build_styled_menu()
-        menu.addAction(make_wlpg_icon("rename", 16), "Batch Rename…").triggered.connect(
-            self.batch_rename_requested.emit
-        )
-        menu.addSeparator()
-        menu.addAction("Hide Basket (▾)").triggered.connect(self.collapse_requested.emit)
-        menu.addAction("Clear Basket").triggered.connect(self.clear_requested.emit)
-        if not self._suppress_menu_exec:
-            pos = self.btn_more.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 2))
-            menu.exec(pos)
+        self._exec_menu_above_button(self.btn_export, menu)
         return menu
 
     def _show_tile_context_menu(self, pos: QPoint) -> QMenu | None:
@@ -559,39 +678,29 @@ class ImageBasketWidget(QWidget):
         self._cancel_thumb_backfill()
         super().hideEvent(event)
 
-    def _update_collapse_icon(self, color_hex: str) -> None:
-        from PySide6.QtCore import QSize
-        from PySide6.QtGui import QIcon
-
-        pm = QPixmap(28, 28)
-        pm.fill(Qt.GlobalColor.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setPen(
-            QPen(
-                QColor(color_hex),
-                2.6,
-                Qt.PenStyle.SolidLine,
-                Qt.PenCapStyle.RoundCap,
-                Qt.PenJoinStyle.RoundJoin,
-            )
-        )
-        p.drawLine(7, 11, 14, 18)
-        p.drawLine(14, 18, 21, 11)
-        p.end()
-        pm.setDevicePixelRatio(2.0)
-        self.btn_collapse.setIcon(QIcon(pm))
-        self.btn_collapse.setIconSize(QSize(14, 14))
-
     def apply_theme_mode(self, theme_name: str) -> None:
         self._theme_name = theme_name or "wlpg_aero"
         tok = get_theme_tokens(self._theme_name)
         self.basket_delegate.set_theme_name(self._theme_name)
-        self._update_collapse_icon(tok.text_secondary)
+        self.btn_collapse.setIcon(
+            make_chevron_icon(direction="down", color=tok.text_secondary, size=12)
+        )
+        self.btn_collapse.setIconSize(QSize(12, 12))
+        self.btn_create.set_chevron_colors(tok.text_secondary, tok.text_secondary)
+        self.btn_export.set_chevron_colors(tok.text_secondary, tok.text_secondary)
+        self.basket_view.set_hint_color(tok.text_secondary)
         self.setStyleSheet(
             f"""
             QWidget#ImageBasketWidget {{
                 background-color: {tok.bg_surface};
+                border: none;
+            }}
+            QWidget#ImageBasketHeader {{
+                background: transparent;
+                border: none;
+            }}
+            QFrame#BasketHeaderDivider {{
+                background-color: {tok.border_subtle};
                 border: none;
             }}
             QLabel#ImageBasketTitle {{
@@ -599,40 +708,70 @@ class ImageBasketWidget(QWidget):
                 background: transparent;
             }}
             QPushButton#BasketActionBtn {{
-                background-color: {tok.bg_elevated};
+                background: transparent;
                 color: {tok.text_primary};
-                border: 1px solid {tok.border_subtle};
-                border-radius: {tok.radius_sm}px;
+                border: 1px solid transparent;
+                border-radius: 4px;
                 padding: 2px 8px;
                 font-size: 8.5pt;
                 font-weight: 500;
             }}
-            QPushButton#BasketActionBtn:hover {{
-                background-color: {tok.bg_hover};
-                border-color: {tok.accent};
+            QPushButton#BasketMenuBtn {{
+                background: transparent;
+                color: {tok.text_primary};
+                border: 1px solid transparent;
+                border-radius: 4px;
+                padding: 2px 22px 2px 8px;
+                font-size: 8.5pt;
+                font-weight: 500;
             }}
-            QPushButton#BasketActionBtn:disabled {{
+            QPushButton#BasketActionBtn:hover,
+            QPushButton#BasketMenuBtn:hover {{
+                background-color: {tok.bg_hover};
+                border: 1px solid transparent;
+            }}
+            QPushButton#BasketActionBtn:pressed,
+            QPushButton#BasketMenuBtn:pressed,
+            QPushButton#BasketActionBtn[menuOpen="true"],
+            QPushButton#BasketMenuBtn[menuOpen="true"] {{
+                background-color: {tok.selection_bg};
+                color: {tok.selection_text};
+                border: 1px solid {tok.accent};
+            }}
+            QPushButton#BasketActionBtn:disabled,
+            QPushButton#BasketMenuBtn:disabled {{
+                background: transparent;
                 color: {tok.text_secondary};
-                background-color: {tok.bg_card};
+                border: 1px solid transparent;
             }}
             QPushButton#BasketSubtleBtn {{
                 background: transparent;
                 color: {tok.text_secondary};
                 border: 1px solid transparent;
-                border-radius: {tok.radius_sm}px;
-                padding: 2px 6px;
+                border-radius: 4px;
+                padding: 2px 7px;
                 font-size: 8.5pt;
             }}
             QPushButton#BasketSubtleBtn:hover {{
                 background-color: {tok.bg_hover};
                 color: {tok.text_primary};
-                border-color: {tok.border_subtle};
+                border: 1px solid transparent;
+            }}
+            QPushButton#BasketSubtleBtn:pressed {{
+                background-color: {tok.selection_bg};
+                color: {tok.selection_text};
+                border: 1px solid {tok.accent};
+            }}
+            QPushButton#BasketSubtleBtn:disabled {{
+                background: transparent;
+                color: {tok.text_secondary};
+                border: 1px solid transparent;
             }}
             QPushButton#BasketIconBtn {{
                 background: transparent;
                 color: {tok.text_secondary};
                 border: 1px solid transparent;
-                border-radius: {tok.radius_sm}px;
+                border-radius: 4px;
                 padding: 0px;
                 margin: 0px;
                 min-width: 0px;
@@ -641,7 +780,11 @@ class ImageBasketWidget(QWidget):
             QPushButton#BasketIconBtn:hover {{
                 background-color: {tok.bg_hover};
                 color: {tok.text_primary};
-                border-color: {tok.border_subtle};
+                border: 1px solid transparent;
+            }}
+            QPushButton#BasketIconBtn:pressed {{
+                background-color: {tok.selection_bg};
+                border: 1px solid {tok.accent};
             }}
             QListView#ImageBasketListView {{
                 background-color: {tok.bg_surface};
@@ -649,6 +792,7 @@ class ImageBasketWidget(QWidget):
             }}
             QListView#ImageBasketListView::viewport {{
                 background-color: {tok.bg_surface};
+                border: none;
             }}
             """
         )
@@ -680,7 +824,7 @@ class ImageBasketController(QObject):
 
         # Floating bottom-left pull-tab matching btn_filmstrip_toggle grammar
         vp = mw.grid_view.viewport() if getattr(mw, "grid_view", None) is not None else mw
-        self.pull_tab = QPushButton("Basket (0) ▴", vp)
+        self.pull_tab = _ChevronPushButton("Basket (0)", vp, direction="up")
         self.pull_tab.setObjectName("ImageBasketPullTab")
         self.pull_tab.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.pull_tab.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -839,7 +983,7 @@ class ImageBasketController(QObject):
             grid.set_basket_media_ids(set(self._id_set))
         records = self._fetch_records()
         self.widget.set_records(records)
-        self.pull_tab.setText(f"Basket ({len(self._media_ids)}) ▴")
+        self.pull_tab.setText(f"Basket ({len(self._media_ids)})")
         self.pull_tab.adjustSize()
         self.sync_visibility_for_current_view()
 
@@ -857,7 +1001,7 @@ class ImageBasketController(QObject):
             return
         vp = grid.viewport()
         self.pull_tab.adjustSize()
-        w = max(92, self.pull_tab.sizeHint().width() + 14)
+        w = max(92, self.pull_tab.sizeHint().width() + 6)
         h = 24
         self.pull_tab.setFixedSize(w, h)
         x = 12
@@ -889,7 +1033,7 @@ class ImageBasketController(QObject):
         if self._collapsed:
             if bottom_dock is not None and bottom_dock.stack.currentIndex() == 2:
                 bottom_dock.hide()
-            self.pull_tab.setText(f"Basket ({len(self._media_ids)}) ▴")
+            self.pull_tab.setText(f"Basket ({len(self._media_ids)})")
             self.reposition_pull_tab()
             self.pull_tab.show()
             self.pull_tab.raise_()
@@ -902,6 +1046,7 @@ class ImageBasketController(QObject):
 
     def _style_pull_tab(self) -> None:
         tok = get_theme_tokens(self._theme_name)
+        self.pull_tab.set_chevron_colors(tok.text_secondary, tok.text_secondary)
         self.pull_tab.setStyleSheet(
             f"""
             QPushButton#ImageBasketPullTab {{
@@ -913,7 +1058,7 @@ class ImageBasketController(QObject):
                 border-top-right-radius: 7px;
                 border-bottom-left-radius: 0px;
                 border-bottom-right-radius: 0px;
-                padding: 2px 10px;
+                padding: 2px 22px 2px 10px;
                 font-family: 'Segoe UI';
                 font-size: 8.5pt;
                 font-weight: 600;
@@ -955,6 +1100,10 @@ class ImageBasketController(QObject):
             self._mw.open_photo_fuse_dialog(media_ids=ids)
         elif kind == "photo_movie":
             self._mw.open_photo_movie_dialog(media_ids=ids)
+        elif kind == "web_gallery":
+            from src.ui.secondary_view_factory import open_web_gallery_workspace
+
+            open_web_gallery_workspace(self._mw, media_ids=ids)
         elif kind == "slideshow":
             records = self._fetch_records()
             if not records:

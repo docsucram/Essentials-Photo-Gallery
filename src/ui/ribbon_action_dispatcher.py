@@ -152,6 +152,8 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         mw.set_badge_visibility(groups=action_id.endswith(":1"))
     elif action_id in ("toggle_badge_motion:1", "toggle_badge_motion:0"):
         mw.set_badge_visibility(motion=action_id.endswith(":1"))
+    elif action_id in ("toggle_badge_hdr:1", "toggle_badge_hdr:0"):
+        mw.set_badge_visibility(hdr=action_id.endswith(":1"))
     elif action_id in ("toggle_badge_geotagged:1", "toggle_badge_geotagged:0"):
         mw.set_badge_visibility(geotagged=action_id.endswith(":1"))
     elif action_id in ("toggle_badge_desc_tags:1", "toggle_badge_desc_tags:0"):
@@ -919,6 +921,13 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         mw.open_photo_fuse_dialog()
     elif action_id in ("markup_redact", "markup"):
         mw.toggle_markup_mode()
+    elif action_id == "trim_video":
+        if mw._is_active_lazy_view("_media_viewer") and getattr(mw.media_viewer, "current_is_video", False):
+            from src.ui.video_trim_controller import toggle_video_trim_mode
+            toggle_video_trim_mode(mw.media_viewer)
+    elif action_id == "save_video_frame":
+        if mw._is_active_lazy_view("_media_viewer") and getattr(mw.media_viewer, "current_is_video", False):
+            mw.media_viewer.save_current_video_frame()
     elif action_id == "color_pop":
         mw.open_color_pop_dialog()
     elif action_id == "portrait_bokeh":
@@ -928,6 +937,9 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
     elif action_id == "create_year_in_review":
         from src.ui.secondary_view_factory import open_year_in_review_workspace
         open_year_in_review_workspace(mw)
+    elif action_id == "create_web_gallery":
+        from src.ui.secondary_view_factory import open_web_gallery_workspace
+        open_web_gallery_workspace(mw)
     elif action_id == "backup_catalog":
         mw.backup_catalog_dialog()
     elif action_id == "open_properties":
