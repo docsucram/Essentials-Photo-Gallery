@@ -1,7 +1,7 @@
 <div align="center">
   <img src="resources/icons/essentials_photo_gallery.png" alt="Essentials Photo Gallery" width="96">
   <h1>Essentials Photo Gallery</h1>
-  <p><strong>A fast, 100% local photo manager and editor for Windows 10 &amp; 11 — inspired by Windows Live Photo Gallery.</strong></p>
+  <p><strong>A fast, 100% local photo manager and editor for Windows 10 &amp; 11, inspired by Windows Live Photo Gallery.</strong></p>
 
   <p>
     <a href="https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest"><img src="https://img.shields.io/github/v/release/docsucram/Essentials-Photo-Gallery?label=Release&color=0078D6" alt="Latest Release"></a>
@@ -14,39 +14,29 @@
   <p>
     <strong><a href="https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest">Download Windows Installer (.exe)</a></strong> ·
     <a href="https://docsucram.github.io/Essentials-Photo-Gallery/">Website</a> ·
-    <a href="RELEASES.md">Release Notes</a>
+    <a href="https://docsucram.github.io/Essentials-Photo-Gallery/blog/">Guides</a> ·
+    <a href="RELEASES.md">Release Notes</a> ·
+    <a href="https://github.com/docsucram/Essentials-Photo-Gallery/issues">Issues</a>
   </p>
 </div>
 
 ---
 
-**Essentials Photo Gallery** is a free, open-source, 64-bit desktop photo manager for people who keep their photos in ordinary folders on their own PC.
+**Essentials Photo Gallery** is a free, open-source, 64-bit photo manager for people who keep their photos in ordinary folders on their own Windows PC.
 
-Inspired by Microsoft's classic **Windows Live Photo Gallery (WLPG)**, it brings that familiar folder-first workflow to Windows 10 and 11—updated for large archives, modern camera and phone formats, optional offline AI search and face recognition, re-editable photo adjustments, and built-in creation tools.
+Inspired by **Windows Live Photo Gallery (WLPG)** and **Google Picasa**, it brings that straightforward folder-first workflow to Windows 10 and 11 with modern format support, built-in editing, and search that actually works on decades of photos. Even if you never tagged a shot, optional offline AI search lets you find almost anything in seconds by describing what is in the picture, alongside people, places, dates, cameras, and text inside images, all running locally on your own machine.
 
 <p align="center">
   <img src="docs/images/gallery_dark_masonry.jpg" alt="Main Gallery view in Dark Modern theme with Masonry layout" width="900">
 </p>
 
-| Visual Timeline View | Smart &amp; Visual AI Search |
-| :---: | :---: |
-| ![Visual Timeline view by decade and year](docs/images/033_timeline.jpg) | ![Smart natural-language and visual search](docs/images/semantic_v2.jpg) |
-
-| Single Image View, Filmstrip &amp; Editor | Multi-Photo Compare Light Table |
-| :---: | :---: |
-| ![Single image viewer with filmstrip and zoom minimap](docs/images/016_filmstrip_and_zoom_map.jpg) | ![Multi-Photo Compare Mode](docs/images/release-0.12.0/compare-mode.jpg) |
-
-| Interactive World Map | Light Aero Theme &amp; Mosaic Layout |
-| :---: | :---: |
-| ![Interactive World Map with photo clusters](docs/images/release-0.10.0/world-map-clusters.jpg) | ![Gallery view in Light Aero theme with Mosaic layout](docs/images/gallery_light_mosaic.jpg) |
-
 ---
 
 ## Download
 
-Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_x64.exe`) from **[GitHub Releases](https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest)**—no Python or extra runtime required. See [RELEASES.md](RELEASES.md) for the full release history.
+Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_x64.exe`) from **[GitHub Releases](https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest)**. No Python or extra runtime is required. See [RELEASES.md](RELEASES.md) for the full release history.
 
-> **Safe to try on an existing library:** Writing tags, ratings, or faces back into your photo files is **off by default**. Everything stays in the local catalog until you choose to enable file write-back, and image edits automatically back up the untouched original.
+> **Safe to try on an existing library:** Writing tags, ratings, or faces back into your photo files is **off by default**. Everything stays in the local catalog until you choose to enable file write-back, and saving an edited photo automatically backs up the untouched original.
 
 > **Windows SmartScreen note:** Because this is an independent open-source project without a paid code-signing certificate, Windows SmartScreen may show an *"Unknown publisher"* warning on first run. Click **More info → Run anyway** to install.
 
@@ -54,37 +44,55 @@ Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_
 
 ## Why Essentials Photo Gallery?
 
-- **100% local and folder-first:** No cloud account, no subscription, and no copying your photos into a locked database. Point it at your existing folders and your files stay right where they are—with built-in protection so OneDrive cloud-only files are never downloaded automatically.
-- **Built for large libraries:** Native 64-bit architecture with virtualised scrolling and a fast local catalog, designed to stay responsive across collections of 500,000+ photos and videos.
-- **Optional offline AI—no forced bloat:** Keep the app lean, or download only the local add-ons you want (**Face Recognition**, **Visual Semantic Search**, **AI Object Eraser**, **Text-in-Photo OCR**, and **ExifTool**) from **File → Options → Add-ons**. Everything runs on your own machine.
-- **Familiar, customizable interface:** Classic Ribbon, Navigation, and Info panes updated with **4 themes** (*Light Aero*, *Light Modern*, *Dark Studio*, *Dark Modern*), **3 icon packs**, and **4 gallery layouts** (*Grid*, *Tiles*, *Mosaic*, *Masonry*).
-- **Open standards & cross-app compatibility:** Reads and (when write-back is enabled) writes standard **EXIF, XMP, and MWG face-region metadata** compatible with **Windows Live Photo Gallery**, **Adobe Lightroom Classic / Bridge**, **digiKam**, **XnView MP**, **ACDSee**, and **Windows File Explorer**—preserving third-party develop settings (`crs:*`, darktable history) and distinct titles (`dc:title`), reading both `photo.xmp` and `photo.ext.xmp` sidecars, and auto-importing `.picasa.ini` albums, stars, captions, and faces from **Google Picasa**.
+- **100% local and folder-first:** No cloud account, no subscription, and no copying your photos into a locked database. Point it at your existing folders and your files stay where they are. Cloud-only OneDrive placeholders are skipped automatically so browsing never triggers surprise downloads.
+- **Built for huge libraries:** Native 64-bit architecture with virtualised scrolling and a fast local SQLite catalog, built to stay responsive across collections of 500,000+ photos and videos.
+- **Optional offline AI, with zero forced bloat:** Keep the base app lean, or download only the local add-ons you want (**Face Recognition**, **Visual Semantic Search**, **AI Object Eraser**, **AI Depth Map**, **Text-in-Photo OCR**, and **ExifTool**) from **File → Options → Add-ons**. Everything runs offline on your PC.
+- **Familiar, customisable interface:** Classic Ribbon, Navigation, and Information panes updated with **4 themes** (*Light Aero*, *Light Modern*, *Dark Studio*, *Dark Modern*), **3 icon packs**, and **4 gallery layouts** (*Grid*, *Tiles*, *Mosaic*, *Masonry*).
+- **Works alongside your other photo apps:** Reads and writes standard EXIF, XMP, and face-region metadata compatible with **Windows Live Photo Gallery**, **Adobe Lightroom Classic / Bridge**, **darktable**, **digiKam**, **XnView MP**, **ACDSee**, and **Windows File Explorer**, while preserving third-party develop settings and automatically importing albums, stars, captions, and faces from **Google Picasa**.
+
+---
+
+## Screenshots
+
+| Visual Timeline View | Smart &amp; Local AI Search |
+| :---: | :---: |
+| ![Visual Timeline view by decade and year](docs/images/033_timeline.jpg) | ![Smart natural-language and visual search](docs/images/semantic_v2.jpg) |
+| **Single Image View, Filmstrip &amp; Editor** | **Multi-Photo Compare Light Table** |
+| ![Single image viewer with filmstrip and zoom minimap](docs/images/016_filmstrip_and_zoom_map.jpg) | ![Multi-Photo Compare Mode](docs/images/release-0.12.0/compare-mode.jpg) |
+
+<details>
+<summary>More screenshots (World Map &amp; Light Aero theme)</summary>
+
+| Interactive World Map | Light Aero Theme &amp; Mosaic Layout |
+| :---: | :---: |
+| ![Interactive World Map with photo clusters](docs/images/release-0.10.0/world-map-clusters.jpg) | ![Gallery view in Light Aero theme with Mosaic layout](docs/images/gallery_light_mosaic.jpg) |
+
+</details>
 
 ---
 
 ## Features
 
-### Organise &amp; Browse
-- **Folders, Albums, Image Basket &amp; Smart Albums:** Browse your folder tree with subfolder support, drag-and-drop move/copy, static **Albums**, a collapsible **Image Basket** (`Shift+B`) for cross-folder shortlists, and live rule-based **Smart Albums** across 23+ criteria (people, places, dates, tags, camera/lens/EXIF, file type, colour, and optional AI subjects).
-- **Visual Timeline &amp; Trips:** Click **Date taken** to browse your archive visually by decade, year, and month with clickable 365-day activity heatmaps, or group your library automatically into **Trips &amp; Events** and save any trip as an album in one click.
-- **Tags, Ratings, Stacks &amp; Best Shots:** Organise with nested hierarchical tags, stars, Pick/Reject flags, favourites, automatic burst and RAW+JPEG stacks, or one-click **Best Shots (Highlights)** to surface your sharpest, highest-rated keepers in any folder or search.
-- **Folder Manager, Portable Drives &amp; Private Folders:** Control per-folder scanning (*Scan Always*, *Scan Once*, *Exclude*) and per-folder AI indexing (*Faces*, *OCR*, *AI*), automatically reconnect USB drives that change drive letters (or browse cached previews offline and use **Relink / Locate Folder**), and hide sensitive folders behind a PIN or Windows Hello lock.
-
 ### Search &amp; Discover
-- **Search Everything:** Type plain-English queries like `monkey or butterfly in thailand <2010`, `best shots 2025`, `Fujifilm X-S20`, or `Alex NOT Ava`. Searches across captions, filenames, nested tags, people, cameras, lenses, film profiles, dates, locations, text inside photos (OCR), and optional visual AI—and saves any search as a Smart Album.
-- **Calendar Density Heatmap:** Filter by date from a single **Find → Date taken** popover featuring quick presets (*Today*, *Last 30 days*, *On This Day*), a shaded **Days** calendar (`Shift+Click` for custom ranges), *Any year* month filters (e.g. all Julys), and year grids.
-- **Facial Recognition &amp; People:** Detect and group faces offline, browse a smooth **People Directory**, review matches quickly in **Batch People Tag**, and clean up double-tagged outliers.
-- **Interactive World Map &amp; Places:** Explore geotagged photos on a clustered map with offline tile caching, browse by **Country → State → City** via a built-in offline gazetteer (275,000+ places and 48,000+ landmarks), or auto-geotag camera photos from phone shots or GPX tracks.
+- **Find almost anything in plain English:** Type queries like `monkey or butterfly in thailand <2010`, `best shots 2025`, `Fujifilm X-S20`, or `Alex NOT Ava`. Searches across captions, filenames, folders, nested tags, people, cameras, lenses, film profiles, dates, locations, text inside photos (OCR), and optional offline visual AI. Clickable filter chips show how your query was understood, and any search can be saved as a Smart Album.
+- **Visual Browsers &amp; Calendar Heatmap:** Browse visually with cover cards for **Timeline** (by decade, year, and month with 365-day activity heatmaps), **Places**, **Cameras**, **Subjects** (100 built-in AI topics), **Albums**, and **People**. Filter dates from **Find → Date taken** using quick presets (*Today*, *Last 30 days*, *On This Day*), a shaded day calendar, or *Any year* month filters.
+- **Facial Recognition &amp; People:** Detect and group faces offline, browse the **People Directory**, confirm suggestions quickly in **Batch People Tag**, and clean up mismatched outliers.
+- **Interactive World Map &amp; Offline Geotagging:** Explore geotagged photos on a clustered map with offline tile caching, browse by **Country → State → City** using a built-in offline gazetteer (275,000+ places and 48,000+ landmarks), or auto-geotag camera shots from phone photos or GPX tracks.
+
+### Organise &amp; Browse
+- **Folders, Albums, Image Basket &amp; Smart Albums:** Browse your real folder tree, check **Recently Added**, build static **Albums**, gather cross-folder shortlists in a collapsible **Image Basket**, or create live rule-based **Smart Albums** across 23+ criteria.
+- **Tags, Ratings, Stacks &amp; Best Shots:** Organise with nested hierarchical tags, star ratings, Pick/Reject flags, favourites, automatic burst and RAW+JPEG stacks, automatic **Trips &amp; Events**, and one-click **Best Shots (Highlights)** to surface your sharpest, highest-rated keepers.
+- **Folder Manager, Portable Drives &amp; Private Folders:** Set per-folder scanning (*Scan Always*, *Scan Once*, *Exclude*) and per-folder AI indexing (*Faces*, *OCR*, *AI*). Reconnect USB drives automatically if their drive letter changes (or browse cached previews offline and use **Relink / Locate Folder**), and hide sensitive folders behind a PIN or Windows Hello lock.
 
 ### Edit &amp; Create
-- **Re-Editable Non-Destructive Adjustments:** Quick Auto Adjust, **Fine Tune** (exposure, colour, tone curve, HSL, film looks, `.cube` 3D LUTs, and automatic Subject/Background/Sky masks), **Crop, Straighten &amp; Guided Upright** perspective correction, **Hold-to-Compare (`B`)** &amp; **Split View (`Y`)**, and cross-session **Copy / Paste Edits**. Parametric edits reload from your untouched original when you return to edit, avoiding repeat JPEG recompression.
-- **Retouching, Depth &amp; Markup:** **Spot Fix** (blemish heal, `Shift+Drag` line healing, Red Eye, optional AI Object Eraser), **Depth &amp; Light** (portrait bokeh, interactive 3D relighting, one-click subject cutout / background removal), and vector **Markup** (16 stickers, 12 shapes, text, numbered step badges, EXIF/watermark stamps, and privacy blur).
-- **Create Studio:** Build **Photo Collages**, stitch **Panoramas**, swap expressions in group shots with **Photo Fuse**, create **Colour Pop** edits and **3D Cinematic** motion clips, print contact sheets, or turn any year into an animated **Year in Review** story with optional local background music and `.mp4` video or offline `.html` exports.
+- **Non-Destructive Adjustments &amp; Film Looks:** Apply quick adjustments right from the gallery with live hover previews, curated **Film Looks**, and custom user presets, or open **Fine Tune** for exposure, colour, tone curves, HSL, `.cube` 3D LUTs, Subject/Background/Sky masks, **Crop, Straighten &amp; Guided Upright**, and cross-session **Copy / Paste Edits**. Edits reload from your untouched original when you come back later, avoiding repeated JPEG quality loss.
+- **Retouching, Depth &amp; Markup:** Use **Spot Fix** (blemish heal, line healing, Red Eye, and optional AI Object Eraser), **Depth &amp; Light** (1-click portrait bokeh presets, atmospheric haze, 3D relighting, and subject cutout powered by the optional AI Depth Map add-on), and vector **Markup** (shapes, stickers, text, numbered badges, EXIF/watermark stamps, and privacy blur).
+- **Create Studio:** Build **Photo Collages**, stitch **Panoramas**, swap faces in group shots with **Photo Fuse**, create **Colour Pop** images and **3D Cinematic** motion clips, print contact sheets, make a **Photo Movie** from any album or selection, or generate an animated **Year in Review** story with optional local music and `.mp4` or offline `.html` export.
 
-### Cull, Clean Up &amp; Import
-- **Fast Culling &amp; Multi-Photo Compare:** Flick through photos with borderless **Spacebar Quick Preview**, `Z`/`X`/`F` Pick/Reject/Favourite shortcuts, a resizable viewer filmstrip, zoom minimap, camera autofocus-point overlay (`A`), and 2-to-4-pane **Compare Mode** with synchronized pan/zoom and wipe slider.
-- **Duplicate Finder &amp; Clutter Filtering:** Reclaim disk space with the **Duplicate &amp; Burst Finder**, locate matching shots with **Find Similar Photos**, and filter or hide **Docs &amp; Screenshots**.
-- **Format Support, `"Open with"` &amp; Import Workspace:** Handles everyday photos, modern HEIC/AVIF/JXL, major Camera RAW formats (with fast embedded preview browsing and automatic full-detail zoom), Apple Live Photos, Android Motion Photos, and video playback (including frame capture). Open external files via Windows **"Open with"** without cluttering your catalog, or bring in photos through the full-window **Import Workspace** from USB cameras, phones, SD cards, and cloud sync folders (OneDrive, Dropbox, Google Drive, iCloud Photos) with persistent duplicate history, RAW+JPEG pairing, and custom folder/filename presets.
+### Cull, Clean Up, Import &amp; Export
+- **Fast Culling &amp; Multi-Photo Compare:** Move through shoots quickly with borderless **Spacebar Quick Preview**, keyboard rating and Pick/Reject shortcuts, a resizable viewer filmstrip, zoom minimap, camera autofocus-point overlay, Ultra HDR badges (with SDR-flattening edit warnings), and 2-to-4-pane **Compare Mode** with synchronised pan/zoom and wipe slider.
+- **Library Maintenance &amp; Cleanup:** Reclaim disk space with the **Duplicate &amp; Burst Finder**, locate similar shots with **Find Similar Photos**, filter or hide **Docs &amp; Screenshots**, fix missing or broken capture dates with **Date Repair**, reload changed file metadata on demand, and audit gaps using built-in **Library Maintenance** views (*Ungeotagged*, *Missing Capture Date*, *Unrated*, *Untagged*, *Untagged People*, and *Offline / Missing Files*).
+- **Import Workspace, Export Presets &amp; `"Open with"`:** Bring in photos from USB cameras, phones, SD cards, and cloud sync folders (OneDrive, Dropbox, Google Drive, iCloud Photos) with duplicate history, RAW+JPEG pairing, and custom folder/filename templates. Share resized copies with **1-click Export Presets** and privacy metadata controls (such as stripping GPS), or open external files via Windows **"Open with"** without adding them to your catalog.
 
 ---
 
@@ -101,9 +109,9 @@ Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_
 
 ## Privacy, Backups &amp; Data Ownership
 
-- **Local catalog, relocatable storage:** Your catalog (`catalog.db`) and cached thumbnails (`thumbnails.db`) live in `%LOCALAPPDATA%\EssentialsPhotoGallery\db\` and can be moved to another drive or backed up automatically on a schedule in **Options → Database**. There is no telemetry; the only optional network check is a configurable GitHub Releases update check (can be disabled in **Options → General**).
-- **Catalog-only Safe Mode &amp; clean XMP write-back:** Metadata changes stay strictly in the local catalog unless you turn on **Write metadata to files**. When enabled, ratings, captions, nested keywords, GPS, capture dates, and confirmed MWG face regions embed in-file for JPEG, PNG, and WebP (and HEIC/AVIF/JXL, TIFF, DNG, and MP4/MOV when ExifTool is installed) while preserving third-party Lightroom/darktable fields and distinct `dc:title` values. Camera RAW `.xmp` sidecars remain strictly opt-in (defaulting to standard `photo.xmp` and updating existing `photo.xmp` or `photo.ext.xmp` sidecars in place). Static Albums, Smart Albums, Pick/Reject flags, AI search indexes, and re-editable edit sliders always stay in the local catalog. See the full [Privacy &amp; Data Ownership guide](https://docsucram.github.io/Essentials-Photo-Gallery/privacy/).
-- **Centralized Original Backups:** Before saving image edits, untouched originals are backed up automatically into a single **Original Images** folder alongside your database—keeping your photo folders clean for OneDrive or NAS sync while letting you **Revert to original** anytime (an opt-in per-folder `.OriginalFiles` mode is also available in **Options → Save &amp; Originals**).
+- **Local catalog, relocatable storage:** Your catalog (`catalog.db`) and cached thumbnails (`thumbnails.db`) live in `%LOCALAPPDATA%\EssentialsPhotoGallery\db\` and can be moved to another drive or backed up automatically on a schedule in **Options → Database**. There is no telemetry. The only optional network requests are a configurable GitHub Releases update check (can be disabled in **Options → General**), map tiles when browsing the World Map, and on-demand online place lookups.
+- **Catalog-only Safe Mode &amp; clean XMP write-back:** Metadata changes stay in the local catalog unless you turn on **Write metadata to files**. When enabled, ratings, captions, nested keywords, GPS, capture dates, Rejected flags, and confirmed MWG face regions embed in-file for JPEG, PNG, and WebP (and HEIC/AVIF/JXL, TIFF, DNG, and MP4/MOV when ExifTool is installed) while preserving third-party Lightroom/darktable fields, distinct `dc:title` values, and Ultra HDR gain-map offsets. Camera RAW `.xmp` sidecars remain opt-in (defaulting to `photo.xmp` and updating existing `photo.xmp` or `photo.ext.xmp` sidecars in place), and external developer sidecars (`.xmp`, `.dop`, `.pp3`, `.arp`, `.gcd`) stay paired when moving, renaming, or trashing RAW files. Static Albums, Smart Albums, Pick flags, Favourites, AI search indexes, and edit sliders always stay in the local catalog. See the full [Privacy &amp; Data Ownership guide](https://docsucram.github.io/Essentials-Photo-Gallery/privacy/).
+- **Centralised original backups:** Before saving image edits, untouched originals are backed up automatically into a single **Original Images** folder alongside your database. This keeps your photo folders clean for OneDrive or NAS sync while letting you **Revert to original** anytime (an opt-in per-folder `.OriginalFiles` mode is also available in **Options → Save &amp; Originals**).
 - **OneDrive Files On-Demand safe:** Cloud-only placeholder files are never opened by background scanners, thumbnailers, OCR, face detection, or duplicate hashing.
 
 ---
@@ -122,7 +130,7 @@ Uninstalling Essentials Photo Gallery (or removing its catalog) **never deletes 
 
 ## Running from Source
 
-Requires **Python 3.11–3.13 (64-bit)** on Windows 10 or 11.
+Requires **Python 3.11-3.13 (64-bit)** on Windows 10 or 11.
 
 ```powershell
 git clone https://github.com/docsucram/Essentials-Photo-Gallery.git
@@ -133,7 +141,16 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Official installers build automatically via GitHub Actions when a release tag is pushed. For optional local debugging (installer requires [Inno Setup 6](https://jrsoftware.org/isinfo.php)), `1_build_exe.bat`, `2_test_exe.bat`, and `3_build_installer.bat` are also included. Technical architecture and 500k-photo scale benchmarks are documented in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+Official installers build automatically via GitHub Actions when a release tag is pushed. For optional local debugging (the installer requires [Inno Setup 6](https://jrsoftware.org/isinfo.php)), `1_build_exe.bat`, `2_test_exe.bat`, and `3_build_installer.bat` are included.
+
+---
+
+## Feedback &amp; Contributing
+
+Bug reports, feature ideas, and pull requests are welcome:
+
+- Report bugs or request features in **[GitHub Issues](https://github.com/docsucram/Essentials-Photo-Gallery/issues)**.
+- Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for the technical overview and 500k-photo scale benchmarks before diving into the code.
 
 ---
 
@@ -146,11 +163,12 @@ Essentials Photo Gallery builds on open-source libraries and research:
 | [PySide6 / Qt 6](https://doc.qt.io/qtforpython-6/) | Native 64-bit desktop interface and graphics views |
 | [SQLite](https://www.sqlite.org/) | Local catalog, full-text search (FTS5), and spatial map index (R*Tree) |
 | [OpenCV](https://opencv.org/) &amp; [NumPy](https://numpy.org/) | 32-bit image adjustments, panorama stitching, and similarity scoring |
-| [Pillow](https://python-pillow.org/), [pillow-heif](https://github.com/bigcat88/pillow_heif), [pillow-jxl-plugin](https://github.com/Isotr0py/pillow-jxl-plugin) &amp; [rawpy / LibRaw](https://www.libraw.org/) | Image, next-gen codec, and Camera RAW decoding |
+| [Pillow](https://python-pillow.org/), [pillow-heif](https://github.com/bigcat88/pillow_heif), [pillow-jxl-plugin](https://github.com/Isotr0py/pillow_jxl_plugin) &amp; [rawpy / LibRaw](https://www.libraw.org/) | Image, next-gen codec, and Camera RAW decoding |
 | [ONNX Runtime](https://onnxruntime.ai/) | Local offline inference for optional AI add-ons |
 | [InsightFace](https://github.com/deepinsight/insightface) | Optional local face detection and recognition |
 | [Apple MobileCLIP2](https://github.com/apple/ml-mobileclip) | Optional local visual semantic search |
-| [LaMa](https://github.com/advimman/lama) &amp; [RapidOCR](https://github.com/RapidAI/RapidOCR) | Optional local object removal and text-in-photo OCR |
+| [Depth Anything V2](https://github.com/DepthAnything/Depth-Anything-V2) | Optional local depth estimation for portrait bokeh, 3D relighting, and subject cutout |
+| [LaMa](https://github.com/advimman/lama) &amp; [RapidOCR](https://github.com/RapidAI/RapidOCR) | Optional local object removal, edge fill, and text-in-photo OCR |
 | [ExifTool](https://exiftool.org/) | Optional enthusiast camera metadata and expanded in-file write-back |
 | [Leaflet](https://leafletjs.com/) &amp; [GeoNames](https://www.geonames.org/) | Interactive world map and offline places gazetteer |
 
