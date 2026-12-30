@@ -54,18 +54,38 @@ Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_
 
 ## Screenshots
 
-| Visual Timeline View | Smart &amp; Local AI Search |
-| :---: | :---: |
-| ![Visual Timeline view by decade and year](docs/images/033_timeline.jpg) | ![Smart natural-language and visual search](docs/images/semantic_v2.jpg) |
-| **Single Image View, Filmstrip &amp; Editor** | **Multi-Photo Compare Light Table** |
-| ![Single image viewer with filmstrip and zoom minimap](docs/images/016_filmstrip_and_zoom_map.jpg) | ![Multi-Photo Compare Mode](docs/images/release-0.12.0/compare-mode.jpg) |
+### Visual Timeline View
+<p align="center">
+  <img src="docs/images/033_timeline.jpg" alt="Visual Timeline view by decade and year" width="860">
+</p>
+
+### Smart &amp; Local AI Search
+<p align="center">
+  <img src="docs/images/semantic_v2.jpg" alt="Smart natural-language and visual search" width="860">
+</p>
+
+### Single Image View, Filmstrip &amp; Editor
+<p align="center">
+  <img src="docs/images/016_filmstrip_and_zoom_map.jpg" alt="Single image viewer with filmstrip and zoom minimap" width="860">
+</p>
 
 <details>
-<summary>More screenshots (World Map &amp; Light Aero theme)</summary>
+<summary>More screenshots (Compare Mode, World Map &amp; Light Aero theme)</summary>
 
-| Interactive World Map | Light Aero Theme &amp; Mosaic Layout |
-| :---: | :---: |
-| ![Interactive World Map with photo clusters](docs/images/release-0.10.0/world-map-clusters.jpg) | ![Gallery view in Light Aero theme with Mosaic layout](docs/images/gallery_light_mosaic.jpg) |
+### Multi-Photo Compare Light Table
+<p align="center">
+  <img src="docs/images/release-0.12.0/compare-mode.jpg" alt="Multi-Photo Compare Mode" width="860">
+</p>
+
+### Interactive World Map
+<p align="center">
+  <img src="docs/images/release-0.10.0/world-map-clusters.jpg" alt="Interactive World Map with photo clusters" width="860">
+</p>
+
+### Light Aero Theme &amp; Mosaic Layout
+<p align="center">
+  <img src="docs/images/gallery_light_mosaic.jpg" alt="Gallery view in Light Aero theme with Mosaic layout" width="860">
+</p>
 
 </details>
 
