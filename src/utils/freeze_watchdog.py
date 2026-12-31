@@ -22,7 +22,7 @@ from typing import Any
 
 from PySide6.QtCore import QObject, QTimer
 
-from src.utils.paths import get_app_data_dir
+from src.utils.paths import get_logs_dir
 
 
 MAX_LOG_BYTES = 512 * 1024  # 512 KB cap (trimmed in-place to keep latest ~256 KB)
@@ -30,9 +30,11 @@ TRIM_KEEP_BYTES = 256 * 1024
 
 
 def get_freeze_log_path(base_dir: Path | str | None = None) -> Path:
-    root = Path(base_dir) if base_dir is not None else get_app_data_dir()
-    logs_dir = root / "logs"
-    logs_dir.mkdir(parents=True, exist_ok=True)
+    if base_dir is not None:
+        logs_dir = Path(base_dir) / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        logs_dir = get_logs_dir(create=True)
     return logs_dir / "freeze_traces.log"
 
 

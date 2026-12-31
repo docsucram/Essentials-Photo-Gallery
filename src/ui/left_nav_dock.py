@@ -2544,7 +2544,7 @@ class LeftNavigationDock(QDockWidget):
         maint_prefs = dict(getattr(self, "_show_smart_maint", {}) or {})
         from src.db.library_maintenance_ops import MAINTENANCE_SMART_ALBUMS as _MAINT_DEFS
         from src.ui.smart_album_visibility import make_maintenance_icon as _make_maint_icon
-        enabled_maint = [m for m in _MAINT_DEFS if maint_prefs.get(m["key"], True)]
+        enabled_maint = [m for m in _MAINT_DEFS if maint_prefs.get(m["key"], False)]
         self._maint_group_item = None
         if enabled_maint:
             prev_exp = None

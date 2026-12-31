@@ -38,7 +38,7 @@ from PySide6.QtMultimedia import QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import QApplication, QLabel, QSizePolicy
 
-from src.utils.paths import get_app_data_dir
+from src.utils.paths import get_logs_dir
 
 _T = TypeVar("_T")
 
@@ -265,9 +265,11 @@ def adjust_video_volume_by_wheel(viewer: Any, angle_y: int, pixel_y: int = 0) ->
 
 def get_video_playback_log_path(base_dir: Path | str | None = None) -> Path:
     """Return path to `%LOCALAPPDATA%/EssentialsPhotoGallery/logs/video_playback.log`."""
-    root = Path(base_dir) if base_dir is not None else get_app_data_dir()
-    logs_dir = root / "logs"
-    logs_dir.mkdir(parents=True, exist_ok=True)
+    if base_dir is not None:
+        logs_dir = Path(base_dir) / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        logs_dir = get_logs_dir(create=True)
     return logs_dir / "video_playback.log"
 
 

@@ -170,6 +170,19 @@ def get_app_data_dir() -> Path:
     return p
 
 
+def get_logs_dir(create: bool = False) -> Path:
+    """
+    Returns the canonical per-user application logs directory
+    (%LOCALAPPDATA%/EssentialsPhotoGallery/logs on Windows, or
+    ~/.local/share/EssentialsPhotoGallery/logs on Linux), used identically in
+    frozen/installed and dev builds. Creates the directory only when *create* is True.
+    """
+    logs_dir = _resolve_app_data_dir(APP_DATA_DIR_NAME) / "logs"
+    if create:
+        logs_dir.mkdir(parents=True, exist_ok=True)
+    return logs_dir
+
+
 def rewrite_legacy_appdata_prefix(path_str: str) -> str:
     """
     If *path_str* points inside the legacy AppData folder (%LOCALAPPDATA%/EssentialsPhotoGallery/...),

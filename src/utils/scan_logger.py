@@ -9,7 +9,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from src.utils.paths import get_app_data_dir
+from src.utils.paths import get_app_data_dir, get_logs_dir
 
 
 _CRASH_TRACE_LOCK = threading.Lock()
@@ -189,18 +189,8 @@ def flush_startup_timings_log(
 
 
 def _get_log_dir() -> Path:
-    """Returns a writable directory for application logs."""
-    local_logs = Path("logs")
-    try:
-        local_logs.mkdir(parents=True, exist_ok=True)
-        t = local_logs / ".w"
-        t.touch()
-        t.unlink()
-        return local_logs
-    except (PermissionError, OSError):
-        p = get_app_data_dir() / "logs"
-        p.mkdir(parents=True, exist_ok=True)
-        return p
+    """Returns the canonical writable directory for application logs."""
+    return get_logs_dir(create=True)
 
 
 def log_scan_error(

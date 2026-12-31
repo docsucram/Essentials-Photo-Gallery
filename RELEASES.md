@@ -4,6 +4,30 @@ Release history matching the published GitHub Releases (`EssentialsPhotoGallery_
 
 ---
 
+## Essentials Photo Gallery v0.49.1
+
+**v0.49.1** unifies all diagnostic log files into one per-user folder and tidies up the default **Smart Albums** list on fresh installs and upgrades.
+
+### Improvements & Fixes
+
+- **Unified Logs Folder (`About → Open Logs Folder`):** All log files (crash, freeze trace, startup timing, scan error, and video playback logs) now live together in one per-user logs folder so **Open Logs Folder** always opens the exact folder containing them.
+- **Cleaner Default Smart Albums (`Smart Albums` & `Albums`):** **Library Maintenance** now starts hidden on fresh installs (still one click away via right-click → **Library Maintenance**), and untouched legacy **4+ Star & Flagged Favorites** and **All Videos** defaults are no longer seeded or kept on upgrade (customised albums with the same name are preserved).
+
+<details>
+<summary>Full Technical Changelog</summary>
+
+- **Unified Log Directory (`src/utils/paths.py`, `src/utils/scan_logger.py`, `src/utils/freeze_watchdog.py`, `src/ui/video_playback_helper.py`, `src/ui/bug_report_helper.py`):**
+  - Added Qt-free/cv2-free `get_logs_dir(create: bool = False) -> Path` resolving to `%LOCALAPPDATA%/EssentialsPhotoGallery/logs` (`~/.local/share/EssentialsPhotoGallery/logs` on Linux) identically in frozen and dev builds.
+  - Routed `scan_logger._get_log_dir()`, `freeze_watchdog.get_freeze_log_path()`, `video_playback_helper.get_video_playback_log_path()`, and `bug_report_helper.get_logs_dir()` through `src.utils.paths.get_logs_dir(create=True)` while preserving existing `PYTEST_CURRENT_TEST` guards.
+- **Default Smart Albums Cleanup (`src/ui/smart_album_visibility.py`, `src/ui/left_nav_dock.py`, `src/db/connection.py`):**
+  - Changed the default value of all 6 `smart_show_maint_*` visibility flags from `True` to `False` across `smart_album_visibility.py` and `LeftNavigationDock`.
+  - Removed `"4+ Star & Flagged Favorites"` and `"All Videos"` from the default `smart_albums` seed list (retaining `"On This Day"`).
+  - Added one-time `schema_flags`-guarded migration `prune_legacy_default_smart_albums_v1` in `DualDatabaseEngine._migrate_catalog_schema()` deleting those rows only when their normalized `rules_json` (`sort_keys=True`) matches the exact original factory-seeded JSON.
+
+</details>
+
+---
+
 ## Essentials Photo Gallery v0.49.0
 
 **v0.49.0** streamlines Google Picasa imports with a unified discovery banner, adds the built-in **Last Import** Smart Album, cleans up the **Media type** and **Filter** menus with split **Photos** subtypes, introduces a video-aware Gallery **Edit** ribbon, adds privacy-safe **Report a bug…** and **Open Logs Folder** actions, shows a **Searching…** indicator during active searches, and delivers major responsiveness, crash, and worker-reliability fixes.

@@ -53,7 +53,7 @@ def load_builtin_smart_visibility_prefs(settings: QSettings | None = None) -> di
     maint: dict[str, bool] = {}
     for item in MAINTENANCE_SMART_ALBUMS:
         mkey = item["key"]
-        maint[mkey] = _to_bool(s.value(f"{MAINT_PREF_PREFIX}{mkey}", True), True)
+        maint[mkey] = _to_bool(s.value(f"{MAINT_PREF_PREFIX}{mkey}", False), False)
     return {"builtins": builtins, "maintenance": maint}
 
 
@@ -316,7 +316,7 @@ def populate_maintenance_visibility_submenu(
         mkey = item["key"]
         act = QAction(item["name"], sub)
         act.setCheckable(True)
-        act.setChecked(bool(maint_prefs.get(mkey, True)))
+        act.setChecked(bool(maint_prefs.get(mkey, False)))
         act.toggled.connect(lambda checked, k=mkey: on_toggle_one(k, checked))
         sub.addAction(act)
     sub.addSeparator()

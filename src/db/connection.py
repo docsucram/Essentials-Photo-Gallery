@@ -1187,29 +1187,50 @@ class DualDatabaseEngine:
                             "rules": [{"field": "on_this_day", "op": "is", "value": ""}],
                         }),
                     ),
-                    (
-                        "4+ Star & Flagged Favorites",
-                        json.dumps({
-                            "match_mode": "all",
-                            "rules": [
-                                {"field": "rating", "op": "gte", "value": 4},
-                                {"field": "flag", "op": "is_flagged", "value": ""},
-                            ],
-                        }),
-                    ),
-                    (
-                        "All Videos",
-                        json.dumps({
-                            "match_mode": "all",
-                            "rules": [{"field": "media_type", "op": "is", "value": "video"}],
-                        }),
-                    ),
                 ]
                 for s_name, s_json in builtin_smart_albums:
                     cur.execute(
                         "INSERT OR IGNORE INTO smart_albums (name, rules_json, created_at) VALUES (?, ?, ?);",
                         (s_name, s_json, now_ts),
                     )
+            # One-time conservative cleanup of untouched legacy default smart albums
+            prune_flag = cur.execute(
+                "SELECT 1 FROM schema_flags WHERE name = 'prune_legacy_default_smart_albums_v1';"
+            ).fetchone()
+            if prune_flag is None:
+                legacy_defaults = {
+                    "4+ Star & Flagged Favorites": json.dumps(
+                        {
+                            "match_mode": "all",
+                            "rules": [
+                                {"field": "rating", "op": "gte", "value": 4},
+                                {"field": "flag", "op": "is_flagged", "value": ""},
+                            ],
+                        },
+                        sort_keys=True,
+                    ),
+                    "All Videos": json.dumps(
+                        {
+                            "match_mode": "all",
+                            "rules": [{"field": "media_type", "op": "is", "value": "video"}],
+                        },
+                        sort_keys=True,
+                    ),
+                }
+                rows = cur.execute(
+                    "SELECT id, name, rules_json FROM smart_albums WHERE name IN (?, ?);",
+                    tuple(legacy_defaults.keys()),
+                ).fetchall()
+                for row_id, row_name, row_rules in rows:
+                    try:
+                        norm_rules = json.dumps(json.loads(row_rules), sort_keys=True)
+                    except (TypeError, ValueError):
+                        continue
+                    if norm_rules == legacy_defaults.get(row_name):
+                        cur.execute("DELETE FROM smart_albums WHERE id = ?;", (row_id,))
+                cur.execute(
+                    "INSERT OR IGNORE INTO schema_flags (name) VALUES ('prune_legacy_default_smart_albums_v1');"
+                )
         except Exception as exc:
             logger.warning("Error in albums/smart_albums migration: %s", exc)
 

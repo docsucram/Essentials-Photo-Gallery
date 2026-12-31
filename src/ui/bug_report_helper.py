@@ -8,15 +8,13 @@ from typing import Any
 from PySide6.QtCore import QSettings, QUrl, qVersion
 from PySide6.QtGui import QDesktopServices
 
-from src.utils.paths import get_app_data_dir, is_frozen
+from src.utils.paths import get_app_data_dir, get_logs_dir as _canonical_get_logs_dir, is_frozen
 from src.version import APP_VERSION, build_bug_report_url
 
 
 def get_logs_dir() -> Path:
     """Return the per-user application logs directory, creating it if missing."""
-    logs_dir = get_app_data_dir() / "logs"
-    logs_dir.mkdir(parents=True, exist_ok=True)
-    return logs_dir
+    return _canonical_get_logs_dir(create=True)
 
 
 def get_installed_addons_flags() -> dict[str, bool]:
