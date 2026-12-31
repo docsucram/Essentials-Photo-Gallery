@@ -140,10 +140,7 @@ def create_app(argv: list[str] | None = None, *, defer_startup_hooks: bool = Fal
     return app
 
 
-def main(argv: list[str] | None = None) -> int:
-    migrate_legacy_appdata_if_needed()
-    install_global_crash_logger()
-
+def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Essentials Photo Gallery — Windows Live Photo Gallery 64-Bit Clone"
     )
@@ -158,7 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         "--db-dir",
         type=Path,
         default=None,
-        help="Directory for catalog.db and thumbnails.db (defaults to %LOCALAPPDATA%/EssentialsPhotoGallery/db or local db/)",
+        help="Directory for catalog.db and thumbnails.db (defaults to %%LOCALAPPDATA%%/EssentialsPhotoGallery/db or local db/)",
     )
     parser.add_argument(
         "--scan-folder",
@@ -172,6 +169,14 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Initial visual stylesheet theme",
     )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    migrate_legacy_appdata_if_needed()
+    install_global_crash_logger()
+
+    parser = _build_arg_parser()
     args = parser.parse_args(argv)
 
     app = create_app(argv, defer_startup_hooks=True)

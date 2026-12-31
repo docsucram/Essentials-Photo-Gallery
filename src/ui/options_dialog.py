@@ -440,7 +440,10 @@ class FaceRecognitionOptionsTab(QWidget):
                     st = FaceEngine.probe_status()
                     self.done.emit(st, "")
                 except Exception as ex:
-                    self.done.emit(None, str(ex))
+                    try:
+                        self.done.emit(None, str(ex))
+                    except RuntimeError:
+                        pass
 
         worker = _FaceProbeWorker(self)
         self._face_probe_worker = worker
@@ -603,6 +606,7 @@ class FaceRecognitionOptionsTab(QWidget):
             worker = owner.start_background_addon_download("face", force_reinstall=force_reinstall)
         else:
             worker = AddonDownloadThread("face", QApplication.instance(), force_reinstall=force_reinstall)
+            worker.finished.connect(worker.deleteLater)
             worker.start()
         self._attach_face_dl_thread(worker)
 
@@ -904,7 +908,10 @@ def run_refresh_offline_places(dialog: QWidget) -> None:
                 )
                 self.finished_ok.emit(int(scanned), int(updated), bool(self.isInterruptionRequested()))
             except Exception as exc:
-                self.failed.emit(str(exc))
+                try:
+                    self.failed.emit(str(exc))
+                except RuntimeError:
+                    pass
             finally:
                 try:
                     engine.close_thread_connections()
@@ -1175,6 +1182,7 @@ def on_opt_face_download(dialog: QWidget) -> None:
         worker = owner.start_background_addon_download("face", force_reinstall=force_reinstall)
     else:
         worker = AddonDownloadThread("face", QApplication.instance(), force_reinstall=force_reinstall)
+        worker.finished.connect(worker.deleteLater)
         worker.start()
 
     if hasattr(dialog, "_attach_addon_dl_thread"):
@@ -1396,6 +1404,7 @@ def on_opt_exiftool_download(dialog: QWidget) -> None:
         worker = owner.start_background_addon_download("exiftool")
     else:
         worker = AddonDownloadThread("exiftool", QApplication.instance())
+        worker.finished.connect(worker.deleteLater)
         worker.start()
 
     if hasattr(dialog, "_attach_addon_dl_thread"):
@@ -1551,7 +1560,10 @@ def run_optimize_databases(dialog: QWidget) -> None:
                 after = _db_footprint_bytes(engine)
                 self.finished_ok.emit(dict(stats), before, after)
             except Exception as exc:
-                self.failed.emit(str(exc))
+                try:
+                    self.failed.emit(str(exc))
+                except RuntimeError:
+                    pass
             finally:
                 try:
                     engine.close_thread_connections()
@@ -1637,7 +1649,16 @@ class _ConsolidateOriginalsRunnable(QRunnable):
             res = consolidate_legacy_originals(repo)
             self.signals.finished.emit(res)
         except Exception as exc:
-            self.signals.failed.emit(str(exc))
+            try:
+                self.signals.failed.emit(str(exc))
+            except RuntimeError:
+                pass
+        finally:
+            if self.engine is not None:
+                try:
+                    self.engine.close_thread_connections()
+                except Exception:
+                    pass
 
 
 def build_originals_options_group(dialog: QWidget, parent: QWidget, retention_days: int) -> QGroupBox:

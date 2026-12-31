@@ -634,11 +634,20 @@ class PhotoMovieWorker(QThread):
                     cancel_cb=self.isInterruptionRequested,
                 )
             if self.isInterruptionRequested() or result is None:
-                self.finished.emit(False, "Cancelled")
+                try:
+                    self.finished.emit(False, "Cancelled")
+                except RuntimeError:
+                    pass
             else:
-                self.finished.emit(True, "Photo Movie exported successfully")
+                try:
+                    self.finished.emit(True, "Photo Movie exported successfully")
+                except RuntimeError:
+                    pass
         except Exception as exc:
-            self.finished.emit(False, str(exc))
+            try:
+                self.finished.emit(False, str(exc))
+            except RuntimeError:
+                pass
 
 
 __all__ = [

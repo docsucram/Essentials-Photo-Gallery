@@ -99,6 +99,10 @@ _FLUENT_MAP: dict[str, tuple[str, str]] = {
     "orientation": ("ri.aspect-ratio-line", "#0078D4"),
     "media_type": ("ri.movie-line", "#881798"),
     "all_media": ("ri.gallery-line", "#0078D4"),
+    "document": ("ri.file-text-line", "#0078D4"),
+    "docs_all": ("ri.file-list-3-line", "#0078D4"),
+    "screenshot": ("ri.screenshot-2-line", "#0F766E"),
+    "best_shots": ("ri.sparkling-2-fill", "#D97706"),
     # Tags & People
     "tag": ("msc.tag", "#0078D4"),
     "tag_add": ("ri.price-tag-3-line", "#107C41"),
@@ -425,6 +429,62 @@ def _render_fluent_html_story_icon(minimal: bool = False) -> QIcon:
     return icon
 
 
+def _render_fluent_motion_photo_icon(minimal: bool = False) -> QIcon:
+    """Renders concentric live-photo rings (solid inner + dashed outer) for Fluent/Minimalist packs."""
+    icon = QIcon()
+    outer_col = QColor("#334155" if minimal else "#0078D4")
+    inner_col = QColor("#525252" if minimal else "#D97706")
+    for sz in (16, 20, 24, 32, 48):
+        pm = QPixmap(sz, sz)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        s = float(sz)
+        cx, cy = s * 0.50, s * 0.50
+        p.setBrush(Qt.NoBrush)
+        outer_pen = QPen(outer_col, max(1.1, s * 0.068), Qt.DashLine, Qt.RoundCap)
+        outer_pen.setDashPattern([2.0, 2.0])
+        p.setPen(outer_pen)
+        p.drawEllipse(QPointF(cx, cy), s * 0.37, s * 0.37)
+        p.setPen(QPen(inner_col, max(1.2, s * 0.075), Qt.SolidLine))
+        p.drawEllipse(QPointF(cx, cy), s * 0.22, s * 0.22)
+        p.setPen(Qt.NoPen)
+        p.setBrush(inner_col)
+        p.drawEllipse(QPointF(cx, cy), s * 0.09, s * 0.09)
+        p.end()
+        icon.addPixmap(pm)
+    return icon
+
+
+def _render_fluent_hdr_badge_icon(minimal: bool = False) -> QIcon:
+    """Renders a crisp rounded HDR pill icon for Fluent/Minimalist packs."""
+    from PySide6.QtGui import QFont
+
+    icon = QIcon()
+    fg = QColor("#1F2937" if minimal else "#92400E")
+    bg = QColor("#F3F4F6" if minimal else "#FEF3C7")
+    brd = QColor("#475569" if minimal else "#B45309")
+    for sz in (16, 20, 24, 32, 48):
+        pm = QPixmap(sz, sz)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        s = float(sz)
+        pill = QRectF(s * 0.06, s * 0.24, s * 0.88, s * 0.52)
+        p.setPen(QPen(brd, max(1.0, s * 0.055)))
+        p.setBrush(bg)
+        p.drawRoundedRect(pill, s * 0.14, s * 0.14)
+        hf = QFont("Segoe UI")
+        hf.setPixelSize(max(5, int(round(s * 0.30))))
+        hf.setBold(True)
+        p.setFont(hf)
+        p.setPen(fg)
+        p.drawText(pill, Qt.AlignCenter, "HDR")
+        p.end()
+        icon.addPixmap(pm)
+    return icon
+
+
 def get_icon(kind: str, size: int = 20, color_override: str | None = None) -> QIcon:
     """
     Returns a cached high-DPI QIcon for the given action/kind, tailored to the active icon theme.
@@ -456,6 +516,10 @@ def get_icon(kind: str, size: int = 20, color_override: str | None = None) -> QI
         icon = _render_fluent_smart_album_icon(minimal=(_CURRENT_ICON_THEME == "minimal"))
     if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal") and kind == "export_html_story":
         icon = _render_fluent_html_story_icon(minimal=(_CURRENT_ICON_THEME == "minimal"))
+    if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal") and kind == "motion_photo":
+        icon = _render_fluent_motion_photo_icon(minimal=(_CURRENT_ICON_THEME == "minimal"))
+    if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal") and kind == "hdr_badge":
+        icon = _render_fluent_hdr_badge_icon(minimal=(_CURRENT_ICON_THEME == "minimal"))
 
     # Fluent Theme via QtAwesome
     if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal"):

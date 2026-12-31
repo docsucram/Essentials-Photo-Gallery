@@ -495,6 +495,7 @@ def _has_active_filter_facets(self) -> bool:
         or state.get("edited_only")
         or state.get("edited_filter") is not None or bool(state.get("maintenance_filter"))
         or getattr(self, "_favourites_only", False)
+        or getattr(self, "_active_last_import", False)
         or getattr(self, "_stacks_only", False)
         or has_media_filter
         or has_orientation_filter
@@ -588,6 +589,7 @@ def _on_clear_subject_filter(self) -> None:
 def _update_scope_bar_visibility(self) -> None:
     state = dict(self.left_nav_dock.current_filter_state())
     state["favourites_only"] = bool(getattr(self, "_favourites_only", False))
+    state["last_import_only"] = bool(getattr(self, "_active_last_import", False))
     if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_find_favourites_checked"):
         self.ribbon.set_find_favourites_checked(state["favourites_only"])
     state["stacks_only"] = bool(getattr(self, "_stacks_only", False))
@@ -654,6 +656,7 @@ def _on_try_search_all_photos_requested(self) -> None:
     had_similar = getattr(self, "_active_similar_seed_id", None) is not None
     self._preserving_similar_on_nav_change = had_similar
     self._favourites_only = False
+    self._active_last_import = False
     self._stacks_only = False
     self._active_bbox = None
     self._active_map_media_ids = None
@@ -733,6 +736,7 @@ def hide_search_scope_bar(self) -> None:
     had_active_filters = bool(
         self._search_text
         or getattr(self, "_favourites_only", False)
+        or getattr(self, "_active_last_import", False)
         or getattr(self, "_stacks_only", False)
         or (m_type and m_type not in ("all", "none"))
         or (o_filt and o_filt not in ("all", "none"))
@@ -771,6 +775,7 @@ def hide_search_scope_bar(self) -> None:
     )
     self._search_text = ""
     self._favourites_only = False
+    self._active_last_import = False
     self._stacks_only = False
     if hasattr(self, "ribbon") and hasattr(self.ribbon, "set_photo_grouping_state"):
         self.ribbon.set_photo_grouping_state(
@@ -874,7 +879,7 @@ def _has_active_grid_scope_filter(self) -> bool:
         return True
     if getattr(self, "_active_date_range", None) is not None:
         return True
-    if getattr(self, "_favourites_only", False) or getattr(self, "_stacks_only", False):
+    if getattr(self, "_favourites_only", False) or getattr(self, "_active_last_import", False) or getattr(self, "_stacks_only", False):
         return True
     if getattr(self, "_active_special_people_filter", None) is not None:
         return True

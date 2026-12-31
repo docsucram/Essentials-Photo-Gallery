@@ -716,6 +716,7 @@ class _CompareThumbWorker(QRunnable):
 
     def __init__(self, media_id: int, thumb_repo: Any, file_path: str) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.setAutoDelete(True)
         self._media_id = int(media_id)
         self._thumb_repo = thumb_repo

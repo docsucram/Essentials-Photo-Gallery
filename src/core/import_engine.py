@@ -23,6 +23,7 @@ import re
 import shutil
 import string
 import sys
+import time
 import uuid
 from bisect import bisect_left
 from collections.abc import Callable, Mapping, Sequence
@@ -165,6 +166,7 @@ class ImportTransferSummary:
     imported_media_paths: list[Path] = field(default_factory=list)
     imported_entries: list[tuple[Path, ImportPlanEntry]] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    batch_id: str | None = None
 
 
 _EXIF_NORMAL_CYCLE: tuple[int, ...] = (1, 6, 3, 8)
@@ -1431,12 +1433,14 @@ def execute_import_plan(
     dest_root: Path | str | None = None,
     cancel_check: Callable[[], bool] | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
+    batch_id: str | None = None,
 ) -> ImportTransferSummary:
     """
     Executes an import plan with atomic verified copies, optional dual-copy backup,
     immediate import_history ledger recording, and safe MTP disconnect handling.
     """
-    summary = ImportTransferSummary()
+    eff_batch_id = str(batch_id).strip() if batch_id else f"{int(time.time())}_{uuid.uuid4().hex[:8]}"
+    summary = ImportTransferSummary(batch_id=eff_batch_id)
     total = len(entries)
     b_root = Path(backup_root) if backup_root else None
     d_root = Path(dest_root) if dest_root else None
@@ -1563,6 +1567,7 @@ def execute_import_plan(
                         orig_date_epoch=_dt_to_epoch(cand.date_taken),
                         dest_path=str(dest_path),
                         dest_media_id=None,
+                        batch_id=eff_batch_id,
                     )
 
                 summary.imported += 1

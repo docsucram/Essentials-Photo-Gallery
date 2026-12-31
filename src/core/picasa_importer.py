@@ -71,6 +71,7 @@ class PicasaImportPlan:
     contacts_xml_path: Path | None = None
     unresolved_faces_count: int = 0
     folder_ini_mtimes: dict[str, int] = field(default_factory=dict)
+    folder_unresolved_faces: dict[str, int] = field(default_factory=dict)
 
     @property
     def stars_count(self) -> int:
@@ -87,6 +88,24 @@ class PicasaImportPlan:
     @property
     def faces_count(self) -> int:
         return sum(len(e.faces) for e in self.entries)
+
+
+def plan_has_importable_metadata(plan: PicasaImportPlan | None) -> bool:
+    """Return True only when `plan` contains real metadata or unresolved named-hash faces.
+
+    Filters out boilerplate `.picasa.ini` files that hold only `[Picasa]`, `backuphash=`,
+    `P2category=`, or ignored `ffffffffffffffff` face boxes.
+    """
+    if plan is None:
+        return False
+    if plan.albums:
+        return True
+    if int(plan.unresolved_faces_count or 0) > 0:
+        return True
+    for entry in plan.entries:
+        if entry.starred or entry.caption or entry.keywords or entry.faces or entry.album_tokens:
+            return True
+    return False
 
 
 def decode_rect64(hex_str: str) -> tuple[float, float, float, float] | None:
@@ -210,12 +229,13 @@ def _parse_single_ini_into_plan(
 ) -> int:
     """Parse one Picasa INI file directly into `plan`. Returns `ini_mtime` (0 if unavailable)."""
     ini_mtime = 0
+    norm_dir = os.path.normcase(os.path.normpath(str(dirpath)))
     try:
         ini_mtime = int(ini_path.stat().st_mtime)
-        norm_dir = os.path.normcase(os.path.normpath(str(dirpath)))
         plan.folder_ini_mtimes[norm_dir] = ini_mtime
     except OSError:
         pass
+    unresolved_before = int(plan.unresolved_faces_count or 0)
     plan.ini_files += 1
     sections = _parse_ini_sections(ini_path)
 
@@ -279,6 +299,7 @@ def _parse_single_ini_into_plan(
                     album_tokens=album_tokens,
                 )
             )
+    plan.folder_unresolved_faces[norm_dir] = max(0, int(plan.unresolved_faces_count or 0) - unresolved_before)
     return ini_mtime
 
 
@@ -350,7 +371,15 @@ def scan_library_picasa_folders(
 
             plan = PicasaImportPlan(root_dir=fpath, contacts_xml_path=resolved_xml)
             _parse_single_ini_into_plan(plan, fpath, ini_path, preloaded)
-            if plan.entries or plan.unresolved_faces_count > 0:
+            if plan_has_importable_metadata(plan):
+                if status == "imported":
+                    prev_unresolved = int(f.get("picasa_unresolved_faces") or 0)
+                    if (
+                        prev_unresolved > 0
+                        and resolved_xml is not None
+                        and plan.unresolved_faces_count < prev_unresolved
+                    ):
+                        status = "updated"
                 rows.append(
                     LibraryPicasaFolderRow(
                         norm_key=norm_key,
@@ -570,10 +599,13 @@ def apply_picasa_import(
                             boxes_list.append((float(r[2] or 0.0), float(r[3] or 0.0), rw, rh))
 
                 for mid, face in pending_faces:
-                    name_low = face.person_name.lower()
+                    name_clean = str(face.person_name or "").strip()
+                    if not name_clean:
+                        continue
+                    name_low = name_clean.lower()
                     pid = people_cache.get(name_low)
                     if pid is None:
-                        cur = tx.execute("INSERT INTO people (name) VALUES (?);", (face.person_name,))
+                        cur = tx.execute("INSERT INTO people (name) VALUES (?);", (name_clean,))
                         pid = int(cur.lastrowid)
                         people_cache[name_low] = pid
 
@@ -630,18 +662,20 @@ def apply_picasa_import(
     if touched_pids:
         with repo.engine.catalog_transaction() as tx:
             pids_list = list(touched_pids)
-            ph = ",".join("?" for _ in pids_list)
-            tx.execute(
-                f"""
-                UPDATE people
-                SET confirmed_count = (
-                    SELECT COUNT(*) FROM media_people mp
-                    WHERE mp.person_id = people.id AND mp.state = 1
+            for i in range(0, len(pids_list), 500):
+                chunk = pids_list[i : i + 500]
+                ph = ",".join("?" for _ in chunk)
+                tx.execute(
+                    f"""
+                    UPDATE people
+                    SET confirmed_count = (
+                        SELECT COUNT(*) FROM media_people mp
+                        WHERE mp.person_id = people.id AND mp.state = 1
+                    )
+                    WHERE id IN ({ph});
+                    """,
+                    tuple(chunk),
                 )
-                WHERE id IN ({ph});
-                """,
-                tuple(pids_list),
-            )
         stats["people_touched"] = len(touched_pids)
 
     if import_albums and album_media:
@@ -744,6 +778,12 @@ def apply_picasa_import_batch(
     eff_chunk = max(1, int(chunk_size or 25))
     touched_pids: set[int] = set()
     albums_touched: set[int] = set()
+    global_albums: dict[str, PicasaAlbumEntry] = {}
+    for p in plan_list:
+        if getattr(p, "albums", None):
+            for tok, alb in p.albums.items():
+                if tok not in global_albums:
+                    global_albums[tok] = alb
     done_folders = 0
     cancelled = False
 
@@ -761,7 +801,9 @@ def apply_picasa_import_batch(
         chunk_album_media: dict[str, tuple[PicasaAlbumEntry | None, list[int]]] = {}
         chunk_pending_faces: list[tuple[int, PicasaFaceEntry]] = []
         chunk_mtimes: dict[str, int] = {}
+        chunk_unresolved: dict[str, int] = {}
         chunk_norm_keys: list[str] = []
+        chunk_folders_count = 0
 
         for plan in chunk:
             if cancel_check is not None and cancel_check():
@@ -770,9 +812,17 @@ def apply_picasa_import_batch(
             root_nk = os.path.normcase(os.path.normpath(str(plan.root_dir)))
             if plan.folder_ini_mtimes:
                 for k, v in plan.folder_ini_mtimes.items():
-                    chunk_mtimes[os.path.normcase(os.path.normpath(str(k)))] = int(v)
+                    nk_m = os.path.normcase(os.path.normpath(str(k)))
+                    chunk_mtimes[nk_m] = int(v)
+                    chunk_unresolved[nk_m] = int(
+                        plan.folder_unresolved_faces.get(nk_m, plan.unresolved_faces_count if len(plan.folder_ini_mtimes) == 1 else 0)
+                        or 0
+                    )
+                chunk_folders_count += len(plan.folder_ini_mtimes)
             else:
                 chunk_mtimes[root_nk] = 0
+                chunk_unresolved[root_nk] = int(plan.folder_unresolved_faces.get(root_nk, plan.unresolved_faces_count or 0) or 0)
+                chunk_folders_count += 1
             chunk_norm_keys.append(root_nk)
 
             if not plan.entries:
@@ -817,7 +867,7 @@ def apply_picasa_import_batch(
                             chunk_pending_faces.append((mid, face))
                     if import_albums and entry.album_tokens:
                         for tok in entry.album_tokens:
-                            alb_info = plan.albums.get(tok)
+                            alb_info = plan.albums.get(tok) or global_albums.get(tok)
                             cur_alb = chunk_album_media.get(tok)
                             if cur_alb is None:
                                 chunk_album_media[tok] = (alb_info, [mid])
@@ -855,10 +905,13 @@ def apply_picasa_import_batch(
 
                 face_inserts: list[tuple[int, int, float, float, float, float]] = []
                 for mid, face in chunk_pending_faces:
-                    name_low = face.person_name.lower()
+                    name_clean = str(face.person_name or "").strip()
+                    if not name_clean:
+                        continue
+                    name_low = name_clean.lower()
                     pid = people_cache.get(name_low)
                     if pid is None:
-                        cur = tx.execute("INSERT INTO people (name) VALUES (?);", (face.person_name,))
+                        cur = tx.execute("INSERT INTO people (name) VALUES (?);", (name_clean,))
                         pid = int(cur.lastrowid)
                         people_cache[name_low] = pid
 
@@ -902,7 +955,7 @@ def apply_picasa_import_batch(
                 repo.batch_update_favourite(uniq_stars, True)
             if star_mode in ("five_stars", "both"):
                 repo.set_rating(uniq_stars, 5)
-            stats["stars"] += len(chunk_star_ids)
+            stats["stars"] += len(uniq_stars)
 
         # 3. Captions
         if chunk_caption_updates:
@@ -941,8 +994,11 @@ def apply_picasa_import_batch(
 
         # 6. Persist imported mtimes immediately for this committed chunk
         if chunk_mtimes:
-            repo.mark_picasa_folders_imported_db(chunk_mtimes)
-        stats["folders_imported"] += len(chunk_norm_keys)
+            repo.mark_picasa_folders_imported_db(
+                chunk_mtimes,
+                unresolved_faces_by_folder=chunk_unresolved,
+            )
+        stats["folders_imported"] += max(1, chunk_folders_count)
 
         if chunk_committed_cb is not None:
             chunk_committed_cb(chunk_norm_keys)

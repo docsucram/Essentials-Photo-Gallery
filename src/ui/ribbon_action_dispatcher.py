@@ -523,9 +523,7 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
                     mw.scan_folder(d, include_subfolders=False)
                 mw.show_status_message(f"✓ Resized and saved {len(generated)} photo(s)", 4000)
     elif action_id == "open_options_edit":
-        from src.ui.options_dialog import OptionsDialog
-        dlg = OptionsDialog(engine=mw.engine, initial_tab="edit", parent=mw)
-        dlg.exec()
+        mw._open_settings_dialog(initial_tab="save")
     elif action_id == "toggle_nav_pane":
         new_vis = not mw.left_nav_dock.isVisible()
         mw.left_nav_dock.setVisible(new_vis)
@@ -533,8 +531,6 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
             mw.left_nav_dock.show()
             mw.resizeDocks([mw.left_nav_dock], [230], Qt.Horizontal)
         mw._sync_nav_pane_buttons(new_vis)
-    elif action_id == "toggle_immersive":
-        mw.toggle_immersive_viewer_mode()
     elif action_id == "show_tag_hierarchy":
         mw.open_tag_hierarchy_dialog()
     elif action_id in ("show_thumbnails_view", "show_grid_view"):
@@ -925,6 +921,11 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         if mw._is_active_lazy_view("_media_viewer") and getattr(mw.media_viewer, "current_is_video", False):
             from src.ui.video_trim_controller import toggle_video_trim_mode
             toggle_video_trim_mode(mw.media_viewer)
+        elif hasattr(mw, "grid_view") and hasattr(mw, "central_stack") and mw.central_stack.currentWidget() == mw.grid_view:
+            sel = mw.grid_view.selected_media_ids() if hasattr(mw.grid_view, "selected_media_ids") else []
+            if len(sel) == 1 and mw.open_single_viewer(int(sel[0])) and getattr(mw.media_viewer, "current_is_video", False):
+                from src.ui.video_trim_controller import toggle_video_trim_mode
+                toggle_video_trim_mode(mw.media_viewer)
     elif action_id == "save_video_frame":
         if mw._is_active_lazy_view("_media_viewer") and getattr(mw.media_viewer, "current_is_video", False):
             mw.media_viewer.save_current_video_frame()
@@ -952,3 +953,7 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
         mw.open_keyboard_shortcuts_dialog(0)
     elif action_id in ("about_photo_gallery", "about_app"):
         mw._open_about_dialog()
+    elif action_id == "report_bug":
+        from src.ui.bug_report_helper import open_bug_report
+
+        open_bug_report(mw)

@@ -102,8 +102,10 @@ def _is_away_from_home(
 
 def _format_date_range(start_ts: int, end_ts: int) -> tuple[str, bool]:
     """Return `(formatted_range, is_multi_day)` in UTC."""
-    d1 = datetime.datetime.fromtimestamp(start_ts, tz=datetime.timezone.utc)
-    d2 = datetime.datetime.fromtimestamp(end_ts, tz=datetime.timezone.utc)
+    from src.utils.runtime_helpers import EPOCH_UTC, safe_fromtimestamp
+
+    d1 = safe_fromtimestamp(start_ts, utc=True) or EPOCH_UTC
+    d2 = safe_fromtimestamp(end_ts, utc=True) or EPOCH_UTC
     if d1.date() == d2.date():
         return d1.strftime("%d %b %Y").lstrip("0"), False
     if d1.year == d2.year and d1.month == d2.month:

@@ -101,6 +101,7 @@ class FaceDetectionWorker(QRunnable):
         allow_model_download: bool = False,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self._face_engine = face_engine
         self.cancel_flag = cancel_flag
@@ -287,16 +288,22 @@ class FaceDetectionWorker(QRunnable):
         rejected_pairs = self.repo.get_rejected_face_pairs()
         total_faces_detected = 0
 
-        placeholders = ",".join("?" for _ in media_ids)
-        rows = conn.execute(
-            f"""
-            SELECT m.id, m.filename, m.orientation, f.path AS folder_path
-            FROM media m
-            JOIN folders f ON f.id = m.folder_id
-            WHERE m.id IN ({placeholders}) AND m.is_missing = 0 AND m.is_video = 0;
-            """,
-            list(media_ids),
-        ).fetchall()
+        media_id_list = list(media_ids)
+        rows = []
+        for i in range(0, len(media_id_list), 500):
+            chunk = media_id_list[i : i + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT m.id, m.filename, m.orientation, f.path AS folder_path
+                    FROM media m
+                    JOIN folders f ON f.id = m.folder_id
+                    WHERE m.id IN ({placeholders}) AND m.is_missing = 0 AND m.is_video = 0;
+                    """,
+                    chunk,
+                ).fetchall()
+            )
 
         for r in rows:
             if self._is_cancelled():
@@ -583,9 +590,11 @@ class FaceDetectionWorker(QRunnable):
             if compute_iou(u_box, d_box) >= 0.35:
                 to_delete.append(int(u_row["id"]))
         if to_delete:
-            placeholders = ",".join("?" for _ in to_delete)
             with self.engine.write_lock:
-                conn.execute(f"DELETE FROM media_people WHERE id IN ({placeholders});", to_delete)
+                for i in range(0, len(to_delete), 500):
+                    chunk = to_delete[i : i + 500]
+                    placeholders = ",".join("?" for _ in chunk)
+                    conn.execute(f"DELETE FROM media_people WHERE id IN ({placeholders});", chunk)
                 conn.commit()
             self.thumb_repo.invalidate_face_thumbnails(to_delete)
 

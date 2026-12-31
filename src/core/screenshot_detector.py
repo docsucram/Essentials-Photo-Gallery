@@ -10,6 +10,7 @@ neural model or image decoding overhead.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import re
 from typing import Any
 
 
@@ -238,6 +239,10 @@ DOC_SCREENSHOT_MODES: tuple[str, ...] = (
 )
 
 
+_SEMANTIC_DOC_CACHE_TS: dict[tuple[int, str], tuple[float, int, tuple[int, ...], tuple[int, ...]]] = {}
+_SEMANTIC_DOC_TTL_SEC = 5.0
+
+
 def get_semantic_doc_screenshot_split(
     sem_engine: Any,
     sem_repo: Any,
@@ -248,6 +253,8 @@ def get_semantic_doc_screenshot_split(
     Layer 3 optional CLIP boost returning separated `{"documents": set[int], "screenshots": set[int]}`
     sets when a semantic add-on is installed (empty sets when unavailable).
     """
+    import time
+
     empty: dict[str, set[int]] = {"documents": set(), "screenshots": set()}
     if sem_engine is None or sem_repo is None:
         return empty
@@ -262,6 +269,12 @@ def get_semantic_doc_screenshot_split(
         model_id = "mobileclip2_s2"
     thr = float(CLIP_DOC_SCREENSHOT_THRESHOLDS.get(model_id, 0.265))
 
+    ttl_key = (id(sem_repo), model_id)
+    now = time.monotonic()
+    ttl_hit = _SEMANTIC_DOC_CACHE_TS.get(ttl_key)
+    if ttl_hit is not None and (now - ttl_hit[0]) < _SEMANTIC_DOC_TTL_SEC:
+        return {"documents": set(ttl_hit[2]), "screenshots": set(ttl_hit[3])}
+
     try:
         indexed_cnt = int(sem_repo.count_indexed())
     except Exception:
@@ -270,6 +283,7 @@ def get_semantic_doc_screenshot_split(
     cache_key = (id(sem_repo), indexed_cnt, model_id)
     if indexed_cnt >= 0 and cache_key in _SEMANTIC_DOC_CACHE:
         doc_t, scr_t = _SEMANTIC_DOC_CACHE[cache_key]
+        _SEMANTIC_DOC_CACHE_TS[ttl_key] = (now, indexed_cnt, doc_t, scr_t)
         return {"documents": set(doc_t), "screenshots": set(scr_t)}
 
     try:
@@ -308,6 +322,9 @@ def get_semantic_doc_screenshot_split(
         if len(_SEMANTIC_DOC_CACHE) >= 8:
             _SEMANTIC_DOC_CACHE.clear()
         _SEMANTIC_DOC_CACHE[cache_key] = (doc_t, scr_t)
+        if len(_SEMANTIC_DOC_CACHE_TS) >= 8:
+            _SEMANTIC_DOC_CACHE_TS.clear()
+        _SEMANTIC_DOC_CACHE_TS[ttl_key] = (now, indexed_cnt, doc_t, scr_t)
     return {"documents": set(doc_t), "screenshots": set(scr_t)}
 
 
@@ -374,6 +391,8 @@ def screenshot_doc_sql_clause(
     extra_media_ids: Sequence[int] | None = None,
     doc_boost_ids: Sequence[int] | None = None,
     screenshot_boost_ids: Sequence[int] | None = None,
+    scr_folder_ids: Sequence[int] | None = None,
+    doc_folder_ids: Sequence[int] | None = None,
 ) -> str:
     """
     Returns a pure SQLite boolean expression matching screenshots, documents, or both,
@@ -436,54 +455,278 @@ def screenshot_doc_sql_clause(
     ocr_len = f"LENGTH(TRIM(COALESCE({a}.ocr_text, '')))"
     ocr_heavy = f"({no_cam_exif} AND {ocr_len} >= 100 AND ({no_faces} OR {ocr_len} >= 180))"
 
-    scr_folder = f"({no_cam_exif} AND {no_gps} AND {_folder_segment_sql_clause(a, SCREENSHOT_FOLDER_SEGMENTS)})"
-    doc_folder = f"({no_cam_exif} AND {no_gps} AND {_folder_segment_sql_clause(a, DOCUMENT_FOLDER_SEGMENTS)})"
+    if scr_folder_ids is not None:
+        s_ids = sorted({int(x) for x in scr_folder_ids if x is not None})
+        scr_folder = f"({no_cam_exif} AND {no_gps} AND {a}.folder_id IN ({','.join(str(x) for x in s_ids)}))" if s_ids else "0"
+    else:
+        scr_folder = f"({no_cam_exif} AND {no_gps} AND {_folder_segment_sql_clause(a, SCREENSHOT_FOLDER_SEGMENTS)})"
+
+    if doc_folder_ids is not None:
+        d_ids = sorted({int(x) for x in doc_folder_ids if x is not None})
+        doc_folder = f"({no_cam_exif} AND {no_gps} AND {a}.folder_id IN ({','.join(str(x) for x in d_ids)}))" if d_ids else "0"
+    else:
+        doc_folder = f"({no_cam_exif} AND {no_gps} AND {_folder_segment_sql_clause(a, DOCUMENT_FOLDER_SEGMENTS)})"
 
     pixel_id_union = _format_chunked_id_union(a, pixel_media_ids)
     doc_clip_union = _format_chunked_id_union(a, doc_boost_ids)
     scr_clip_union = _format_chunked_id_union(a, screenshot_boost_ids)
     extra_id_union = _format_chunked_id_union(a, extra_media_ids)
 
-    doc_excl = f"({doc_strong_fn}) OR ({clean_non_photo} AND ({doc_scan_fn}))"
-    scr_parts = [f"({scr_fn})", screen_fmt, scr_folder]
-    if pixel_id_union:
-        scr_parts.append(f"({clean_non_photo} AND ({pixel_id_union}) AND NOT ({doc_excl}))")
-    if scr_clip_union:
-        scr_parts.append(
-            f"(({scr_clip_union}) AND NOT ({doc_excl}))"
-            if not doc_clip_union
-            else f"(({scr_clip_union}) AND NOT ({doc_clip_union}) AND NOT ({doc_excl}))"
-        )
-    auto_scr = "(" + " OR ".join(scr_parts) + ")"
-
-    doc_parts = [
-        f"({doc_strong_fn})",
-        f"({clean_non_photo} AND ({doc_scan_fn}))",
-        ocr_heavy,
-        doc_folder,
-    ]
-    if pixel_id_union:
-        doc_parts.append(f"({clean_non_photo} AND ({pixel_id_union}))")
-    if doc_clip_union:
-        doc_parts.append(f"({doc_clip_union})")
-    if extra_id_union and not doc_clip_union and not scr_clip_union:
-        doc_parts.append(f"({extra_id_union})")
-    auto_doc = "((" + " OR ".join(doc_parts) + f") AND NOT {auto_scr})"
-
-    all_parts = [auto_scr] + doc_parts
-    if extra_id_union:
-        all_parts.append(f"({extra_id_union})")
-    auto_all = "(" + " OR ".join(all_parts) + ")"
-
-    if m_norm == "screenshots":
-        ov_expr = f"(COALESCE({a}.doc_override, -1) = 2 OR ({a}.doc_override IS NULL AND COALESCE(({auto_scr}), 0) = 1))"
-    elif m_norm == "documents":
-        ov_expr = f"(COALESCE({a}.doc_override, -1) = 1 OR ({a}.doc_override IS NULL AND COALESCE(({auto_doc}), 0) = 1))"
-    else:
+    if m_norm == "all":
+        # Non-duplicative union: avoids repeating doc_excl, clean_non_photo, and ID chunks
+        all_parts = [f"({scr_fn})", f"({doc_strong_fn})", screen_fmt, scr_folder, doc_folder, ocr_heavy, f"({clean_non_photo} AND ({doc_scan_fn}))"]
+        if pixel_id_union:
+            all_parts.append(f"({clean_non_photo} AND ({pixel_id_union}))")
+        if doc_clip_union:
+            all_parts.append(f"({doc_clip_union})")
+        if scr_clip_union:
+            all_parts.append(f"({scr_clip_union})")
+        if extra_id_union:
+            all_parts.append(f"({extra_id_union})")
+        auto_all = "(" + " OR ".join(all_parts) + ")"
         ov_expr = f"(COALESCE({a}.doc_override, -1) IN (1, 2) OR ({a}.doc_override IS NULL AND COALESCE(({auto_all}), 0) = 1))"
+    else:
+        doc_excl = f"({doc_strong_fn}) OR ({clean_non_photo} AND ({doc_scan_fn}))"
+        scr_parts = [f"({scr_fn})", screen_fmt, scr_folder]
+        if pixel_id_union:
+            scr_parts.append(f"({clean_non_photo} AND ({pixel_id_union}) AND NOT ({doc_excl}))")
+        if scr_clip_union:
+            scr_parts.append(
+                f"(({scr_clip_union}) AND NOT ({doc_excl}))"
+                if not doc_clip_union
+                else f"(({scr_clip_union}) AND NOT ({doc_clip_union}) AND NOT ({doc_excl}))"
+            )
+        auto_scr = "(" + " OR ".join(scr_parts) + ")"
+
+        if m_norm == "screenshots":
+            ov_expr = f"(COALESCE({a}.doc_override, -1) = 2 OR ({a}.doc_override IS NULL AND COALESCE(({auto_scr}), 0) = 1))"
+        else:
+            doc_parts = [
+                f"({doc_strong_fn})",
+                f"({clean_non_photo} AND ({doc_scan_fn}))",
+                ocr_heavy,
+                doc_folder,
+            ]
+            if pixel_id_union:
+                doc_parts.append(f"({clean_non_photo} AND ({pixel_id_union}))")
+            if doc_clip_union:
+                doc_parts.append(f"({doc_clip_union})")
+            if extra_id_union and not doc_clip_union and not scr_clip_union:
+                doc_parts.append(f"({extra_id_union})")
+            auto_doc = "((" + " OR ".join(doc_parts) + f") AND NOT {auto_scr})"
+            ov_expr = f"(COALESCE({a}.doc_override, -1) = 1 OR ({a}.doc_override IS NULL AND COALESCE(({auto_doc}), 0) = 1))"
 
     clause = f"(COALESCE({a}.is_video, 0) = 0 AND ({ov_expr}))"
     return clause if include else f"NOT COALESCE({clause}, 0)"
+
+
+_SCR_FN_RE = re.compile("|".join(re.escape(t) for t in SCREENSHOT_ONLY_FILENAME_TOKENS))
+_DOC_STRONG_FN_RE = re.compile("|".join(re.escape(t) for t in DOCUMENT_STRONG_FILENAME_TOKENS))
+_DOC_SCAN_FN_RE = re.compile("|".join(re.escape(t) for t in DOCUMENT_NO_EXIF_FILENAME_TOKENS))
+_SCANNER_EXIF_RE = re.compile("|".join(re.escape(t) for t in SCANNER_EXIF_TOKENS))
+_SCREEN_EXT_SET = frozenset(SCREEN_IMAGE_EXTS)
+_SCREEN_DIM_SET = frozenset(SCREEN_DIMENSIONS)
+
+
+def compute_doc_screenshot_ids(
+    conn: Any,
+    *,
+    mode: str = "all",
+    pixel_media_ids: Sequence[int] | None = None,
+    extra_media_ids: Sequence[int] | None = None,
+    doc_boost_ids: Sequence[int] | None = None,
+    screenshot_boost_ids: Sequence[int] | None = None,
+) -> frozenset[int]:
+    """
+    Single linear pass returning media IDs matching `mode` (`"all"`, `"documents"`, or
+    `"screenshots"`) with exact parity to `screenshot_doc_sql_clause(..., include=True)`.
+    Eliminates per-row correlated subqueries and chunked IN/json_each SQL loops.
+    """
+    m_norm = str(mode or "all").strip().lower()
+    if m_norm in ("docs_screenshots", "any", "hide_screenshots"):
+        m_norm = "all"
+    elif m_norm in ("document", "documents"):
+        m_norm = "documents"
+    elif m_norm in ("screenshot", "screenshots"):
+        m_norm = "screenshots"
+    else:
+        m_norm = "all"
+
+    scr_fids: set[int] = set()
+    doc_fids: set[int] = set()
+    for fid, fname, fpath in conn.execute("SELECT id, name, path FROM folders;").fetchall():
+        if _has_folder_segment(fname, fpath, SCREENSHOT_FOLDER_SEGMENTS):
+            scr_fids.add(int(fid))
+        if _has_folder_segment(fname, fpath, DOCUMENT_FOLDER_SEGMENTS):
+            doc_fids.add(int(fid))
+
+    face_mids = {
+        int(r[0])
+        for r in conn.execute(
+            "SELECT DISTINCT media_id FROM media_people WHERE COALESCE(state, 0) IN (0, 1);"
+        ).fetchall()
+    }
+    px_set = {int(x) for x in (pixel_media_ids or ()) if x is not None}
+    doc_boost_set = {int(x) for x in (doc_boost_ids or ()) if x is not None}
+    scr_boost_set = {int(x) for x in (screenshot_boost_ids or ()) if x is not None}
+    extra_set = {int(x) for x in (extra_media_ids or ()) if x is not None}
+    all_boost_set = doc_boost_set | scr_boost_set | extra_set
+
+    scr_fn_search = _SCR_FN_RE.search
+    doc_strong_search = _DOC_STRONG_FN_RE.search
+    doc_scan_search = _DOC_SCAN_FN_RE.search
+    scanner_search = _SCANNER_EXIF_RE.search
+    ext_set = _SCREEN_EXT_SET
+    dim_set = _SCREEN_DIM_SET
+    matched: set[int] = set()
+
+    rows = conn.execute(
+        "SELECT id, folder_id, filename, ext, width, height, exposure_time, f_number, iso, "
+        "focal_length, camera_make, camera_model, lat, lon, ocr_text, doc_override "
+        "FROM media WHERE COALESCE(is_video, 0) = 0 AND (doc_override IS NULL OR doc_override IN (1, 2));"
+    ).fetchall()
+
+    for (
+        mid, fid, fname, ext, w, h, exp_t, f_num, iso,
+        focal, make, model, lat, lon, ocr, ov,
+    ) in rows:
+        if m_norm == "all":
+            if ov in (1, 2):
+                matched.add(mid)
+                continue
+            if mid in all_boost_set:
+                matched.add(mid)
+                continue
+        elif m_norm == "screenshots":
+            if ov == 2:
+                matched.add(mid)
+                continue
+            if ov == 1:
+                continue
+        else:
+            if ov == 1:
+                matched.add(mid)
+                continue
+            if ov == 2:
+                continue
+
+        fn_l = (fname or "").lower()
+        has_scr_fn = bool(fn_l and scr_fn_search(fn_l))
+        has_doc_strong_fn = bool(fn_l and doc_strong_search(fn_l))
+
+        if m_norm == "all" and (has_scr_fn or has_doc_strong_fn):
+            matched.add(mid)
+            continue
+
+        # Compute camera EXIF / GPS / face flags lazily only when needed
+        no_cam_exif = False
+        no_gps = False
+        has_face = mid in face_mids
+        clean_non_photo = False
+        if w is not None:
+            has_exp = bool(exp_t and str(exp_t).strip())
+            if not has_exp:
+                if f_num not in (None, "") and float(f_num) > 0:
+                    has_exp = True
+                elif iso not in (None, "") and float(iso) > 0:
+                    has_exp = True
+                elif focal not in (None, "") and float(focal) > 0:
+                    has_exp = True
+            if not has_exp:
+                mk = (make or "").strip()
+                md = (model or "").strip()
+                if not (mk or md) or scanner_search(f"{mk} {md}".lower()):
+                    no_cam_exif = True
+                    no_gps = (lat is None and lon is None)
+                    clean_non_photo = no_cam_exif and no_gps and (not has_face)
+
+        if m_norm == "all":
+            if not no_cam_exif:
+                continue
+            ocr_len = len(ocr.strip()) if ocr else 0
+            if ocr_len >= 100 and (not has_face or ocr_len >= 180):
+                matched.add(mid)
+                continue
+            if not no_gps:
+                continue
+            if fid in scr_fids or fid in doc_fids:
+                matched.add(mid)
+                continue
+            if not has_face:
+                if mid in px_set:
+                    matched.add(mid)
+                    continue
+                if fn_l and doc_scan_search(fn_l):
+                    matched.add(mid)
+                    continue
+            ext_l = (ext or "").lstrip(".").lower()
+            if ext_l in ext_set:
+                wi = int(w or 0)
+                hi = int(h or 0)
+                if (not has_face and (wi, hi) in dim_set) or (320 <= wi <= 1600 and hi >= 640 and hi >= wi * 1.95):
+                    matched.add(mid)
+            continue
+
+        # Split modes ("documents" / "screenshots") matching screenshot_doc_sql_clause parity
+        doc_excl = has_doc_strong_fn or (clean_non_photo and bool(fn_l and doc_scan_search(fn_l)))
+        screen_fmt = False
+        if no_cam_exif and no_gps:
+            ext_l = (ext or "").lstrip(".").lower()
+            if ext_l in ext_set:
+                wi = int(w or 0)
+                hi = int(h or 0)
+                screen_fmt = (not has_face and (wi, hi) in dim_set) or (320 <= wi <= 1600 and hi >= 640 and hi >= wi * 1.95)
+        is_scr = (
+            has_scr_fn
+            or screen_fmt
+            or (no_cam_exif and no_gps and fid in scr_fids)
+            or (clean_non_photo and (mid in px_set) and not doc_excl)
+            or ((mid in scr_boost_set) and (mid not in doc_boost_set) and not doc_excl)
+        )
+        if m_norm == "screenshots":
+            if is_scr:
+                matched.add(mid)
+        else:
+            if is_scr:
+                continue
+            ocr_len = len(ocr.strip()) if ocr else 0
+            ocr_heavy = no_cam_exif and ocr_len >= 100 and (not has_face or ocr_len >= 180)
+            is_doc = (
+                has_doc_strong_fn
+                or (clean_non_photo and bool(fn_l and doc_scan_search(fn_l)))
+                or ocr_heavy
+                or (no_cam_exif and no_gps and fid in doc_fids)
+                or (clean_non_photo and (mid in px_set))
+                or (mid in doc_boost_set)
+                or (bool(extra_set) and not doc_boost_set and not scr_boost_set and (mid in extra_set))
+            )
+            if is_doc:
+                matched.add(mid)
+
+    return frozenset(matched)
+
+
+def compute_hidden_doc_screenshot_ids(
+    conn: Any,
+    *,
+    pixel_media_ids: Sequence[int] | None = None,
+    extra_media_ids: Sequence[int] | None = None,
+    doc_boost_ids: Sequence[int] | None = None,
+    screenshot_boost_ids: Sequence[int] | None = None,
+) -> frozenset[int]:
+    """
+    Single linear pass returning media IDs hidden by `hide_docs_screenshots=True`
+    with exact parity to `screenshot_doc_sql_clause(..., include=False, mode='all')`.
+    Eliminates per-row correlated subqueries and chunked IN/json_each SQL loops.
+    """
+    return compute_doc_screenshot_ids(
+        conn,
+        mode="all",
+        pixel_media_ids=pixel_media_ids,
+        extra_media_ids=extra_media_ids,
+        doc_boost_ids=doc_boost_ids,
+        screenshot_boost_ids=screenshot_boost_ids,
+    )
 
 
 def _read_field(obj: Any, name: str, default: Any = None) -> Any:
@@ -593,6 +836,9 @@ def should_bypass_hide_docs(
     Auto-suspend sticky `hide_docs_screenshots` at query time whenever the user is
     explicitly browsing a Docs/Screenshots filter, folder, Smart Album, or Document Subject.
     """
+    if bool(getattr(spec, "last_import_only", False)):
+        return True
+
     mt = str(getattr(spec, "media_type", "") or "").strip().lower()
     if mt in ("docs_screenshots", "documents", "screenshots"):
         return True

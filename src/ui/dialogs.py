@@ -355,6 +355,8 @@ class AppSettingsDialog(QDialog):
         self.purge_rescan_requested: bool = False
         self.fast_rematch_requested: bool = False
         self.rescan_ocr_requested: bool = False
+        self.rescan_unscanned_requested: bool = False
+        self._dl_signal_conns: list[tuple[Any, Any]] = []
         from src.core.originals_vault import get_originals_vault_dir, resolve_db_dir_from_repo
 
         self.originals_dir: str = originals_dir or str(
@@ -1336,6 +1338,14 @@ class AppSettingsDialog(QDialog):
         super().done(result)
 
     def _stop_background_probes(self) -> None:
+        conns = getattr(self, "_dl_signal_conns", None)
+        if conns:
+            for sig, slot in list(conns):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+            conns.clear()
         w = getattr(self, "_ai_probe_worker", None)
         if w is not None:
             try:
@@ -1409,7 +1419,10 @@ class AppSettingsDialog(QDialog):
             done = Signal(dict)
 
             def run(self) -> None:
-                self.done.emit(collect_fn())
+                try:
+                    self.done.emit(collect_fn())
+                except RuntimeError:
+                    pass
 
         worker = _AiProbeWorker(self)
         self._ai_probe_worker = worker
@@ -1582,29 +1595,45 @@ class AppSettingsDialog(QDialog):
         lbl_status.setText(getattr(worker, "last_status", "Downloading..."))
 
         def _on_prog(done: int, total: int) -> None:
-            if not self.isVisible():
-                return
-            pct = f"{int(min(99, (done * 100) // total))}%" if total > 0 else f"{done // (1024 * 1024)} MB"
-            lbl_status.setText(f"{getattr(worker, 'last_status', 'Downloading')} ({pct})")
+            try:
+                if not self.isVisible():
+                    return
+                pct = f"{int(min(99, (done * 100) // total))}%" if total > 0 else f"{done // (1024 * 1024)} MB"
+                lbl_status.setText(f"{getattr(worker, 'last_status', 'Downloading')} ({pct})")
+            except RuntimeError:
+                pass
 
         def _on_status(msg: str) -> None:
-            if self.isVisible():
-                lbl_status.setText(msg)
+            try:
+                if self.isVisible():
+                    lbl_status.setText(msg)
+            except RuntimeError:
+                pass
 
         def _on_done(ok: bool, cancelled: bool, err_msg: str) -> None:
-            setattr(self, attr, None)
-            if not self.isVisible():
-                return
-            self._refresh_ai_downloads_tab()
-            owner = self.parent().window() if self.parent() is not None else None
-            has_mw = owner is not None and hasattr(owner, "start_background_addon_download")
-            if not ok and not cancelled and not has_mw:
-                detail = f"\n\nDetails: {err_msg}" if err_msg else ""
-                QMessageBox.warning(self, "Download Failed", "Could not download add-on model files." + detail)
+            try:
+                setattr(self, attr, None)
+                if not self.isVisible():
+                    return
+                self._refresh_ai_downloads_tab()
+                owner = self.parent().window() if self.parent() is not None else None
+                has_mw = owner is not None and hasattr(owner, "start_background_addon_download")
+                if not ok and not cancelled and not has_mw:
+                    detail = f"\n\nDetails: {err_msg}" if err_msg else ""
+                    QMessageBox.warning(self, "Download Failed", "Could not download add-on model files." + detail)
+            except RuntimeError:
+                pass
 
         worker.progress.connect(_on_prog)
         worker.status_changed.connect(_on_status)
         worker.finished_result.connect(_on_done)
+        self._dl_signal_conns.extend(
+            [
+                (worker.progress, _on_prog),
+                (worker.status_changed, _on_status),
+                (worker.finished_result, _on_done),
+            ]
+        )
 
     def _start_or_cancel_opt_addon(
         self,
@@ -1625,6 +1654,7 @@ class AppSettingsDialog(QDialog):
             worker = owner.start_background_addon_download(addon_id)
         else:
             worker = AddonDownloadThread(addon_id, QApplication.instance())
+            worker.finished.connect(worker.deleteLater)
             worker.start()
         self._attach_addon_dl_thread(addon_id, worker, btn_dl, btn_uninst, lbl_status)
 
@@ -1712,31 +1742,47 @@ class AppSettingsDialog(QDialog):
         self.lbl_opt_semantic_status.setText(getattr(worker, "last_status", "Downloading MobileCLIP2-S2..."))
 
         def _on_prog(done: int, total: int) -> None:
-            if not self.isVisible():
-                return
-            pct = f"{int(min(99, (done * 100) // total))}%" if total > 0 else f"{done // (1024 * 1024)} MB"
-            self.lbl_opt_semantic_status.setText(f"{getattr(worker, 'last_status', 'Downloading')} ({pct})")
+            try:
+                if not self.isVisible():
+                    return
+                pct = f"{int(min(99, (done * 100) // total))}%" if total > 0 else f"{done // (1024 * 1024)} MB"
+                self.lbl_opt_semantic_status.setText(f"{getattr(worker, 'last_status', 'Downloading')} ({pct})")
+            except RuntimeError:
+                pass
 
         def _on_status(msg: str) -> None:
-            if self.isVisible():
-                self.lbl_opt_semantic_status.setText(msg)
+            try:
+                if self.isVisible():
+                    self.lbl_opt_semantic_status.setText(msg)
+            except RuntimeError:
+                pass
 
         def _on_done(ok: bool, cancelled: bool, err_msg: str) -> None:
-            self._opt_semantic_dl_thread = None
-            if not self.isVisible():
-                return
-            self._refresh_ai_downloads_tab()
-            owner = self.parent().window() if self.parent() is not None else None
-            has_mw = owner is not None and hasattr(owner, "start_background_semantic_download")
-            if ok and not has_mw:
-                self.semantic_addon_downloaded.emit()
-            elif not ok and not cancelled and not has_mw:
-                detail = f"\n\nDetails: {err_msg}" if err_msg else ""
-                QMessageBox.warning(self, "Download Failed", "Could not download MobileCLIP2-S2 models." + detail)
+            try:
+                self._opt_semantic_dl_thread = None
+                if not self.isVisible():
+                    return
+                self._refresh_ai_downloads_tab()
+                owner = self.parent().window() if self.parent() is not None else None
+                has_mw = owner is not None and hasattr(owner, "start_background_semantic_download")
+                if ok and not has_mw:
+                    self.semantic_addon_downloaded.emit()
+                elif not ok and not cancelled and not has_mw:
+                    detail = f"\n\nDetails: {err_msg}" if err_msg else ""
+                    QMessageBox.warning(self, "Download Failed", "Could not download MobileCLIP2-S2 models." + detail)
+            except RuntimeError:
+                pass
 
         worker.progress.connect(_on_prog)
         worker.status_changed.connect(_on_status)
         worker.finished_result.connect(_on_done)
+        self._dl_signal_conns.extend(
+            [
+                (worker.progress, _on_prog),
+                (worker.status_changed, _on_status),
+                (worker.finished_result, _on_done),
+            ]
+        )
 
     def _on_opt_semantic_download(self) -> None:
         from src.core.semantic_engine import get_semantic_addon_status
@@ -1757,6 +1803,7 @@ class AppSettingsDialog(QDialog):
             worker = owner.start_background_semantic_download(upgrading=upgrading)
         else:
             worker = SemanticDownloadThread(QApplication.instance(), upgrading=upgrading)
+            worker.finished.connect(worker.deleteLater)
             worker.start()
         self._attach_semantic_dl_thread(worker)
 
@@ -2511,7 +2558,10 @@ class UpdateAvailableDialog(QDialog):
                     progress_cb=lambda d, t: self.progress.emit(int(d), int(t)),
                     cancel_cb=lambda: cancelled["v"],
                 )
-                self.done.emit(p)
+                try:
+                    self.done.emit(p)
+                except RuntimeError:
+                    pass
 
         dl_w = _InstallerDlWorker(self)
 
@@ -3390,8 +3440,8 @@ class AboutDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("About Essentials Photo Gallery")
         self.setObjectName("AboutDialog")
-        self.resize(520, 340)
-        self.setMinimumSize(480, 310)
+        self.resize(520, 370)
+        self.setMinimumSize(480, 340)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
 
         from PySide6.QtWidgets import QTextBrowser
@@ -3522,25 +3572,42 @@ class AboutDialog(QDialog):
         self.lbl_update_status.setWordWrap(True)
         vbox.addWidget(self.lbl_update_status)
 
-        sec_btn_qss = button_qss("secondary", theme_name=tok.name, compact=True) if tok.is_dark else ""
+        sec_btn_qss = button_qss("secondary", theme_name=tok.name, compact=True)
+
+        support_box = QHBoxLayout()
+        support_box.setSpacing(6)
+        self.btn_report_bug = QPushButton("Report a Bug…", self)
+        self.btn_report_bug.setFixedHeight(26)
+        self.btn_report_bug.setToolTip("Open a pre-filled bug report on GitHub in your browser")
+        self.btn_report_bug.setStyleSheet(sec_btn_qss)
+        self.btn_report_bug.clicked.connect(self._on_report_bug)
+        support_box.addWidget(self.btn_report_bug)
+
+        self.btn_open_logs = QPushButton("Open Logs Folder", self)
+        self.btn_open_logs.setFixedHeight(26)
+        self.btn_open_logs.setToolTip("Open the local logs folder (crash.log, freeze_traces.log) in File Explorer")
+        self.btn_open_logs.setStyleSheet(sec_btn_qss)
+        self.btn_open_logs.clicked.connect(self._on_open_logs)
+        support_box.addWidget(self.btn_open_logs)
+        support_box.addStretch(1)
+        vbox.addLayout(support_box)
+
         btn_box = QHBoxLayout()
         self.btn_check_updates = QPushButton("Check for Updates...", self)
         self.btn_check_updates.setFixedHeight(26)
-        if sec_btn_qss:
-            self.btn_check_updates.setStyleSheet(sec_btn_qss)
+        self.btn_check_updates.setStyleSheet(sec_btn_qss)
         self.btn_check_updates.clicked.connect(self._on_check_updates)
         btn_box.addWidget(self.btn_check_updates)
 
         self.btn_toggle_notes = QPushButton("Release Notes ▾", self)
         self.btn_toggle_notes.setFixedHeight(26)
         self.btn_toggle_notes.setCheckable(True)
-        if sec_btn_qss:
-            self.btn_toggle_notes.setStyleSheet(sec_btn_qss)
+        self.btn_toggle_notes.setStyleSheet(sec_btn_qss)
         self.btn_toggle_notes.setVisible(bool(clean_notes))
         def _toggle_about_notes(checked: bool) -> None:
             self._about_notes_wrap.setVisible(checked)
             self.btn_toggle_notes.setText("Hide Notes ▴" if checked else "Release Notes ▾")
-            self.resize(560 if checked else 520, 540 if checked else 340)
+            self.resize(560 if checked else 520, 560 if checked else 370)
         self.btn_toggle_notes.toggled.connect(_toggle_about_notes)
         btn_box.addWidget(self.btn_toggle_notes)
 
@@ -3599,6 +3666,16 @@ class AboutDialog(QDialog):
             """
         )
 
+    def _on_report_bug(self) -> None:
+        from src.ui.bug_report_helper import open_bug_report
+
+        open_bug_report(self.parentWidget() or self)
+
+    def _on_open_logs(self) -> None:
+        from src.ui.bug_report_helper import open_logs_folder
+
+        open_logs_folder()
+
     def _on_check_updates(self) -> None:
         if self._update_thread is not None and self._update_thread.isRunning():
             return
@@ -3613,7 +3690,10 @@ class AboutDialog(QDialog):
                     info = fetch_latest_release()
                     self.result_ready.emit(True, info, "")
                 except Exception as exc:
-                    self.result_ready.emit(False, None, str(exc))
+                    try:
+                        self.result_ready.emit(False, None, str(exc))
+                    except RuntimeError:
+                        pass
 
         self.btn_check_updates.setEnabled(False)
         self.lbl_update_status.setText("Checking GitHub Releases for updates...")

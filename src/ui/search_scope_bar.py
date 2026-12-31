@@ -428,6 +428,7 @@ class SearchScopeBar(QFrame):
     rating_clear_requested = Signal()
     flagged_clear_requested = Signal()
     favourites_clear_requested = Signal()
+    last_import_clear_requested = Signal()
     best_shots_clear_requested = Signal()
     best_shots_density_changed = Signal(str)
     best_shots_save_album_requested = Signal()
@@ -1288,6 +1289,11 @@ class SearchScopeBar(QFrame):
             chip.remove_clicked.connect(self.favourites_clear_requested.emit)
             self.chips_layout.addWidget(chip)
 
+        if filter_state.get("last_import_only"):
+            chip = FilterChip("Last Import", self.chips_widget, dark_mode=self._dark_mode)
+            chip.remove_clicked.connect(self.last_import_clear_requested.emit)
+            self.chips_layout.addWidget(chip)
+
         if filter_state.get("best_shots_only"):
             chip = FilterChip("✨ Best shots", self.chips_widget, dark_mode=self._dark_mode)
             chip.remove_clicked.connect(self.best_shots_clear_requested.emit)
@@ -1686,9 +1692,26 @@ class SearchScopeBar(QFrame):
         if hasattr(self, "btn_quick_filter"):
             self._rebuild_quick_filter_menu()
 
+    def set_media_subtype_presence_provider(self, cb: Any) -> None:
+        self._media_subtype_presence_provider = cb
+
     def _rebuild_quick_filter_menu(self) -> None:
-        menu = QMenu(self.btn_quick_filter)
-        menu.setFont(QFont("Segoe UI", 9))
+        if not hasattr(self, "_quick_filter_menu"):
+            self._quick_filter_menu = QMenu(self.btn_quick_filter)
+            self._quick_filter_menu.setFont(QFont("Segoe UI", 9))
+            self._quick_filter_menu.setToolTipsVisible(True)
+            self._quick_filter_menu.aboutToShow.connect(lambda: self._populate_quick_filter_menu(use_provider=True))
+            self.btn_quick_filter.setMenu(self._quick_filter_menu)
+        self._populate_quick_filter_menu(use_provider=False)
+
+    def _populate_quick_filter_menu(self, *, use_provider: bool = False) -> None:
+        from src.ui.ribbon_menus_helper import apply_filter_action_state, populate_media_type_section
+        from src.ui.theme_tokens import menu_stylesheet
+
+        theme = getattr(self, "_theme_name", "dark" if self._dark_mode else "wlpg_aero")
+        menu = self._quick_filter_menu
+        menu.clear()
+        menu.setStyleSheet(menu_stylesheet(theme_name=theme))
         hdr = menu.addAction("Filter")
         hdr.setEnabled(False)
         grp = QActionGroup(menu)
@@ -1696,41 +1719,43 @@ class SearchScopeBar(QFrame):
 
         def _add(target_menu: QMenu, label: str, key: str, icon_name: str | None = None) -> None:
             act = target_menu.addAction(label)
-            if icon_name:
-                act.setIcon(make_wlpg_icon(icon_name, 16))
-            act.setCheckable(True)
-            act.setChecked(self._quick_filter_key == key)
+            apply_filter_action_state(act, self._quick_filter_key == key, theme, icon_name=icon_name)
             grp.addAction(act)
             act.triggered.connect(lambda _c=False, k=key: self.quick_filter_selected.emit(k))
 
         _add(menu, "All", "all", "layout_grid")
         _add(menu, "Favourites", "favourites", "favourite")
-        _add(menu, "Best shots (Highlights)", "best_shots", "favourite")
+        _add(menu, "Best shots (Highlights)", "best_shots", "best_shots")
         flagged_sub = menu.addMenu(make_wlpg_icon("flag", 16), "Flagged")
         flagged_sub.setFont(QFont("Segoe UI", 9))
+        flagged_sub.setStyleSheet(menu_stylesheet(theme_name=theme))
         _add(flagged_sub, "Picked", "flag_picked", "flag")
         _add(flagged_sub, "Rejected", "flag_rejected", "flag")
         menu.addSeparator()
-        _add(menu, "Images Only", "image", "pictures_library")
-        _add(menu, "Videos Only", "video", "videos_library")
-        _add(menu, "RAW Only", "raw", "camera")
-        _add(menu, "HDR Only", "hdr", "media_type")
-        docs_sub = menu.addMenu(make_wlpg_icon("text_search", 16), "Docs && Screenshots")
-        docs_sub.setFont(QFont("Segoe UI", 9))
-        _add(docs_sub, "All Docs && Screenshots", "docs_screenshots", "text_search")
-        _add(docs_sub, "Documents && Receipts", "documents", "text_search")
-        _add(docs_sub, "Screenshots", "screenshots", "text_search")
-        menu.addSeparator()
-        act_hide = menu.addAction(make_wlpg_icon("pictures_library", 16), "Hide Docs && Screenshots")
-        act_hide.setCheckable(True)
-        act_hide.setChecked(bool(getattr(self, "_hide_docs_screenshots", False)))
-        act_hide.toggled.connect(self.hide_docs_toggled.emit)
 
-        submenus = [flagged_sub, docs_sub]
+        prov = getattr(self, "_media_subtype_presence_provider", None)
+        pres = (prov() or {}) if (use_provider and callable(prov)) else (getattr(self, "_cached_subtype_presence", None) or {})
+        if use_provider and callable(prov):
+            self._cached_subtype_presence = dict(pres)
+
+        mt_submenus = populate_media_type_section(
+            menu,
+            self.quick_filter_selected.emit,
+            active_media_type=self._quick_filter_key,
+            subtype_presence=pres,
+            on_toggle_hide=self.hide_docs_toggled.emit,
+            hide_checked=bool(getattr(self, "_hide_docs_screenshots", False)),
+            theme_name=theme,
+            action_group=grp,
+            include_all=False,
+        )
+
+        submenus = [flagged_sub, *mt_submenus]
         if getattr(self, "_quick_subjects", None):
             menu.addSeparator()
             subj_sub = menu.addMenu(make_wlpg_icon("subjects", 16), "Subjects")
             subj_sub.setFont(QFont("Segoe UI", 9))
+            subj_sub.setStyleSheet(menu_stylesheet(theme_name=theme))
             s_ico = make_wlpg_icon("subjects", 16)
             for skey, slabel in self._quick_subjects:
                 cnt = self._quick_subject_counts.get(skey)
@@ -1744,7 +1769,6 @@ class SearchScopeBar(QFrame):
             act_cust.triggered.connect(self.customize_subjects_requested.emit)
             submenus.append(subj_sub)
         menu._submenus = submenus
-        self.btn_quick_filter.setMenu(menu)
 
     def set_ai_relevance_available(self, available: bool) -> None:
         val = bool(available)
@@ -1834,10 +1858,11 @@ class SearchScopeBar(QFrame):
             "best_shots": "Best shots",
             "flag_picked": "Picked",
             "flag_rejected": "Rejected",
-            "image": "Images",
+            "image": "Photos",
             "video": "Videos",
             "raw": "RAW",
-            "hdr": "HDR",
+            "motion": "Motion",
+            "hdr": "Ultra HDR",
             "docs_screenshots": "Docs && Screenshots",
             "documents": "Documents",
             "screenshots": "Screenshots",

@@ -443,6 +443,34 @@ def activate_builtin_smart_album(mw: Any, key: str) -> None:
     elif norm == "unflagged":
         mw._on_nav_smart_flag_selected(0)
         target_type, target_payload = "smart_flag", 0
+    elif norm == "last_import":
+        mw._favourites_only = False
+        if hasattr(mw, "_clear_scope_for_builtin_smart_album"):
+            mw._clear_scope_for_builtin_smart_album()
+        mw._active_last_import = True
+        nav = getattr(mw, "left_nav_dock", None)
+        if nav is not None and hasattr(nav, "refresh_albums_only") and getattr(mw, "catalog_repo", None) is not None:
+            has_li_node = False
+            root_smart = getattr(nav, "root_smart_albums", None)
+            if root_smart is not None:
+                from src.ui.left_nav_dock import _NODE_TYPE_ROLE
+                for i in range(root_smart.childCount()):
+                    if root_smart.child(i).data(0, _NODE_TYPE_ROLE) == "smart_last_import":
+                        has_li_node = True
+                        break
+            if not has_li_node:
+                nav.refresh_albums_only(mw.catalog_repo)
+        if hasattr(mw, "_update_scope_bar_visibility"):
+            mw._update_scope_bar_visibility()
+        if hasattr(mw, "rebuild_and_run_query"):
+            mw.rebuild_and_run_query()
+        if not getattr(mw, "_is_navigating_history", False) and hasattr(mw, "_push_nav_state"):
+            nav_st = dict(nav.current_filter_state()) if (nav is not None and hasattr(nav, "current_filter_state")) else {}
+            nav_st["last_import_only"] = True
+            mw._push_nav_state({"view": "grid", "filter": nav_st, "last_import_only": True})
+        if hasattr(mw, "show_grid_view"):
+            mw.show_grid_view()
+        target_type, target_payload = "smart_last_import", "last_import"
     elif norm == "recently_added":
         import json as _json
         repo = getattr(mw, "catalog_repo", None)
@@ -593,6 +621,9 @@ def _resolve_album_media_and_title(mw: Any, album_kind: str, album_ident: Any) -
         elif key == "picked":
             spec_kwargs["flag_filter"] = 1
             album_title = "Picked"
+        elif key == "last_import":
+            spec_kwargs["last_import_only"] = True
+            album_title = "Last Import"
         elif key == "recently_added":
             album_title = "Recently Added"
             sid = _find_smart_album_id_by_name(repo, "Recently Added")

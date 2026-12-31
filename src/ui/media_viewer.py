@@ -295,6 +295,7 @@ class SingleMediaViewer(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
 
         self.current_media_id: int | None = None
+        self._saved_recipe_available: bool = False
         self.current_file_path: Path | None = None
         self.current_is_video: bool = False
         self.master_pil_image: Image.Image | None = None

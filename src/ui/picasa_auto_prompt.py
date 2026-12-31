@@ -1,10 +1,9 @@
 """
-Non-blocking, coalesced Picasa `.picasa.ini` folder scan & import prompt controller.
+Non-blocking, unified Google Picasa discovery banner and coalesced async importer.
 
-Coalesces multiple newly discovered unimported `.picasa.ini` folders during a scan
-with a short settle debounce so the user is never interrupted by repeated
-folder-by-folder popups, and honours the persistent `picasa/auto_import_policy`
-setting (`"ask"`, `"auto"`, `"never"`).
+Routes both startup library discovery and newly scanned/watched folders into one
+shared, non-modal, `ThemeTokens`-styled top banner above the Gallery grid and
+honours the persistent `picasa/auto_import_policy` setting (`"ask"`, `"auto"`, `"never"`).
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -38,10 +38,20 @@ PICASA_POLICY_NEVER = "never"
 _VALID_PICASA_POLICIES = {PICASA_POLICY_ASK, PICASA_POLICY_AUTO, PICASA_POLICY_NEVER}
 
 
+def _plural(n: int, singular: str, plural_form: str | None = None) -> str:
+    val = int(n)
+    word = singular if val == 1 else (plural_form or f"{singular}s")
+    return f"{val:,} {word}"
+
+
 def _picasa_folder_digest(folder_path: str | Path) -> str:
     """Return a compact stable digest for a normalized folder path."""
     norm = os.path.normcase(os.path.normpath(str(folder_path)))
     return hashlib.blake2b(norm.encode("utf-8", errors="surrogateescape"), digest_size=6).hexdigest()
+
+
+def _norm_folder(folder_path: str | Path) -> str:
+    return os.path.normcase(os.path.normpath(str(folder_path)))
 
 
 def _load_dismissed_banner_mtimes() -> dict[str, int]:
@@ -124,6 +134,61 @@ def _elide_folder_label(path: Path, max_chars: int = 58) -> str:
     return f"{text[:head_len]}…\\{name}"
 
 
+def _summarize_batches(batches: list[tuple[Path, str, Any]]) -> dict[str, Any]:
+    """Aggregate folder, face, album, star, and unresolved counts across discovery batches."""
+    total_folders = sum(max(1, int(getattr(p, "ini_files", 1) or 1)) for _, _, p in batches)
+    named_faces = sum(int(getattr(p, "faces_count", 0) or 0) for _, _, p in batches)
+    albums = sum(len(getattr(p, "albums", {}) or {}) for _, _, p in batches)
+    stars = sum(int(getattr(p, "stars_count", 0) or 0) for _, _, p in batches)
+    unresolved = sum(int(getattr(p, "unresolved_faces_count", 0) or 0) for _, _, p in batches)
+    missing_xml = any(getattr(p, "contacts_xml_path", None) is None for _, _, p in batches)
+    return {
+        "folders": total_folders,
+        "named_faces": named_faces,
+        "albums": albums,
+        "stars": stars,
+        "unresolved_faces": unresolved,
+        "missing_xml": missing_xml,
+    }
+
+
+def _format_banner_text(summary: dict[str, Any]) -> str:
+    """Format the concise plain-English discovery banner message."""
+    folders = int(summary.get("folders", 0) or 0)
+    named_faces = int(summary.get("named_faces", 0) or 0)
+    albums = int(summary.get("albums", 0) or 0)
+    stars = int(summary.get("stars", 0) or 0)
+
+    parts: list[str] = []
+    if named_faces > 0:
+        parts.append(_plural(named_faces, "face"))
+    if albums > 0:
+        parts.append(_plural(albums, "album"))
+    if stars > 0:
+        parts.append(f"{stars:,} starred")
+
+    msg = f"Google Picasa metadata found in {_plural(folders, 'folder')}"
+    if parts:
+        msg += f" · {', '.join(parts)}"
+    return msg
+
+
+def _extract_folder_mtimes(batches: list[tuple[Path, str, Any]]) -> dict[str, int]:
+    """Extract `{norm_folder_path: ini_mtime}` across all plans in `batches`."""
+    out: dict[str, int] = {}
+    for rp, norm, plan in batches:
+        mtimes = getattr(plan, "folder_ini_mtimes", None)
+        if isinstance(mtimes, dict) and mtimes:
+            for k, v in mtimes.items():
+                try:
+                    out[_norm_folder(k)] = int(v)
+                except (TypeError, ValueError):
+                    out[_norm_folder(k)] = 0
+        else:
+            out[norm or _norm_folder(rp)] = 0
+    return out
+
+
 class _FnRunnable(QRunnable):
     def __init__(self, fn: Any, done_sig: Any) -> None:
         super().__init__()
@@ -144,7 +209,7 @@ class _FnRunnable(QRunnable):
 
 
 class PicasaAutoPromptDialog(QDialog):
-    """Coalesced summary prompt for newly discovered unimported Picasa folders."""
+    """Legacy manual summary dialog kept for compatibility; automatic discovery uses the top banner."""
 
     def __init__(
         self,
@@ -184,9 +249,9 @@ class PicasaAutoPromptDialog(QDialog):
 
         if total_folders == 1:
             rp0 = self._batches[0][0]
-            headline = f"Found Google Picasa metadata for {total_photos} photo(s) in '{rp0.name}'"
+            headline = f"Found Google Picasa metadata for {_plural(total_photos, 'photo')} in '{rp0.name}'"
         else:
-            headline = f"Found Google Picasa metadata in {total_folders} folders ({total_photos} photo(s))"
+            headline = f"Found Google Picasa metadata in {_plural(total_folders, 'folder')} ({_plural(total_photos, 'photo')})"
 
         self.lbl_title = QLabel(headline, self)
         self.lbl_title.setWordWrap(True)
@@ -196,7 +261,6 @@ class PicasaAutoPromptDialog(QDialog):
         )
         vbox.addWidget(self.lbl_title)
 
-        # Summary card: folder preview + detected metadata breakdown
         summary_card = QFrame(self)
         summary_card.setObjectName("PicasaSummaryCard")
         card_lay = QVBoxLayout(summary_card)
@@ -205,7 +269,7 @@ class PicasaAutoPromptDialog(QDialog):
 
         preview_lines = [f"• {_elide_folder_label(rp)}" for rp, _, _ in self._batches[:4]]
         if total_folders > 4:
-            preview_lines.append(f"• …and {total_folders - 4} more folder(s)")
+            preview_lines.append(f"• …and {_plural(total_folders - 4, 'more folder')}")
         self.lbl_folders = QLabel("\n".join(preview_lines), summary_card)
         self.lbl_folders.setWordWrap(True)
         self.lbl_folders.setStyleSheet(
@@ -215,15 +279,15 @@ class PicasaAutoPromptDialog(QDialog):
 
         parts: list[str] = []
         if stars:
-            parts.append(f"{stars} starred")
+            parts.append(f"{stars:,} starred")
         if captions:
-            parts.append(f"{captions} captions")
+            parts.append(_plural(captions, "caption"))
         if tags:
-            parts.append(f"{tags} tags")
+            parts.append(_plural(tags, "tag"))
         if faces:
-            parts.append(f"{faces} face regions")
+            parts.append(_plural(faces, "named face"))
         if albums:
-            parts.append(f"{albums} album(s)")
+            parts.append(_plural(albums, "album"))
         detail_line = ", ".join(parts) if parts else "metadata entries"
 
         self.lbl_details = QLabel(f"Includes: {detail_line}.", summary_card)
@@ -235,14 +299,10 @@ class PicasaAutoPromptDialog(QDialog):
 
         self.lbl_unresolved_note: QLabel | None = None
         if unresolved_faces > 0:
-            xml_reason = (
-                "because contacts.xml was not found "
-                if missing_xml
-                else "from contacts.xml "
-            )
+            xml_reason = "because contacts.xml was not found " if missing_xml else "from contacts.xml "
             self.lbl_unresolved_note = QLabel(
-                f"Note: {unresolved_faces} face box(es) could not be matched to names {xml_reason}"
-                "— use Review Folders… or Import Picasa Metadata… to locate it.",
+                f"Note: {_plural(unresolved_faces, 'face tag')} will be skipped {xml_reason}"
+                "— use Review… to locate contacts.xml.",
                 summary_card,
             )
             self.lbl_unresolved_note.setWordWrap(True)
@@ -254,10 +314,6 @@ class PicasaAutoPromptDialog(QDialog):
         vbox.addWidget(summary_card)
 
         self.chk_remember = QCheckBox("Remember this choice", self)
-        self.chk_remember.setToolTip(
-            "When checked with Import All, future Picasa folders import automatically. "
-            "When checked with Not Now, automatic prompts are turned off (change anytime in Options → Import)."
-        )
         vbox.addWidget(self.chk_remember)
 
         btn_row = QHBoxLayout()
@@ -267,7 +323,6 @@ class PicasaAutoPromptDialog(QDialog):
         self.btn_review.setStyleSheet(button_qss("secondary", theme_name=tok.name))
         self.btn_review.clicked.connect(lambda: self._finish("review"))
         btn_row.addWidget(self.btn_review)
-
         btn_row.addStretch(1)
 
         self.btn_not_now = QPushButton("Not Now", self)
@@ -312,8 +367,20 @@ class PicasaAutoPromptDialog(QDialog):
             pass
 
 
+def _get_or_create_banner_ctrl(win: Any) -> PicasaLibraryBannerController:
+    ctrl = getattr(win, "_picasa_library_banner_ctrl", None)
+    if ctrl is None:
+        ctrl = PicasaLibraryBannerController(win)
+        setattr(win, "_picasa_library_banner_ctrl", ctrl)
+    return ctrl
+
+
 class PicasaAutoPromptController(QObject):
-    """Deduplicated, coalescing async scanner and importer for newly watched Picasa folders."""
+    """Deduplicated, coalescing async scanner for newly watched/scanned Picasa folders.
+
+    Never pops a blocking modal dialog; routes discoveries into the single shared
+    non-modal top banner above the Gallery grid (or imports quietly under `"auto"`).
+    """
 
     _scan_done = Signal(str, str, object, object)        # root_path, norm, plan, err
     _import_done = Signal(int, object, object, object)   # folder_count, imported_dirs, stats, err
@@ -324,8 +391,6 @@ class PicasaAutoPromptController(QObject):
         self._inflight_roots: set[str] = set()
         self._active_workers: set[QRunnable] = set()
         self._pending_discoveries: dict[str, tuple[Path, str, Any]] = {}
-        self._deferred_discoveries: dict[str, tuple[Path, list[Path] | None]] = {}
-        self._prompt_open: bool = False
         self._debounce_ms: int = 1200
 
         self._coalesce_timer = QTimer(self)
@@ -336,13 +401,40 @@ class PicasaAutoPromptController(QObject):
         self._import_done.connect(self._on_import_done, Qt.ConnectionType.QueuedConnection)
 
     def _start_worker(self, fn: Any, done_sig: Any) -> None:
-        w = _FnRunnable(fn, lambda res, err, ref=None: None)
+        w = _FnRunnable(fn, lambda _r, _e: None)
+
         def _wrapped(res: Any, err: Any) -> None:
             self._active_workers.discard(w)
             done_sig(res, err)
+
         w._done_sig = _wrapped
         self._active_workers.add(w)
         QThreadPool.globalInstance().start(w)
+
+    def maybe_prompt_folders(self, folders: list[str | Path]) -> None:
+        """Coalesced entry point for watcher deltas — checks only folders containing a Picasa INI."""
+        if getattr(self._win, "_is_shutting_down", False) or not folders:
+            return
+        if get_picasa_auto_import_policy() == PICASA_POLICY_NEVER:
+            return
+        from src.core.picasa_importer import find_folder_picasa_ini
+
+        ini_dirs: list[Path] = []
+        seen: set[str] = set()
+        for raw in folders:
+            if not raw:
+                continue
+            p = Path(raw)
+            norm = _norm_folder(p)
+            if norm in seen:
+                continue
+            seen.add(norm)
+            if find_folder_picasa_ini(p) is not None:
+                ini_dirs.append(p)
+        if not ini_dirs:
+            return
+        root_anchor = ini_dirs[0]
+        self.maybe_prompt(root_anchor, discovered_dirs=ini_dirs)
 
     def maybe_prompt(
         self,
@@ -354,27 +446,12 @@ class PicasaAutoPromptController(QObject):
             return
         if get_picasa_auto_import_policy() == PICASA_POLICY_NEVER:
             return
-        if self._prompt_open:
-            try:
-                rp = Path(root_path)
-                norm = os.path.normcase(os.path.normpath(str(rp)))
-                self._deferred_discoveries[norm] = (rp, list(discovered_dirs) if discovered_dirs else None)
-            except Exception:
-                pass
-            return
         try:
             rp = Path(root_path)
             if not rp.is_dir():
                 return
-            norm = os.path.normcase(os.path.normpath(str(rp)))
+            norm = _norm_folder(rp)
             if norm in self._inflight_roots or norm in self._pending_discoveries:
-                return
-            if norm in _load_prompted_roots():
-                return
-            from src.ui.picasa_import_dialog import get_imported_picasa_folders
-
-            repo_ref = getattr(self._win, "catalog_repo", None)
-            if norm in get_imported_picasa_folders(repo=repo_ref):
                 return
             self._inflight_roots.add(norm)
         except Exception:
@@ -382,34 +459,109 @@ class PicasaAutoPromptController(QObject):
             return
 
         dirs_snapshot = list(discovered_dirs) if discovered_dirs else None
+        engine = getattr(self._win, "engine", None)
+        fallback_repo = getattr(self._win, "catalog_repo", None)
+
+        def _should_skip_folder(d_norm: str, ini_mtime: int, state_by_norm: dict[str, dict[str, Any]]) -> bool:
+            st_row = state_by_norm.get(d_norm)
+            if st_row is None:
+                return False
+            prev_imp = st_row.get("picasa_imported_mtime")
+            prev_dis = st_row.get("picasa_dismissed_mtime")
+            if prev_imp is not None and ini_mtime <= int(prev_imp):
+                return True
+            if prev_dis is not None and ini_mtime <= int(prev_dis):
+                return True
+            return False
 
         def _scan() -> Any:
             from src.core.picasa_importer import (
                 PicasaImportPlan,
                 find_picasa_contacts_xml,
                 parse_picasa_contacts_xml,
+                plan_has_importable_metadata,
                 scan_picasa_tree,
             )
+            from src.db.repository import CatalogRepository
 
-            if dirs_snapshot is None:
-                return scan_picasa_tree(rp)
-            xml_path = find_picasa_contacts_xml(root_dir=rp)
-            contacts = parse_picasa_contacts_xml(xml_path) if xml_path is not None else {}
-            merged = PicasaImportPlan(root_dir=rp, contacts_xml_path=xml_path)
-            for d in dirs_snapshot:
-                sub = scan_picasa_tree(d, include_subfolders=False, preloaded_contacts=contacts)
-                merged.ini_files += sub.ini_files
-                merged.entries.extend(sub.entries)
-                merged.albums.update(sub.albums)
-                merged.unresolved_faces_count += sub.unresolved_faces_count
-                merged.folder_ini_mtimes.update(sub.folder_ini_mtimes)
-            return merged
+            cancel_fn = lambda: bool(getattr(self._win, "_is_shutting_down", False))
+            repo = CatalogRepository(engine) if engine is not None else fallback_repo
+            state_by_norm: dict[str, dict[str, Any]] = {}
+            try:
+                if repo is not None and hasattr(repo, "get_folders_with_picasa_state"):
+                    try:
+                        for row in repo.get_folders_with_picasa_state():
+                            state_by_norm[_norm_folder(row["path"])] = row
+                    except Exception:
+                        pass
+
+                if dirs_snapshot is None:
+                    raw_plan = scan_picasa_tree(rp, cancel_check=cancel_fn)
+                    if not plan_has_importable_metadata(raw_plan):
+                        return None
+                    kept_mtimes: dict[str, int] = {}
+                    for k, v in raw_plan.folder_ini_mtimes.items():
+                        nk = _norm_folder(k)
+                        if not _should_skip_folder(nk, int(v or 0), state_by_norm):
+                            kept_mtimes[nk] = int(v or 0)
+                    if not kept_mtimes:
+                        return None
+                    if len(kept_mtimes) == len(raw_plan.folder_ini_mtimes):
+                        return raw_plan
+                    filtered = PicasaImportPlan(
+                        root_dir=rp,
+                        contacts_xml_path=raw_plan.contacts_xml_path,
+                        ini_files=len(kept_mtimes),
+                        albums=dict(raw_plan.albums),
+                        folder_ini_mtimes=kept_mtimes,
+                        folder_unresolved_faces={
+                            k: raw_plan.folder_unresolved_faces.get(k, 0) for k in kept_mtimes
+                        },
+                    )
+                    filtered.entries = [
+                        e for e in raw_plan.entries if _norm_folder(e.folder_path) in kept_mtimes
+                    ]
+                    filtered.unresolved_faces_count = sum(filtered.folder_unresolved_faces.values())
+                    return filtered if plan_has_importable_metadata(filtered) else None
+
+                xml_path = find_picasa_contacts_xml(root_dir=rp)
+                contacts = parse_picasa_contacts_xml(xml_path) if xml_path is not None else {}
+                merged = PicasaImportPlan(root_dir=rp, contacts_xml_path=xml_path)
+                for d in dirs_snapshot:
+                    if cancel_fn():
+                        break
+                    sub = scan_picasa_tree(
+                        d,
+                        include_subfolders=False,
+                        preloaded_contacts=contacts,
+                        cancel_check=cancel_fn,
+                    )
+                    if not plan_has_importable_metadata(sub):
+                        continue
+                    d_norm = _norm_folder(d)
+                    ini_mtime = int(sub.folder_ini_mtimes.get(d_norm, 0) or 0)
+                    if _should_skip_folder(d_norm, ini_mtime, state_by_norm):
+                        continue
+                    merged.ini_files += sub.ini_files
+                    merged.entries.extend(sub.entries)
+                    merged.albums.update(sub.albums)
+                    merged.unresolved_faces_count += sub.unresolved_faces_count
+                    merged.folder_ini_mtimes.update(sub.folder_ini_mtimes)
+                    merged.folder_unresolved_faces.update(sub.folder_unresolved_faces)
+                return merged if plan_has_importable_metadata(merged) else None
+            finally:
+                if engine is not None:
+                    engine.close_thread_connections()
 
         rp_str = str(rp)
-        self._start_worker(
-            _scan,
-            lambda plan, err, s=rp_str, n=norm: self._scan_done.emit(s, n, plan, err),
-        )
+
+        def _emit_scan(plan: Any, err: Any, s: str = rp_str, n: str = norm) -> None:
+            try:
+                self._scan_done.emit(s, n, plan, err)
+            except RuntimeError:
+                pass
+
+        self._start_worker(_scan, _emit_scan)
 
     @Slot(str, str, object, object)
     def _on_scan_done(
@@ -420,16 +572,19 @@ class PicasaAutoPromptController(QObject):
         err: Any,
     ) -> None:
         self._inflight_roots.discard(norm)
-
-        rp = Path(rp_str)
         if err or plan is None or getattr(self._win, "_is_shutting_down", False):
             return
-        if getattr(plan, "ini_files", 0) == 0 or not getattr(plan, "entries", None):
+        from src.core.picasa_importer import plan_has_importable_metadata
+
+        if getattr(plan, "ini_files", 0) == 0:
             return
-        if norm in _load_prompted_roots():
+        if not hasattr(plan, "unresolved_faces_count"):
+            if not getattr(plan, "entries", None):
+                return
+        elif not plan_has_importable_metadata(plan):
             return
 
-        self._pending_discoveries[norm] = (rp, norm, plan)
+        self._pending_discoveries[norm] = (Path(rp_str), norm, plan)
         self._coalesce_timer.start(max(0, int(self._debounce_ms)))
 
     @Slot()
@@ -437,7 +592,7 @@ class PicasaAutoPromptController(QObject):
         if getattr(self._win, "_is_shutting_down", False):
             self._pending_discoveries.clear()
             return
-        if self._inflight_roots or self._prompt_open:
+        if self._inflight_roots:
             if self._pending_discoveries:
                 self._coalesce_timer.start(min(300, max(50, int(self._debounce_ms))))
             return
@@ -451,41 +606,12 @@ class PicasaAutoPromptController(QObject):
         if policy == PICASA_POLICY_NEVER:
             return
 
-        norms = [norm for _, norm, _ in batch]
         if policy == PICASA_POLICY_AUTO:
-            _record_prompted_roots(norms)
             self._start_async_batch_import(batch, auto_mode=True)
             return
 
-        self._prompt_open = True
-        try:
-            dlg = PicasaAutoPromptDialog(
-                batch,
-                theme_name=str(getattr(self._win, "current_theme", "wlpg_aero") or "wlpg_aero"),
-                parent=self._win if isinstance(self._win, QWidget) else None,
-            )
-            dlg.exec()
-            _record_prompted_roots(norms)
-
-            if dlg.choice == "import":
-                if dlg.remember_choice:
-                    set_picasa_auto_import_policy(PICASA_POLICY_AUTO)
-                self._start_async_batch_import(batch, auto_mode=False)
-            elif dlg.choice == "review":
-                if hasattr(self._win, "open_picasa_folders_dialog"):
-                    self._win.open_picasa_folders_dialog()
-            else:
-                if dlg.remember_choice:
-                    set_picasa_auto_import_policy(PICASA_POLICY_NEVER)
-        except Exception:
-            logger.debug("Picasa coalesced prompt failed", exc_info=True)
-        finally:
-            self._prompt_open = False
-            if self._deferred_discoveries and not getattr(self._win, "_is_shutting_down", False):
-                deferred = list(self._deferred_discoveries.values())
-                self._deferred_discoveries.clear()
-                for d_rp, d_dirs in deferred:
-                    self.maybe_prompt(d_rp, discovered_dirs=d_dirs)
+        banner_ctrl = _get_or_create_banner_ctrl(self._win)
+        banner_ctrl.present_batch(batch)
 
     def _start_async_batch_import(
         self,
@@ -495,52 +621,37 @@ class PicasaAutoPromptController(QObject):
     ) -> None:
         folder_count = len(batch)
         if hasattr(self._win, "show_status_message"):
-            if folder_count == 1:
-                self._win.show_status_message(
-                    f"Importing Picasa metadata from '{batch[0][0].name}'...",
-                    4000,
-                )
-            else:
-                self._win.show_status_message(
-                    f"Importing Picasa metadata from {folder_count} folders...",
-                    4000,
-                )
+            self._win.show_status_message(
+                f"Importing Picasa metadata from {_plural(folder_count, 'folder')}...",
+                4000,
+            )
 
         engine = getattr(self._win, "engine", None)
         fallback_repo = getattr(self._win, "catalog_repo", None)
+        plans = [p for _, _, p in batch if p is not None]
 
-        def _apply() -> tuple[set[Path], dict[str, int]]:
-            from src.core.picasa_importer import apply_picasa_import
+        def _apply() -> tuple[dict[str, int], dict[str, int]]:
+            from src.core.picasa_importer import apply_picasa_import_batch
             from src.db.repository import CatalogRepository
 
-            totals: dict[str, int] = {
-                "matched": 0,
-                "stars": 0,
-                "tags": 0,
-                "faces": 0,
-                "albums": 0,
-            }
-            imported_dirs: set[Path] = set()
             repo = CatalogRepository(engine) if engine is not None else fallback_repo
             try:
-                for rp, _, plan in batch:
-                    st = apply_picasa_import(repo, plan)
-                    for k in totals:
-                        totals[k] += int(st.get(k, 0) or 0)
-                    imported_dirs.update(e.folder_path for e in getattr(plan, "entries", []) or [])
-                    imported_dirs.add(rp)
-                return imported_dirs, totals
+                totals = apply_picasa_import_batch(repo, plans)
+                return _extract_folder_mtimes(batch), totals
             finally:
                 if engine is not None:
                     engine.close_thread_connections()
 
         def _emit_res(res: Any, err: Any) -> None:
-            if err or not isinstance(res, tuple):
-                self._import_done.emit(folder_count, None, {"auto_mode": auto_mode}, err)
-                return
-            dirs, totals = res
-            totals["auto_mode"] = 1 if auto_mode else 0
-            self._import_done.emit(folder_count, dirs, totals, None)
+            try:
+                if err or not isinstance(res, tuple):
+                    self._import_done.emit(folder_count, None, {"auto_mode": auto_mode}, err)
+                    return
+                mtimes, totals = res
+                totals["auto_mode"] = 1 if auto_mode else 0
+                self._import_done.emit(folder_count, mtimes, totals, None)
+            except RuntimeError:
+                pass
 
         self._start_worker(_apply, _emit_res)
 
@@ -548,17 +659,12 @@ class PicasaAutoPromptController(QObject):
     def _on_import_done(
         self,
         folder_count: int,
-        imported_dirs: Any,
+        imported_mtimes: Any,
         stats: Any,
         err: Any,
     ) -> None:
         if err or not isinstance(stats, dict) or getattr(self._win, "_is_shutting_down", False):
             return
-        from src.ui.picasa_import_dialog import mark_picasa_folders_imported
-
-        if imported_dirs:
-            repo_ref = getattr(self._win, "catalog_repo", None)
-            mark_picasa_folders_imported(imported_dirs, repo=repo_ref)
         if int(stats.get("faces", 0) or 0) > 0 and hasattr(self._win, "_start_async_avatar_backfill"):
             self._win._start_async_avatar_backfill()
         if hasattr(self._win, "refresh_navigation_and_autocomplete"):
@@ -566,58 +672,107 @@ class PicasaAutoPromptController(QObject):
         if hasattr(self._win, "rebuild_and_run_query"):
             self._win.rebuild_and_run_query()
         if hasattr(self._win, "show_status_message"):
-            if stats.get("auto_mode"):
-                self._win.show_status_message(
-                    f"✓ Auto-imported Picasa metadata from {folder_count} folder(s)",
-                    6000,
-                )
-            else:
-                self._win.show_status_message(
-                    f"✓ Picasa import: {stats['matched']} matched "
-                    f"({stats['stars']} ♥, {stats['tags']} tags, {stats['faces']} faces, {stats['albums']} albums)",
-                    6000,
-                )
+            n_done = max(folder_count, int(stats.get("folders_imported", 0) or 0))
+            self._win.show_status_message(
+                f"✓ Imported Picasa metadata from {_plural(n_done, 'folder')}",
+                6000,
+            )
 
 
 class PicasaLibraryBannerController(QObject):
-    """Lightweight stat-only post-startup check that shows a quiet banner when library folders have pending Picasa INI metadata."""
+    """Single shared non-modal top banner for both startup and newly discovered Picasa folders."""
 
-    _check_done = Signal(int, object, object)  # pending_count, pending_mtimes, err
+    _check_done = Signal(object, object)                # list[(Path, norm, plan)], err
+    _import_done = Signal(int, object, object)          # folder_count, stats, err
 
     def __init__(self, win: Any) -> None:
         super().__init__(win if isinstance(win, QObject) else None)
         self._win = win
-        self._dismissed: bool = False
+        self._session_suppressed: bool = False
+        self._pending_reveal: bool = False
+        self._batches: list[tuple[Path, str, Any]] = []
         self._last_pending_mtimes: dict[str, int] = {}
         self._banner: QFrame | None = None
+        self._toolbar: Any = None
+        self._stack_hooked: bool = False
         self._active_workers: set[QRunnable] = set()
         self._check_done.connect(self._on_check_done, Qt.ConnectionType.QueuedConnection)
+        self._import_done.connect(self._on_import_done, Qt.ConnectionType.QueuedConnection)
+
+    def _is_gallery_grid_visible(self) -> bool:
+        win = self._win
+        stack = getattr(win, "central_stack", None)
+        grid = getattr(win, "grid_view", None)
+        if stack is None or grid is None:
+            return True
+        if stack.currentWidget() is not grid:
+            return False
+        return True
+
+    def _ensure_stack_hook(self) -> None:
+        if self._stack_hooked:
+            return
+        stack = getattr(self._win, "central_stack", None)
+        if stack is not None and hasattr(stack, "currentChanged"):
+            try:
+                stack.currentChanged.connect(self._on_stack_changed)
+                self._stack_hooked = True
+            except Exception:
+                pass
+
+    @Slot(int)
+    def _on_stack_changed(self, _index: int) -> None:
+        if self._is_gallery_grid_visible():
+            if self._pending_reveal and not self._session_suppressed and self._batches:
+                self._pending_reveal = False
+                self._render_banner()
+        elif self._banner is not None and self._banner.isVisible():
+            self._hide_banner()
+            self._pending_reveal = True
+        elif not self._session_suppressed and self._batches:
+            self._pending_reveal = True
+
+    def apply_theme_mode(self, theme_name: str) -> None:
+        """Re-style the banner and dismiss menu when the application theme changes."""
+        if self._banner is None:
+            return
+        self._ensure_banner_widgets(theme_name_override=theme_name)
 
     def schedule_check(self) -> None:
-        if self._dismissed or "PYTEST_CURRENT_TEST" in os.environ or getattr(self._win, "_is_shutting_down", False):
+        if self._session_suppressed or "PYTEST_CURRENT_TEST" in os.environ or getattr(self._win, "_is_shutting_down", False):
             return
-        if get_picasa_auto_import_policy() != PICASA_POLICY_ASK:
+        policy = get_picasa_auto_import_policy()
+        if policy == PICASA_POLICY_NEVER:
             return
         self.start_check()
 
     def start_check(self) -> None:
-        if self._dismissed or getattr(self._win, "_is_shutting_down", False):
+        if getattr(self._win, "_is_shutting_down", False):
+            return
+        if get_picasa_auto_import_policy() == PICASA_POLICY_NEVER:
             return
         engine = getattr(self._win, "engine", None)
         fallback_repo = getattr(self._win, "catalog_repo", None)
         if engine is None and fallback_repo is None:
             return
 
-        dismissed_snapshot = _load_dismissed_banner_mtimes()
+        dismissed_legacy = _load_dismissed_banner_mtimes()
 
-        def _stat_scan() -> tuple[int, dict[str, int]]:
-            from src.core.picasa_importer import find_folder_picasa_ini
+        def _stat_scan() -> list[tuple[Path, str, Any]]:
+            from src.core.picasa_importer import (
+                find_folder_picasa_ini,
+                find_picasa_contacts_xml,
+                parse_picasa_contacts_xml,
+                plan_has_importable_metadata,
+                scan_picasa_ini_file,
+            )
             from src.db.repository import CatalogRepository
             from src.utils.paths import is_cloud_only_file
 
             repo = CatalogRepository(engine) if engine is not None else fallback_repo
-            pending = 0
-            pending_mtimes: dict[str, int] = {}
+            resolved_xml = find_picasa_contacts_xml()
+            preloaded = parse_picasa_contacts_xml(resolved_xml) if resolved_xml is not None else {}
+            found_batches: list[tuple[Path, str, Any]] = []
             try:
                 for f in repo.get_folders_with_picasa_state():
                     if getattr(self._win, "_is_shutting_down", False):
@@ -630,21 +785,45 @@ class PicasaLibraryBannerController(QObject):
                         cur_m = int(ini_p.stat().st_mtime)
                     except (OSError, TypeError, ValueError):
                         continue
-                    raw_prev = f.get("picasa_imported_mtime")
-                    if raw_prev is not None:
+                    norm_key = _norm_folder(fpath)
+                    raw_imp = f.get("picasa_imported_mtime")
+                    prev_unresolved = int(f.get("picasa_unresolved_faces") or 0)
+                    is_recovery_candidate = False
+                    if raw_imp is not None:
                         try:
-                            prev_m = int(raw_prev)
-                            if cur_m <= prev_m:
-                                continue
+                            prev_imp = int(raw_imp)
+                            if cur_m <= prev_imp:
+                                if prev_unresolved > 0 and resolved_xml is not None:
+                                    is_recovery_candidate = True
+                                else:
+                                    continue
                         except (TypeError, ValueError):
                             continue
-                    digest = _picasa_folder_digest(fpath)
-                    prev_dismissed = dismissed_snapshot.get(digest)
-                    if prev_dismissed is not None and cur_m <= prev_dismissed:
+                    raw_dis = f.get("picasa_dismissed_mtime")
+                    if raw_dis is not None and not is_recovery_candidate:
+                        try:
+                            if cur_m <= int(raw_dis):
+                                continue
+                        except (TypeError, ValueError):
+                            pass
+                    else:
+                        digest = _picasa_folder_digest(fpath)
+                        prev_legacy = dismissed_legacy.get(digest)
+                        if prev_legacy is not None and cur_m <= prev_legacy and not is_recovery_candidate:
+                            continue
+
+                    plan = scan_picasa_ini_file(
+                        fpath,
+                        contacts_xml_path=resolved_xml,
+                        preloaded_contacts=preloaded,
+                    )
+                    if not plan_has_importable_metadata(plan):
                         continue
-                    pending += 1
-                    pending_mtimes[digest] = cur_m
-                return pending, pending_mtimes
+                    if is_recovery_candidate and plan is not None:
+                        if not (plan.unresolved_faces_count < prev_unresolved):
+                            continue
+                    found_batches.append((fpath, norm_key, plan))
+                return found_batches
             finally:
                 if engine is not None:
                     engine.close_thread_connections()
@@ -654,11 +833,10 @@ class PicasaLibraryBannerController(QObject):
         def _wrapped(res: Any, err: Any) -> None:
             self._active_workers.discard(w)
             try:
-                if err is None and isinstance(res, tuple) and len(res) == 2:
-                    count, mtimes = res
-                    self._check_done.emit(int(count or 0), mtimes, None)
+                if err is None and isinstance(res, list):
+                    self._check_done.emit(res, None)
                 else:
-                    self._check_done.emit(0, {}, err)
+                    self._check_done.emit([], err)
             except RuntimeError:
                 pass
 
@@ -666,47 +844,96 @@ class PicasaLibraryBannerController(QObject):
         self._active_workers.add(w)
         QThreadPool.globalInstance().start(w)
 
-    @Slot(int, object, object)
-    def _on_check_done(self, pending_count: int, pending_mtimes: Any, err: Any) -> None:
-        if isinstance(pending_mtimes, dict):
-            self._last_pending_mtimes = dict(pending_mtimes)
-        if err or pending_count <= 0 or self._dismissed or getattr(self._win, "_is_shutting_down", False):
+    @Slot(object, object)
+    def _on_check_done(self, found_batches: Any, err: Any) -> None:
+        if err or not isinstance(found_batches, list) or not found_batches:
             return
-        self.show_banner(pending_count)
+        if getattr(self._win, "_is_shutting_down", False):
+            return
+        policy = get_picasa_auto_import_policy()
+        if policy == PICASA_POLICY_NEVER:
+            return
+        if policy == PICASA_POLICY_AUTO:
+            self._batches = list(found_batches)
+            self._run_import_all()
+            return
+        self.present_batch(found_batches)
+
+    def present_batch(self, batches: list[tuple[Path, str, Any]]) -> None:
+        """Coalesce newly discovered folders into the single top banner."""
+        if not batches or getattr(self._win, "_is_shutting_down", False):
+            return
+        if get_picasa_auto_import_policy() == PICASA_POLICY_NEVER:
+            return
+        if self._session_suppressed:
+            return
+
+        by_norm: dict[str, tuple[Path, str, Any]] = {n: item for item in self._batches for n in (item[1],)}
+        for rp, norm, plan in batches:
+            by_norm[norm] = (rp, norm, plan)
+        self._batches = list(by_norm.values())
+        self._last_pending_mtimes = _extract_folder_mtimes(self._batches)
+
+        self._ensure_stack_hook()
+        if not self._is_gallery_grid_visible():
+            self._pending_reveal = True
+            return
+        self._pending_reveal = False
+        self._render_banner()
 
     def show_banner(self, pending_count: int) -> None:
-        from src.ui.theme_tokens import button_qss, get_theme_tokens
+        """Lightweight compatibility helper for direct banner rendering."""
+        if self._batches:
+            self._render_banner()
+            return
+        summary = {"folders": max(1, int(pending_count or 0)), "named_faces": 0, "albums": 0, "stars": 0, "unresolved_faces": 0, "missing_xml": False}
+        self._render_banner(override_text=_format_banner_text(summary))
+
+    def _ensure_banner_widgets(self, *, theme_name_override: str | None = None) -> QFrame:
+        from src.ui.theme_tokens import button_qss, get_theme_tokens, menu_stylesheet
 
         win = self._win
-        tok = get_theme_tokens(str(getattr(win, "current_theme", "wlpg_aero") or "wlpg_aero"))
+        tok = get_theme_tokens(str(theme_name_override or getattr(win, "current_theme", "wlpg_aero") or "wlpg_aero"))
 
         if self._banner is None:
             banner = QFrame(win if isinstance(win, QWidget) else None)
             banner.setObjectName("PicasaDiscoveryBanner")
             lay = QHBoxLayout(banner)
             lay.setContentsMargins(14, 7, 10, 7)
-            lay.setSpacing(10)
+            lay.setSpacing(8)
 
             lbl = QLabel("", banner)
             lbl.setObjectName("PicasaDiscoveryBannerLabel")
             lbl.setWordWrap(False)
             lay.addWidget(lbl, 1)
 
-            btn_review = QPushButton("Review & Import…", banner)
+            btn_import_all = QPushButton("Import All", banner)
+            btn_import_all.setObjectName("PicasaBannerImportAllBtn")
+            btn_import_all.clicked.connect(self._on_import_all_clicked)
+            lay.addWidget(btn_import_all)
+
+            btn_review = QPushButton("Review…", banner)
+            btn_review.setObjectName("PicasaBannerReviewBtn")
             btn_review.clicked.connect(self._on_review_clicked)
             lay.addWidget(btn_review)
 
             btn_dismiss = QPushButton("Dismiss", banner)
-            btn_dismiss.clicked.connect(self.dismiss)
+            btn_dismiss.setObjectName("PicasaBannerDismissBtn")
+            dismiss_menu = QMenu(btn_dismiss)
+            act_dismiss_folders = dismiss_menu.addAction("Dismiss these folders")
+            act_dismiss_folders.triggered.connect(self.dismiss)
+            act_never = dismiss_menu.addAction("Don't ask again")
+            act_never.triggered.connect(self.dont_ask_again)
+            btn_dismiss.setMenu(dismiss_menu)
             lay.addWidget(btn_dismiss)
 
             banner._lbl = lbl  # type: ignore[attr-defined]
+            banner._btn_import_all = btn_import_all  # type: ignore[attr-defined]
             banner._btn_review = btn_review  # type: ignore[attr-defined]
             banner._btn_dismiss = btn_dismiss  # type: ignore[attr-defined]
+            banner._dismiss_menu = dismiss_menu  # type: ignore[attr-defined]
             self._banner = banner
 
-            # Mount as a quiet non-movable bar at the top of the Gallery window
-            self._toolbar: Any = None
             if hasattr(win, "addToolBar") and isinstance(win, QWidget):
                 from PySide6.QtWidgets import QToolBar
 
@@ -733,40 +960,140 @@ class PicasaLibraryBannerController(QObject):
                             pass
 
         banner = self._banner
-        word = "folder" if pending_count == 1 else "folders"
-        banner._lbl.setText(f"Found Google Picasa metadata in {pending_count:,} library {word}")  # type: ignore[attr-defined]
         banner.setStyleSheet(
             f"QFrame#PicasaDiscoveryBanner {{ background-color: {tok.bg_card}; "
             f"border-bottom: 1px solid {tok.border_subtle}; border-top: 1px solid {tok.border_subtle}; }}"
             f"QLabel#PicasaDiscoveryBannerLabel {{ color: {tok.text_primary}; background: transparent; font-size: 9pt; }}"
         )
-        banner._btn_review.setStyleSheet(button_qss("primary", theme_name=tok.name, compact=True))  # type: ignore[attr-defined]
+        banner._btn_import_all.setStyleSheet(button_qss("primary", theme_name=tok.name, compact=True))  # type: ignore[attr-defined]
+        banner._btn_review.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))  # type: ignore[attr-defined]
         banner._btn_dismiss.setStyleSheet(button_qss("secondary", theme_name=tok.name, compact=True))  # type: ignore[attr-defined]
+        banner._dismiss_menu.setStyleSheet(menu_stylesheet(theme_name=tok.name))  # type: ignore[attr-defined]
+        return banner
+
+    def _render_banner(self, override_text: str | None = None) -> None:
+        banner = self._ensure_banner_widgets()
+        text = override_text if override_text is not None else _format_banner_text(_summarize_batches(self._batches))
+        banner._lbl.setText(text)  # type: ignore[attr-defined]
         banner.setVisible(True)
-        if getattr(self, "_toolbar", None) is not None:
+        if self._toolbar is not None:
             self._toolbar.setVisible(True)
 
     def _hide_banner(self) -> None:
-        self._dismissed = True
-        if getattr(self, "_toolbar", None) is not None:
+        self._pending_reveal = False
+        if self._toolbar is not None:
             self._toolbar.setVisible(False)
         if self._banner is not None:
             self._banner.setVisible(False)
 
+    def _on_import_all_clicked(self) -> None:
+        summary = _summarize_batches(self._batches)
+        if summary["missing_xml"] and (
+            (summary["unresolved_faces"] > summary["named_faces"])
+            or (summary["unresolved_faces"] > 0 and summary["named_faces"] == 0)
+        ):
+            self._on_review_clicked()
+            return
+        self._run_import_all()
+
+    def _run_import_all(self) -> None:
+        if not self._batches:
+            self._hide_banner()
+            return
+        folder_count = _summarize_batches(self._batches)["folders"]
+        plans = [p for _, _, p in self._batches if p is not None]
+        self._batches.clear()
+        self._last_pending_mtimes.clear()
+        self._hide_banner()
+        if hasattr(self._win, "show_status_message"):
+            self._win.show_status_message(
+                f"Importing Picasa metadata from {_plural(folder_count, 'folder')}...",
+                4000,
+            )
+
+        engine = getattr(self._win, "engine", None)
+        fallback_repo = getattr(self._win, "catalog_repo", None)
+
+        def _work() -> dict[str, int]:
+            from src.core.picasa_importer import apply_picasa_import_batch
+            from src.db.repository import CatalogRepository
+
+            repo = CatalogRepository(engine) if engine is not None else fallback_repo
+            try:
+                return apply_picasa_import_batch(repo, plans)
+            finally:
+                if engine is not None:
+                    engine.close_thread_connections()
+
+        w = _FnRunnable(_work, lambda _r, _e: None)
+
+        def _wrapped(res: Any, err: Any) -> None:
+            self._active_workers.discard(w)
+            try:
+                self._import_done.emit(folder_count, res if err is None else None, err)
+            except RuntimeError:
+                pass
+
+        w._done_sig = _wrapped
+        self._active_workers.add(w)
+        QThreadPool.globalInstance().start(w)
+
+    @Slot(int, object, object)
+    def _on_import_done(self, folder_count: int, stats: Any, err: Any) -> None:
+        if err or not isinstance(stats, dict) or getattr(self._win, "_is_shutting_down", False):
+            return
+        if int(stats.get("faces", 0) or 0) > 0 and hasattr(self._win, "_start_async_avatar_backfill"):
+            self._win._start_async_avatar_backfill()
+        if hasattr(self._win, "refresh_navigation_and_autocomplete"):
+            self._win.refresh_navigation_and_autocomplete()
+        if hasattr(self._win, "rebuild_and_run_query"):
+            self._win.rebuild_and_run_query()
+        if hasattr(self._win, "show_status_message"):
+            n_done = max(folder_count, int(stats.get("folders_imported", 0) or 0))
+            self._win.show_status_message(
+                f"✓ Imported Picasa metadata from {_plural(n_done, 'folder')}",
+                6000,
+            )
+
     def _on_review_clicked(self) -> None:
         self._hide_banner()
+        did_import = False
         if hasattr(self._win, "open_picasa_folders_dialog"):
-            self._win.open_picasa_folders_dialog()
+            did_import = bool(self._win.open_picasa_folders_dialog(pending_only=True))
+        if not did_import:
+            self._session_suppressed = True
+        else:
+            self._batches.clear()
+            self._last_pending_mtimes.clear()
 
     def dismiss(self) -> None:
-        if self._last_pending_mtimes:
-            dismissed = _load_dismissed_banner_mtimes()
-            changed = False
-            for digest, mtime in self._last_pending_mtimes.items():
-                if dismissed.get(digest, -1) < mtime:
-                    dismissed[digest] = mtime
-                    changed = True
-            if changed:
-                _save_dismissed_banner_mtimes(dismissed)
+        """Persist `picasa_dismissed_mtime = ini_mtime` for current folders and hide the banner."""
+        mtimes = dict(self._last_pending_mtimes) or _extract_folder_mtimes(self._batches)
+        if mtimes:
+            repo = getattr(self._win, "catalog_repo", None)
+            if repo is not None and hasattr(repo, "mark_picasa_folders_dismissed_db"):
+                try:
+                    repo.mark_picasa_folders_dismissed_db(mtimes)
+                except Exception:
+                    logger.debug("Failed to persist dismissed Picasa mtimes to DB", exc_info=True)
+            else:
+                dismissed = _load_dismissed_banner_mtimes()
+                changed = False
+                for path_key, mtime in mtimes.items():
+                    digest = _picasa_folder_digest(path_key)
+                    if dismissed.get(digest, -1) < mtime:
+                        dismissed[digest] = mtime
+                        changed = True
+                if changed:
+                    _save_dismissed_banner_mtimes(dismissed)
+        self._batches.clear()
+        self._last_pending_mtimes.clear()
         self._hide_banner()
 
+    def dont_ask_again(self) -> None:
+        """Persist `picasa/auto_import_policy = "never"` and hide the banner."""
+        set_picasa_auto_import_policy(PICASA_POLICY_NEVER)
+        self._batches.clear()
+        self._last_pending_mtimes.clear()
+        self._session_suppressed = True
+        self._hide_banner()

@@ -1534,22 +1534,25 @@ class DuplicateDetectionEngine:
             return {}
         try:
             conn = self.catalog_repo.engine.catalog_conn()
-            placeholders = ",".join("?" for _ in media_ids)
-            rows = conn.execute(
-                f"""
-                SELECT media_id, rect_x, rect_y, rect_w, rect_h
-                FROM media_people
-                WHERE media_id IN ({placeholders})
-                  AND state >= 0
-                  AND rect_w > 0.01 AND rect_h > 0.01
-                """,
-                [int(m) for m in media_ids],
-            ).fetchall()
+            id_list = [int(m) for m in media_ids]
             out: dict[int, list[tuple[float, float, float, float]]] = {}
-            for r in rows:
-                out.setdefault(int(r["media_id"]), []).append(
-                    (float(r["rect_x"]), float(r["rect_y"]), float(r["rect_w"]), float(r["rect_h"]))
-                )
+            for i in range(0, len(id_list), 500):
+                chunk = id_list[i : i + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""
+                    SELECT media_id, rect_x, rect_y, rect_w, rect_h
+                    FROM media_people
+                    WHERE media_id IN ({placeholders})
+                      AND state >= 0
+                      AND rect_w > 0.01 AND rect_h > 0.01
+                    """,
+                    chunk,
+                ).fetchall()
+                for r in rows:
+                    out.setdefault(int(r["media_id"]), []).append(
+                        (float(r["rect_x"]), float(r["rect_y"]), float(r["rect_w"]), float(r["rect_h"]))
+                    )
             return out
         except Exception:
             return {}

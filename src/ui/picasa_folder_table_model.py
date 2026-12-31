@@ -132,6 +132,7 @@ class PicasaFolderTableModel(QAbstractTableModel):
         self._visible_indices: list[int] = []
         self._key_to_all_idx: dict[str, int] = {}
         self._pending_only: bool = False
+        self._filter_text: str = ""
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
         if parent.isValid():
@@ -254,12 +255,25 @@ class PicasaFolderTableModel(QAbstractTableModel):
         self.endResetModel()
 
     def _rebuild_visible_indices(self) -> None:
-        if self._pending_only:
-            self._visible_indices = [
-                i for i, e in enumerate(self._all_entries) if e.status != STATUS_IMPORTED
-            ]
-        else:
+        q = self._filter_text
+        if not self._pending_only and not q:
             self._visible_indices = list(range(len(self._all_entries)))
+            return
+        self._visible_indices = [
+            i
+            for i, e in enumerate(self._all_entries)
+            if (not self._pending_only or e.status != STATUS_IMPORTED)
+            and (not q or q in e.display_name.lower() or q in str(e.folder_path).lower())
+        ]
+
+    def set_filter_text(self, text: str) -> None:
+        norm = str(text or "").strip().lower()
+        if self._filter_text == norm:
+            return
+        self.beginResetModel()
+        self._filter_text = norm
+        self._rebuild_visible_indices()
+        self.endResetModel()
 
     def set_pending_only(self, pending_only: bool) -> None:
         flag = bool(pending_only)
@@ -272,11 +286,18 @@ class PicasaFolderTableModel(QAbstractTableModel):
 
     def select_pending(self) -> None:
         changed = False
-        for e in self._all_entries:
-            want = e.status != STATUS_IMPORTED
-            if e.checked != want:
-                e.checked = want
-                changed = True
+        if self._filter_text:
+            for ai in self._visible_indices:
+                e = self._all_entries[ai]
+                if e.status != STATUS_IMPORTED and not e.checked:
+                    e.checked = True
+                    changed = True
+        else:
+            for e in self._all_entries:
+                want = e.status != STATUS_IMPORTED
+                if e.checked != want:
+                    e.checked = want
+                    changed = True
         if changed and self._visible_indices:
             self.dataChanged.emit(
                 self.index(0, self.COL_CHECK),

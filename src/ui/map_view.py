@@ -302,6 +302,7 @@ class _OverviewLoadWorker(QRunnable):
         scope_media_ids: list[int] | None = None,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.token = int(token)
         self.include_private = bool(include_private)
@@ -328,7 +329,10 @@ class _OverviewLoadWorker(QRunnable):
             total_items = int(row[0]) if row is not None else 0
             self.signals.loaded.emit(self.token, cells, total_items)
         except Exception:
-            self.signals.loaded.emit(self.token, [], None)
+            try:
+                self.signals.loaded.emit(self.token, [], None)
+            except RuntimeError:
+                pass
         finally:
             try:
                 if threading.current_thread() is not threading.main_thread():

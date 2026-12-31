@@ -24,6 +24,7 @@ JXR_EXTENSIONS: frozenset[str] = frozenset({".jxr", ".wdp", ".hdp"})
 # COM / WIC constants
 _COINIT_MULTITHREADED = 0x0
 _CLSCTX_INPROC_SERVER = 0x1
+_RPC_E_CHANGED_MODE = -2147417850  # 0x80010106
 _GENERIC_READ = 0x80000000
 _WICDecodeMetadataCacheOnDemand = 0x0
 _WICBitmapDitherTypeNone = 0x0
@@ -271,8 +272,16 @@ def decode_jxr_via_wic(
     com_objs: list[c_void_p] = []
     try:
         ole32 = ctypes.windll.ole32
+        ole32.CoInitializeEx.argtypes = [c_void_p, c_uint32]
+        ole32.CoInitializeEx.restype = c_int32
+        ole32.CLSIDFromString.argtypes = [c_wchar_p, c_void_p]
+        ole32.CLSIDFromString.restype = c_int32
+        ole32.CoCreateInstance.argtypes = [c_void_p, c_void_p, c_uint32, c_void_p, POINTER(c_void_p)]
+        ole32.CoCreateInstance.restype = c_int32
         hr = ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
         coinit_ok = hr in (0, 1)  # S_OK or S_FALSE; RPC_E_CHANGED_MODE leaves COM initialized
+        if not coinit_ok and hr != _RPC_E_CHANGED_MODE:
+            return None
 
         class GUID(Structure):
             _fields_ = [

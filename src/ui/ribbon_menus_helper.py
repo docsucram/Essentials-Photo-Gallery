@@ -3,10 +3,32 @@ from __future__ import annotations
 
 from typing import Any, Callable, Sequence
 
-from PySide6.QtGui import QAction, QActionGroup, QFont
-from PySide6.QtWidgets import QMenu, QToolButton
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QGuiApplication, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QMenu, QPushButton, QToolButton, QWidget, QWidgetAction
 
 from src.ui.icon_provider import make_wlpg_icon
+from src.ui.theme_tokens import get_theme_tokens, make_chevron_icon, menu_stylesheet
+
+
+PHOTO_SUBTYPE_DEFS: tuple[tuple[str, str, str, str], ...] = (
+    ("raw", "RAW", "camera", "Camera RAW files (RAF, CR3, NEF, ARW, DNG, etc.)"),
+    ("motion", "Live & Motion photos", "motion_photo", "Photos with an embedded short video clip"),
+    ("hdr", "Ultra HDR", "hdr_badge", "Ultra HDR photos with brightness gain maps"),
+)
+
+MEDIA_TYPE_SHORT_LABELS: dict[str, str] = {
+    "all": "All",
+    "image": "Photos",
+    "video": "Videos",
+    "raw": "RAW",
+    "motion": "Motion",
+    "hdr": "Ultra HDR",
+    "docs_screenshots": "Docs && Screenshots",
+    "documents": "Documents",
+    "screenshots": "Screenshots",
+    "hide_screenshots": "All (no docs)",
+}
 
 
 BADGE_MENU_ITEMS: tuple[tuple[str, str, bool] | None, ...] = (
@@ -142,43 +164,349 @@ def rebuild_find_subjects_menu(
     return menu
 
 
+def _make_checked_menu_icon(icon_name: str, theme_name: str, size: int = 16) -> QIcon:
+    """Composite a subtle accent pill + corner checkmark badge onto a 16x16 menu icon for active items."""
+    tok = get_theme_tokens(theme_name)
+    dpr = 2
+    px = size * dpr
+    pm = QPixmap(px, px)
+    pm.setDevicePixelRatio(float(dpr))
+    pm.fill(Qt.GlobalColor.transparent)
+    base = make_wlpg_icon(icon_name, size).pixmap(size, size)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    if not base.isNull():
+        p.drawPixmap(0, 0, size, size, base)
+    # Crisp bottom-right accent check badge so active state stays unmistakable even with an icon
+    r = 4.6
+    cx, cy = float(size) - r, float(size) - r
+    p.setPen(QPen(QColor(tok.bg_elevated), 1.3))
+    p.setBrush(QColor(tok.accent))
+    p.drawEllipse(QPointF(cx, cy), r, r)
+    p.setPen(QPen(QColor("#FFFFFF"), 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.drawLine(QPointF(cx - 2.0, cy + 0.1), QPointF(cx - 0.5, cy + 1.6))
+    p.drawLine(QPointF(cx - 0.5, cy + 1.6), QPointF(cx + 2.2, cy - 1.4))
+    p.end()
+    return QIcon(pm)
+
+
+def apply_filter_action_state(
+    act: QAction,
+    is_active: bool,
+    theme_name: str,
+    *,
+    icon_name: str | None = None,
+    is_checkbox: bool = False,
+) -> None:
+    """Keep checkable state accurate while rendering unmistakable active visuals across all 4 themes."""
+    act.setCheckable(True)
+    act.setChecked(bool(is_active))
+    f = QFont(act.font())
+    f.setBold(bool(is_active) and not is_checkbox)
+    act.setFont(f)
+    if is_checkbox:
+        act.setIcon(QIcon())
+    elif icon_name:
+        if is_active:
+            act.setIcon(_make_checked_menu_icon(icon_name, theme_name, 16))
+        else:
+            act.setIcon(make_wlpg_icon(icon_name, 16))
+
+
+class _SplitPhotosMenuAction(QWidgetAction):
+    """Single-row split menu item: [ Photos | > ] with a themed subtype child QMenu."""
+
+    def __init__(
+        self,
+        parent_menu: QMenu,
+        *,
+        on_select: Callable[[str], None],
+        active_media_type: str,
+        visible_subtypes: Sequence[tuple[str, str, str, str]],
+        theme_name: str,
+    ) -> None:
+        super().__init__(parent_menu)
+        self._parent_menu = parent_menu
+        self._on_select = on_select
+        self._active_media_type = str(active_media_type or "all").lower()
+        self._visible_subtypes = list(visible_subtypes)
+        self._theme_name = theme_name or "wlpg_aero"
+        self.setText("Photos")
+        self.setCheckable(True)
+        self.setChecked(self._active_media_type == "image")
+
+        tok = get_theme_tokens(self._theme_name)
+        self._submenu = QMenu(parent_menu)
+        self._submenu.setObjectName("SplitPhotosSubmenu")
+        self._submenu.setFont(QFont("Segoe UI", 9))
+        self._submenu.setStyleSheet(menu_stylesheet(theme_name=self._theme_name))
+        self._submenu.setToolTipsVisible(True)
+        self._populate_submenu()
+
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(150)
+        self._hover_timer.timeout.connect(self._open_submenu)
+
+        self._row = QFrame(parent_menu)
+        self._row.setObjectName("SplitPhotosMenuRow")
+        self._row.setFixedHeight(28)
+        lay = QHBoxLayout(self._row)
+        lay.setContentsMargins(0, 1, 0, 1)
+        lay.setSpacing(0)
+
+        is_photos_active = self._active_media_type == "image"
+        is_subtype_active = self._active_media_type in {k for k, *_ in self._visible_subtypes}
+
+        main_fg = tok.accent if is_subtype_active else tok.text_primary
+        self._main_btn = QPushButton(self._row)
+        self._main_btn.setObjectName("SplitPhotosMainBtn")
+        self._main_btn.setFlat(True)
+        self._main_btn.setFixedHeight(26)
+        self._main_btn.setIconSize(QSize(16, 16))
+        if is_photos_active:
+            self._main_btn.setIcon(_make_checked_menu_icon("pictures_library", self._theme_name, 16))
+        else:
+            self._main_btn.setIcon(make_wlpg_icon("pictures_library", 16))
+        self._main_btn.setText("   Photos")
+        bf = QFont("Segoe UI", 9)
+        if is_photos_active or is_subtype_active:
+            bf.setBold(True)
+        self._main_btn.setFont(bf)
+        self._main_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._main_btn.setToolTip("Show all photos (excluding RAW & videos)" if not is_subtype_active else "Show all photos")
+        self._main_btn.clicked.connect(self._on_main_clicked)
+        self._main_btn.installEventFilter(self)
+
+        self._divider = QFrame(self._row)
+        self._divider.setObjectName("SplitPhotosDivider")
+        self._divider.setFixedWidth(1)
+        self._divider.setFixedHeight(16)
+
+        self._expand_btn = QToolButton(self._row)
+        self._expand_btn.setObjectName("SplitPhotosExpandBtn")
+        self._expand_btn.setFixedSize(26, 26)
+        self._expand_btn.setIcon(make_chevron_icon(color=tok.accent if is_subtype_active else tok.text_secondary, size=10, direction="right"))
+        self._expand_btn.setIconSize(QSize(10, 10))
+        self._expand_btn.setAutoRaise(True)
+        self._expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._expand_btn.setToolTip("Photo types (RAW, Motion, Ultra HDR)")
+        self._expand_btn.clicked.connect(self._open_submenu)
+        self._expand_btn.installEventFilter(self)
+
+        lay.addWidget(self._main_btn, 1)
+        lay.addWidget(self._divider, 0, Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(self._expand_btn, 0)
+
+        self._row.setStyleSheet(
+            f"QFrame#SplitPhotosMenuRow {{ background: transparent; border: none; }}"
+            f"QPushButton#SplitPhotosMainBtn {{ "
+            f"  background: transparent; color: {main_fg}; border: none; "
+            f"  border-radius: {tok.radius_sm}px; padding: 0px 10px 0px 4px; text-align: left; }}"
+            f"QPushButton#SplitPhotosMainBtn:hover {{ background-color: {tok.selection_bg}; color: {tok.selection_text}; }}"
+            f"QFrame#SplitPhotosDivider {{ background-color: {tok.border_subtle}; border: none; margin: 0px 2px; }}"
+            f"QToolButton#SplitPhotosExpandBtn {{ "
+            f"  background: transparent; border: none; border-radius: {tok.radius_sm}px; padding: 0px; }}"
+            f"QToolButton#SplitPhotosExpandBtn:hover {{ background-color: {tok.selection_bg}; }}"
+        )
+        self.setDefaultWidget(self._row)
+
+        parent_menu.aboutToHide.connect(self._close_submenu)
+        parent_menu.hovered.connect(self._on_parent_hovered)
+
+    @property
+    def submenu(self) -> QMenu:
+        return self._submenu
+
+    def _populate_submenu(self) -> None:
+        self._submenu.clear()
+        for key, label, icon_name, tooltip in self._visible_subtypes:
+            act = self._submenu.addAction(label)
+            act.setToolTip(tooltip)
+            act.setData(key)
+            apply_filter_action_state(
+                act,
+                self._active_media_type == key,
+                self._theme_name,
+                icon_name=icon_name,
+            )
+            act.triggered.connect(lambda _c=False, k=key: self._on_subtype_clicked(k))
+
+    def _on_main_clicked(self) -> None:
+        self._close_submenu()
+        self._parent_menu.close()
+        self._on_select("image")
+
+    def _on_subtype_clicked(self, key: str) -> None:
+        self._close_submenu()
+        self._parent_menu.close()
+        self._on_select(key)
+
+    def _on_parent_hovered(self, act: QAction) -> None:
+        if act is not self:
+            self._hover_timer.stop()
+            if self._submenu.isVisible():
+                self._submenu.hide()
+
+    def _close_submenu(self) -> None:
+        self._hover_timer.stop()
+        if self._submenu.isVisible():
+            self._submenu.hide()
+
+    def _open_submenu(self) -> None:
+        if not self._parent_menu.isVisible():
+            return
+        self._submenu.adjustSize()
+        row_tl = self._row.mapToGlobal(QPoint(0, 0))
+        row_tr = self._row.mapToGlobal(QPoint(self._row.width(), 0))
+        pos = QPoint(row_tr.x() + 2, row_tl.y())
+        screen = QGuiApplication.screenAt(row_tr) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            sub_w = self._submenu.sizeHint().width()
+            if pos.x() + sub_w > avail.right():
+                pos.setX(max(avail.left(), row_tl.x() - sub_w - 2))
+        self._submenu.popup(pos)
+
+    def eventFilter(self, obj: Any, ev: Any) -> bool:
+        etype = ev.type()
+        if obj is self._expand_btn:
+            if etype == QEvent.Type.Enter:
+                self._hover_timer.start()
+            elif etype == QEvent.Type.Leave:
+                self._hover_timer.stop()
+        elif obj is self._main_btn and etype == QEvent.Type.Enter:
+            self._hover_timer.stop()
+            if self._submenu.isVisible():
+                self._submenu.hide()
+        return super().eventFilter(obj, ev)
+
+
+def populate_media_type_section(
+    menu: QMenu,
+    on_select: Callable[[str], None],
+    *,
+    active_media_type: str = "all",
+    subtype_presence: dict[str, bool] | None = None,
+    on_toggle_hide: Callable[[bool], None] | None = None,
+    hide_checked: bool = False,
+    theme_name: str = "wlpg_aero",
+    action_group: QActionGroup | None = None,
+    include_all: bool = True,
+) -> list[QMenu]:
+    """Populate the unified Photos (split row when subtypes exist), Videos, Docs & Screenshots, and Hide Docs items."""
+    mt = str(active_media_type or "all").lower()
+    pres = subtype_presence or {}
+    submenus: list[QMenu] = []
+
+    if include_all:
+        act_all = menu.addAction("All")
+        apply_filter_action_state(act_all, mt in ("", "all"), theme_name, icon_name="layout_grid")
+        if action_group is not None:
+            action_group.addAction(act_all)
+        act_all.triggered.connect(lambda _c=False: on_select("all"))
+        menu.addSeparator()
+
+    # Determine which photo subtypes to show: present in library OR currently active
+    visible_subtypes = [
+        item for item in PHOTO_SUBTYPE_DEFS if bool(pres.get(item[0], False)) or mt == item[0]
+    ]
+    if visible_subtypes:
+        split_act = _SplitPhotosMenuAction(
+            menu,
+            on_select=on_select,
+            active_media_type=mt,
+            visible_subtypes=visible_subtypes,
+            theme_name=theme_name,
+        )
+        menu.addAction(split_act)
+        submenus.append(split_act.submenu)
+    else:
+        act_photos = menu.addAction("Photos")
+        apply_filter_action_state(act_photos, mt == "image", theme_name, icon_name="pictures_library")
+        if action_group is not None:
+            action_group.addAction(act_photos)
+        act_photos.triggered.connect(lambda _c=False: on_select("image"))
+
+    act_videos = menu.addAction("Videos")
+    apply_filter_action_state(act_videos, mt == "video", theme_name, icon_name="videos_library")
+    if action_group is not None:
+        action_group.addAction(act_videos)
+    act_videos.triggered.connect(lambda _c=False: on_select("video"))
+
+    menu.addSeparator()
+    docs_sub = menu.addMenu(make_wlpg_icon("docs_all", 16), "Docs && Screenshots")
+    docs_sub.setFont(QFont("Segoe UI", 9))
+    docs_sub.setStyleSheet(menu_stylesheet(theme_name=theme_name))
+    for lbl, key, ico_name in (
+        ("All Docs && Screenshots", "docs_screenshots", "docs_all"),
+        ("Documents && Receipts", "documents", "document"),
+        ("Screenshots", "screenshots", "screenshot"),
+    ):
+        act_d = docs_sub.addAction(lbl)
+        apply_filter_action_state(act_d, mt == key, theme_name, icon_name=ico_name)
+        if action_group is not None:
+            action_group.addAction(act_d)
+        act_d.triggered.connect(lambda _c=False, k=key: on_select(k))
+    submenus.append(docs_sub)
+
+    menu.addSeparator()
+    act_hide = menu.addAction("Hide Docs && Screenshots")
+    apply_filter_action_state(act_hide, bool(hide_checked), theme_name, is_checkbox=True)
+    if on_toggle_hide is not None:
+        act_hide.toggled.connect(on_toggle_hide)
+    else:
+        act_hide.triggered.connect(lambda _c=False: on_select("hide_screenshots"))
+
+    return submenus
+
+
 def build_media_type_menu(
     btn: QToolButton,
     on_select: Callable[[str], None],
     *,
     on_toggle_hide: Callable[[bool], None] | None = None,
     hide_checked: bool = False,
+    active_media_type: str = "all",
+    subtype_presence: dict[str, bool] | None = None,
+    theme_name: str = "wlpg_aero",
+    state_provider: Callable[[], dict[str, Any]] | None = None,
 ) -> QMenu:
-    """Build the Find -> Media type ▾ dropdown mirroring SearchScopeBar's 3-way Docs/Screenshots split."""
+    """Build the Find -> Media type menu, refreshing lazily on aboutToShow when state_provider is supplied."""
     menu = QMenu(btn)
     menu.setFont(QFont("Segoe UI", 9))
-    menu.addAction(make_wlpg_icon("media_type", 16), "All", lambda _c=False: on_select("all"))
-    menu.addSeparator()
-    for ico, lbl, key in (
-        ("pictures_library", "Photos", "image"),
-        ("camera", "RAW", "raw"),
-        ("media_type", "Motion photos", "motion"),
-        ("media_type", "HDR", "hdr"),
-        ("videos_library", "Video", "video"),
-    ):
-        menu.addAction(make_wlpg_icon(ico, 16), lbl, lambda _c=False, k=key: on_select(k))
-    menu.addSeparator()
-    docs_sub = menu.addMenu(make_wlpg_icon("text_search", 16), "Docs && Screenshots")
-    docs_sub.setFont(QFont("Segoe UI", 9))
-    for lbl, key in (
-        ("All Docs && Screenshots", "docs_screenshots"),
-        ("Documents && Receipts", "documents"),
-        ("Screenshots", "screenshots"),
-    ):
-        docs_sub.addAction(lbl, lambda _c=False, k=key: on_select(k))
-    act_hide = menu.addAction(make_wlpg_icon("pictures_library", 16), "Hide Docs && Screenshots")
-    if on_toggle_hide is not None:
-        act_hide.setCheckable(True)
-        act_hide.setChecked(bool(hide_checked))
-        act_hide.toggled.connect(on_toggle_hide)
-    else:
-        act_hide.triggered.connect(lambda: on_select("hide_screenshots"))
-    menu._submenus = [docs_sub]
+    menu.setStyleSheet(menu_stylesheet(theme_name=theme_name))
+    menu.setToolTipsVisible(True)
+
+    def _populate(*, use_provider: bool = False) -> None:
+        if use_provider and callable(state_provider):
+            st = state_provider() or {}
+            cur_mt = str(st.get("media_type") or "all").lower()
+            cur_pres = st.get("subtype_presence") or {}
+            cur_hide = bool(st.get("hide_docs", hide_checked))
+            cur_theme = str(st.get("theme_name") or theme_name or "wlpg_aero")
+        else:
+            cur_mt = str(active_media_type or "all").lower()
+            cur_pres = subtype_presence or {}
+            cur_hide = bool(hide_checked)
+            cur_theme = str(theme_name or "wlpg_aero")
+        menu.clear()
+        menu.setStyleSheet(menu_stylesheet(theme_name=cur_theme))
+        menu._submenus = populate_media_type_section(
+            menu,
+            on_select,
+            active_media_type=cur_mt,
+            subtype_presence=cur_pres,
+            on_toggle_hide=on_toggle_hide,
+            hide_checked=cur_hide,
+            theme_name=cur_theme,
+            include_all=True,
+        )
+
+    _populate(use_provider=False)
+    if callable(state_provider):
+        menu.aboutToShow.connect(lambda: _populate(use_provider=True))
     btn.setMenu(menu)
     return menu
 

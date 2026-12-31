@@ -714,6 +714,7 @@ class RibbonToolbar(QWidget):
         _add_file_act("options", "Options...", "open_settings")
         _add_file_act("help", "Keyboard shortcuts\tF1", "show_shortcuts")
         _add_file_act("app_logo", "About && updates...", "about_photo_gallery")
+        _add_file_act("help", "Report a bug...", "report_bug")
         file_menu.addSeparator()
         _add_file_act("cross", "Exit", "exit_app")
         self.btn_file.setMenu(file_menu)
@@ -2800,6 +2801,44 @@ class RibbonToolbar(QWidget):
             btn.setChecked(bool(checked))
             btn.blockSignals(False)
 
+    def _sync_edit_video_groups(self) -> bool:
+        """Sync Edit tab Video vs photo-editing groups; returns True if visibility changed."""
+        is_viewer = getattr(self, "_edit_tab_mode", "grid") == "viewer"
+        off = bool(getattr(self, "_is_offline_viewer_mode", False))
+        grid_on = bool(getattr(self, "_grid_has_selection", False))
+        vid_only = (not is_viewer) and grid_on and bool(getattr(self, "_grid_video_only_selection", False))
+        single_vid = vid_only and bool(getattr(self, "_grid_single_video_selected", False))
+        show_vid = (is_viewer and bool(getattr(self, "_is_video_viewer_mode", False))) or vid_only
+        show_photo = not show_vid
+        changed = False
+        for attr, vis in (("grp_edit_video", show_vid), ("grp_edit_adjust", show_photo), ("grp_edit_effects", show_photo), ("grp_edit_revert", show_photo), ("grp_edit_save", is_viewer and show_photo)):
+            w = getattr(self, attr, None)
+            if w is not None and w.isVisibleTo(w.parentWidget()) != vis:
+                w.setVisible(vis)
+                changed = True
+        if hasattr(self, "grp_edit_video"):
+            self.grp_edit_video.setEnabled((not off) if is_viewer else vid_only)
+        btn_trim = getattr(self, "btn_edit_trim_video", None)
+        if btn_trim is not None:
+            if not is_viewer:
+                self.set_video_trim_checked(False)
+            btn_trim.setEnabled((not off) if is_viewer else single_vid)
+            btn_trim.setToolTip("Trim video to a lossless copy" if is_viewer else ("Open video and trim to a lossless copy" if single_vid else "Select a single video to trim"))
+        btn_sf = getattr(self, "btn_edit_save_frame", None)
+        if btn_sf is not None:
+            btn_sf.setEnabled((not off) if is_viewer else False)
+            btn_sf.setToolTip("Save the current video frame as a JPEG photo" if is_viewer else "Open video to choose a frame to save")
+        if not is_viewer:
+            for attr in ("btn_edit_rot_l", "btn_edit_rot_r", "btn_edit_resize"):
+                b = getattr(self, attr, None)
+                if b is not None:
+                    b.setEnabled(grid_on and not vid_only)
+            if getattr(self, "act_file_export", None) is not None:
+                self.act_file_export.setEnabled(grid_on and not vid_only)
+        if changed and self.isVisible():
+            self._apply_responsive_layout(self.width(), force=True)
+        return changed
+
     def set_video_viewer_mode(self, is_video: bool) -> None:
         """Swap photo editing groups with the Video group cleanly without opacity flicker."""
         vid = bool(is_video)
@@ -2808,18 +2847,12 @@ class RibbonToolbar(QWidget):
         self._is_video_viewer_mode = vid
         is_viewer = getattr(self, "_edit_tab_mode", "grid") == "viewer"
         off = bool(getattr(self, "_is_offline_viewer_mode", False))
-        show_vid = is_viewer and vid
         show_photo = (not is_viewer) or (not vid)
-        if hasattr(self, "grp_edit_video"):
-            self.grp_edit_video.setVisible(show_vid)
-            self.grp_edit_video.setEnabled(not off)
+        self._sync_edit_video_groups()
         for attr in ("grp_edit_adjust", "grp_edit_effects", "grp_edit_revert"):
             grp = getattr(self, attr, None)
             if grp is not None:
-                grp.setVisible(show_photo)
                 grp.setEnabled((not off) and show_photo)
-        if hasattr(self, "grp_edit_save"):
-            self.grp_edit_save.setVisible(is_viewer and not vid)
         if not off and not vid:
             for tw_attr in ("grp_edit_adjust", "effects_gallery"):
                 tw = getattr(self, tw_attr, None)
@@ -2889,28 +2922,24 @@ class RibbonToolbar(QWidget):
         has_copied_edits: bool = False,
         can_copy_edits: bool = False,
         can_revert: bool = False,
+        video_only_selection: bool = False,
+        single_video_selected: bool = False,
     ) -> None:
         """Consistently enable/grey out Edit ribbon photo actions in Grid View based on selection."""
         on = bool(has_selection)
+        self._grid_has_selection = on
+        self._grid_video_only_selection = bool(video_only_selection)
+        self._grid_single_video_selected = bool(single_video_selected)
         from PySide6.QtWidgets import QGraphicsOpacityEffect
 
-        for attr in (
-            "btn_edit_copy",
-            "btn_edit_paste",
-            "btn_edit_rot_l",
-            "btn_edit_rot_r",
-            "btn_edit_del",
-            "btn_find_similar",
-        ):
+        for attr in ("btn_edit_copy", "btn_edit_paste", "btn_edit_del", "btn_find_similar"):
             btn = getattr(self, attr, None)
             if btn is not None:
                 btn.setEnabled(on)
-
         for grp_attr in ("grp_edit_properties", "grp_edit_adjust", "grp_edit_effects"):
             grp = getattr(self, grp_attr, None)
             if grp is not None:
                 grp.setEnabled(on)
-
         for tw_attr in ("grp_edit_adjust", "effects_gallery"):
             tw = getattr(self, tw_attr, None)
             if tw is not None:
@@ -2918,14 +2947,12 @@ class RibbonToolbar(QWidget):
                     eff = QGraphicsOpacityEffect(tw)
                     eff.setOpacity(0.40)
                     tw.setGraphicsEffect(eff)
-                elif not getattr(self, "_is_video_viewer_mode", False):
+                elif not getattr(self, "_is_video_viewer_mode", False) or self._edit_tab_mode == "grid":
                     tw.setGraphicsEffect(None)
-
         self.set_copy_edits_enabled(on and bool(can_copy_edits))
         self.set_paste_edits_enabled(on and bool(has_copied_edits))
         self.set_revert_enabled(on and bool(can_revert))
-        if getattr(self, "act_file_export", None) is not None:
-            self.act_file_export.setEnabled(on)
+        self._sync_edit_video_groups()
 
     def set_immersive_mode(self, enabled: bool) -> None:
         """Hides the entire ribbon tab bar & strips in Immersive Mode so only the title bar + Exit button remain."""
@@ -3950,23 +3977,21 @@ class RibbonToolbar(QWidget):
     def _set_edit_tab_mode(self, mode: Literal["grid", "viewer"]) -> None:
         self._edit_tab_mode = mode
         is_viewer = (mode == "viewer")
-        is_vid = is_viewer and bool(getattr(self, "_is_video_viewer_mode", False))
         if not is_viewer:
             self.set_edit_pane_mode("")
             self.set_video_trim_checked(False)
         for _attr, _vis in (
             ("grp_edit_iterate", is_viewer), ("col_grid_manage", not is_viewer),
             ("grp_edit_properties", not is_viewer), ("grp_edit_organize", is_viewer),
-            ("grp_edit_video", is_vid), ("grp_edit_adjust", not is_vid),
-            ("grp_edit_effects", not is_vid), ("grp_edit_revert", not is_vid),
             ("btn_edit_crop", is_viewer), ("btn_edit_spot_fix", is_viewer),
             ("btn_edit_red_eye", is_viewer), ("btn_edit_retouch", is_viewer),
             ("btn_edit_markup", is_viewer), ("btn_edit_fine_tune", is_viewer),
-            ("_depth_light_split_container", is_viewer), ("grp_edit_save", is_viewer and not is_vid),
+            ("_depth_light_split_container", is_viewer),
             ("btn_edit_view_file", not is_viewer), ("btn_edit_close_file", is_viewer),
         ):
             if hasattr(self, _attr):
                 getattr(self, _attr).setVisible(_vis)
+        self._sync_edit_video_groups()
         if hasattr(self, "btn_edit_straighten"):
             self.btn_edit_straighten.setVisible(True)
             self.btn_edit_straighten.setToolTip(
@@ -4462,16 +4487,24 @@ class RibbonToolbar(QWidget):
             on_install=self.install_semantic_requested.emit,
         )
 
+    def set_media_type_state_provider(self, provider: Callable[[], dict[str, Any]]) -> None:
+        self._media_type_state_provider = provider
+        if hasattr(self, "_media_type_btn") and self._media_type_btn is not None:
+            self._build_media_type_menu(self._media_type_btn)
+
     def _build_media_type_menu(self, btn: QToolButton) -> None:
         from src.ui.ribbon_menus_helper import build_media_type_menu
 
         self._media_type_btn = btn
         self._hide_docs_menu_checked = getattr(self, "_hide_docs_menu_checked", False)
+        t_mode = getattr(self, "_current_theme_mode", "dark" if getattr(self, "_dark_mode", False) else "wlpg_aero")
         build_media_type_menu(
             btn,
             self.media_type_filter_selected.emit,
             on_toggle_hide=self.hide_docs_toggled.emit,
             hide_checked=bool(self._hide_docs_menu_checked),
+            theme_name=t_mode,
+            state_provider=getattr(self, "_media_type_state_provider", None),
         )
 
     def set_hide_docs_checked(self, checked: bool) -> None:

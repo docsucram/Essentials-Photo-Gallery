@@ -48,6 +48,7 @@ class SignatureBackfillWorker(QRunnable):
         chunk_sleep_sec: float = 0.06,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.cancel_flag = cancel_flag
         self.is_paused_cb = is_paused_cb
@@ -138,7 +139,10 @@ class SignatureBackfillWorker(QRunnable):
 
             self.signals.finished_stats.emit(processed)
         except Exception as exc:
-            self.signals.error.emit(str(exc))
+            try:
+                self.signals.error.emit(str(exc))
+            except RuntimeError:
+                pass
         finally:
             if threading.current_thread() is not threading.main_thread():
                 try:

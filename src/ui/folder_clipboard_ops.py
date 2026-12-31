@@ -255,18 +255,19 @@ def copy_or_cut_selection_to_clipboard(win: Any, *, is_cut: bool = False) -> boo
             editor.copy()
         return False
 
-    if not is_cut and getattr(getattr(win, "media_viewer", None), "is_markup_mode", False):
-        if win.media_viewer.copy_active_markup_element():
+    mv = getattr(win, "_media_viewer", None)
+    if not is_cut and getattr(mv, "is_markup_mode", False):
+        if mv.copy_active_markup_element():
             return True
 
     in_viewer = (
         hasattr(win, "central_stack")
-        and hasattr(win, "media_viewer")
-        and win.central_stack.currentWidget() == win.media_viewer
-        and win.media_viewer.current_media_id is not None
+        and mv is not None
+        and win.central_stack.currentWidget() == mv
+        and mv.current_media_id is not None
     )
     target_ids = (
-        [int(win.media_viewer.current_media_id)]
+        [int(mv.current_media_id)]
         if in_viewer
         else (win.grid_view.selected_media_ids() or list(getattr(win, "_selected_ids", ())))
     )
@@ -462,11 +463,17 @@ def handle_files_dropped_on_folder(
     target_folder_name = os.path.basename(target_dir) or "folder"
 
     if is_copy:
+        from src.utils.paths import is_cloud_only_file
+
         copied_count = 0
+        skipped_cloud_count = 0
         upsert_batch: list[dict[str, Any]] = []
         for fpath in file_paths:
             norm_fpath = os.path.normpath(fpath)
             if not os.path.exists(norm_fpath):
+                continue
+            if is_cloud_only_file(norm_fpath):
+                skipped_cloud_count += 1
                 continue
             src_fname = os.path.basename(norm_fpath)
             dst_fname = src_fname
@@ -518,9 +525,10 @@ def handle_files_dropped_on_folder(
             win.rebuild_and_run_query()
             win.scan_folder(target_dir, include_subfolders=False)
             item_word = "item" if copied_count == 1 else "items"
-            win.statusBar().showMessage(
-                f"Copied {copied_count} {item_word} to {target_folder_name}", 4000
-            )
+            msg = f"Copied {copied_count} {item_word} to {target_folder_name}"
+            if skipped_cloud_count:
+                msg += f" (skipped {skipped_cloud_count} cloud-only)"
+            win.statusBar().showMessage(msg, 4000)
         return
 
     moves: list[dict[str, Any]] = []
@@ -682,8 +690,9 @@ def handle_paste_from_clipboard(
         if editor is not None and hasattr(editor, "paste"):
             editor.paste()
             return
-        if getattr(getattr(win, "media_viewer", None), "is_markup_mode", False):
-            if win.media_viewer.paste_markup_element() is not None:
+        mv = getattr(win, "_media_viewer", None)
+        if getattr(mv, "is_markup_mode", False):
+            if mv.paste_markup_element() is not None:
                 return
 
     clipboard = QApplication.clipboard()

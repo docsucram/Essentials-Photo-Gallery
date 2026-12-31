@@ -130,6 +130,8 @@ def ingest_imported_entries(
     catalog_repo: Any,
     imported_entries: Sequence[tuple[Path, ImportPlanEntry]],
     apply_options: dict[str, Any] | None = None,
+    *,
+    batch_id: str | None = None,
 ) -> tuple[list[int], int | None]:
     """
     Upserts transferred files into `catalog.db`, applying pre-import rotation, rating,
@@ -263,10 +265,29 @@ def ingest_imported_entries(
                 ),
             )
             media_id = int(cur.fetchone()[0])
-            conn.execute(
-                "UPDATE import_history SET dest_media_id = ? WHERE dest_path = ?;",
-                (media_id, str(dest_path)),
-            )
+            norm_dest = os.path.normpath(str(dest_path))
+            eff_batch = str(batch_id).strip() if batch_id else None
+            updated = 0
+            if eff_batch:
+                ucur = conn.execute(
+                    """
+                    UPDATE import_history
+                    SET dest_media_id = ?
+                    WHERE batch_id = ?
+                      AND LOWER(REPLACE(COALESCE(dest_path, ''), '/', '\\')) = LOWER(REPLACE(?, '/', '\\'));
+                    """,
+                    (media_id, eff_batch, norm_dest),
+                )
+                updated = int(ucur.rowcount or 0)
+            if updated == 0:
+                conn.execute(
+                    """
+                    UPDATE import_history
+                    SET dest_media_id = ?
+                    WHERE LOWER(REPLACE(COALESCE(dest_path, ''), '/', '\\')) = LOWER(REPLACE(?, '/', '\\'));
+                    """,
+                    (media_id, norm_dest),
+                )
             conn.commit()
 
         # Ingest any existing XMP hierarchical tags and face/people regions read from sidecars/embedded XMP

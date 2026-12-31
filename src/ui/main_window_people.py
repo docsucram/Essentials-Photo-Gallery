@@ -281,12 +281,16 @@ def _on_directory_unnamed_selected(mw: Any, face_ids: list[int], thumb_blob: byt
         mw._hybrid_search.reset()
 
     conn = mw.engine.catalog_conn()
-    placeholders = ",".join("?" for _ in face_ids)
-    rows = conn.execute(
-        f"SELECT DISTINCT media_id FROM media_people WHERE id IN ({placeholders});",
-        face_ids,
-    ).fetchall()
-    mids = [r[0] for r in rows]
+    mids: list[int] = []
+    for i in range(0, len(face_ids), 500):
+        chunk = face_ids[i : i + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"SELECT DISTINCT media_id FROM media_people WHERE id IN ({placeholders});",
+            chunk,
+        ).fetchall()
+        mids.extend(r[0] for r in rows)
+    mids = list(dict.fromkeys(mids))
 
     mw._active_map_media_ids = set(mids)
     mw._active_map_location_label = None
@@ -680,6 +684,23 @@ def _on_dock_person_tag_as_other_requested(mw: Any, person_id: int, old_name: st
     mw.show_status_message(f"✓ Tagged '{new_name_clean}' in {len(target_ids)} item(s)", 3000)
 
 
+def _find_pending_face_for_person(conn: Any, target_ids: list[int], person_id: int) -> int:
+    for i in range(0, len(target_ids), 500):
+        chunk = target_ids[i : i + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        row = conn.execute(
+            f"""
+            SELECT id FROM media_people
+            WHERE media_id IN ({placeholders}) AND (person_id = ? OR suggested_person_id = ?) AND state = 0
+            LIMIT 1;
+            """,
+            [*chunk, person_id, person_id],
+        ).fetchone()
+        if row:
+            return int(row["id"])
+    return 0
+
+
 def _on_dock_person_confirm_requested(mw: Any, person_id: int, face_id: int) -> None:
     target_ids = (
         [mw.media_viewer.current_media_id]
@@ -688,17 +709,9 @@ def _on_dock_person_confirm_requested(mw: Any, person_id: int, face_id: int) -> 
         else list(mw._selected_ids)
     )
     if face_id <= 0 and target_ids and person_id > 0:
-        placeholders = ",".join("?" for _ in target_ids)
-        row = mw.catalog_repo.engine.catalog_conn().execute(
-            f"""
-            SELECT id FROM media_people
-            WHERE media_id IN ({placeholders}) AND (person_id = ? OR suggested_person_id = ?) AND state = 0
-            LIMIT 1;
-            """,
-            [*target_ids, person_id, person_id],
-        ).fetchone()
-        if row:
-            face_id = int(row["id"])
+        found = _find_pending_face_for_person(mw.catalog_repo.engine.catalog_conn(), target_ids, person_id)
+        if found:
+            face_id = found
     if face_id > 0 and person_id > 0:
         mw.catalog_repo.confirm_faces(face_id, person_id)
         mw._notify_batch_people_face_changed([face_id])
@@ -739,17 +752,9 @@ def _on_dock_person_reject_suggestion_requested(mw: Any, person_id: int, face_id
         else list(mw._selected_ids)
     )
     if face_id <= 0 and target_ids and person_id > 0:
-        placeholders = ",".join("?" for _ in target_ids)
-        row = mw.catalog_repo.engine.catalog_conn().execute(
-            f"""
-            SELECT id FROM media_people
-            WHERE media_id IN ({placeholders}) AND (person_id = ? OR suggested_person_id = ?) AND state = 0
-            LIMIT 1;
-            """,
-            [*target_ids, person_id, person_id],
-        ).fetchone()
-        if row:
-            face_id = int(row["id"])
+        found = _find_pending_face_for_person(mw.catalog_repo.engine.catalog_conn(), target_ids, person_id)
+        if found:
+            face_id = found
     if face_id > 0:
         mw.catalog_repo.reject_face_suggestion(face_id, person_id if person_id > 0 else None)
         mw._notify_batch_people_face_changed([face_id])
@@ -867,14 +872,19 @@ def _on_face_crop_not_this_person(mw: Any, media_ids: list[int], person_id: int)
     if not media_ids or person_id <= 0:
         return
     conn = mw.catalog_repo.engine.catalog_conn()
-    placeholders = ",".join("?" for _ in media_ids)
-    rows = conn.execute(
-        f"""
-        SELECT id, media_id FROM media_people
-        WHERE media_id IN ({placeholders}) AND person_id = ?;
-        """,
-        [*media_ids, person_id],
-    ).fetchall()
+    rows = []
+    for i in range(0, len(media_ids), 500):
+        chunk = media_ids[i : i + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        rows.extend(
+            conn.execute(
+                f"""
+                SELECT id, media_id FROM media_people
+                WHERE media_id IN ({placeholders}) AND person_id = ?;
+                """,
+                [*chunk, person_id],
+            ).fetchall()
+        )
     for r in rows:
         mp_id = int(r["id"])
         mid = int(r["media_id"])
@@ -906,18 +916,20 @@ def _on_face_crop_not_a_face(
     target_face_ids = list(face_ids or [])
     if not target_face_ids and media_ids:
         conn = mw.catalog_repo.engine.catalog_conn()
-        placeholders = ",".join("?" for _ in media_ids)
-        if person_id is not None and person_id > 0:
-            rows = conn.execute(
-                f"SELECT id FROM media_people WHERE media_id IN ({placeholders}) AND person_id = ?;",
-                [*media_ids, person_id],
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                f"SELECT id FROM media_people WHERE media_id IN ({placeholders});",
-                list(media_ids),
-            ).fetchall()
-        target_face_ids = [int(r["id"]) for r in rows]
+        for i in range(0, len(media_ids), 500):
+            chunk = list(media_ids[i : i + 500])
+            placeholders = ",".join("?" for _ in chunk)
+            if person_id is not None and person_id > 0:
+                rows = conn.execute(
+                    f"SELECT id FROM media_people WHERE media_id IN ({placeholders}) AND person_id = ?;",
+                    [*chunk, person_id],
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"SELECT id FROM media_people WHERE media_id IN ({placeholders});",
+                    chunk,
+                ).fetchall()
+            target_face_ids.extend(int(r["id"]) for r in rows)
     if target_face_ids:
         mw.catalog_repo.mark_not_a_face(target_face_ids)
         if person_id is not None and person_id > 0:

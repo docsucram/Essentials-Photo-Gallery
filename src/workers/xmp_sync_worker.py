@@ -547,6 +547,7 @@ class _AsyncFlushWorker(QRunnable):
         write_raw_sidecars: bool = False,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.batch_limit = batch_limit
         self.signals = signals
@@ -645,10 +646,16 @@ class _AsyncFlushWorker(QRunnable):
                 has_more = False
         except Exception as exc:
             has_more = False
-            self.signals.sync_error.emit(0, str(exc))
+            try:
+                self.signals.sync_error.emit(0, str(exc))
+            except RuntimeError:
+                pass
         finally:
             self.engine.close_thread_connections()
-            self.signals.finished.emit(has_more)
+            try:
+                self.signals.finished.emit(has_more)
+            except RuntimeError:
+                pass
 
 
 class MetadataSyncDaemon(QObject):

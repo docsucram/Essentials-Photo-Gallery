@@ -948,6 +948,7 @@ class HybridSearchController(QObject):
     best_match_changed = Signal(bool)
     ai_visual_active_changed = Signal(bool)
     stage1_results_ready = Signal(object, object, bool, bool, object)  # (spec, records, visual_ranked, preserve_sel, prev_ids)
+    search_progress_changed = Signal(bool, str)  # (in_progress, status_message)
 
     def __init__(
         self,
@@ -1014,6 +1015,29 @@ class HybridSearchController(QObject):
         self._bar.override_changed.connect(self._on_override_changed)
         self._bar.sensitivity_changed.connect(self._on_sensitivity_changed)
         self._last_ai_eligible: bool = False
+        self._last_emitted_progress: tuple[bool, str] = (False, "Searching…")
+
+    def is_search_in_progress(self) -> bool:
+        """True while Stage 1 SQL or Stage 2 semantic search is pending for the current query."""
+        if not self._raw_text.strip() or self._parsed is None:
+            return False
+        if self._stage1_busy or self._visual_busy:
+            return True
+        return bool(self._stage2_timer.isActive() and self._is_ai_visual_eligible())
+
+    def searching_status_message(self) -> str:
+        """Return a concise status message matching the active search stage."""
+        if self._stage1_busy:
+            return "Searching…"
+        if self._visual_busy or (self._stage2_timer.isActive() and self._is_ai_visual_eligible()):
+            return "Searching visually…"
+        return "Searching…"
+
+    def _emit_search_progress(self) -> None:
+        state = (self.is_search_in_progress(), self.searching_status_message())
+        if state != self._last_emitted_progress:
+            self._last_emitted_progress = state
+            self.search_progress_changed.emit(state[0], state[1])
 
     def build_smart_album_payload(self) -> tuple[str, dict[str, Any]]:
         """Convert the current parsed query into `(name, rules_dict)` for SmartAlbumDialog."""
@@ -1110,10 +1134,12 @@ class HybridSearchController(QObject):
         elif not has_text:
             self._stage1_busy = False
             self._emit_ai_eligibility(False)
+        self._emit_search_progress()
 
     def cancel_pending_stage1(self) -> None:
         self._stage1_gen += 1
         self._stage1_busy = False
+        self._emit_search_progress()
 
     def on_search_text_changed(self, raw_text: str) -> None:
         txt = str(raw_text or "")
@@ -1165,6 +1191,7 @@ class HybridSearchController(QObject):
         self._emit_ai_eligibility(False)
         if was_best:
             self.best_match_changed.emit(False)
+        self._emit_search_progress()
 
     def _emit_ai_eligibility(self, eligible: bool) -> None:
         val = bool(eligible)
@@ -1203,6 +1230,7 @@ class HybridSearchController(QObject):
             visual_evaluated=self._visual_evaluated,
             visual_eligible=eligible,
         )
+        self._emit_search_progress()
 
     def _should_run_stage2(self) -> bool:
         if self._parsed is None or self._parsed.text_only:

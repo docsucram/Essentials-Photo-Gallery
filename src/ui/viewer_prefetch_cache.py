@@ -176,19 +176,20 @@ def decode_still_image_frame(
                 byte_size=bsize,
             )
     except Exception:
-        rgb_raw = decode_raw_to_srgb(file_path)
-        if rgb_raw is not None:
-            return DecodedViewerFrame(
-                rgb=rgb_raw,
-                alpha=None,
-                disk_orient=1,
-                effective_orient=int(orientation or 1),
-                is_anim=False,
-                delta_angle=0,
-                raw_needs_full_demosaic=False,
-                raw_sensor_size=None,
-                byte_size=int(rgb_raw.nbytes),
-            )
+        if file_path.suffix.lower() in RAW_EXT_SET:
+            rgb_raw = decode_raw_to_srgb(file_path)
+            if rgb_raw is not None:
+                return DecodedViewerFrame(
+                    rgb=rgb_raw,
+                    alpha=None,
+                    disk_orient=1,
+                    effective_orient=int(orientation or 1),
+                    is_anim=False,
+                    delta_angle=0,
+                    raw_needs_full_demosaic=False,
+                    raw_sensor_size=None,
+                    byte_size=int(rgb_raw.nbytes),
+                )
     return None
 
 
@@ -498,7 +499,7 @@ def try_apply_prefetched_frame(
 
 def schedule_viewer_neighbor_prefetch(mw: Any) -> None:
     """Resolve ±2 neighbors (+1, -1, +2, -2) for the active viewer sequence and prefetch them."""
-    mv = getattr(mw, "media_viewer", None)
+    mv = getattr(mw, "_media_viewer", None)
     cache: ViewerPrefetchCache | None = getattr(mv, "_prefetch_cache", None) if mv is not None else None
     if cache is None:
         return

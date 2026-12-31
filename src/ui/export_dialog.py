@@ -1987,13 +1987,24 @@ class ResizePhotoDialog(QDialog):
 
     def _on_naming_combo_changed(self) -> None:
         is_custom = str(self.cmb_naming.currentData() or "auto") == _CUSTOM_SENTINEL
+        was_custom = self._custom_naming_panel.isVisible()
+        if is_custom and not was_custom:
+            self._pre_custom_naming_height = self.height()
         self.txt_naming_custom.setVisible(is_custom)
         self._custom_naming_panel.setVisible(is_custom)
         if is_custom and not self.txt_naming_custom.text().strip():
             self.txt_naming_custom.setText("{stem}_{size}")
         self._mark_preset_custom()
         self._update_preview_summary()
-        self.adjustSize()
+        if self.layout() is not None:
+            self.layout().activate()
+        if not is_custom and was_custom:
+            prev_h = getattr(self, "_pre_custom_naming_height", None)
+            self._pre_custom_naming_height = None
+            target_h = max(self.minimumHeight(), self.sizeHint().height(), int(prev_h or 0))
+            self.resize(self.width(), target_h)
+        else:
+            self.adjustSize()
 
     def _effective_naming_pattern(self) -> str:
         val = str(self.cmb_naming.currentData() or "auto")

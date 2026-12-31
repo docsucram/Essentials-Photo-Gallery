@@ -165,6 +165,7 @@ def set_show_private_folders(self, enabled: bool) -> None:
 
     if self.catalog_repo.has_private_folders():
         self._media_meta_lookup.clear()
+        self._media_subtype_presence_cache = None
         if not enabled and getattr(self, "_image_basket_ctrl", None) is not None:
             self._image_basket_ctrl.prune_missing_or_private()
         self.refresh_navigation_and_autocomplete()

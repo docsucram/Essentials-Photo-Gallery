@@ -48,6 +48,15 @@ class CustomizeSubjectsDialog(QDialog):
         self._build_ui()
         self._populate_tree()
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        from src.ui.theme_tokens import get_theme_tokens
+        from src.ui.win32_frame import apply_windows_dark_titlebar
+
+        p = self.parent()
+        theme_name = getattr(p, "current_theme", None) if p is not None else None
+        apply_windows_dark_titlebar(self, get_theme_tokens(theme_name).is_dark)
+
     def _build_ui(self) -> None:
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 12, 12, 12)

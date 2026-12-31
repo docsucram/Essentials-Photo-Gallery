@@ -313,6 +313,8 @@ def _start_ocr_worker(
             self.right_tag_dock.bind_selection([int(mid)], summary)
 
     def _on_ocr_finished(count: int) -> None:
+        if getattr(self, "_is_shutting_down", False):
+            return
         if getattr(self, "_active_ocr_worker", None) is worker:
             self._active_ocr_worker = None
             self._ocr_status_text = "OCR: Idle"
@@ -376,6 +378,7 @@ def start_background_semantic_download(self, *, upgrading: bool = False) -> Any:
     from src.workers.semantic_worker import SemanticDownloadThread
 
     dl = SemanticDownloadThread(self, upgrading=bool(upgrading))
+    dl.finished.connect(dl.deleteLater)
     self._semantic_dl_thread = dl
     self._semantic_status_text = "Semantic AI: Connecting..."
     self._update_worker_monitor()
@@ -395,6 +398,8 @@ def start_background_semantic_download(self, *, upgrading: bool = False) -> Any:
 
     def _on_done(ok: bool, cancelled: bool, err_msg: str) -> None:
         self._semantic_dl_thread = None
+        if getattr(self, "_is_shutting_down", False):
+            return
         if ok:
             self._semantic_status_text = "Semantic AI: Ready — starting index..."
             self._update_worker_monitor()
@@ -419,6 +424,7 @@ def start_background_semantic_download(self, *, upgrading: bool = False) -> Any:
     dl.progress.connect(_on_prog, Qt.ConnectionType.QueuedConnection)
     dl.status_changed.connect(_on_status, Qt.ConnectionType.QueuedConnection)
     dl.finished_result.connect(_on_done, Qt.ConnectionType.QueuedConnection)
+    dl.finished.connect(dl.deleteLater)
     dl.start()
     return dl
 
@@ -446,6 +452,7 @@ def start_background_addon_download(self, addon_id: str, *, force_reinstall: boo
 
     label = ADDON_DISPLAY_NAMES.get(key, key)
     dl = AddonDownloadThread(key, self, force_reinstall=bool(force_reinstall))
+    dl.finished.connect(dl.deleteLater)
     threads[key] = dl
     self._addon_dl_status_text = f"{label}: Connecting..."
     self._update_worker_monitor()
@@ -466,8 +473,11 @@ def start_background_addon_download(self, addon_id: str, *, force_reinstall: boo
 
     def _on_done(ok: bool, cancelled: bool, err_msg: str) -> None:
         threads.pop(key, None)
-        self._addon_dl_status_text = ""
+        if not threads:
+            self._addon_dl_status_text = ""
         self._update_worker_monitor()
+        if getattr(self, "_is_shutting_down", False):
+            return
         if ok:
             if key == "lama":
                 mv = getattr(self, "_media_viewer", None)
@@ -518,6 +528,7 @@ def start_background_addon_download(self, addon_id: str, *, force_reinstall: boo
     dl.progress.connect(_on_prog, Qt.ConnectionType.QueuedConnection)
     dl.status_changed.connect(_on_status, Qt.ConnectionType.QueuedConnection)
     dl.finished_result.connect(_on_done, Qt.ConnectionType.QueuedConnection)
+    dl.finished.connect(dl.deleteLater)
     dl.start()
     return dl
 
@@ -593,6 +604,8 @@ def _start_semantic_worker(self, *, force: bool = False) -> None:
             self._update_worker_monitor()
 
     def _on_sem_finished(indexed_now: int, total_indexed: int) -> None:
+        if getattr(self, "_is_shutting_down", False):
+            return
         if getattr(self, "_active_semantic_worker", None) is worker:
             self._active_semantic_worker = None
             self._semantic_status_text = "Semantic AI: Idle"
@@ -713,6 +726,9 @@ def _start_focal35_backfill_worker(self) -> None:
             self._update_worker_monitor()
 
     def _on_f35_done(updated: int = 0, w=worker) -> None:
+        if getattr(self, "_is_shutting_down", False):
+            self._release_pool_worker(w)
+            return
         if getattr(self, "_active_focal35_backfill_worker", None) is w:
             self._active_focal35_backfill_worker = None
             self._focal35_status_text = "Focal 35mm: Idle"
@@ -752,6 +768,7 @@ def on_sync_finished(self, upserted_count: int, was_completed: bool) -> None:
         self.statusBar().showMessage("Scan cancelled", 3000)
     if upserted_count > 0 or was_completed:
         self._media_meta_lookup.clear()
+        self._media_subtype_presence_cache = None
     if was_completed and upserted_count > 0:
         from src.ui.main_window_stacks import auto_stack_for_folder_paths
 
@@ -824,6 +841,35 @@ def _watcher_delta_affects_current_scope(self, folders: list[str], *, modify_onl
     return watcher_delta_affects_current_scope(self, folders, modify_only=modify_only)
 
 
+def _partition_nav_sections_by_expansion(dock: Any) -> tuple[set[str], set[str]]:
+    """Splits nav sections into (expanded_to_refresh, collapsed_to_mark_dirty)."""
+    expanded: set[str] = {"folders"}
+    collapsed: set[str] = set()
+    root_map = (
+        ("albums", "root_albums"),
+        ("dates", "root_dates"),
+        ("people", "root_people"),
+        ("tags", "root_tags"),
+        ("ratings", "root_ratings"),
+        ("places", "root_places"),
+        ("cameras", "root_cameras"),
+        ("subjects", "root_subjects"),
+    )
+    for sec, attr in root_map:
+        root = getattr(dock, attr, None)
+        if root is not None:
+            try:
+                if root.isExpanded():
+                    expanded.add(sec)
+                else:
+                    collapsed.add(sec)
+            except RuntimeError:
+                collapsed.add(sec)
+        else:
+            collapsed.add(sec)
+    return expanded, collapsed
+
+
 def _flush_folder_watcher_delta(self) -> None:
     if getattr(self, "_is_shutting_down", False):
         return
@@ -862,13 +908,18 @@ def _flush_folder_watcher_delta(self) -> None:
     self._last_watcher_delta_flush_ts = now
     self._watcher_burst_start_ts = 0.0
     self._media_meta_lookup.clear()
+    self._media_subtype_presence_cache = None
     modify_only = (added <= 0 and deleted <= 0 and folders_changed <= 0)
     affects_scope = self._watcher_delta_affects_current_scope(folders, modify_only=modify_only)
     if not modify_only:
-        if hasattr(self, "left_nav_dock") and self.left_nav_dock.isHidden():
-            self._mark_nav_dirty({"folders", "dates", "albums"})
+        dock = getattr(self, "left_nav_dock", None)
+        if dock is not None and dock.isHidden():
+            self._mark_nav_dirty({"folders", "dates", "albums", "tags", "people", "ratings", "places", "cameras", "subjects"})
         else:
-            self.refresh_navigation_and_autocomplete()
+            expanded, collapsed = _partition_nav_sections_by_expansion(dock)
+            if collapsed:
+                self._mark_nav_dirty(collapsed)
+            self.refresh_navigation_and_autocomplete(sections=expanded)
     if added > 0:
         from src.ui.main_window_stacks import auto_stack_for_folder_paths
 
@@ -896,9 +947,19 @@ def _flush_folder_watcher_delta(self) -> None:
         parts.append(f"{folders_changed} folder(s)")
     summary = ", ".join(parts) if parts else "updated"
     self.statusBar().showMessage(f"✓ Synced {target_label}: {summary}", 4000)
-    if added > 0 or folders_changed > 0:
-        for p in folders[:4]:
-            QTimer.singleShot(250, lambda path=p: self._maybe_prompt_picasa_import(path))
+    if (added > 0 or folders_changed > 0) and folders:
+        def _dispatch_picasa_delta(_dirs=list(folders)) -> None:
+            if "PYTEST_CURRENT_TEST" in os.environ or getattr(self, "_is_shutting_down", False):
+                return
+            ctrl = getattr(self, "_picasa_auto_prompt_ctrl", None)
+            if ctrl is None:
+                from src.ui.picasa_auto_prompt import PicasaAutoPromptController
+
+                ctrl = PicasaAutoPromptController(self)
+                self._picasa_auto_prompt_ctrl = ctrl
+            ctrl.maybe_prompt_folders(_dirs)
+
+        QTimer.singleShot(250, _dispatch_picasa_delta)
     if (
         added > 0
         and getattr(self, "find_people_enabled", True)
@@ -977,6 +1038,7 @@ def _maybe_start_motion_photo_backfill(
     def _on_motion_backfill_done(found_count: int) -> None:
         self._motion_backfill_active = False
         if found_count > 0 and not getattr(self, "_is_shutting_down", False):
+            self._media_subtype_presence_cache = None
             st = self.left_nav_dock.current_filter_state()
             if st.get("media_type") == "motion":
                 self.rebuild_and_run_query()
@@ -1391,20 +1453,27 @@ def _schedule_startup_integrity_check(self) -> None:
             self._win = win
 
         def run(self) -> None:
-            if getattr(self, "_is_shutting_down", False) or getattr(self._win, "_is_shutting_down", False):
-                return
-            c_ok, c_msg = self._eng.quick_check_catalog()
-            if getattr(self, "_is_shutting_down", False) or getattr(self._win, "_is_shutting_down", False):
-                return
-            t_ok, t_msg = (True, "skipped")
-            if self._do_thumbs:
-                t_ok, t_msg = self._eng.quick_check_thumbnails()
-            if getattr(self, "_is_shutting_down", False) or getattr(self._win, "_is_shutting_down", False):
-                return
+            c_ok, c_msg = True, "skipped"
+            t_ok, t_msg = True, "skipped"
             try:
-                self._sig.done.emit(c_ok, c_msg, t_ok, t_msg, self._do_thumbs)
-            except RuntimeError:
-                pass
+                if getattr(self, "_is_shutting_down", False) or getattr(self._win, "_is_shutting_down", False):
+                    return
+                c_ok, c_msg = self._eng.quick_check_catalog()
+                if getattr(self, "_is_shutting_down", False) or getattr(self._win, "_is_shutting_down", False):
+                    return
+                if self._do_thumbs:
+                    t_ok, t_msg = self._eng.quick_check_thumbnails()
+            except Exception as exc:
+                c_ok, c_msg = False, str(exc)
+            finally:
+                try:
+                    self._eng.close_thread_connections()
+                except Exception:
+                    pass
+                try:
+                    self._sig.done.emit(c_ok, c_msg, t_ok, t_msg, self._do_thumbs)
+                except RuntimeError:
+                    pass
 
     sig = _IntegritySig(self)
     worker = _IntegrityRunnable(self.engine, check_thumbs, sig, self)

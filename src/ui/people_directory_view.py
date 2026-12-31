@@ -1774,6 +1774,7 @@ class PeopleDirectoryView(QWidget):
             worker = owner.start_background_addon_download("face", force_reinstall=False)
         else:
             worker = AddonDownloadThread("face", self, force_reinstall=False)
+            worker.finished.connect(worker.deleteLater)
             worker.start()
         self._attach_face_dl_thread(worker)
 
@@ -2004,6 +2005,10 @@ class PeopleDirectoryView(QWidget):
         engine = self.repo.engine
 
         class _CentroidWorker(QRunnable):
+            def __init__(self) -> None:
+                super().__init__()
+                self.setAutoDelete(False)
+
             def run(self) -> None:
                 try:
                     from src.db.repository import CatalogRepository

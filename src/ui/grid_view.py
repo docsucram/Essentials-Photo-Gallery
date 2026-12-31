@@ -2085,13 +2085,14 @@ class EmptyStateWidget(QWidget):
         self.btn_add_folder.hide()
         layout.addWidget(self.btn_add_folder, 0, Qt.AlignCenter)
 
+        self._searching: bool = False
+        self._searching_message: str = "Searching…"
+        self._theme_name: str = "wlpg_aero"
         self.lbl_message = QLabel("No items match your current search.", self)
         self.lbl_message.setAlignment(Qt.AlignCenter)
         self.lbl_message.setWordWrap(True)
-        self.lbl_message.setStyleSheet(
-            "color: #555555; font-family: 'Segoe UI', sans-serif; font-size: 9.5pt; border: none; background: transparent;"
-        )
         layout.addWidget(self.lbl_message, 0)
+        self.apply_theme_mode(self._theme_name)
         self.adjustSize()
         self.hide()
 
@@ -2099,10 +2100,13 @@ class EmptyStateWidget(QWidget):
         QToolTip.hideText()
         self.search_all_clicked.emit()
 
-    def set_dark_mode(self, is_dark: bool) -> None:
-        link_col = "#60A5FA" if is_dark else "#0066CC"
-        hover_col = "#93C5FD" if is_dark else "#004499"
-        msg_col = "#94A3B8" if is_dark else "#555555"
+    def apply_theme_mode(self, theme_name: str) -> None:
+        """Style empty-state text and action links using ThemeTokens."""
+        tok = get_theme_tokens(theme_name)
+        self._theme_name = tok.name
+        link_col = "#60A5FA" if tok.is_dark else tok.accent
+        hover_col = "#93C5FD" if tok.is_dark else tok.accent_hover
+        msg_col = tok.text_secondary
         css = f"""
             QPushButton {{
                 color: {link_col};
@@ -2123,6 +2127,19 @@ class EmptyStateWidget(QWidget):
             f"color: {msg_col}; font-family: 'Segoe UI', sans-serif; font-size: 9.5pt; border: none; background: transparent;"
         )
 
+    def set_dark_mode(self, is_dark: bool) -> None:
+        self.apply_theme_mode("dark" if is_dark else "wlpg_aero")
+
+    def set_searching(self, active: bool, message: str = "Searching…") -> None:
+        """Toggle the muted searching message while async or semantic search is active."""
+        self._searching = bool(active)
+        self._searching_message = str(message or "Searching…")
+        if self._searching:
+            self.btn_add_folder.hide()
+            self.btn_try_all.hide()
+            self.lbl_message.setText(self._searching_message)
+            self.adjustSize()
+
     def set_state(
         self,
         is_empty: bool,
@@ -2132,6 +2149,16 @@ class EmptyStateWidget(QWidget):
     ) -> None:
         if not is_empty:
             self.hide()
+            return
+
+        if self._searching:
+            self.btn_add_folder.hide()
+            self.btn_try_all.hide()
+            self.lbl_message.setText(self._searching_message)
+            self.adjustSize()
+            if self.parentWidget() is None:
+                self.show()
+                self.raise_()
             return
 
         if is_library_empty:
@@ -2907,6 +2934,30 @@ class ThumbnailGridView(QListView):
             y = sb_h + max(0, (vh - sb_h - oh) // 2)
             self.empty_state_overlay.setGeometry(x, y, ow, oh)
 
+    def set_searching_state(self, active: bool, message: str = "Searching…") -> None:
+        """Show a muted searching message on an empty grid while async search is pending."""
+        if not hasattr(self, "empty_state_overlay") or self.empty_state_overlay is None:
+            return
+        self.empty_state_overlay.set_searching(active, message)
+        model_empty = (
+            self.catalog_model is not None and self.catalog_model.rowCount() == 0
+        ) if self.catalog_model is not None else getattr(self, "_last_empty_state", (False,))[0]
+        if active:
+            if model_empty:
+                self._reposition_empty_state(force=True)
+                self.empty_state_overlay.show()
+                self.empty_state_overlay.raise_()
+            else:
+                self.empty_state_overlay.hide()
+        elif hasattr(self, "_last_empty_state"):
+            is_empty, is_search, is_scoped, is_library_empty = self._last_empty_state
+            self.set_empty_state(
+                is_empty=is_empty and model_empty,
+                is_search=is_search,
+                is_scoped=is_scoped,
+                is_library_empty=is_library_empty,
+            )
+
     def set_empty_state(
         self,
         is_empty: bool,
@@ -2915,6 +2966,7 @@ class ThumbnailGridView(QListView):
         is_library_empty: bool = False,
     ) -> None:
         """Configures and displays the WLPG empty search/filter/fresh-start state."""
+        self._last_empty_state = (bool(is_empty), bool(is_search), bool(is_scoped), bool(is_library_empty))
         self.empty_state_overlay.set_state(is_empty, is_search, is_scoped, is_library_empty=is_library_empty)
         if is_empty:
             self._reposition_empty_state(force=True)
@@ -2956,7 +3008,8 @@ class ThumbnailGridView(QListView):
         if hasattr(self, "_scroll_indicator") and self._scroll_indicator is not None:
             self._scroll_indicator.set_dark_mode(self._dark_mode)
         if hasattr(self, "empty_state_overlay") and self.empty_state_overlay is not None:
-            self.empty_state_overlay.set_dark_mode(self._dark_mode)
+            theme_name = str(getattr(self.window(), "current_theme", "") or ("dark" if self._dark_mode else "wlpg_aero"))
+            self.empty_state_overlay.apply_theme_mode(theme_name)
         if hasattr(self, "_scrubber_rail") and self._scrubber_rail is not None:
             theme_name = str(getattr(self.window(), "current_theme", "") or ("dark" if self._dark_mode else "wlpg_aero"))
             self._scrubber_rail.set_theme_name(theme_name)

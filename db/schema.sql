@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS folders (
     volume_guid     TEXT,
     volume_serial   TEXT,
     volume_label    TEXT,
-    picasa_imported_mtime INTEGER
+    picasa_imported_mtime INTEGER,
+    picasa_dismissed_mtime INTEGER,
+    picasa_unresolved_faces INTEGER DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_folders_parent_id
@@ -322,7 +324,8 @@ CREATE TABLE IF NOT EXISTS import_history (
     orig_date_epoch INTEGER,
     dest_path       TEXT,
     dest_media_id   INTEGER,
-    imported_at     INTEGER NOT NULL
+    imported_at     INTEGER NOT NULL,
+    batch_id        TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_import_history_name_size
@@ -330,6 +333,12 @@ CREATE INDEX IF NOT EXISTS idx_import_history_name_size
 
 CREATE INDEX IF NOT EXISTS idx_import_history_size_date
     ON import_history(orig_size, orig_date_epoch);
+
+CREATE INDEX IF NOT EXISTS idx_import_history_batch_id
+    ON import_history(batch_id);
+
+CREATE INDEX IF NOT EXISTS idx_import_history_imported_at
+    ON import_history(imported_at DESC);
 
 -- ----------------------------------------------------------------------------
 -- 6. Triggers for Automatic Closure Table, R*Tree, and Dirty Flag Maintenance

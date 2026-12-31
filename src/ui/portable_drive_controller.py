@@ -190,6 +190,7 @@ class _VolumeArrivalWorker(QRunnable):
 
     def __init__(self, engine: Any, mounted_volumes: Sequence[Any] | None = None) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self._mounted_volumes = mounted_volumes
         self.signals = _VolumeArrivalSignals()
@@ -341,7 +342,7 @@ def _on_startup_reconciliation_completed(
         elif folders_changed > 0:
             # Only folder metadata changed (0 added/deleted media): refresh folders only
             self.refresh_navigation_and_autocomplete({"folders"})
-        if affects_scope and (not modify_only or folders_changed > 0):
+        if affects_scope and (added > 0 or deleted > 0):
             self.rebuild_and_run_query()
         self._last_watcher_delta_flush_ts = time.monotonic()
         if hasattr(self, "_pending_watcher_delta"):

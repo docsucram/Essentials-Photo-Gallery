@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Sequence
 
-from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QKeyEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -58,28 +58,121 @@ class TagSomeoneDialog(QDialog):
         self._already_tagged_ids: set[int] = {int(pid) for pid in (already_tagged_ids or ())}
         self._selected_name: str | None = None
         self._selected_id: int | None = None
+        self._tokens = self._resolve_theme_tokens(parent)
 
         self._build_ui(title)
+        self._apply_theme(self._tokens)
         self._populate_list(rank_people_dicts("", self._all_people))
         self.txt_search.setFocus(Qt.ActiveWindowFocusReason)
 
+    @staticmethod
+    def _resolve_theme_tokens(parent: QWidget | None) -> Any:
+        from src.ui.theme_tokens import get_theme_tokens
+
+        for cand in (parent, parent.window() if parent is not None else None):
+            if cand is None:
+                continue
+            tname = getattr(cand, "current_theme", None) or getattr(cand, "_theme_name", None)
+            if isinstance(tname, str) and tname:
+                return get_theme_tokens(tname)
+        stored = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/theme", "wlpg_aero")
+        return get_theme_tokens(str(stored or "wlpg_aero"))
+
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
+        from src.ui.win32_frame import apply_windows_dark_titlebar
+
+        tok = self._resolve_theme_tokens(self.parent())
+        if tok.name != self._tokens.name:
+            self._tokens = tok
+            self._apply_theme(tok)
+        apply_windows_dark_titlebar(self, tok.is_dark)
         self.txt_search.setFocus(Qt.ActiveWindowFocusReason)
         self.txt_search.selectAll()
         QTimer.singleShot(0, lambda: (self.txt_search.setFocus(Qt.ActiveWindowFocusReason), self.txt_search.selectAll()))
 
-    def _build_ui(self, title: str) -> None:
-        self.setObjectName("TagSomeoneDialog")
+    def _apply_theme(self, tok: Any) -> None:
+        from src.ui.theme_tokens import button_qss, dialog_base_qss, scrollbar_qss
+
         self.setStyleSheet(
-            """
-            QDialog#TagSomeoneDialog {
-                background-color: #FFFFFF;
-                border: 1px solid #70C0E7;
+            dialog_base_qss(theme_name=tok.name)
+            + scrollbar_qss(theme_name=tok.name)
+            + f"""
+            QDialog#TagSomeoneDialog {{
+                background-color: {tok.bg_card};
+                border: 1px solid {tok.border_strong};
                 border-radius: 4px;
-            }
+            }}
+            QLabel#TagSomeoneTitle {{
+                font-family: 'Segoe UI';
+                font-size: 9.5pt;
+                font-weight: bold;
+                color: {tok.text_primary};
+                background: transparent;
+            }}
+            QLineEdit#TagSomeoneSearchInput {{
+                border: 1px solid {tok.border_strong};
+                border-radius: 2px;
+                padding: 4px 6px;
+                font-family: 'Segoe UI';
+                font-size: 9pt;
+                color: {tok.text_primary};
+                background-color: {tok.bg_input};
+                selection-background-color: {tok.selection_bg};
+                selection-color: {tok.selection_text};
+            }}
+            QLineEdit#TagSomeoneSearchInput:focus {{
+                border: 1px solid {tok.accent};
+            }}
+            QListWidget#TagSomeoneListWidget {{
+                border: 1px solid {tok.border_subtle};
+                border-radius: 2px;
+                background-color: {tok.bg_input};
+                color: {tok.text_primary};
+                font-family: 'Segoe UI';
+                font-size: 9pt;
+                outline: none;
+            }}
+            QListWidget#TagSomeoneListWidget::item {{
+                padding: 3px 6px;
+                color: {tok.text_primary};
+                border-bottom: 1px solid {tok.border_subtle};
+            }}
+            QListWidget#TagSomeoneListWidget::item:hover {{
+                background-color: {tok.bg_hover};
+                border: 1px solid {tok.border_strong};
+                border-radius: 2px;
+            }}
+            QListWidget#TagSomeoneListWidget::item:selected {{
+                background-color: {tok.selection_bg};
+                color: {tok.selection_text};
+                border: 1px solid {tok.accent};
+                border-radius: 2px;
+            }}
             """
         )
+        if hasattr(self, "btn_close"):
+            self.btn_close.setStyleSheet(
+                button_qss("ghost", theme_name=tok.name, compact=True)
+                + f"""
+                QPushButton#TagSomeoneCloseBtn {{
+                    border: none;
+                    background: transparent;
+                    color: {tok.text_secondary};
+                    font-size: 8pt;
+                    font-family: 'Segoe UI';
+                    border-radius: 2px;
+                    padding: 0px;
+                }}
+                QPushButton#TagSomeoneCloseBtn:hover {{
+                    background: {tok.danger};
+                    color: {tok.text_on_accent};
+                }}
+                """
+            )
+
+    def _build_ui(self, title: str) -> None:
+        self.setObjectName("TagSomeoneDialog")
 
         main_vbox = QVBoxLayout(self)
         main_vbox.setContentsMargins(6, 6, 6, 6)
@@ -91,53 +184,22 @@ class TagSomeoneDialog(QDialog):
         header_layout.setSpacing(4)
 
         lbl_title = QLabel(title, self)
-        lbl_title.setStyleSheet("font-family: 'Segoe UI'; font-size: 9.5pt; font-weight: bold; color: #1E395B;")
+        lbl_title.setObjectName("TagSomeoneTitle")
         header_layout.addWidget(lbl_title)
         header_layout.addStretch(1)
 
-        btn_close = QPushButton("✕", self)
-        btn_close.setFixedSize(18, 18)
-        btn_close.setCursor(Qt.PointingHandCursor)
-        btn_close.setStyleSheet(
-            """
-            QPushButton {
-                border: none;
-                background: transparent;
-                color: #555555;
-                font-size: 8pt;
-                font-family: 'Segoe UI';
-                border-radius: 2px;
-            }
-            QPushButton:hover {
-                background: #E81123;
-                color: #FFFFFF;
-            }
-            """
-        )
-        btn_close.clicked.connect(self.reject)
-        header_layout.addWidget(btn_close)
+        self.btn_close = QPushButton("✕", self)
+        self.btn_close.setObjectName("TagSomeoneCloseBtn")
+        self.btn_close.setFixedSize(18, 18)
+        self.btn_close.setCursor(Qt.PointingHandCursor)
+        self.btn_close.clicked.connect(self.reject)
+        header_layout.addWidget(self.btn_close)
         main_vbox.addLayout(header_layout)
 
         # 2. Search Input Box ('Type a Name')
         self.txt_search = QLineEdit(self)
         self.txt_search.setObjectName("TagSomeoneSearchInput")
         self.txt_search.setPlaceholderText("Type a Name")
-        self.txt_search.setStyleSheet(
-            """
-            QLineEdit#TagSomeoneSearchInput {
-                border: 1px solid #3399FF;
-                border-radius: 2px;
-                padding: 4px 6px;
-                font-family: 'Segoe UI';
-                font-size: 9pt;
-                color: #000000;
-                background-color: #FFFFFF;
-            }
-            QLineEdit#TagSomeoneSearchInput:focus {
-                border: 1px solid #0066CC;
-            }
-            """
-        )
         self.txt_search.textChanged.connect(self._on_search_text_changed)
         self.txt_search.returnPressed.connect(self._on_return_pressed)
         main_vbox.addWidget(self.txt_search)
@@ -146,34 +208,6 @@ class TagSomeoneDialog(QDialog):
         self.list_widget = QListWidget(self)
         self.list_widget.setObjectName("TagSomeoneListWidget")
         self.list_widget.setIconSize(QSize(28, 28))
-        self.list_widget.setStyleSheet(
-            """
-            QListWidget#TagSomeoneListWidget {
-                border: 1px solid #D0DBE5;
-                border-radius: 2px;
-                background-color: #FFFFFF;
-                font-family: 'Segoe UI';
-                font-size: 9pt;
-                outline: none;
-            }
-            QListWidget#TagSomeoneListWidget::item {
-                padding: 3px 6px;
-                color: #1E395B;
-                border-bottom: 1px solid #F0F4F8;
-            }
-            QListWidget#TagSomeoneListWidget::item:hover {
-                background-color: #E5F3FF;
-                border: 1px solid #CCE8FF;
-                border-radius: 2px;
-            }
-            QListWidget#TagSomeoneListWidget::item:selected {
-                background-color: #CCE8FF;
-                color: #000000;
-                border: 1px solid #99D1FF;
-                border-radius: 2px;
-            }
-            """
-        )
         self.list_widget.itemClicked.connect(self._on_item_clicked)
         main_vbox.addWidget(self.list_widget, 1)
 

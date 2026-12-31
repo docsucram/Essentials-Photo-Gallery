@@ -352,13 +352,24 @@ def decode_jxr_pil(file_path: Path | str, *, max_dim: int | None = None) -> Imag
     return decode_jxr_via_wic(file_path, max_dim=max_dim)
 
 
-def decode_wic_to_srgb(file_path: Path | str) -> np.ndarray | None:
+def decode_wic_to_srgb(
+    file_path: Path | str,
+    *,
+    allow_raw_codecs: bool = False,
+) -> np.ndarray | None:
     """
-    Decodes an image or camera RAW file via Windows Imaging Component (WIC) using native
-    `windowscodecs.dll` and installed manufacturer codecs (e.g. Nikon NEF, Canon, Sony, Apple ProRAW).
+    Decodes an image via Windows Imaging Component (WIC) using native COM
+    `IWICImagingFactory` created per call/per thread.
+
+    - `.jxr` / `.wdp` / `.hdp` are routed through `src.imaging.wic_decoder`.
+    - Camera RAW formats are skipped on background threads (and unless
+      `allow_raw_codecs=True`) to avoid native `0xc0000002` exceptions inside
+      third-party OEM WIC RAW codecs.
+
     Returns an sRGB 8-bit `(H, W, 3)` numpy array, or None if unavailable/unsupported.
     """
     import sys
+    import threading
 
     if sys.platform != "win32":
         return None
@@ -368,26 +379,57 @@ def decode_wic_to_srgb(file_path: Path | str) -> np.ndarray | None:
         p = Path(file_path)
         if not p.is_file() or p.stat().st_size <= 0:
             return None
-        if p.suffix.lower() in JXR_DOT_EXT_SET:
+        ext = p.suffix.lower()
+        if ext in JXR_DOT_EXT_SET:
             pil_jxr = decode_jxr_pil(p)
             if pil_jxr is not None:
                 return np.ascontiguousarray(np.array(pil_jxr.convert("RGB"), dtype=np.uint8))
             return None
+        if ext in RAW_DOT_EXT_SET and (
+            not allow_raw_codecs or threading.current_thread() is not threading.main_thread()
+        ):
+            return None
     except OSError:
         return None
 
+    _COINIT_MULTITHREADED = 0x0
+    _CLSCTX_INPROC_SERVER = 0x1
+    _RPC_E_CHANGED_MODE = -2147417850  # 0x80010106
     ole32 = None
     coinit_ok = False
-    com_objs: list[c_void_p] = []
+    com_objs: list[Any] = []
     with _WIC_LOCK:
         try:
             import ctypes
-            from ctypes import POINTER, Structure, WINFUNCTYPE, byref, c_int32, c_ubyte, c_uint32, c_void_p, c_wchar, c_wchar_p, wintypes
+            from ctypes import (
+                POINTER,
+                Structure,
+                WINFUNCTYPE,
+                byref,
+                c_int32,
+                c_ubyte,
+                c_uint32,
+                c_void_p,
+                c_wchar,
+                c_wchar_p,
+                wintypes,
+            )
 
             wic = ctypes.windll.LoadLibrary("windowscodecs.dll")
             ole32 = ctypes.windll.ole32
-            hr = ole32.CoInitializeEx(None, 0x0)  # COINIT_MULTITHREADED
-            coinit_ok = hr in (0, 1)  # S_OK or S_FALSE
+            ole32.CoInitializeEx.argtypes = [c_void_p, c_uint32]
+            ole32.CoInitializeEx.restype = c_int32
+            ole32.CLSIDFromString.argtypes = [c_wchar_p, c_void_p]
+            ole32.CLSIDFromString.restype = c_int32
+            ole32.CoCreateInstance.argtypes = [c_void_p, c_void_p, c_uint32, c_void_p, POINTER(c_void_p)]
+            ole32.CoCreateInstance.restype = c_int32
+
+            hr = ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
+            # Only pair CoUninitialize() with S_OK (0) or S_FALSE (1).
+            # RPC_E_CHANGED_MODE means COM is already initialized on this thread in another apartment.
+            coinit_ok = hr in (0, 1)
+            if not coinit_ok and hr != _RPC_E_CHANGED_MODE:
+                return None
 
             class GUID(Structure):
                 _fields_ = [
@@ -397,47 +439,64 @@ def decode_wic_to_srgb(file_path: Path | str) -> np.ndarray | None:
                     ("Data4", c_ubyte * 8),
                 ]
 
-            def _guid(s: str) -> GUID:
+            def _guid(s: str) -> GUID | None:
                 g = GUID()
-                ole32.CLSIDFromString(s, byref(g))
+                if ole32.CLSIDFromString(s, byref(g)) != 0:
+                    return None
                 return g
 
+            clsid_factory = _guid("{CACAF262-9370-4615-A13B-9F5539DA4C0A}")
+            iid_factory = _guid("{EC5EC8A9-C395-4314-9C77-54D7A935FF70}")
             GUID_24bppBGR = _guid("{6fddc324-4e03-4b15-be80-c75b0d095012}")
             GUID_32bppBGRA = _guid("{6fddc324-4e03-4b15-be80-c75b0d095020}")
+            if clsid_factory is None or iid_factory is None or GUID_24bppBGR is None or GUID_32bppBGRA is None:
+                return None
 
             factory = c_void_p()
-            if wic.WICCreateImagingFactory_Proxy(c_uint32(0x0237), byref(factory)) != 0 or not factory.value:
+            hr_f = ole32.CoCreateInstance(
+                byref(clsid_factory), None, _CLSCTX_INPROC_SERVER, byref(iid_factory), byref(factory)
+            )
+            if hr_f != 0 or not factory.value:
                 return None
             com_objs.append(factory)
             f_vtable = ctypes.cast(factory, POINTER(POINTER(c_void_p))).contents
+            if not f_vtable or not f_vtable[3]:
+                return None
 
             create_dec_fn = WINFUNCTYPE(
                 c_int32, c_void_p, c_wchar_p, c_void_p, wintypes.DWORD, c_uint32, POINTER(c_void_p)
             )(f_vtable[3])
 
             decoder = c_void_p()
-            if create_dec_fn(factory, str(file_path), None, 0x80000000, 0, byref(decoder)) != 0 or not decoder.value:
+            if create_dec_fn(factory, str(p), None, 0x80000000, 0, byref(decoder)) != 0 or not decoder.value:
                 return None
             com_objs.append(decoder)
             d_vtable = ctypes.cast(decoder, POINTER(POINTER(c_void_p))).contents
+            if not d_vtable:
+                return None
 
             # Try sources: Preview first (full-res JPEG/RGB for RAW formats), then Frame 0, then Thumbnail
             sources: list[c_void_p] = []
-            pv = c_void_p()
-            if WINFUNCTYPE(c_int32, c_void_p, POINTER(c_void_p))(d_vtable[9])(decoder, byref(pv)) == 0 and pv.value:
-                sources.append(pv)
-                com_objs.append(pv)
-            fr = c_void_p()
-            if WINFUNCTYPE(c_int32, c_void_p, c_uint32, POINTER(c_void_p))(d_vtable[13])(decoder, 0, byref(fr)) == 0 and fr.value:
-                sources.append(fr)
-                com_objs.append(fr)
-            tb = c_void_p()
-            if WINFUNCTYPE(c_int32, c_void_p, POINTER(c_void_p))(d_vtable[11])(decoder, byref(tb)) == 0 and tb.value:
-                sources.append(tb)
-                com_objs.append(tb)
+            if d_vtable[9]:
+                pv = c_void_p()
+                if WINFUNCTYPE(c_int32, c_void_p, POINTER(c_void_p))(d_vtable[9])(decoder, byref(pv)) == 0 and pv.value:
+                    sources.append(pv)
+                    com_objs.append(pv)
+            if d_vtable[13]:
+                fr = c_void_p()
+                if WINFUNCTYPE(c_int32, c_void_p, c_uint32, POINTER(c_void_p))(d_vtable[13])(decoder, 0, byref(fr)) == 0 and fr.value:
+                    sources.append(fr)
+                    com_objs.append(fr)
+            if d_vtable[11]:
+                tb = c_void_p()
+                if WINFUNCTYPE(c_int32, c_void_p, POINTER(c_void_p))(d_vtable[11])(decoder, byref(tb)) == 0 and tb.value:
+                    sources.append(tb)
+                    com_objs.append(tb)
 
             for src in sources:
                 s_vtable = ctypes.cast(src, POINTER(POINTER(c_void_p))).contents
+                if not s_vtable or not s_vtable[3] or not s_vtable[4] or not s_vtable[7]:
+                    continue
                 get_size_fn = WINFUNCTYPE(c_int32, c_void_p, POINTER(c_uint32), POINTER(c_uint32))(s_vtable[3])
                 w = c_uint32()
                 h = c_uint32()
@@ -446,7 +505,8 @@ def decode_wic_to_srgb(file_path: Path | str) -> np.ndarray | None:
 
                 get_fmt_fn = WINFUNCTYPE(c_int32, c_void_p, POINTER(GUID))(s_vtable[4])
                 src_fmt = GUID()
-                get_fmt_fn(src, byref(src_fmt))
+                if get_fmt_fn(src, byref(src_fmt)) != 0:
+                    continue
                 guid_buf = (c_wchar * 40)()
                 ole32.StringFromGUID2(byref(src_fmt), guid_buf, 40)
                 fmt_str = guid_buf.value.upper()
@@ -483,11 +543,15 @@ def decode_wic_to_srgb(file_path: Path | str) -> np.ndarray | None:
                         return np.ascontiguousarray(arr[:, :, :3])
 
                 # Convert to 32bppBGRA or 24bppBGR via WIC converter
+                wic.WICConvertBitmapSource.argtypes = [c_void_p, c_void_p, POINTER(c_void_p)]
+                wic.WICConvertBitmapSource.restype = c_int32
                 for target_guid, is_bgra in [(GUID_32bppBGRA, True), (GUID_24bppBGR, False)]:
                     conv = c_void_p()
                     if wic.WICConvertBitmapSource(byref(target_guid), src, byref(conv)) == 0 and conv.value:
                         com_objs.append(conv)
                         c_vt = ctypes.cast(conv, POINTER(POINTER(c_void_p))).contents
+                        if not c_vt or not c_vt[7]:
+                            continue
                         c_copy_fn = WINFUNCTYPE(c_int32, c_void_p, c_void_p, c_uint32, c_uint32, c_void_p)(c_vt[7])
                         bpp = 4 if is_bgra else 3
                         stride = w.value * bpp
@@ -504,7 +568,8 @@ def decode_wic_to_srgb(file_path: Path | str) -> np.ndarray | None:
             for obj in reversed(com_objs):
                 try:
                     vt = ctypes.cast(obj, POINTER(POINTER(c_void_p))).contents
-                    WINFUNCTYPE(c_uint32, c_void_p)(vt[2])(obj)
+                    if vt and vt[2]:
+                        WINFUNCTYPE(c_uint32, c_void_p)(vt[2])(obj)
                 except Exception:
                     pass
             if coinit_ok and ole32 is not None:
@@ -617,8 +682,16 @@ def decode_raw_embedded_preview(
     return rgb, is_preview
 
 
-def decode_raw_to_srgb(file_path: Path | str) -> np.ndarray | None:
-    """Demosaics a camera RAW file to sRGB 8-bit `(H, W, 3)` using camera WB with auto-WB and WIC fallbacks."""
+def decode_raw_to_srgb(
+    file_path: Path | str,
+    *,
+    allow_wic_fallback: bool = False,
+) -> np.ndarray | None:
+    """Demosaics a camera RAW file to sRGB 8-bit `(H, W, 3)` using camera WB with auto-WB fallback.
+
+    Avoids invoking fragile third-party Windows WIC RAW codecs unless `allow_wic_fallback=True`
+    on the main thread. Returns `None` cleanly on failure.
+    """
     try:
         import numpy as np
         import rawpy
@@ -640,8 +713,9 @@ def decode_raw_to_srgb(file_path: Path | str) -> np.ndarray | None:
     except Exception:
         pass
 
-    # Fallback to Windows Imaging Component (handles Nikon Z9 High Efficiency RAW and OEM codecs)
-    return decode_wic_to_srgb(file_path)
+    if allow_wic_fallback:
+        return decode_wic_to_srgb(file_path, allow_raw_codecs=True)
+    return None
 
 
 def transform_alpha_for_recipe(

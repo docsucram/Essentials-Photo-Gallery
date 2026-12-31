@@ -194,6 +194,11 @@ class AlbumCoverBackfillWorker(QRunnable):
         except Exception as exc:
             logger.debug("AlbumCoverBackfillWorker error: %s", exc)
         finally:
+            if self.engine is not None:
+                try:
+                    self.engine.close_thread_connections()
+                except Exception:
+                    pass
             try:
                 self.signals.finished.emit(self.generation)
             except RuntimeError:

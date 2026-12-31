@@ -23,6 +23,7 @@ BUILTIN_SMART_PREF_DEFS: tuple[tuple[str, str, str, bool], ...] = (
     ("rejected", "smart_show_rejected", "Show Rejected", True),
     ("unflagged", "smart_show_unflagged", "Show Unflagged", False),
     ("recently_added", "smart_show_recently_added", "Show Recently Added", True),
+    ("last_import", "smart_show_last_import", "Show Last Import", True),
 )
 
 MAINT_PREF_PREFIX = "smart_show_maint_"

@@ -276,6 +276,12 @@ class KeyboardShortcutsDialog(QDialog):
 
     hotkeys_saved = Signal(dict)
 
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        from src.ui.win32_frame import apply_windows_dark_titlebar
+
+        apply_windows_dark_titlebar(self, bool(self._is_dark))
+
     def __init__(
         self,
         available_tags: Sequence[str] = (),

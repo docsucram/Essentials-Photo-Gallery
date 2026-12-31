@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot
 
 from src.db.connection import DualDatabaseEngine
 from src.db.repository import CatalogRepository
@@ -36,6 +36,39 @@ _AUTO_RAW_ENRICH_EXTS = frozenset({".raf", ".cr2", ".cr3", ".nef", ".arw", ".dng
 _ALL_RAW_EXTS = _AUTO_RAW_ENRICH_EXTS | frozenset({".srw", ".3fr", ".iiq", ".kdc", ".mrw", ".nrw", ".sr2", ".srf", ".x3f", ".crw", ".ori", ".rwl", ".gpr"})
 
 
+class _ReleaseWorkerReceiver(QObject):
+    """GUI-thread QObject receiver releasing a completed QRunnable from MainWindow."""
+
+    def __init__(self, mw: Any, worker: Any, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._mw = mw
+        self._worker = worker
+
+    @Slot()
+    def release(self) -> None:
+        if hasattr(self._mw, "_release_pool_worker"):
+            self._mw._release_pool_worker(self._worker)
+        self.deleteLater()
+
+
+def _make_release_worker_slot(mw: Any, worker: Any):
+    receiver = _ReleaseWorkerReceiver(mw, worker, parent=mw if isinstance(mw, QObject) else None)
+    worker._release_receiver = receiver
+    return receiver.release
+
+
+class _BackfillProgressReceiver(QObject):
+    """GUI-thread QObject receiver refreshing selected photo info during ExifTool backfill."""
+
+    def __init__(self, mw: Any, parent: QObject | None = None) -> None:
+        super().__init__(parent if isinstance(parent, QObject) else None)
+        self._mw = mw
+
+    @Slot(int, int, int)
+    def on_progress(self, _d: int, _t: int, mid: int) -> None:
+        _refresh_selected_info_if_matches(self._mw, mid)
+
+
 class _EnrichSignals(QObject):
     ready = Signal(int, int, dict)  # generation, media_id, enriched_dict
     finished = Signal()
@@ -55,6 +88,7 @@ class _ExifToolEnrichWorker(QRunnable):
         is_video: bool = False,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.media_id = int(media_id)
         self.filepath = Path(filepath)
@@ -220,7 +254,10 @@ def schedule_exiftool_enrichment(
 
         worker.signals.ready.connect(_on_ready)
         if hasattr(mw, "_release_pool_worker"):
-            worker.signals.finished.connect(lambda wk=worker: mw._release_pool_worker(wk))
+            worker.signals.finished.connect(
+                _make_release_worker_slot(mw, worker),
+                Qt.ConnectionType.QueuedConnection,
+            )
         pool.start(worker)
 
     timer.timeout.connect(_on_timeout)
@@ -265,6 +302,7 @@ class LibraryExifToolBackfillWorker(QRunnable):
         is_paused_cb: Any = None,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.folder_id = int(folder_id) if folder_id is not None else None
         self.cancel_event = cancel_event or threading.Event()
@@ -446,7 +484,8 @@ def enqueue_new_media_exiftool_enrichment(mw: Any) -> None:
     if hasattr(mw, "_retain_pool_worker"):
         mw._retain_pool_worker(worker)
 
-    worker.signals.progress.connect(lambda _d, _t, mid: _refresh_selected_info_if_matches(mw, mid))
+    _prog_receiver = _BackfillProgressReceiver(mw, parent=mw)
+    worker.signals.progress.connect(_prog_receiver.on_progress, Qt.ConnectionType.QueuedConnection)
 
     def _on_done(count: int, _cancelled: bool) -> None:
         mw._exiftool_new_import_active = False

@@ -1970,6 +1970,7 @@ class BatchPeopleView(QWidget):
     ) -> None:
         super().__init__(parent)
         self.engine = engine
+        self._is_dark: bool = False
         self.repo = repo if repo is not None else CatalogRepository(engine)
         self.thumb_repo = ThumbnailRepository(engine)
         self.pixmap_cache = LruCache(5000)
@@ -3540,9 +3541,11 @@ class BatchPeopleView(QWidget):
                     mids = list({r.media_id for r in self._recs})
                     orient_map: dict[int, int] = {}
                     if mids:
-                        ph = ",".join("?" for _ in mids)
-                        for row in conn.execute(f"SELECT id, COALESCE(orientation, 1) FROM media WHERE id IN ({ph});", mids).fetchall():
-                            orient_map[int(row[0])] = int(row[1] or 1)
+                        for i in range(0, len(mids), 500):
+                            chunk = mids[i : i + 500]
+                            ph = ",".join("?" for _ in chunk)
+                            for row in conn.execute(f"SELECT id, COALESCE(orientation, 1) FROM media WHERE id IN ({ph});", chunk).fetchall():
+                                orient_map[int(row[0])] = int(row[1] or 1)
                     thumb_blobs = t_repo.get_webp_blobs_batch(mids) if mids else {}
                     for r in self._recs:
                         fpath = os.path.join(r.folder_path, r.filename) if (r.folder_path and r.filename) else None

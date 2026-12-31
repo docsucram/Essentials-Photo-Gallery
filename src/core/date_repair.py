@@ -200,9 +200,11 @@ def parse_date_from_filename(filename: str, *, day_first: bool = True) -> int | 
     # 3c. Strictly prefixed FB_IMG_<13-digit-epoch-ms>
     m_fb = _FB_EPOCH_MS_RE.search(stem)
     if m_fb:
+        from src.utils.runtime_helpers import safe_fromtimestamp
+
         ms = int(m_fb.group(1))
-        dt = datetime.datetime.fromtimestamp(ms / 1000.0, tz=datetime.timezone.utc)
-        if 2000 <= dt.year <= _current_utc_year() + 1:
+        dt = safe_fromtimestamp(ms / 1000.0, utc=True)
+        if dt is not None and 2000 <= dt.year <= _current_utc_year() + 1:
             return _naive_utc_ts(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second)
 
     return None

@@ -154,8 +154,9 @@ class _FavouriteUndoCommand(QUndoCommand):
             self.main_win.catalog_model.update_items_metadata(list(fav_map.keys()), is_favourite=self.new_fav)
         if hasattr(self.main_win, "grid_view") and self.main_win.grid_view.viewport():
             self.main_win.grid_view.viewport().update()
-        if hasattr(self.main_win, "media_viewer") and getattr(self.main_win.media_viewer, "_update_cull_hud", None):
-            self.main_win.media_viewer._update_cull_hud()
+        mv = getattr(self.main_win, "_media_viewer", None)
+        if mv is not None and getattr(mv, "_update_cull_hud", None):
+            mv._update_cull_hud()
         if hasattr(self.main_win, "left_nav_dock") and hasattr(self.main_win, "catalog_repo"):
             try:
                 self.main_win.left_nav_dock.refresh_albums_only(self.main_win.catalog_repo)
@@ -173,8 +174,9 @@ class _FavouriteUndoCommand(QUndoCommand):
                 self.main_win.catalog_model.update_items_metadata(mids, is_favourite=old_v)
         if hasattr(self.main_win, "grid_view") and self.main_win.grid_view.viewport():
             self.main_win.grid_view.viewport().update()
-        if hasattr(self.main_win, "media_viewer") and getattr(self.main_win.media_viewer, "_update_cull_hud", None):
-            self.main_win.media_viewer._update_cull_hud()
+        mv = getattr(self.main_win, "_media_viewer", None)
+        if mv is not None and getattr(mv, "_update_cull_hud", None):
+            mv._update_cull_hud()
         if hasattr(self.main_win, "left_nav_dock") and hasattr(self.main_win, "catalog_repo"):
             try:
                 self.main_win.left_nav_dock.refresh_albums_only(self.main_win.catalog_repo)
@@ -555,6 +557,7 @@ class _MotionPhotoBackfillWorker(QRunnable):
         batch_limit: int = 1500,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.signals = signals
         self.folder_ids = tuple(int(f) for f in folder_ids) if folder_ids else None
@@ -653,6 +656,7 @@ class _AvatarBackfillWorker(QRunnable):
 
     def __init__(self, engine: DualDatabaseEngine, signals: _AvatarBackfillSignals) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.signals = signals
 
@@ -692,6 +696,7 @@ class _FaceCropPreloadWorker(QRunnable):
         cancel_flag: CancellationFlag,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.person_id = person_id
         self.signals = signals
@@ -778,6 +783,7 @@ class _SubjectsCountWorker(QRunnable):
         include_private: bool = False,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.semantic_repo = semantic_repo
         self.semantic_engine = semantic_engine

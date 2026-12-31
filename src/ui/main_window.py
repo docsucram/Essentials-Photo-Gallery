@@ -389,6 +389,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._hybrid_search.stage1_results_ready.connect(self._on_hybrid_stage1_ready)
         self._hybrid_search.best_match_changed.connect(self._on_hybrid_best_match_changed)
         self._hybrid_search.ai_visual_active_changed.connect(self.scope_bar.set_ai_relevance_available)
+        self._hybrid_search.search_progress_changed.connect(
+            lambda active, msg: self.grid_view.set_searching_state(active, msg) if hasattr(self, "grid_view") else None
+        )
         self.scope_bar.search_typing.connect(self._hybrid_search.on_typing)
         self.scope_bar.smart_search_toggled.connect(self._hybrid_search.set_smart_enabled)
         self.grid_view.try_search_all_requested.connect(self._on_try_search_all_photos_requested)
@@ -418,6 +421,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         self._expanded_stack_ids: set[int] = set()
         self._stacks_only: bool = False
         self._favourites_only: bool = False
+        self._active_last_import: bool = False
         self._hide_docs_screenshots: bool = (
             bool(QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value("ui/hide_docs_screenshots", False, type=bool))
             if "PYTEST_CURRENT_TEST" not in os.environ
@@ -1184,6 +1188,8 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._active_subject_label = ""
         if not getattr(self, "_preserving_favourites_on_nav_change", False):
             self._favourites_only = False
+        if not getattr(self, "_preserving_last_import_on_nav_change", False):
+            self._active_last_import = False
         if not getattr(self, "_preserving_best_shots_on_nav_change", False) and hasattr(self, "_best_shots_ctrl"):
             self._best_shots_ctrl.deactivate(refresh=False)
         if not self._is_navigating_history:
@@ -1662,7 +1668,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             self.ribbon.btn_find_favourites.setChecked(self._favourites_only)
             self.ribbon.btn_find_favourites.blockSignals(False)
         flag_val = 1 if key == "flag_picked" else (-1 if key == "flag_rejected" else None)
-        media_val = key if key in ("image", "video", "raw", "hdr", "docs_screenshots", "documents", "screenshots") else "all"
+        media_val = key if key in ("image", "video", "raw", "motion", "hdr", "docs_screenshots", "documents", "screenshots") else "all"
         self.left_nav_dock.blockSignals(True)
         try:
             self.left_nav_dock.set_flag_filter(flag_val)
@@ -1758,8 +1764,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             )
         exp_stack = tuple(sorted(getattr(self, "_expanded_stack_ids", set())))
         fav_only = bool(getattr(self, "_favourites_only", False))
+        li_only = bool(getattr(self, "_active_last_import", False))
         hide_pref = bool(getattr(self, "_hide_docs_screenshots", False))
-        if exp_stack or fav_only or hide_pref:
+        if exp_stack or fav_only or li_only or hide_pref:
             from dataclasses import replace as _dc_replace
             from src.core.screenshot_detector import should_bypass_hide_docs
 
@@ -1781,6 +1788,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 spec,
                 expanded_stack_ids=exp_stack,
                 favourites_only=fav_only,
+                last_import_only=li_only,
                 hide_docs_screenshots=(hide_pref and not bypass_hide),
             )
 
@@ -1930,6 +1938,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             except Exception:
                 is_library_empty = False
         has_welcome = hasattr(self, "welcome_overlay") and self.welcome_overlay is not None
+        hs = getattr(self, "_hybrid_search", None)
+        searching_now = bool(is_empty and is_search and hs is not None and hs.is_search_in_progress())
+        self.grid_view.set_searching_state(searching_now, hs.searching_status_message() if searching_now else "Searching…")
         if is_library_empty and has_welcome and self.central_stack.currentWidget() in (self.grid_view, self.welcome_overlay):
             self.grid_view.set_empty_state(
                 is_empty=False,
@@ -2565,6 +2576,7 @@ class PhotoGalleryMainWindow(QMainWindow):
         dock._clear_album_fields()
         dock._flag_filter = None
         dock._flagged_only = False
+        self._active_last_import = False
         self._active_subject_ids = None
         self._active_subject_label = ""
         self._active_map_media_ids = None
@@ -2602,6 +2614,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 "rejected": getattr(self.left_nav_dock, "_show_smart_rejected", True),
                 "unflagged": getattr(self.left_nav_dock, "_show_smart_unflagged", False),
                 "recently_added": getattr(self.left_nav_dock, "_show_smart_recently_added", True),
+                "last_import": getattr(self.left_nav_dock, "_show_smart_last_import", True),
             },
             maintenance=dict(getattr(self.left_nav_dock, "_show_smart_maint", {}) or {}),
         )
@@ -2620,6 +2633,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             rejected=b["rejected"],
             unflagged=b["unflagged"],
             recently_added=b["recently_added"],
+            last_import=b["last_import"],
             maintenance=prefs["maintenance"],
             emit_signal=False,
         )
@@ -2662,33 +2676,35 @@ class PhotoGalleryMainWindow(QMainWindow):
             self._picasa_library_banner_ctrl = ctrl
         ctrl.schedule_check()
 
-    def open_picasa_import_dialog(self, initial_dir: str = "") -> None:
+    def open_picasa_import_dialog(self, initial_dir: str = "", *, pending_only: bool = False) -> bool:
         from src.ui.picasa_import_dialog import PicasaImportDialog
 
-        initial = initial_dir
-        if not initial:
-            folders = self.catalog_repo.get_folders()
-            if folders:
-                initial = str(folders[0]["path"])
-        dlg = PicasaImportDialog(self.catalog_repo, initial_dir=initial, parent=self)
-        if dlg.exec() == QDialog.Accepted and dlg.import_stats:
-            st = dlg.import_stats
-            self.refresh_navigation_and_autocomplete()
-            self.rebuild_and_run_query()
-            self.show_status_message(
-                f"✓ Picasa import: {st['matched']} matched ({st['stars']} ♥, {st['tags']} tags, {st['faces']} faces, {st['albums']} albums)",
-                5000,
-            )
-
-    def open_picasa_folders_dialog(self) -> None:
-        from src.ui.picasa_import_dialog import PicasaFoldersDialog
-
-        dlg = PicasaFoldersDialog(self.catalog_repo, parent=self)
+        scope = PicasaImportDialog.SCOPE_FOLDER if str(initial_dir or "").strip() else PicasaImportDialog.SCOPE_LIBRARY
+        dlg = PicasaImportDialog(
+            self.catalog_repo,
+            initial_dir=str(initial_dir or ""),
+            parent=self,
+            initial_scope=scope,
+            pending_only=pending_only,
+        )
         dlg.exec()
         if dlg.any_imported:
+            st = dlg.import_stats or {}
+            if int(st.get("faces", 0) or 0) > 0:
+                self._start_async_avatar_backfill()
             self.refresh_navigation_and_autocomplete()
             self.rebuild_and_run_query()
-            self.show_status_message("✓ Picasa metadata imported", 4000)
+            if st and "matched" in st:
+                self.show_status_message(
+                    f"✓ Picasa import: {st['matched']} matched ({st.get('stars', 0)} ♥, {st.get('tags', 0)} tags, {st.get('faces', 0)} faces, {st.get('albums', 0)} albums)",
+                    5000,
+                )
+            else:
+                self.show_status_message("✓ Picasa metadata imported", 4000)
+        return bool(dlg.any_imported)
+
+    def open_picasa_folders_dialog(self, *, pending_only: bool = False) -> bool:
+        return self.open_picasa_import_dialog(initial_dir="", pending_only=pending_only)
 
     def _advance_after_cull(self) -> None:
         """Advance to the next photo after a Shift+Rating/Flag culling action."""
@@ -3451,6 +3467,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             return
 
         if bpv is not None and self.central_stack.currentWidget() == bpv:
+            self._batch_people_return_target = "grid"
             self.close_batch_people_view()
             return
 
@@ -4982,7 +4999,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             for tid in tag_ids:
                 self.left_nav_dock.set_tag_filter_state(tid, "include")
         else:
-            self._active_tag_ids = list(set(self._active_tag_ids) | set(tag_ids))
+            self._active_tag_ids = list(set(getattr(self, "_active_tag_ids", [])) | set(tag_ids))
             self.rebuild_and_run_query()
 
     def backup_catalog_dialog(self) -> None:
@@ -5099,11 +5116,17 @@ class PhotoGalleryMainWindow(QMainWindow):
 
             can_copy, can_revert = selection_can_copy_and_revert(self, sel)
             if hasattr(self.ribbon, "set_edit_grid_selection_enabled"):
+                model = getattr(self, "catalog_model", None)
+                recs = [model.record_by_id(int(m)) for m in sel] if model is not None and hasattr(model, "record_by_id") else []
+                recs = [r for r in recs if r is not None]
+                vid_only = bool(recs) and len(recs) == len(sel) and all(bool(getattr(r, "is_video", False)) for r in recs)
                 self.ribbon.set_edit_grid_selection_enabled(
                     bool(sel),
                     has_copied_edits=getattr(self, "_copied_edit_recipe", None) is not None,
                     can_copy_edits=can_copy,
                     can_revert=can_revert,
+                    video_only_selection=vid_only,
+                    single_video_selected=vid_only and len(sel) == 1,
                 )
             else:
                 self.ribbon.set_revert_enabled(can_revert)
@@ -5548,6 +5571,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                 getattr(self, "_map_view", None),
                 getattr(self, "_image_basket_ctrl", None),
                 getattr(self, "_library_alert_banner", None),
+                getattr(self, "_picasa_library_banner_ctrl", None),
             ):
                 if w is not None:
                     if hasattr(w, "apply_theme_mode"):
@@ -5741,7 +5765,7 @@ class PhotoGalleryMainWindow(QMainWindow):
                     event.accept()
                     return
             if event.key() == Qt.Key_F2 and not shift_held:
-                if self.central_stack.currentWidget() in (self.grid_view, self.media_viewer):
+                if self.central_stack.currentWidget() in (self.grid_view, getattr(self, "_media_viewer", None)):
                     self.rename_selection()
                     event.accept()
                     return
@@ -5989,7 +6013,26 @@ class PhotoGalleryMainWindow(QMainWindow):
                 self._sig_backfill_cancel.set()
             except Exception:
                 pass
+        for _cf_attr in ("_focal35_backfill_cancel", "_face_crop_cancel"):
+            _cf = getattr(self, _cf_attr, None)
+            if _cf is not None:
+                try:
+                    _cf.set()
+                except Exception:
+                    pass
         self._active_sig_backfill_worker = None
+        for _ad_t in list((getattr(self, "_addon_dl_threads", None) or {}).values()):
+            if _ad_t is not None and _ad_t.isRunning():
+                try:
+                    _ad_t.cancel()
+                except Exception:
+                    pass
+        _bk_w = getattr(self, "_auto_backup_worker", None)
+        if _bk_w is not None and hasattr(_bk_w, "cancel"):
+            try:
+                _bk_w.cancel()
+            except Exception:
+                pass
         if hasattr(self, "folder_watcher"):
             self.folder_watcher.stop()
         if hasattr(self, "xmp_daemon"):
@@ -6020,6 +6063,18 @@ class PhotoGalleryMainWindow(QMainWindow):
         if dl_thread is not None and dl_thread.isRunning():
             try:
                 dl_thread.wait(_rem_ms())
+            except Exception:
+                pass
+        for _ad_t in list((getattr(self, "_addon_dl_threads", None) or {}).values()):
+            if _ad_t is not None and _ad_t.isRunning():
+                try:
+                    _ad_t.wait(_rem_ms())
+                except Exception:
+                    pass
+        _bk_w = getattr(self, "_auto_backup_worker", None)
+        if _bk_w is not None and hasattr(_bk_w, "isRunning") and _bk_w.isRunning():
+            try:
+                _bk_w.wait(_rem_ms())
             except Exception:
                 pass
         self.scanner_pool.waitForDone(_rem_ms())

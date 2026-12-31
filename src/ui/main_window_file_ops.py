@@ -338,9 +338,11 @@ def delete_selection_to_recycle_bin(self) -> int:
             trash_failures.append((Path(str(mid)), str(exc) or type(exc).__name__))
 
     if deleted_ids:
-        placeholders = ",".join("?" for _ in deleted_ids)
         with self.engine.write_lock:
-            conn.execute(f"DELETE FROM media WHERE id IN ({placeholders});", deleted_ids)
+            for i in range(0, len(deleted_ids), 500):
+                chunk = deleted_ids[i : i + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                conn.execute(f"DELETE FROM media WHERE id IN ({placeholders});", chunk)
             conn.commit()
         for smid in stack_ids_to_reconcile:
             self.catalog_repo.reconcile_stack_after_delete(smid)

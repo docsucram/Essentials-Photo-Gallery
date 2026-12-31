@@ -101,7 +101,9 @@ _DESCENDANT_SELECTED_ROLE = Qt.UserRole + 16
 
 @lru_cache(maxsize=8)
 def _make_builtin_smart_icon(kind: str) -> QIcon:
-    """Builds and caches the 4 built-in Smart Album icons (heart, picked, rejected, unflagged)."""
+    """Builds and caches the built-in Smart Album icons (heart, picked, rejected, unflagged, recently_added, last_import)."""
+    if kind == "last_import":
+        return make_wlpg_icon("import", 16)
     from PySide6.QtGui import QLinearGradient, QPainterPath, QPolygonF
 
     pm = QPixmap(32, 32)
@@ -1165,6 +1167,7 @@ class LeftNavigationDock(QDockWidget):
         self._show_smart_rejected: bool = True
         self._show_smart_unflagged: bool = False
         self._show_smart_recently_added: bool = True
+        self._show_smart_last_import: bool = True
         from src.ui.smart_album_visibility import load_builtin_smart_visibility_prefs as _load_sv
         self._show_smart_maint: dict[str, bool] = dict(_load_sv()["maintenance"])
         self._maint_group_item: QTreeWidgetItem | None = None
@@ -2535,6 +2538,7 @@ class LeftNavigationDock(QDockWidget):
         rejected_cnt = int(counts.get("rejected", 0))
         unflagged_cnt = int(counts.get("unflagged", 0))
         recent_cnt = int(counts.get("recently_added", 0))
+        last_import_cnt = int(counts.get("last_import", 0))
 
         # Collapsible Library Maintenance child group above Favourites (hidden if all 6 toggles are off)
         maint_prefs = dict(getattr(self, "_show_smart_maint", {}) or {})
@@ -2654,6 +2658,13 @@ class LeftNavigationDock(QDockWidget):
             recent_item.setIcon(0, _make_builtin_smart_icon("recently_added"))
             self.root_smart_albums.addChild(recent_item)
 
+        if getattr(self, "_show_smart_last_import", True) and last_import_cnt > 0:
+            li_item = QTreeWidgetItem([f"Last Import ({last_import_cnt})"])
+            li_item.setData(0, _NODE_TYPE_ROLE, "smart_last_import")
+            li_item.setData(0, _NODE_PAYLOAD_ROLE, "last_import")
+            li_item.setIcon(0, _make_builtin_smart_icon("last_import"))
+            self.root_smart_albums.addChild(li_item)
+
         try:
             static_albums = repo.get_albums_with_counts()
         except Exception:
@@ -2681,10 +2692,12 @@ class LeftNavigationDock(QDockWidget):
             for salb in smart_albums:
                 sid = int(salb["id"])
                 name = str(salb["name"])
+                insert_idx: int | None = None
                 if recent_item is not None and name.strip().lower() == "recently added":
                     idx = self.root_smart_albums.indexOfChild(recent_item)
                     if idx >= 0:
                         self.root_smart_albums.takeChild(idx)
+                        insert_idx = idx
                     recent_item = None
                 cnt = int(salb.get("item_count", 0))
                 self._smart_album_count_cache[sid] = cnt
@@ -2692,7 +2705,10 @@ class LeftNavigationDock(QDockWidget):
                 item.setData(0, _NODE_TYPE_ROLE, "smart_album")
                 item.setData(0, _NODE_PAYLOAD_ROLE, (sid, name))
                 item.setIcon(0, smart_icon)
-                self.root_smart_albums.addChild(item)
+                if insert_idx is not None:
+                    self.root_smart_albums.insertChild(insert_idx, item)
+                else:
+                    self.root_smart_albums.addChild(item)
                 self._smart_album_items[sid] = item
         else:
             try:
@@ -2704,10 +2720,12 @@ class LeftNavigationDock(QDockWidget):
             for r in rows:
                 sid = int(r["id"])
                 name = str(r["name"])
+                insert_idx: int | None = None
                 if recent_item is not None and name.strip().lower() == "recently added":
                     idx = self.root_smart_albums.indexOfChild(recent_item)
                     if idx >= 0:
                         self.root_smart_albums.takeChild(idx)
+                        insert_idx = idx
                     recent_item = None
                 cached_cnt = self._smart_album_count_cache.get(sid)
                 label = f"{name} ({cached_cnt})" if cached_cnt is not None else name
@@ -2715,7 +2733,10 @@ class LeftNavigationDock(QDockWidget):
                 item.setData(0, _NODE_TYPE_ROLE, "smart_album")
                 item.setData(0, _NODE_PAYLOAD_ROLE, (sid, name))
                 item.setIcon(0, smart_icon)
-                self.root_smart_albums.addChild(item)
+                if insert_idx is not None:
+                    self.root_smart_albums.insertChild(insert_idx, item)
+                else:
+                    self.root_smart_albums.addChild(item)
                 self._smart_album_items[sid] = item
             if rows and getattr(repo, "engine", None) is not None:
                 from PySide6.QtCore import QThreadPool
@@ -2823,6 +2844,7 @@ class LeftNavigationDock(QDockWidget):
         rejected: bool | None = None,
         unflagged: bool | None = None,
         recently_added: bool | None = None,
+        last_import: bool | None = None,
         maintenance: dict[str, bool] | None = None,
         emit_signal: bool = True,
     ) -> None:
@@ -2841,6 +2863,9 @@ class LeftNavigationDock(QDockWidget):
             changed = True
         if recently_added is not None and bool(recently_added) != getattr(self, "_show_smart_recently_added", True):
             self._show_smart_recently_added = bool(recently_added)
+            changed = True
+        if last_import is not None and bool(last_import) != getattr(self, "_show_smart_last_import", True):
+            self._show_smart_last_import = bool(last_import)
             changed = True
         if maintenance is not None:
             cur_m = dict(getattr(self, "_show_smart_maint", {}) or {})
@@ -3270,15 +3295,18 @@ class LeftNavigationDock(QDockWidget):
                     if tup not in subject_tuples:
                         subject_tuples.append(tup)
             elif ntype == "favourites":
-                self.flag_filter_requested.emit(None)
+                self._flag_filter = None
+                self._flagged_only = False
                 self.favourite_filter_requested.emit(True)
                 return
             elif ntype == "smart_flag" and payload is not None:
-                self.favourite_filter_requested.emit(False)
                 self.flag_filter_requested.emit(int(payload))
                 return
             elif ntype == "smart_recently_added":
                 self.builtin_smart_album_requested.emit("recently_added")
+                return
+            elif ntype == "smart_last_import":
+                self.builtin_smart_album_requested.emit("last_import")
                 return
             elif ntype == "smart_maintenance" and payload:
                 self.builtin_smart_album_requested.emit(f"maintenance:{payload}")
@@ -3286,8 +3314,6 @@ class LeftNavigationDock(QDockWidget):
             elif ntype == "smart_maint_group":
                 return
             elif ntype == "all_media":
-                self.favourite_filter_requested.emit(False)
-                self.flag_filter_requested.emit(None)
                 all_media = True
 
         # Prune descendant nodes that were automatically highlighted beneath a selected ancestor
@@ -3333,6 +3359,7 @@ class LeftNavigationDock(QDockWidget):
         if all_media:
             self._last_sel_handled_node = ("all_media", None)
             self._last_sel_handled_ts = time.monotonic()
+            self._all_media_handled_on_press = True
             self.clear_all_filters()
             return
 
@@ -3528,13 +3555,12 @@ class LeftNavigationDock(QDockWidget):
         shift_held = bool(QGuiApplication.keyboardModifiers() & Qt.ShiftModifier)
 
         if ntype == "all_media":
-            if (
-                getattr(self, "_last_sel_handled_node", None) == ("all_media", None)
-                and (time.monotonic() - getattr(self, "_last_sel_handled_ts", 0.0)) < 0.35
-            ):
+            if getattr(self, "_all_media_handled_on_press", False):
+                self._all_media_handled_on_press = False
                 return
             self.clear_all_filters()
             return
+        self._all_media_handled_on_press = False
         if ntype == "section_albums":
             item.setExpanded(True)
             self.albums_view_requested.emit()
@@ -4130,6 +4156,14 @@ class LeftNavigationDock(QDockWidget):
             )
             menu.addAction(act_show_recent)
 
+            act_show_li = QAction("Show Last Import", menu)
+            act_show_li.setCheckable(True)
+            act_show_li.setChecked(bool(getattr(self, "_show_smart_last_import", True)))
+            act_show_li.toggled.connect(
+                lambda checked: self.set_builtin_smart_albums_visibility(last_import=checked)
+            )
+            menu.addAction(act_show_li)
+
             from src.db.library_maintenance_ops import MAINTENANCE_KEYS as _M_KEYS
             from src.ui.smart_album_visibility import populate_maintenance_visibility_submenu as _pop_m_sub
             _pop_m_sub(
@@ -4196,6 +4230,24 @@ class LeftNavigationDock(QDockWidget):
             menu.addSeparator()
             act_hide = QAction("Hide Recently Added", menu)
             act_hide.triggered.connect(lambda _c=False: self.set_builtin_smart_albums_visibility(recently_added=False))
+            menu.addAction(act_hide)
+        elif ntype == "smart_last_import":
+            empty = self._is_album_item_empty(item, ntype, payload)
+            act_movie = QAction(make_wlpg_icon("slideshow", 16), "Create Photo Movie…", menu)
+            act_movie.setEnabled(not empty)
+            act_movie.triggered.connect(
+                lambda _c=False: self.album_create_movie_requested.emit("builtin_smart", "last_import")
+            )
+            menu.addAction(act_movie)
+            act_web = QAction(make_wlpg_icon("export_html_story", 16), "Create Web Gallery…", menu)
+            act_web.setEnabled(not empty)
+            act_web.triggered.connect(
+                lambda _c=False: self.album_create_web_gallery_requested.emit("builtin_smart", "last_import")
+            )
+            menu.addAction(act_web)
+            menu.addSeparator()
+            act_hide = QAction("Hide Last Import", menu)
+            act_hide.triggered.connect(lambda _c=False: self.set_builtin_smart_albums_visibility(last_import=False))
             menu.addAction(act_hide)
         elif ntype == "smart_maintenance" and payload:
             mkey = str(payload)

@@ -1141,15 +1141,25 @@ class DualDatabaseEngine:
                     orig_date_epoch INTEGER,
                     dest_path TEXT,
                     dest_media_id INTEGER,
-                    imported_at INTEGER NOT NULL
+                    imported_at INTEGER NOT NULL,
+                    batch_id TEXT
                 );
                 """
             )
+            ih_cols = {r[1] for r in cur.execute("PRAGMA table_info(import_history);").fetchall()}
+            if "batch_id" not in ih_cols:
+                cur.execute("ALTER TABLE import_history ADD COLUMN batch_id TEXT;")
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_import_history_name_size ON import_history(orig_filename, orig_size);"
             )
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_import_history_size_date ON import_history(orig_size, orig_date_epoch);"
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_import_history_batch_id ON import_history(batch_id);"
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_import_history_imported_at ON import_history(imported_at DESC);"
             )
             cur.execute(
                 """
@@ -1233,6 +1243,10 @@ class DualDatabaseEngine:
                 cur.execute("ALTER TABLE folders ADD COLUMN volume_label TEXT;")
             if "picasa_imported_mtime" not in folder_cols:
                 cur.execute("ALTER TABLE folders ADD COLUMN picasa_imported_mtime INTEGER;")
+            if "picasa_dismissed_mtime" not in folder_cols:
+                cur.execute("ALTER TABLE folders ADD COLUMN picasa_dismissed_mtime INTEGER;")
+            if "picasa_unresolved_faces" not in folder_cols:
+                cur.execute("ALTER TABLE folders ADD COLUMN picasa_unresolved_faces INTEGER DEFAULT 0;")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_folders_volume_offline ON folders(volume_offline);")
 
             media_cols = {r[1] for r in cur.execute("PRAGMA table_info(media);").fetchall()}

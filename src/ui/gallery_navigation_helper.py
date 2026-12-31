@@ -37,6 +37,7 @@ def _has_conflicting_grid_filters(mw: Any, state: dict[str, Any]) -> bool:
             "_active_special_people_filter",
             "_active_date_range",
             "_favourites_only",
+            "_active_last_import",
         )
     ):
         return True
@@ -127,6 +128,7 @@ def go_to_folder_in_gallery(mw: Any, media_id: int) -> bool:
     mw._active_date_range = None
     mw._active_date_label = None
     mw._favourites_only = False
+    mw._active_last_import = False
     if hasattr(mw, "scope_bar") and mw.scope_bar is not None:
         mw.scope_bar.clear_search_input()
     if hasattr(mw, "ribbon") and getattr(mw.ribbon, "search_input", None) is not None:

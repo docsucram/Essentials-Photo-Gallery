@@ -163,7 +163,10 @@ class _EraseWorker(QRunnable):
             res = inpaint_object_lama(self._img, self._mask)
             self._sig.done.emit(res, None)
         except Exception as exc:
-            self._sig.done.emit(None, exc)
+            try:
+                self._sig.done.emit(None, exc)
+            except RuntimeError:
+                pass
 
 
 class _RetouchSig(QObject):
@@ -202,7 +205,10 @@ class _RetouchWorker(QRunnable):
             )
             self._sig.done.emit(res, None)
         except Exception as exc:
-            self._sig.done.emit(None, exc)
+            try:
+                self._sig.done.emit(None, exc)
+            except RuntimeError:
+                pass
 
 
 def compute_blemish_roi(
@@ -493,6 +499,7 @@ def on_lama_model_clicked(viewer: Any) -> None:
         worker = owner.start_background_addon_download("lama")
     else:
         worker = AddonDownloadThread("lama", viewer)
+        worker.finished.connect(worker.deleteLater)
         worker.start()
     viewer._attach_lama_dl_thread(worker)
 

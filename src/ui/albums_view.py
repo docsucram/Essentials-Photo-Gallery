@@ -66,6 +66,7 @@ _BUILTIN_SMART_DEFS: tuple[tuple[int, str, str, str], ...] = (
     (-3, "rejected", "Rejected", "COALESCE(m.is_rejected, 0) = 1"),
     (-5, "unflagged", "Unflagged", "COALESCE(m.flag, 0) = 0 AND COALESCE(m.is_rejected, 0) = 0"),
     (-4, "recently_added", "Recently Added", "COALESCE(m.added_at, m.mtime, 0) >= CAST(strftime('%s', 'now', '-30 days') AS INTEGER)"),
+    (-6, "last_import", "Last Import", ""),
 )
 
 _MAINTENANCE_CARD_IDS: dict[str, int] = {
@@ -82,6 +83,8 @@ def _make_title_glyph_pixmap(kind: str, size: int = 13, *, color_hex: str = "#64
     """Render a crisp 13 px glyph for built-in Smart Album or Library Maintenance card titles."""
     if kind == "smart":
         return make_wlpg_icon("star_filled", size).pixmap(size, size)
+    if kind == "last_import":
+        return make_wlpg_icon("import", size).pixmap(size, size)
     return make_maintenance_glyph_pixmap(kind, size, color_hex=color_hex)
 
 
@@ -229,6 +232,18 @@ class _AlbumsDataWorker(QRunnable):
         for neg_id, key, name, pred in _BUILTIN_SMART_DEFS:
             if self.cancel_flag.is_set():
                 break
+            if key == "last_import":
+                li_ids = repo.get_latest_import_batch_media_ids(include_private=self.include_private)
+                out.append(
+                    {
+                        "id": neg_id,
+                        "name": name,
+                        "builtin_key": key,
+                        "item_count": len(li_ids),
+                        "_cand_ids": li_ids[:20],
+                    }
+                )
+                continue
             cnt_row = conn.execute(
                 f"SELECT COUNT(*) FROM media m JOIN folders f ON f.id = m.folder_id WHERE {base_where} AND ({pred});"
             ).fetchone()
@@ -370,6 +385,7 @@ class _AlbumStackCard(QFrame):
     edit_rules_requested = Signal(int)
     set_cover_requested = Signal(int, str)
     open_folder_manager_requested = Signal()
+    hide_builtin_requested = Signal(str)
     builtin_smart_albums_changed = Signal()
 
     def __init__(
@@ -517,6 +533,9 @@ class _AlbumStackCard(QFrame):
             )
             if self.builtin_key == "maintenance:offline_missing":
                 actions["folder_manager"] = menu.addAction("Open Folder Manager…")
+            elif self.builtin_key == "last_import":
+                menu.addSeparator()
+                actions["hide_builtin"] = menu.addAction("Hide Last Import")
             return menu, actions
 
         actions["open"] = menu.addAction("Open Album" if not self.is_smart else "Open Smart Album")
@@ -551,6 +570,8 @@ class _AlbumStackCard(QFrame):
             self.delete_requested.emit(self.album_id, self.album_name)
         elif chosen == actions.get("folder_manager"):
             self.open_folder_manager_requested.emit()
+        elif chosen == actions.get("hide_builtin") and self.builtin_key is not None:
+            self.hide_builtin_requested.emit(self.builtin_key)
 
 
 class _CreateAlbumCard(QFrame):
@@ -639,6 +660,7 @@ class AlbumsView(QWidget):
     rename_smart_album_requested = Signal(int, str)
     delete_smart_album_requested = Signal(int, str)
     open_folder_manager_requested = Signal()
+    hide_builtin_requested = Signal(str)
     builtin_smart_albums_changed = Signal()
 
     def __init__(self, engine: DualDatabaseEngine, parent: QWidget | None = None) -> None:
@@ -1090,6 +1112,7 @@ class AlbumsView(QWidget):
         vis_smart = [
             s for s in self._smart_albums
             if (s.get("builtin_key") is None or b_prefs.get(str(s.get("builtin_key")), True))
+            and (s.get("builtin_key") != "last_import" or int(s.get("item_count") or 0) > 0)
             and (not query or query in str(s.get("name", "")).lower())
         ]
         vis_maint = [
@@ -1098,6 +1121,11 @@ class AlbumsView(QWidget):
             and (not query or query in str(m.get("name", "")).lower())
         ]
         return vis_smart, vis_maint
+
+    def _on_hide_builtin_card(self, bkey: str) -> None:
+        save_builtin_smart_visibility_prefs(builtins={str(bkey): False})
+        self._rebuild_grids()
+        self.builtin_smart_albums_changed.emit()
 
     def _build_blank_context_menu(self) -> QMenu:
         """Build the ThemeTokens-styled context menu shown when right-clicking blank space."""
@@ -1241,6 +1269,7 @@ class AlbumsView(QWidget):
             )
             if bkey is not None:
                 card.builtin_open_requested.connect(self.builtin_smart_album_selected.emit)
+                card.hide_builtin_requested.connect(self._on_hide_builtin_card)
             else:
                 card.open_requested.connect(lambda _sid, n=sname: self.smart_album_selected.emit(_sid, n))
                 card.edit_rules_requested.connect(self.edit_smart_album_requested.emit)

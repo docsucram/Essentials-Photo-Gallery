@@ -158,6 +158,10 @@ class _MoviePrepWorker(QRunnable):
                     first_sz = (c.image_bgr.shape[1], c.image_bgr.shape[0])
                     break
                 if c.path is not None and c.path.is_file():
+                    from src.utils.paths import is_cloud_only_file
+
+                    if is_cloud_only_file(c.path):
+                        continue
                     from PIL import Image, ImageOps
 
                     try:

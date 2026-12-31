@@ -79,7 +79,7 @@ class ViewScrollMemory:
             ("tags", _norm_tuple(getattr(spec, "include_tag_ids", ())), _norm_tuple(getattr(spec, "exclude_tag_ids", ())), bool(getattr(spec, "untagged_only", False)), str(getattr(spec, "tag_boolean_mode", "AND"))),
             ("dates", getattr(spec, "date_year", None), getattr(spec, "date_month", None), getattr(spec, "date_day", None), _norm_tuple(getattr(spec, "dates", ())), getattr(spec, "date_from", None), getattr(spec, "date_to", None)),
             ("loc", _norm_tuple(getattr(spec, "locations", ())), getattr(spec, "location_country", None), getattr(spec, "location_state", None), getattr(spec, "location_city", None)),
-            ("filter", _norm_tuple(getattr(spec, "ratings", ())), getattr(spec, "flag_filter", None), bool(getattr(spec, "flagged_only", False)), bool(getattr(spec, "favourites_only", False)), str(getattr(spec, "media_type", "all"))),
+            ("filter", _norm_tuple(getattr(spec, "ratings", ())), getattr(spec, "flag_filter", None), bool(getattr(spec, "flagged_only", False)), bool(getattr(spec, "favourites_only", False)), bool(getattr(spec, "last_import_only", False)), str(getattr(spec, "media_type", "all"))),
             ("special", getattr(main_window, "_active_special_people_filter", None), getattr(main_window, "_active_map_location_label", None)),
         )
 

@@ -101,20 +101,24 @@ class OcrScanWorker(QRunnable):
             conn = self.engine.catalog_conn()
 
             if self.media_ids:
-                placeholders = ",".join("?" for _ in self.media_ids)
-                conn.execute(
-                    f"UPDATE media SET ocr_scanned = 0 WHERE id IN ({placeholders});",
-                    self.media_ids,
-                )
+                for i in range(0, len(self.media_ids), 500):
+                    chunk = self.media_ids[i : i + 500]
+                    placeholders = ",".join("?" for _ in chunk)
+                    conn.execute(
+                        f"UPDATE media SET ocr_scanned = 0 WHERE id IN ({placeholders});",
+                        chunk,
+                    )
                 conn.commit()
-                where_clause = f"""
-                    WHERE m.id IN ({placeholders})
+                where_clause = """
+                    WHERE m.id IN (SELECT value FROM json_each(?))
                       AND COALESCE(m.is_missing, 0) = 0
                       AND COALESCE(m.is_video, 0) = 0
                       AND m.width IS NOT NULL
                       AND COALESCE(m.ocr_scanned, 0) = 0
                 """
-                params: list[Any] = list(self.media_ids)
+                import json
+
+                params: list[Any] = [json.dumps([int(m) for m in self.media_ids])]
             else:
                 folder_filter = ""
                 params = []
@@ -197,8 +201,11 @@ class OcrScanWorker(QRunnable):
             self.signals.finished.emit(processed)
         except Exception as exc:
             logger.exception("OcrScanWorker failed: %s", exc)
-            self.signals.error.emit(str(exc))
-            self.signals.finished.emit(processed)
+            try:
+                self.signals.error.emit(str(exc))
+                self.signals.finished.emit(processed)
+            except RuntimeError:
+                pass
         finally:
             try:
                 self.engine.close_thread_connections()

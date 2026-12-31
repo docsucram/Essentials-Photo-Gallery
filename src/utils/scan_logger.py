@@ -203,14 +203,24 @@ def _get_log_dir() -> Path:
         return p
 
 
-def log_scan_error(worker_name: str, file_path: str | Path, error: Exception | str) -> None:
+def log_scan_error(
+    worker_name: str,
+    file_path: str | Path,
+    error: Exception | str,
+    *,
+    log_dir: Path | str | None = None,
+) -> None:
     """
     Appends broken or corrupted media file details to logs/scan_errors.log.
+    No-op under pytest unless an explicit `log_dir` is provided.
     Safe against I/O exceptions and creates the logs directory if it does not exist.
     """
+    if "PYTEST_CURRENT_TEST" in os.environ and log_dir is None:
+        return
     try:
-        log_dir = _get_log_dir()
-        log_file = log_dir / "scan_errors.log"
+        target_dir = Path(log_dir) if log_dir is not None else _get_log_dir()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        log_file = target_dir / "scan_errors.log"
         ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with open(log_file, "a", encoding="utf-8") as f:
             f.write(f"[{ts}] [{worker_name}] Error processing '{file_path}': {error}\n")

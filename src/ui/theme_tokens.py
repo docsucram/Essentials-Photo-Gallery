@@ -795,13 +795,25 @@ def dialog_base_qss(*, is_dark: bool = False, theme_name: str | None = None) -> 
 
 def menu_stylesheet(*, is_dark: bool = False, theme_name: str | None = None) -> str:
     """Build a guaranteed-readable QMenu stylesheet from ThemeTokens."""
+    from src.utils.paths import get_icons_dir
+
     tok = get_theme_tokens(theme_name, is_dark=is_dark)
+    check_svg = (get_icons_dir() / "check_white.svg").as_posix()
+    ind_bg = tok.bg_input or tok.bg_elevated
+    ind_brd = tok.border_strong or tok.border_subtle
     return (
         f"QMenu {{ background-color: {tok.bg_elevated}; color: {tok.text_primary}; "
         f"border: 1px solid {tok.border_subtle}; padding: 4px; border-radius: {tok.radius_sm}px; }}"
         f"QMenu::item {{ padding: 5px 20px 5px 12px; border-radius: {tok.radius_sm}px; "
         f"color: {tok.text_primary}; background: transparent; }}"
         f"QMenu::item:selected {{ background-color: {tok.selection_bg}; color: {tok.selection_text}; }}"
+        f"QMenu::item:disabled {{ color: {tok.text_secondary}; }}"
+        f"QMenu::icon {{ padding-left: 4px; }}"
+        f"QMenu::indicator {{ width: 14px; height: 14px; margin-left: 5px; margin-right: 2px; }}"
+        f"QMenu::indicator:unchecked {{ background-color: {ind_bg}; border: 1px solid {ind_brd}; border-radius: 3px; }}"
+        f"QMenu::indicator:unchecked:selected {{ border-color: {tok.accent}; }}"
+        f"QMenu::indicator:checked {{ background-color: {tok.accent}; border: 1px solid {tok.accent}; "
+        f"border-radius: 3px; image: url({check_svg}); }}"
         f"QMenu::separator {{ height: 1px; background: {tok.border_subtle}; margin: 4px 8px; }}"
     )
 

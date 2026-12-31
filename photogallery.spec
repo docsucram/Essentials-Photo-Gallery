@@ -110,6 +110,7 @@ hiddenimports += [
     "src.ui.video_trim_controller",
     "src.imaging.web_gallery",
     "src.ui.create_studio.web_gallery_workspace",
+    "src.ui.bug_report_helper",
 ]
 hiddenimports += collect_submodules("insightface.model_zoo")
 hiddenimports += collect_submodules("onnxruntime.capi")

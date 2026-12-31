@@ -258,6 +258,8 @@ def refresh_grid_edit_swatch_thumbnails(mw: Any) -> None:
     if mid is None:
         return
     model = getattr(mw, "catalog_model", None)
+    if sel and all(_is_record_video(model, int(m)) for m in sel):
+        return
     cache = getattr(model, "pixmap_cache", None) if model is not None else None
     if cache is None:
         cache = getattr(mw, "pixmap_cache", None)

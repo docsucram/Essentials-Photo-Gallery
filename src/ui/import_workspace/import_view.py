@@ -289,6 +289,7 @@ class _ImportTransferWorker(QRunnable):
                     self._repo,
                     summary.imported_entries,
                     self._apply_options,
+                    batch_id=summary.batch_id,
                 )
         except Exception as exc:
             summary.errors.append(str(exc))

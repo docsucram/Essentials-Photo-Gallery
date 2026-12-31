@@ -367,6 +367,7 @@ class FolderSyncWorker(QRunnable):
         cancel_flag: CancellationFlag | None = None,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.root_path = Path(root_path).resolve()
         self.include_subfolders = include_subfolders
@@ -634,8 +635,14 @@ class FolderSyncWorker(QRunnable):
 
         except Exception as exc:
             if not self.cancel_flag.is_set:
-                self.signals.error.emit(str(exc))
-            self.signals.finished.emit(0, False)
+                try:
+                    self.signals.error.emit(str(exc))
+                except RuntimeError:
+                    pass
+            try:
+                self.signals.finished.emit(0, False)
+            except RuntimeError:
+                pass
         finally:
             if threading.current_thread() is not threading.main_thread():
                 self.engine.close_thread_connections()
@@ -737,6 +744,7 @@ class ThumbnailDecodeWorker(QRunnable):
         skip_cache_lookup: bool = False,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.media_id = int(media_id)
         self.file_path = Path(file_path)
@@ -910,7 +918,10 @@ class ThumbnailDecodeWorker(QRunnable):
             except Exception:
                 pass
             if not self.cancel_flag.is_set:
-                self.signals.error.emit(self.media_id, str(exc))
+                try:
+                    self.signals.error.emit(self.media_id, str(exc))
+                except RuntimeError:
+                    pass
         finally:
             if decoded_from_disk:
                 clear_active_decode()

@@ -150,6 +150,7 @@ def mark_picasa_folders_imported(
     paths: list[str | Path] | set[str | Path],
     *,
     folder_mtimes: dict[str, int] | None = None,
+    unresolved_faces_by_folder: dict[str, int] | None = None,
     repo: CatalogRepository | None = None,
 ) -> None:
     """Persists normalized folder paths and optional `.picasa.ini` mtimes to `catalog.db` when `repo` is given."""
@@ -168,7 +169,10 @@ def mark_picasa_folders_imported(
                 except (TypeError, ValueError):
                     payload.setdefault(_norm_folder_key(k), 0)
         if payload:
-            repo.mark_picasa_folders_imported_db(payload)
+            repo.mark_picasa_folders_imported_db(
+                payload,
+                unresolved_faces_by_folder=unresolved_faces_by_folder,
+            )
         return
 
     settings = get_app_settings()
@@ -239,6 +243,7 @@ class _FnWorker(QRunnable):
 
 class _WorkerSignals(QObject):
     folder_scan_done = Signal(int, object, object, object)     # gen, plan, (matched, unmatched), err
+    folder_import_progress = Signal(int, int, int)             # gen, done_entries, total_entries
     folder_import_done = Signal(int, object, object)           # gen, stats, err
     lib_scan_done = Signal(int, object, object, object)        # gen, rows, xml_path, err
     lib_scan_progress = Signal(int, int, int, int)             # gen, checked, total, found
@@ -263,6 +268,7 @@ class PicasaImportDialog(QDialog):
         theme_name: str | None = None,
         contacts_xml_path: str = "",
         initial_scope: str | None = None,
+        pending_only: bool = False,
     ) -> None:
         super().__init__(parent)
         self.repo = repo
@@ -276,6 +282,8 @@ class PicasaImportDialog(QDialog):
         self._busy_importing: bool = False
         self._closed: bool = False
         self._last_import_summary: str = ""
+        self._collapsed_height: int | None = None
+        self._row_prev_status: dict[str, str] = {}
         self._cancel_event = threading.Event()
         self._active_workers: set[QRunnable] = set()
 
@@ -289,6 +297,7 @@ class PicasaImportDialog(QDialog):
 
         self._sigs = _WorkerSignals(self)
         self._sigs.folder_scan_done.connect(self._on_folder_scan_done, Qt.ConnectionType.QueuedConnection)
+        self._sigs.folder_import_progress.connect(self._on_folder_import_progress, Qt.ConnectionType.QueuedConnection)
         self._sigs.folder_import_done.connect(self._on_folder_import_done, Qt.ConnectionType.QueuedConnection)
         self._sigs.lib_scan_done.connect(self._on_lib_scan_done, Qt.ConnectionType.QueuedConnection)
         self._sigs.lib_scan_progress.connect(self._on_lib_scan_progress, Qt.ConnectionType.QueuedConnection)
@@ -382,16 +391,22 @@ class PicasaImportDialog(QDialog):
         tbl_bar = QHBoxLayout()
         tbl_bar.setSpacing(6)
         self._filter_group = QButtonGroup(self)
-        self.btn_filter_all = QPushButton("All", self._library_panel)
+        self.btn_filter_all = QPushButton("All (0)", self._library_panel)
         self.btn_filter_all.setCheckable(True)
-        self.btn_filter_all.setChecked(True)
-        self.btn_filter_pending = QPushButton("Pending only", self._library_panel)
+        self.btn_filter_all.setChecked(not pending_only)
+        self.btn_filter_pending = QPushButton("Pending (0)", self._library_panel)
         self.btn_filter_pending.setCheckable(True)
+        self.btn_filter_pending.setChecked(bool(pending_only))
         self._filter_group.addButton(self.btn_filter_all)
         self._filter_group.addButton(self.btn_filter_pending)
         tbl_bar.addWidget(self.btn_filter_all)
         tbl_bar.addWidget(self.btn_filter_pending)
-        tbl_bar.addStretch(1)
+        self.txt_filter_folders = QLineEdit(self._library_panel)
+        self.txt_filter_folders.setObjectName("PicasaFolderFilterInput")
+        self.txt_filter_folders.setPlaceholderText("Filter folders…")
+        self.txt_filter_folders.setClearButtonEnabled(True)
+        self.txt_filter_folders.setMinimumWidth(140)
+        tbl_bar.addWidget(self.txt_filter_folders, 1)
         self.btn_select_pending = QPushButton("Select Pending", self._library_panel)
         self.btn_select_none = QPushButton("Select None", self._library_panel)
         tbl_bar.addWidget(self.btn_select_pending)
@@ -399,8 +414,11 @@ class PicasaImportDialog(QDialog):
         lp_lay.addLayout(tbl_bar)
 
         self.table_model = PicasaFolderTableModel(self)
+        if pending_only:
+            self.table_model.set_pending_only(True)
         self.table_view = QTableView(self._library_panel)
         self.table_view.setModel(self.table_model)
+        self.table_view.setMinimumHeight(220)
         self.table_view.setAlternatingRowColors(True)
         self.table_view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table_view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -415,7 +433,8 @@ class PicasaImportDialog(QDialog):
         self.table_view.setColumnWidth(PicasaFolderTableModel.COL_CHECK, 32)
         hdr.setSectionResizeMode(PicasaFolderTableModel.COL_FOLDER, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(PicasaFolderTableModel.COL_META, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(PicasaFolderTableModel.COL_STATUS, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(PicasaFolderTableModel.COL_STATUS, QHeaderView.ResizeMode.Fixed)
+        self.table_view.setColumnWidth(PicasaFolderTableModel.COL_STATUS, 110)
         lp_lay.addWidget(self.table_view, 1)
 
         vbox.addWidget(self._library_panel, 1)
@@ -423,6 +442,7 @@ class PicasaImportDialog(QDialog):
         self.table_model.dataChanged.connect(self._on_model_changed)
         self.table_model.modelReset.connect(self._on_model_changed)
         self.btn_filter_all.toggled.connect(self._on_filter_toggled)
+        self.txt_filter_folders.textChanged.connect(self.table_model.set_filter_text)
         self.btn_select_pending.clicked.connect(self.table_model.select_pending)
         self.btn_select_none.clicked.connect(self.table_model.select_none)
 
@@ -481,16 +501,19 @@ class PicasaImportDialog(QDialog):
 
         row_xml = QHBoxLayout()
         row_xml.setSpacing(8)
-        lbl_xml_title = QLabel("contacts.xml:", self._opts_box)
-        self.lbl_contacts_path = QLabel("Not found", self._opts_box)
+        self._xml_row_widget = QWidget(self._opts_box)
+        self._xml_row_widget.setLayout(row_xml)
+        row_xml.setContentsMargins(0, 0, 0, 0)
+        lbl_xml_title = QLabel("contacts.xml:", self._xml_row_widget)
+        self.lbl_contacts_path = QLabel("Not found", self._xml_row_widget)
         self.lbl_contacts_path.setObjectName("PicasaContactsPathLabel")
         self.lbl_contacts_path.setWordWrap(False)
-        self.btn_browse_contacts = QPushButton("Browse…", self._opts_box)
+        self.btn_browse_contacts = QPushButton("Browse…", self._xml_row_widget)
         self.btn_browse_contacts.clicked.connect(self._on_browse_contacts_xml)
         row_xml.addWidget(lbl_xml_title)
         row_xml.addWidget(self.lbl_contacts_path, 1)
         row_xml.addWidget(self.btn_browse_contacts)
-        opts_lay.addLayout(row_xml)
+        opts_lay.addWidget(self._xml_row_widget)
 
         self.chk_stars.toggled.connect(self.cmb_star_mode.setEnabled)
         self.chk_captions.toggled.connect(self.chk_only_empty_captions.setEnabled)
@@ -564,8 +587,28 @@ class PicasaImportDialog(QDialog):
 
     def _toggle_opts(self) -> None:
         vis = self._opts_box.isHidden()
-        self._opts_box.setVisible(vis)
-        self.btn_customize.setIcon(make_chevron_icon(expanded=vis, color=self._tok.text_secondary, size=12))
+        if vis:
+            self._collapsed_height = self.height()
+            self._opts_box.setVisible(True)
+            self.btn_customize.setIcon(make_chevron_icon(expanded=True, color=self._tok.text_secondary, size=12))
+            delta_h = max(180, self._opts_box.sizeHint().height())
+            target_h = self._collapsed_height + delta_h
+            scr = self.screen() or QGuiApplication.primaryScreen()
+            if scr is not None:
+                target_h = min(target_h, max(self.minimumHeight(), scr.availableGeometry().height() - 80))
+            self.resize(self.width(), max(self._collapsed_height, target_h))
+        else:
+            self._opts_box.setVisible(False)
+            self.btn_customize.setIcon(make_chevron_icon(expanded=False, color=self._tok.text_secondary, size=12))
+            if self._collapsed_height is not None:
+                self.resize(self.width(), self._collapsed_height)
+        self._sync_contacts_picker_visibility()
+
+    def _sync_contacts_picker_visibility(self) -> None:
+        """Keep at most one contacts.xml picker visible at a time."""
+        notice_vis = not self._contacts_notice.isHidden()
+        if hasattr(self, "_xml_row_widget"):
+            self._xml_row_widget.setVisible(not notice_vis)
 
     def _sync_faces_controls(self, enabled: bool) -> None:
         self.lbl_contacts_path.setEnabled(enabled)
@@ -661,11 +704,15 @@ class PicasaImportDialog(QDialog):
 
     def _refresh_library_summary(self) -> None:
         total, pending = self.table_model.counts()
+        self.btn_filter_all.setText(f"All ({total:,})")
+        self.btn_filter_pending.setText(f"Pending ({pending:,})")
         if total == 0:
             self.lbl_summary.setText(
                 "No folders with Google Picasa metadata (.picasa.ini) were found in your library."
             )
             self._contacts_notice.setVisible(False)
+            self._sync_contacts_picker_visibility()
+            self.btn_import.setText("Import Folders")
             self.btn_import.setEnabled(False)
             return
 
@@ -679,28 +726,45 @@ class PicasaImportDialog(QDialog):
             if sel["photos"]:
                 parts.append(plural(sel["photos"], "photo"))
             if sel["faces"]:
-                parts.append(plural(sel["faces"], "face"))
+                parts.append(plural(sel["faces"], "named face"))
             if sel["stars"]:
                 parts.append(f"{sel['stars']:,} starred")
             if sel["albums"]:
                 parts.append(plural(sel["albums"], "album"))
             line = " · ".join(parts)
             self.lbl_summary.setText(f"{prefix}<b>{line}</b>")
+            self.btn_import.setText(f"Import {plural(sel['folders'], 'Folder')}")
             self.btn_import.setEnabled(True)
         else:
             self.lbl_summary.setText(
                 f"{prefix}Found {plural(total, 'library folder')} with Picasa metadata "
                 f"({pending:,} pending). Check folders to import."
             )
+            self.btn_import.setText("Import Folders")
             self.btn_import.setEnabled(False)
 
-        if self.table_model.has_unresolved_faces_without_xml():
+        if sel["folders"] > 0:
+            candidate_entries = self.table_model.checked_entries()
+        else:
+            candidate_entries = [e for e in self.table_model.all_entries() if e.status != STATUS_IMPORTED]
+        unresolved_total = sum(
+            e.unresolved_faces
+            for e in candidate_entries
+            if e.plan is None or e.plan.contacts_xml_path is None
+        )
+        if unresolved_total > 0:
             self.lbl_contacts_notice.setText(
-                "Some face boxes could not be matched to names because contacts.xml was not found."
+                f"{plural(unresolved_total, 'face tag')} will be skipped because contacts.xml wasn't found "
+                "(other metadata will still import)."
+            )
+            self.lbl_contacts_notice.setToolTip(
+                "On your old PC, Picasa usually stored contacts.xml in "
+                "AppData\\Local\\Google\\Picasa2\\contacts."
             )
             self._contacts_notice.setVisible(True)
         else:
             self._contacts_notice.setVisible(False)
+        self._sync_contacts_picker_visibility()
 
     # ---- Library scan ----
 
@@ -731,7 +795,7 @@ class PicasaImportDialog(QDialog):
                 return scan_library_picasa_folders(
                     repo,
                     contacts_xml_path=xml_override,
-                    progress_cb=lambda c, t, f: self._sigs.lib_scan_progress.emit(gen, c, t, f),
+                    progress_cb=lambda c, t, f: self._safe_emit(self._sigs.lib_scan_progress, gen, c, t, f),
                     cancel_check=cancel_ev.is_set,
                 )
             finally:
@@ -739,11 +803,10 @@ class PicasaImportDialog(QDialog):
                     engine.close_thread_connections()
 
         def _done(res: Any, err: Any) -> None:
-            if not self._closed:
-                if err or not isinstance(res, tuple):
-                    self._sigs.lib_scan_done.emit(gen, None, None, err or "Library scan failed")
-                else:
-                    self._sigs.lib_scan_done.emit(gen, res[0], res[1], None)
+            if err or not isinstance(res, tuple):
+                self._safe_emit(self._sigs.lib_scan_done, gen, None, None, err or "Library scan failed")
+            else:
+                self._safe_emit(self._sigs.lib_scan_done, gen, res[0], res[1], None)
 
         self._start_worker(_work, _done)
 
@@ -820,11 +883,10 @@ class PicasaImportDialog(QDialog):
                     engine.close_thread_connections()
 
         def _done(res: Any, err: Any) -> None:
-            if not self._closed:
-                if err or not isinstance(res, tuple):
-                    self._sigs.folder_scan_done.emit(gen, None, (0, 0), err or "Scan failed")
-                else:
-                    self._sigs.folder_scan_done.emit(gen, res[0], res[1], None)
+            if err or not isinstance(res, tuple):
+                self._safe_emit(self._sigs.folder_scan_done, gen, None, (0, 0), err or "Scan failed")
+            else:
+                self._safe_emit(self._sigs.folder_scan_done, gen, res[0], res[1], None)
 
         self._start_worker(_work, _done)
 
@@ -855,9 +917,16 @@ class PicasaImportDialog(QDialog):
             self.lbl_summary.setText(f"No Google Picasa metadata was found in {scope}.")
             if plan.unresolved_faces_count > 0 and plan.contacts_xml_path is None:
                 self.lbl_contacts_notice.setText(
-                    f"Found {plural(plan.unresolved_faces_count, 'face box', 'face boxes')} without names because contacts.xml was not found."
+                    f"{plural(plan.unresolved_faces_count, 'face tag')} will be skipped because contacts.xml wasn't found."
+                )
+                self.lbl_contacts_notice.setToolTip(
+                    "On your old PC, Picasa usually stored contacts.xml in "
+                    "AppData\\Local\\Google\\Picasa2\\contacts."
                 )
                 self._contacts_notice.setVisible(True)
+            else:
+                self._contacts_notice.setVisible(False)
+            self._sync_contacts_picker_visibility()
             self.btn_import.setEnabled(False)
             return
 
@@ -869,7 +938,7 @@ class PicasaImportDialog(QDialog):
         if plan.tags_count:
             parts.append(plural(plan.tags_count, "tag"))
         if plan.faces_count:
-            parts.append(plural(plan.faces_count, "face"))
+            parts.append(plural(plan.faces_count, "named face"))
         if plan.albums:
             parts.append(plural(len(plan.albums), "album"))
         folder_suffix = f" across {plural(plan.ini_files, 'folder')}" if plan.ini_files > 1 else ""
@@ -877,11 +946,17 @@ class PicasaImportDialog(QDialog):
 
         if plan.unresolved_faces_count > 0 and plan.contacts_xml_path is None:
             self.lbl_contacts_notice.setText(
-                f"{plural(plan.unresolved_faces_count, 'face box', 'face boxes')} could not be matched to names (contacts.xml not found)."
+                f"{plural(plan.unresolved_faces_count, 'face tag')} will be skipped because contacts.xml wasn't found "
+                "(other metadata will still import)."
+            )
+            self.lbl_contacts_notice.setToolTip(
+                "On your old PC, Picasa usually stored contacts.xml in "
+                "AppData\\Local\\Google\\Picasa2\\contacts."
             )
             self._contacts_notice.setVisible(True)
         else:
             self._contacts_notice.setVisible(False)
+        self._sync_contacts_picker_visibility()
 
         _matched, unmatched = matches if isinstance(matches, tuple) else (0, 0)
         if unmatched > 0:
@@ -896,17 +971,29 @@ class PicasaImportDialog(QDialog):
 
     # ---- Import actions ----
 
+    def _safe_emit(self, sig: Any, *args: Any) -> None:
+        if self._closed:
+            return
+        try:
+            sig.emit(*args)
+        except RuntimeError:
+            pass
+
     def _set_controls_enabled_for_import(self, enabled: bool) -> None:
         self.btn_scope_library.setEnabled(enabled)
         self.btn_scope_folder.setEnabled(enabled)
         self.btn_filter_all.setEnabled(enabled)
         self.btn_filter_pending.setEnabled(enabled)
+        self.txt_filter_folders.setEnabled(enabled)
         self.btn_select_pending.setEnabled(enabled)
         self.btn_select_none.setEnabled(enabled)
         self.table_view.setEnabled(enabled)
         self.btn_browse.setEnabled(enabled)
         self.txt_root.setEnabled(enabled)
         self.chk_subfolders.setEnabled(enabled)
+        self.btn_locate_contacts.setEnabled(enabled)
+        self.btn_browse_contacts.setEnabled(enabled)
+        self._opts_box.setEnabled(enabled)
         self.btn_import.setEnabled(enabled)
 
     def _on_import_clicked(self) -> None:
@@ -952,8 +1039,8 @@ class PicasaImportDialog(QDialog):
                     plans,
                     **opts,
                     chunk_size=25,
-                    progress_cb=lambda d, t: self._sigs.batch_import_progress.emit(gen, d, t),
-                    chunk_committed_cb=lambda keys: self._sigs.batch_chunk_committed.emit(gen, list(keys)),
+                    progress_cb=lambda d, t: self._safe_emit(self._sigs.batch_import_progress, gen, d, t),
+                    chunk_committed_cb=lambda keys: self._safe_emit(self._sigs.batch_chunk_committed, gen, list(keys)),
                     cancel_check=cancel_ev.is_set,
                 )
             finally:
@@ -961,8 +1048,7 @@ class PicasaImportDialog(QDialog):
                     engine.close_thread_connections()
 
         def _done(res: Any, err: Any) -> None:
-            if not self._closed:
-                self._sigs.batch_import_done.emit(gen, res if err is None else None, err)
+            self._safe_emit(self._sigs.batch_import_done, gen, res if err is None else None, err)
 
         self._start_worker(_work, _done)
 
@@ -1014,7 +1100,10 @@ class PicasaImportDialog(QDialog):
         if albums:
             bits.append(plural(albums, "album"))
         detail = ", ".join(bits) if bits else plural(stats.get("matched", 0), "photo")
-        self._last_import_summary = f"✓ Imported {detail} from {plural(folders_done, 'folder')}"
+        if self._cancel_event.is_set():
+            self._last_import_summary = f"Import cancelled — imported {detail} from {plural(folders_done, 'folder')}"
+        else:
+            self._last_import_summary = f"✓ Imported {detail} from {plural(folders_done, 'folder')}"
         if folders_done > 0:
             self.any_imported = True
         self._trigger_avatar_backfill_if_needed(faces)
@@ -1050,21 +1139,34 @@ class PicasaImportDialog(QDialog):
                     repo,
                     plan,
                     **opts,
+                    progress_cb=lambda d, t: self._safe_emit(self._sigs.folder_import_progress, gen, d, t),
                     cancel_check=cancel_ev.is_set,
                 )
-                imported_dirs = {e.folder_path for e in plan.entries}
-                imported_dirs.add(plan.root_dir)
-                mark_picasa_folders_imported(imported_dirs, folder_mtimes=plan.folder_ini_mtimes, repo=repo)
+                if not cancel_ev.is_set():
+                    imported_dirs = {e.folder_path for e in plan.entries}
+                    imported_dirs.add(plan.root_dir)
+                    mark_picasa_folders_imported(
+                        imported_dirs,
+                        folder_mtimes=plan.folder_ini_mtimes,
+                        unresolved_faces_by_folder=plan.folder_unresolved_faces,
+                        repo=repo,
+                    )
                 return st
             finally:
                 if engine is not None:
                     engine.close_thread_connections()
 
         def _done(res: Any, err: Any) -> None:
-            if not self._closed:
-                self._sigs.folder_import_done.emit(gen, res if err is None else None, err)
+            self._safe_emit(self._sigs.folder_import_done, gen, res if err is None else None, err)
 
         self._start_worker(_work, _done)
+
+    @Slot(int, int, int)
+    def _on_folder_import_progress(self, gen: int, done_entries: int, total_entries: int) -> None:
+        if self._closed or gen != self._import_gen:
+            return
+        self.progress_bar.setRange(0, max(1, total_entries))
+        self.progress_bar.setValue(min(done_entries, max(1, total_entries)))
 
     @Slot(int, object, object)
     def _on_folder_import_done(self, gen: int, stats: Any, err: Any) -> None:
@@ -1077,6 +1179,10 @@ class PicasaImportDialog(QDialog):
 
         if err or not isinstance(stats, dict) or self._plan is None:
             self.lbl_summary.setText(f"Import failed: {err}")
+            return
+
+        if self._cancel_event.is_set():
+            self.lbl_summary.setText("Import cancelled.")
             return
 
         self.import_stats = stats
@@ -1115,6 +1221,7 @@ class PicasaImportDialog(QDialog):
         entry = self.table_model.get_entry(norm_key)
         if entry is None or entry.plan is None or self._busy_importing:
             return
+        self._row_prev_status[norm_key] = entry.status
         self.table_model.set_status_for_keys([norm_key], STATUS_IMPORTING)
         gen = self._scan_gen
         plan = entry.plan
@@ -1126,15 +1233,19 @@ class PicasaImportDialog(QDialog):
             repo = CatalogRepository(engine) if engine is not None else fallback_repo
             try:
                 st = apply_picasa_import(repo, plan, **opts)
-                mark_picasa_folders_imported([plan.root_dir], folder_mtimes=plan.folder_ini_mtimes, repo=repo)
+                mark_picasa_folders_imported(
+                    [plan.root_dir],
+                    folder_mtimes=plan.folder_ini_mtimes,
+                    unresolved_faces_by_folder=plan.folder_unresolved_faces,
+                    repo=repo,
+                )
                 return st
             finally:
                 if engine is not None:
                     engine.close_thread_connections()
 
         def _done(res: Any, err: Any) -> None:
-            if not self._closed:
-                self._sigs.single_row_import_done.emit(gen, norm_key, res if err is None else None, err)
+            self._safe_emit(self._sigs.single_row_import_done, gen, norm_key, res if err is None else None, err)
 
         self._start_worker(_work, _done)
 
@@ -1142,7 +1253,11 @@ class PicasaImportDialog(QDialog):
     def _on_single_row_import_done(self, gen: int, norm_key: str, stats: Any, err: Any) -> None:
         if self._closed or gen != self._scan_gen:
             return
+        prev_status = self._row_prev_status.pop(norm_key, None)
         if err or not isinstance(stats, dict):
+            if prev_status is not None:
+                self.table_model.set_status_for_keys([norm_key], prev_status)
+            self.lbl_summary.setText(f"Could not import folder: {err or 'Import failed'}")
             return
         self.table_model.set_status_for_keys([norm_key], STATUS_IMPORTED, uncheck=True)
         self.any_imported = True
@@ -1186,6 +1301,7 @@ class PicasaFoldersDialog(PicasaImportDialog):
         parent: QWidget | None = None,
         *,
         theme_name: str | None = None,
+        pending_only: bool = False,
     ) -> None:
         super().__init__(
             repo,
@@ -1193,4 +1309,5 @@ class PicasaFoldersDialog(PicasaImportDialog):
             parent=parent,
             theme_name=theme_name,
             initial_scope=PicasaImportDialog.SCOPE_LIBRARY,
+            pending_only=pending_only,
         )

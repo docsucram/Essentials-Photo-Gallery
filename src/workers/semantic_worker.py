@@ -44,6 +44,7 @@ class SemanticIndexWorker(QRunnable):
         model_ver: str | None = None,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.db_engine = db_engine
         self.semantic_repo = semantic_repo
         self.semantic_engine = semantic_engine
@@ -145,7 +146,10 @@ class SemanticIndexWorker(QRunnable):
             total_cnt = self.semantic_repo.count_indexed(model_ver=eff_ver)
             self.signals.finished_stats.emit(indexed_now, total_cnt)
         except Exception as exc:
-            self.signals.error.emit(str(exc))
+            try:
+                self.signals.error.emit(str(exc))
+            except RuntimeError:
+                pass
         finally:
             if threading.current_thread() is not threading.main_thread():
                 self.db_engine.close_thread_connections()
@@ -193,11 +197,17 @@ class SemanticDownloadThread(QThread):
         def _on_prog(d: int, tot: int) -> None:
             self.last_done = int(d)
             self.last_total = int(tot)
-            self.progress.emit(self.last_done, self.last_total)
+            try:
+                self.progress.emit(self.last_done, self.last_total)
+            except RuntimeError:
+                pass
 
         def _on_status(msg: str) -> None:
             self.last_status = str(msg)
-            self.status_changed.emit(self.last_status)
+            try:
+                self.status_changed.emit(self.last_status)
+            except RuntimeError:
+                pass
 
         dest = download_semantic_models(
             progress_cb=_on_prog,
@@ -211,6 +221,12 @@ class SemanticDownloadThread(QThread):
             if self.upgrading:
                 _on_status("Removing legacy MobileCLIP-S1 files...")
                 uninstall_semantic_models(LEGACY_S1_MODEL_ID)
-            self.finished_result.emit(True, False, "")
+            try:
+                self.finished_result.emit(True, False, "")
+            except RuntimeError:
+                pass
             return
-        self.finished_result.emit(False, bool(cancelled), str(error_out.get("message") or ""))
+        try:
+            self.finished_result.emit(False, bool(cancelled), str(error_out.get("message") or ""))
+        except RuntimeError:
+            pass

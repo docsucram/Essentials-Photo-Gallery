@@ -3599,6 +3599,116 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
         p.setBrush(QColor("#2563EB"))
         p.drawPolygon(head)
 
+    elif kind == "motion_photo":
+        cx, cy = s * 0.50, s * 0.50
+        p.setBrush(Qt.NoBrush)
+        outer_pen = QPen(QColor("#2468A8"), max(1.1, s * 0.068), Qt.DashLine, Qt.RoundCap)
+        outer_pen.setDashPattern([2.0, 2.0])
+        p.setPen(outer_pen)
+        p.drawEllipse(QPointF(cx, cy), s * 0.37, s * 0.37)
+        p.setPen(QPen(QColor("#D97706"), max(1.2, s * 0.075), Qt.SolidLine))
+        p.drawEllipse(QPointF(cx, cy), s * 0.22, s * 0.22)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#F59E0B"))
+        p.drawEllipse(QPointF(cx, cy), s * 0.09, s * 0.09)
+
+    elif kind == "hdr_badge":
+        pill = QRectF(s * 0.06, s * 0.24, s * 0.88, s * 0.52)
+        p.setPen(QPen(QColor("#B45309"), max(1.0, s * 0.055)))
+        p.setBrush(QColor("#FEF3C7"))
+        p.drawRoundedRect(pill, s * 0.14, s * 0.14)
+        hf = QFont("Segoe UI", max(5, int(s * 0.26)))
+        hf.setBold(True)
+        p.setFont(hf)
+        p.setPen(QColor("#92400E"))
+        p.drawText(pill, Qt.AlignCenter, "HDR")
+
+    elif kind == "document":
+        doc_pts = QPolygonF([
+            QPointF(s * 0.18, s * 0.10),
+            QPointF(s * 0.62, s * 0.10),
+            QPointF(s * 0.82, s * 0.30),
+            QPointF(s * 0.82, s * 0.90),
+            QPointF(s * 0.18, s * 0.90),
+        ])
+        p.setPen(QPen(QColor("#2468A8"), max(1.0, s * 0.055), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawPolygon(doc_pts)
+        fold = QPolygonF([
+            QPointF(s * 0.62, s * 0.10),
+            QPointF(s * 0.62, s * 0.30),
+            QPointF(s * 0.82, s * 0.30),
+        ])
+        p.setBrush(QColor("#DCECFB"))
+        p.drawPolygon(fold)
+        p.setPen(QPen(QColor("#64748B"), max(1.0, s * 0.055), Qt.SolidLine, Qt.RoundCap))
+        for ry, rx2 in ((0.44, 0.68), (0.58, 0.70), (0.72, 0.56)):
+            p.drawLine(QPointF(s * 0.30, s * ry), QPointF(s * rx2, s * ry))
+
+    elif kind == "docs_all":
+        # Back folded document page (top-left)
+        doc_pts = QPolygonF([
+            QPointF(s * 0.12, s * 0.10),
+            QPointF(s * 0.48, s * 0.10),
+            QPointF(s * 0.62, s * 0.24),
+            QPointF(s * 0.62, s * 0.72),
+            QPointF(s * 0.12, s * 0.72),
+        ])
+        p.setPen(QPen(QColor("#2468A8"), max(0.9, s * 0.05)))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawPolygon(doc_pts)
+        # Front mini screenshot window (bottom-right)
+        win = QRectF(s * 0.36, s * 0.40, s * 0.54, s * 0.46)
+        p.setPen(QPen(QColor("#0F766E"), max(0.9, s * 0.05)))
+        p.setBrush(QColor("#CCFBF1"))
+        p.drawRoundedRect(win, 1.8, 1.8)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#0F766E"))
+        p.drawRoundedRect(QRectF(s * 0.36, s * 0.40, s * 0.54, s * 0.14), 1.4, 1.4)
+
+    elif kind == "screenshot":
+        # Monitor/window capture frame with corner brackets
+        scr = QRectF(s * 0.10, s * 0.16, s * 0.80, s * 0.58)
+        p.setPen(QPen(QColor("#0F766E"), max(1.0, s * 0.055)))
+        p.setBrush(QColor("#E6FFFA"))
+        p.drawRoundedRect(scr, 2.0, 2.0)
+        # Top window titlebar
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#14B8A6"))
+        p.drawRoundedRect(QRectF(s * 0.10, s * 0.16, s * 0.80, s * 0.14), 1.5, 1.5)
+        # Inner capture corner marks
+        cp = QPen(QColor("#0F766E"), max(1.1, s * 0.06), Qt.SolidLine, Qt.RoundCap)
+        p.setPen(cp)
+        for cx, cy, dx, dy in (
+            (0.24, 0.40, 0.11, 0.10),
+            (0.76, 0.40, -0.11, 0.10),
+            (0.24, 0.64, 0.11, -0.10),
+            (0.76, 0.64, -0.11, -0.10),
+        ):
+            p.drawLine(QPointF(s * cx, s * cy), QPointF(s * (cx + dx), s * cy))
+            p.drawLine(QPointF(s * cx, s * cy), QPointF(s * cx, s * (cy + dy)))
+        # Monitor stand
+        p.setPen(QPen(QColor("#475569"), max(1.1, s * 0.06), Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(s * 0.50, s * 0.74), QPointF(s * 0.50, s * 0.86))
+        p.drawLine(QPointF(s * 0.34, s * 0.86), QPointF(s * 0.66, s * 0.86))
+
+    elif kind == "best_shots":
+        import math as _math
+        cx, cy, r_out, r_in = s * 0.50, s * 0.50, s * 0.38, s * 0.17
+        star = QPolygonF([
+            QPointF(
+                cx + (r_out if k % 2 == 0 else r_in) * _math.cos(-_math.pi / 2 + k * _math.pi / 5),
+                cy + (r_out if k % 2 == 0 else r_in) * _math.sin(-_math.pi / 2 + k * _math.pi / 5),
+            )
+            for k in range(10)
+        ])
+        p.setPen(QPen(QColor("#B45309"), max(1.0, s * 0.055), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(QColor("#FBBF24"))
+        p.drawPolygon(star)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#FEF08A"))
+        p.drawEllipse(QPointF(s * 0.78, s * 0.22), s * 0.09, s * 0.09)
+
     else:
         p.setPen(QPen(QColor("#3E6B99"), 1.1))
         p.setBrush(QColor("#D8EAF9"))

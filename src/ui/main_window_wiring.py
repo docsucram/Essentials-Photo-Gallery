@@ -420,6 +420,32 @@ def connect_signals(mw: Any) -> None:
         mw._on_ribbon_media_type_selected
     )
     mw.ribbon.hide_docs_toggled.connect(mw._on_hide_docs_toggled)
+
+    def _get_cached_subtype_presence() -> dict[str, bool]:
+        inc_priv = bool(getattr(mw, "_show_private_folders", False))
+        cached = getattr(mw, "_media_subtype_presence_cache", None)
+        if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == inc_priv:
+            return cached[1]
+        repo = getattr(mw, "catalog_repo", None)
+        res = repo.get_media_subtype_presence(include_private=inc_priv) if repo is not None else {}
+        mw._media_subtype_presence_cache = (inc_priv, res)
+        return res
+
+    def _get_media_type_menu_state() -> dict[str, Any]:
+        mt = "all"
+        if hasattr(mw, "left_nav_dock"):
+            mt = str(mw.left_nav_dock.current_filter_state().get("media_type") or "all").lower()
+        return {
+            "media_type": mt,
+            "subtype_presence": _get_cached_subtype_presence(),
+            "hide_docs": bool(getattr(mw, "_hide_docs_screenshots", False)),
+            "theme_name": str(getattr(mw.ribbon, "_current_theme_mode", "dark" if getattr(mw.ribbon, "_dark_mode", False) else "wlpg_aero")),
+        }
+
+    if hasattr(mw.ribbon, "set_media_type_state_provider"):
+        mw.ribbon.set_media_type_state_provider(_get_media_type_menu_state)
+    if hasattr(mw.scope_bar, "set_media_subtype_presence_provider"):
+        mw.scope_bar.set_media_subtype_presence_provider(_get_cached_subtype_presence)
     mw.ribbon.person_boolean_mode_changed.connect(
         mw.left_nav_dock.set_person_boolean_mode
     )
@@ -468,6 +494,9 @@ def connect_signals(mw: Any) -> None:
     )
     mw.scope_bar.favourites_clear_requested.connect(
         lambda: mw._on_favourite_filter_selected(False)
+    )
+    mw.scope_bar.last_import_clear_requested.connect(
+        lambda: (setattr(mw, "_active_last_import", False), mw._update_scope_bar_visibility(), mw.rebuild_and_run_query())
     )
     mw.scope_bar.stacks_clear_requested.connect(
         lambda: mw.set_stacks_only_filter(False)

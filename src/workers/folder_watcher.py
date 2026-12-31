@@ -563,6 +563,7 @@ class DeltaSyncWorker(QRunnable):
         close_connections: bool = True,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.folder_path = os.path.normpath(folder_path)
         self.cancel_flag = cancel_flag or CancellationFlag()
@@ -873,7 +874,10 @@ class DeltaSyncWorker(QRunnable):
 
         except Exception as exc:
             if not self.cancel_flag.is_set:
-                self.signals.error.emit(self.folder_path, str(exc))
+                try:
+                    self.signals.error.emit(self.folder_path, str(exc))
+                except RuntimeError:
+                    pass
         finally:
             if self._close_connections and threading.current_thread() is not threading.main_thread():
                 self.engine.close_thread_connections()
@@ -898,6 +902,7 @@ class StartupReconciliationWorker(QRunnable):
         cancel_flag: CancellationFlag | None = None,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.cancel_flag = cancel_flag or CancellationFlag()
         self.signals = StartupReconciliationSignals()
@@ -1225,7 +1230,10 @@ class StartupReconciliationWorker(QRunnable):
                 )
         except Exception as exc:
             if not self.cancel_flag.is_set:
-                self.signals.error.emit(str(exc))
+                try:
+                    self.signals.error.emit(str(exc))
+                except RuntimeError:
+                    pass
         finally:
             if threading.current_thread() is not threading.main_thread():
                 self.engine.close_thread_connections()
@@ -1249,6 +1257,7 @@ class _SubtreeOverflowReconcileWorker(QRunnable):
         cancel_flag: CancellationFlag | None = None,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.root_path = os.path.normpath(root_path)
         self.cancel_flag = cancel_flag or CancellationFlag()
@@ -1375,7 +1384,10 @@ class _SubtreeOverflowReconcileWorker(QRunnable):
                 )
         except Exception as exc:
             if not self.cancel_flag.is_set:
-                self.signals.error.emit(self.root_path, str(exc))
+                try:
+                    self.signals.error.emit(self.root_path, str(exc))
+                except RuntimeError:
+                    pass
         finally:
             if threading.current_thread() is not threading.main_thread():
                 self.engine.close_thread_connections()

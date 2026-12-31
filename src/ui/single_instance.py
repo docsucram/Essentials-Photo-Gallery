@@ -212,7 +212,7 @@ def route_external_instance_request(mw: Any, file_path: str | None) -> bool:
 
     p = Path(file_path)
     if p.is_file():
-        mv = getattr(mw, "media_viewer", None)
+        mv = getattr(mw, "_media_viewer", None)
         if (
             mv is not None
             and getattr(mw, "central_stack", None) is not None

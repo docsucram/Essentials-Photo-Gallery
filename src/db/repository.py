@@ -312,6 +312,7 @@ class FilterQuerySpec(HybridFilterSpecMixin):
     collapse_stacks: bool = True
     expanded_stack_ids: tuple[int, ...] = ()
     favourites_only: bool = False
+    last_import_only: bool = False
     date_audit_filter: str | None = None
 
 
@@ -545,67 +546,31 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         return [dict(r) for r in rows]
 
     def get_folders_with_picasa_state(self) -> list[dict[str, Any]]:
-        """Returns folder id, path, and picasa_imported_mtime for active catalog folders."""
-        conn = self.engine.catalog_conn()
-        clause = self._private_folder_clause("f")
-        rows = conn.execute(
-            f"""
-            SELECT f.id, f.path, f.picasa_imported_mtime
-            FROM folders f
-            WHERE {clause}
-            ORDER BY f.path COLLATE NOCASE ASC;
-            """
-        ).fetchall()
-        return [dict(r) for r in rows]
+        """Returns folder id, path, and Picasa import/dismiss/recovery state for active catalog folders."""
+        from src.db.picasa_repo_ops import get_folders_with_picasa_state
+        return get_folders_with_picasa_state(self)
 
     def get_picasa_imported_mtimes(self) -> dict[str, int]:
         """Returns `{norm_folder_key(path): int(picasa_imported_mtime)}` for imported folders."""
-        conn = self.engine.catalog_conn()
-        rows = conn.execute(
-            "SELECT path, picasa_imported_mtime FROM folders WHERE picasa_imported_mtime IS NOT NULL;"
-        ).fetchall()
-        out: dict[str, int] = {}
-        for r in rows:
-            nk = os.path.normcase(os.path.normpath(str(r[0])))
-            try:
-                out[nk] = int(r[1])
-            except (TypeError, ValueError):
-                continue
-        return out
+        from src.db.picasa_repo_ops import get_picasa_imported_mtimes
+        return get_picasa_imported_mtimes(self)
 
-    def mark_picasa_folders_imported_db(self, folder_mtimes: dict[str, int]) -> int:
-        """Updates `folders.picasa_imported_mtime` for matching normalized paths in one transaction."""
-        if not folder_mtimes:
-            return 0
-        norm_targets: dict[str, int] = {}
-        for k, v in folder_mtimes.items():
-            if not k:
-                continue
-            nk = os.path.normcase(os.path.normpath(str(k)))
-            try:
-                norm_targets[nk] = int(v)
-            except (TypeError, ValueError):
-                norm_targets[nk] = 0
-        if not norm_targets:
-            return 0
-        updated = 0
-        with self.engine.write_lock:
-            conn = self.engine.catalog_conn()
-            rows = conn.execute("SELECT id, path FROM folders;").fetchall()
-            updates: list[tuple[int, int]] = []
-            for r in rows:
-                fid = int(r[0])
-                nk = os.path.normcase(os.path.normpath(str(r[1])))
-                if nk in norm_targets:
-                    updates.append((norm_targets[nk], fid))
-            if updates:
-                conn.executemany(
-                    "UPDATE folders SET picasa_imported_mtime = ? WHERE id = ?;",
-                    updates,
-                )
-                conn.commit()
-                updated = len(updates)
-        return updated
+    def mark_picasa_folders_dismissed_db(self, folder_mtimes: dict[str, int]) -> int:
+        """Persists `folders.picasa_dismissed_mtime` for matching normalized paths in one transaction."""
+        from src.db.picasa_repo_ops import mark_picasa_folders_dismissed_db
+        return mark_picasa_folders_dismissed_db(self, folder_mtimes)
+
+    def mark_picasa_folders_imported_db(
+        self,
+        folder_mtimes: dict[str, int],
+        *,
+        unresolved_faces_by_folder: dict[str, int] | None = None,
+    ) -> int:
+        """Updates `folders.picasa_imported_mtime`, clears `picasa_dismissed_mtime`, and stores `picasa_unresolved_faces`."""
+        from src.db.picasa_repo_ops import mark_picasa_folders_imported_db
+        return mark_picasa_folders_imported_db(
+            self, folder_mtimes, unresolved_faces_by_folder=unresolved_faces_by_folder
+        )
 
     def get_all_folders_with_policies(self) -> list[dict[str, Any]]:
         """Returns all folders (including excluded and private) for the Folder Manager Dialog."""
@@ -1543,6 +1508,14 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         if getattr(spec, "favourites_only", False):
             where_clauses.append("m.is_favourite = 1")
 
+        if getattr(spec, "last_import_only", False):
+            li_ids = self.get_latest_import_batch_media_ids()
+            if li_ids:
+                where_clauses.append("m.id IN (SELECT CAST(value AS INTEGER) FROM json_each(?))")
+                params.append(json.dumps(li_ids))
+            else:
+                where_clauses.append("1 = 0")
+
         edited_val = getattr(spec, "edited_filter", None)
         if edited_val == 1 or spec.edited_only:
             where_clauses.append("m.original_backup_path IS NOT NULL")
@@ -1550,6 +1523,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             where_clauses.append("m.original_backup_path IS NULL")
 
         # 6. Media Type filter
+        _included_doc_ids: frozenset[int] | None = None
         if spec.media_type == "image":
             raw_clauses = " OR ".join(f"m.filename LIKE '%.{ext}'" for ext in RAW_EXTENSIONS)
             where_clauses.append(f"(m.is_video = 0 AND NOT ({raw_clauses}))")
@@ -1562,13 +1536,15 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             where_clauses.append("(m.is_video = 0 AND COALESCE(m.is_live_photo, 0) = 1)")
         elif spec.media_type == "hdr":
             where_clauses.append("(m.is_video = 0 AND COALESCE(m.is_hdr, 0) = 1)")
-        elif spec.media_type in ("docs_screenshots", "documents", "screenshots", "hide_screenshots"):
-            from src.core.screenshot_detector import screenshot_doc_sql_clause
-            mt_mode = "all" if spec.media_type in ("docs_screenshots", "hide_screenshots") else spec.media_type
-            where_clauses.append(screenshot_doc_sql_clause("m", include=(spec.media_type != "hide_screenshots"), mode=mt_mode, pixel_media_ids=spec.screenshot_pixel_ids, extra_media_ids=spec.screenshot_boost_ids, doc_boost_ids=spec.doc_boost_ids, screenshot_boost_ids=spec.screenshot_only_boost_ids))
-        if spec.hide_docs_screenshots and spec.media_type not in ("docs_screenshots", "documents", "screenshots", "hide_screenshots"):
-            from src.core.screenshot_detector import screenshot_doc_sql_clause
-            where_clauses.append(screenshot_doc_sql_clause("m", include=False, mode="all", pixel_media_ids=spec.screenshot_pixel_ids, extra_media_ids=spec.screenshot_boost_ids, doc_boost_ids=spec.doc_boost_ids, screenshot_boost_ids=spec.screenshot_only_boost_ids))
+        elif spec.media_type in ("docs_screenshots", "documents", "screenshots"):
+            from src.core.screenshot_detector import compute_doc_screenshot_ids
+            _included_doc_ids = compute_doc_screenshot_ids(cur, mode=spec.media_type, pixel_media_ids=spec.screenshot_pixel_ids, extra_media_ids=spec.screenshot_boost_ids, doc_boost_ids=spec.doc_boost_ids, screenshot_boost_ids=spec.screenshot_only_boost_ids)
+            if not _included_doc_ids:
+                where_clauses.append("0 = 1")
+        _hidden_doc_ids: frozenset[int] = frozenset()
+        if (spec.media_type == "hide_screenshots") or (spec.hide_docs_screenshots and spec.media_type not in ("docs_screenshots", "documents", "screenshots")):
+            from src.core.screenshot_detector import compute_hidden_doc_screenshot_ids
+            _hidden_doc_ids = compute_hidden_doc_screenshot_ids(cur, pixel_media_ids=spec.screenshot_pixel_ids, extra_media_ids=spec.screenshot_boost_ids, doc_boost_ids=spec.doc_boost_ids, screenshot_boost_ids=spec.screenshot_only_boost_ids)
 
         # 6b. Orientation filter (landscape, portrait, panorama)
         orient_val = getattr(spec, "orientation_filter", "all")
@@ -1966,6 +1942,10 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 {trip_order_sql};
             """
             trip_rows = cur.execute(sql_trips, params).fetchall()
+            if _included_doc_ids is not None:
+                trip_rows = [r for r in trip_rows if r[0] in _included_doc_ids]
+            if _hidden_doc_ids:
+                trip_rows = [r for r in trip_rows if r[0] not in _hidden_doc_ids]
             cluster_input = [
                 (
                     dt_taken if (dt_taken is not None and dt_taken != 0) else (mtime if (mtime is not None and mtime != 0) else None),
@@ -2017,6 +1997,10 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                 {order_sql};
             """
             raw_rows = cur.execute(sql_fast, params).fetchall()
+            if _included_doc_ids is not None:
+                raw_rows = [r for r in raw_rows if r[0] in _included_doc_ids]
+            if _hidden_doc_ids:
+                raw_rows = [r for r in raw_rows if r[0] not in _hidden_doc_ids]
             _Record = MediaItemRecord
             _epoch_to_dt = _epoch_to_datetime_utc
             _date_bounds = _compute_date_bounds_utc
@@ -2116,6 +2100,10 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         """
 
         raw_rows = cur.execute(sql, params).fetchall()
+        if _included_doc_ids is not None:
+            raw_rows = [r for r in raw_rows if r[0] in _included_doc_ids]
+        if _hidden_doc_ids:
+            raw_rows = [r for r in raw_rows if r[0] not in _hidden_doc_ids]
 
         cur_m_start = 1
         cur_m_end = 0
@@ -2512,26 +2500,20 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         desc_ids: set[int] = set()
         if desc_tagged:
             if compact:
-                rows = cur.execute(
-                    f"SELECT DISTINCT media_id FROM media_tags WHERE media_id IN ({ph});",
-                    rec_ids,
-                ).fetchall()
+                for i in range(0, len(rec_ids), 500):
+                    c = rec_ids[i : i + 500]
+                    desc_ids.update(int(r[0]) for r in cur.execute(f"SELECT DISTINCT media_id FROM media_tags WHERE media_id IN ({','.join('?' * len(c))});", c).fetchall())
             else:
-                rows = cur.execute("SELECT DISTINCT media_id FROM media_tags;").fetchall()
-            desc_ids = {int(r[0]) for r in rows}
+                desc_ids = {int(r[0]) for r in cur.execute("SELECT DISTINCT media_id FROM media_tags;").fetchall()}
 
         people_ids: set[int] = set()
         if people_tagged:
             if compact:
-                rows = cur.execute(
-                    f"SELECT DISTINCT media_id FROM media_people WHERE state = 1 AND media_id IN ({ph});",
-                    rec_ids,
-                ).fetchall()
+                for i in range(0, len(rec_ids), 500):
+                    c = rec_ids[i : i + 500]
+                    people_ids.update(int(r[0]) for r in cur.execute(f"SELECT DISTINCT media_id FROM media_people WHERE state = 1 AND media_id IN ({','.join('?' * len(c))});", c).fetchall())
             else:
-                rows = cur.execute(
-                    "SELECT DISTINCT media_id FROM media_people WHERE state = 1;"
-                ).fetchall()
-            people_ids = {int(r[0]) for r in rows}
+                people_ids = {int(r[0]) for r in cur.execute("SELECT DISTINCT media_id FROM media_people WHERE state = 1;").fetchall()}
 
         for rec in records:
             if geotagged:
@@ -2590,6 +2572,7 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             "rejected": int((row[2] if row else 0) or 0),
             "unflagged": int((row[3] if row else 0) or 0),
             "recently_added": int((row[4] if row else 0) or 0),
+            "last_import": len(self.get_latest_import_batch_media_ids()),
         }
 
     # -------------------------------------------------------------------------
@@ -2606,6 +2589,29 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
         """Updates `media.is_hdr` without setting `metadata_dirty = 1`."""
         with self.engine.catalog_transaction() as conn:
             conn.execute("UPDATE media SET is_hdr = ? WHERE id = ?;", (1 if is_hdr else 0, int(media_id)))
+
+    def get_media_subtype_presence(self, include_private: bool = False) -> dict[str, bool]:
+        """Fast EXISTS checks for whether RAW, Motion, or HDR photos exist in visible folders."""
+        base = "COALESCE(m.is_missing, 0) = 0 AND COALESCE(f.monitor_mode, 'always') != 'excluded' AND m.is_video = 0"
+        if not include_private:
+            base += " AND COALESCE(f.is_private, 0) = 0"
+        raw_exts = sorted(str(e).lower().lstrip(".") for e in RAW_EXTENSIONS)
+        ph = ",".join("?" for _ in raw_exts)
+        conn = self.engine.catalog_conn()
+        has_raw = bool(conn.execute(
+            f"SELECT EXISTS (SELECT 1 FROM media m JOIN folders f ON f.id = m.folder_id "
+            f"WHERE {base} AND LOWER(LTRIM(COALESCE(m.ext, ''), '.')) IN ({ph}));",
+            raw_exts,
+        ).fetchone()[0])
+        has_motion = bool(conn.execute(
+            f"SELECT EXISTS (SELECT 1 FROM media m JOIN folders f ON f.id = m.folder_id "
+            f"WHERE {base} AND COALESCE(m.is_live_photo, 0) = 1);"
+        ).fetchone()[0])
+        has_hdr = bool(conn.execute(
+            f"SELECT EXISTS (SELECT 1 FROM media m JOIN folders f ON f.id = m.folder_id "
+            f"WHERE {base} AND COALESCE(m.is_hdr, 0) = 1);"
+        ).fetchone()[0])
+        return {"raw": has_raw, "motion": has_motion, "hdr": has_hdr}
 
     def update_live_photo_metadata(
         self, updates: Sequence[tuple[int, int, str, int]]
@@ -2647,13 +2653,12 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
             return 0
         with self.engine.catalog_transaction() as conn:
             cur = conn.cursor()
-            placeholders = ",".join("?" for _ in ids)
-            # Clear both selected items and any children whose stack_parent_id is in ids
-            cur.execute(
-                f"UPDATE media SET stack_parent_id = NULL, stack_source = NULL WHERE id IN ({placeholders}) OR stack_parent_id IN ({placeholders});",
-                ids + ids,
-            )
-            changed = int(cur.rowcount or 0)
+            changed = 0
+            for i in range(0, len(ids), 450):
+                c = ids[i : i + 450]
+                ph = ",".join("?" for _ in c)
+                cur.execute(f"UPDATE media SET stack_parent_id = NULL, stack_source = NULL WHERE id IN ({ph}) OR stack_parent_id IN ({ph});", c + c)
+                changed += int(cur.rowcount or 0)
         return changed
 
     def get_stack_member_ids(self, media_id: int) -> list[int]:
@@ -5387,15 +5392,14 @@ class CatalogRepository(__import__("src.db.import_history_ops", fromlist=["Impor
                     if len(all_rows) > 1:
                         delete_ids, unassign_ids = classify_duplicate_face_rows(all_rows)
                         if delete_ids:
-                            ph = ",".join("?" for _ in delete_ids)
-                            conn.execute(f"DELETE FROM media_people WHERE id IN ({ph});", delete_ids)
+                            for i in range(0, len(delete_ids), 500):
+                                c = delete_ids[i : i + 500]
+                                conn.execute(f"DELETE FROM media_people WHERE id IN ({','.join('?' * len(c))});", c)
                             all_deleted_crop_ids.extend(delete_ids)
                         if unassign_ids:
-                            ph = ",".join("?" for _ in unassign_ids)
-                            conn.execute(
-                                f"UPDATE media_people SET person_id = NULL, state = 0, suggested_person_id = NULL, similarity_score = 0.0, is_manual = 0 WHERE id IN ({ph});",
-                                unassign_ids,
-                            )
+                            for i in range(0, len(unassign_ids), 500):
+                                c = unassign_ids[i : i + 500]
+                                conn.execute(f"UPDATE media_people SET person_id = NULL, state = 0, suggested_person_id = NULL, similarity_score = 0.0, is_manual = 0 WHERE id IN ({','.join('?' * len(c))});", c)
                         if delete_ids or unassign_ids:
                             conn.execute(
                                 "UPDATE people SET confirmed_count = (SELECT COUNT(*) FROM media_people WHERE person_id = ? AND state = 1) WHERE id = ?;",

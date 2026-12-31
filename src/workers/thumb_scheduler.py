@@ -41,6 +41,7 @@ class BatchThumbCacheWorker(QRunnable):
         expected_mtimes: dict[int, int] | None = None,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.token = int(token)
         self.media_ids = [int(m) for m in media_ids]
@@ -72,7 +73,10 @@ class BatchThumbCacheWorker(QRunnable):
                     self.engine.close_thread_connections()
             except Exception:
                 pass
-        self.signals.batch_ready.emit(self.token, decoded, missing)
+        try:
+            self.signals.batch_ready.emit(self.token, decoded, missing)
+        except RuntimeError:
+            pass
 
 
 def compute_centered_face_crop_rect(
@@ -255,6 +259,7 @@ class BatchFaceCropWorker(QRunnable):
         target_size: int = 256,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.token = int(token)
         self.person_id = int(person_id)
@@ -344,7 +349,10 @@ class BatchFaceCropWorker(QRunnable):
                     self.engine.close_thread_connections()
             except Exception:
                 pass
-        self.signals.crops_ready.emit(self.token, self.person_id, decoded)
+        try:
+            self.signals.crops_ready.emit(self.token, self.person_id, decoded)
+        except RuntimeError:
+            pass
 
 
 class ThumbnailWriteCoalescer(QObject):

@@ -5,17 +5,24 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
+import sys
 import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-APP_VERSION = "0.48.0"
+APP_VERSION = "0.49.0"
 APP_NAME = "Essentials Photo Gallery"
 APP_MUTEX_NAME = "EssentialsPhotoGallery_Mutex"
-GITHUB_RELEASES_API = "https://api.github.com/repos/docsucram/Essentials-Photo-Gallery/releases/latest"
-GITHUB_RELEASES_URL = "https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest"
+GITHUB_OWNER = "docsucram"
+GITHUB_REPO = "Essentials-Photo-Gallery"
+GITHUB_REPO_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"
+GITHUB_RELEASES_API = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
+GITHUB_RELEASES_URL = f"{GITHUB_REPO_URL}/releases/latest"
+GITHUB_ISSUES_URL = f"{GITHUB_REPO_URL}/issues/new"
 
 AUTO_UPDATE_CHECK_KEY = "updates/auto_check_on_startup"
 AUTO_UPDATE_FREQ_KEY = "updates/check_frequency"
@@ -288,3 +295,61 @@ def download_installer_exe(
         except Exception:
             pass
         return None
+
+
+def build_bug_report_url(
+    *,
+    app_version: str = APP_VERSION,
+    qt_version: str = "",
+    theme: str = "",
+    icon_theme: str = "",
+    frozen: bool | None = None,
+    addons: dict[str, bool] | None = None,
+) -> str:
+    """
+    Build a pre-filled GitHub new-issue URL containing strictly anonymous diagnostics
+    (no usernames, no local file paths, no photo names), kept comfortably under 1,800 chars.
+    """
+    is_installer = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
+    build_label = "Installer" if is_installer else "Source"
+    ver = (app_version or APP_VERSION).strip().lstrip("vV") or APP_VERSION
+    os_label = platform.platform()
+    py_label = platform.python_version()
+    qt_label = (qt_version or "").strip() or "unknown"
+    theme_label = (theme or "").strip() or "unknown"
+    icon_label = (icon_theme or "").strip() or "unknown"
+
+    env_lines = [
+        f"- Essentials Photo Gallery v{ver} ({build_label})",
+        f"- OS: {os_label}",
+        f"- Python: {py_label}",
+        f"- Qt: {qt_label}",
+        f"- Theme: {theme_label} / Icons: {icon_label}",
+    ]
+    if addons is not None:
+        installed = sorted(str(name) for name, ok in addons.items() if ok)
+        env_lines.append(f"- Add-ons installed: {', '.join(installed) if installed else 'None'}")
+
+    body = (
+        "### What happened?\n"
+        "<!-- Describe the issue briefly -->\n\n"
+        "### Steps to reproduce\n"
+        "1. \n"
+        "2. \n"
+        "3. \n\n"
+        "### Environment\n"
+        + "\n".join(env_lines)
+        + "\n\n"
+        "*If helpful, you can review and attach `crash.log` or `freeze_traces.log` "
+        "from the Logs folder (you may remove any personal folder names first).*"
+    )
+    params = urllib.parse.urlencode({"labels": "bug", "body": body})
+    url = f"{GITHUB_ISSUES_URL}?{params}"
+    if len(url) > 1750:
+        short_env = "\n".join(env_lines[:4])
+        short_body = (
+            "### What happened?\n\n### Steps to reproduce\n1. \n\n### Environment\n"
+            + short_env
+        )
+        url = f"{GITHUB_ISSUES_URL}?{urllib.parse.urlencode({'labels': 'bug', 'body': short_body})}"
+    return url

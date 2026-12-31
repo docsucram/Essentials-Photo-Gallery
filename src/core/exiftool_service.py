@@ -862,15 +862,15 @@ class ExifToolService:
 
         # Date Taken (only if explicitly changed)
         if metadata.get("date_taken_changed") and metadata.get("date_taken"):
-            from datetime import datetime, timezone
+            from src.utils.runtime_helpers import safe_fromtimestamp
 
-            dt_str = datetime.fromtimestamp(
-                int(metadata["date_taken"]), tz=timezone.utc
-            ).strftime("%Y:%m:%d %H:%M:%S")
-            args.append(f"-EXIF:DateTimeOriginal={dt_str}")
-            args.append(f"-XMP:CreateDate={dt_str}")
-            if video_flag:
-                args.append(f"-QuickTime:CreateDate={dt_str}")
+            dt = safe_fromtimestamp(int(metadata["date_taken"]), utc=True)
+            if dt is not None:
+                dt_str = dt.strftime("%Y:%m:%d %H:%M:%S")
+                args.append(f"-EXIF:DateTimeOriginal={dt_str}")
+                args.append(f"-XMP:CreateDate={dt_str}")
+                if video_flag:
+                    args.append(f"-QuickTime:CreateDate={dt_str}")
 
         # Confirmed People (still images only, state = 1)
         if not video_flag and "people" in metadata:

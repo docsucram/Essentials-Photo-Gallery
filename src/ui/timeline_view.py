@@ -1041,13 +1041,19 @@ class TimelineView(QWidget):
             cancel_flag = threading.Event()
             sig = _TimelineCoverSig(self)
             sig.cover_ready.connect(self._on_cover_ready, Qt.ConnectionType.QueuedConnection)
-            sig.finished.connect(lambda g: self._active_workers.pop(g, None), Qt.ConnectionType.QueuedConnection)
+            sig.finished.connect(self._on_cover_worker_finished, Qt.ConnectionType.QueuedConnection)
             sig.finished.connect(sig.deleteLater, Qt.ConnectionType.QueuedConnection)
             cw = _TimelineCoverWorker(self.engine, gen, missing, cancel_flag, sig)
             self._active_workers[gen] = (cw, cancel_flag)
             self._pool.start(cw)
 
         self.data_loaded.emit()
+
+    def _on_cover_worker_finished(self, gen: int) -> None:
+        sig = self.sender()
+        wmap = getattr(self, "_sig_worker_keys", None)
+        key = wmap.pop(sig, gen) if wmap is not None else gen
+        self._active_workers.pop(key, None)
 
     def _on_cover_ready(self, gen: int, bucket: int, media_id: int, img: QImage) -> None:
         if gen != self._gen or img.isNull():
@@ -1323,7 +1329,10 @@ class TimelineView(QWidget):
         cancel_flag = threading.Event()
         sig = _TimelineCoverSig(self)
         sig.cover_ready.connect(self._on_cover_ready, Qt.ConnectionType.QueuedConnection)
-        sig.finished.connect(lambda _g, wk=worker_key: self._active_workers.pop(wk, None), Qt.ConnectionType.QueuedConnection)
+        if not hasattr(self, "_sig_worker_keys"):
+            self._sig_worker_keys: dict[Any, Any] = {}
+        self._sig_worker_keys[sig] = worker_key
+        sig.finished.connect(self._on_cover_worker_finished, Qt.ConnectionType.QueuedConnection)
         sig.finished.connect(sig.deleteLater, Qt.ConnectionType.QueuedConnection)
         cw = _TimelineCoverWorker(self.engine, gen, {int(bucket): list(cand_ids)}, cancel_flag, sig)
         self._active_workers[worker_key] = (cw, cancel_flag)

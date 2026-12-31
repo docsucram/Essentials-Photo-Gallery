@@ -52,7 +52,7 @@ def viewer_zoom_to_slider_value(
 
 def enter_batch_people_zoom(win: Any) -> None:
     """Backs up gallery zoom slider and configures it for BatchPeopleView card sizes."""
-    bpv = getattr(win, "batch_people_view", None)
+    bpv = getattr(win, "_batch_people_view", None)
     slider = getattr(win, "slider_status_zoom", None)
     if bpv is None or slider is None:
         return

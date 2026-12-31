@@ -38,6 +38,7 @@ class Focal35BackfillWorker(QRunnable):
         chunk_sleep_sec: float = 0.02,
     ) -> None:
         super().__init__()
+        self.setAutoDelete(False)
         self.engine = engine
         self.cancel_flag = cancel_flag
         self.is_paused_cb = is_paused_cb

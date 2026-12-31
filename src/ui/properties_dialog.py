@@ -127,23 +127,26 @@ def _read_python_fallback_metadata(filepath: Path, detail: dict[str, Any]) -> di
 
     # Best-effort Pillow EXIF read for additional tags
     if not bool(detail.get("is_video")) and filepath.is_file():
-        try:
-            from PIL import ExifTags, Image
+        from src.utils.paths import is_cloud_only_file
 
-            seen = {k for k, _ in exif_rows}
-            with Image.open(filepath) as img:
-                exif = img.getexif()
-                if exif:
-                    for tag_id, val in exif.items():
-                        name = str(ExifTags.TAGS.get(tag_id, tag_id))
-                        if name in seen or isinstance(val, bytes):
-                            continue
-                        txt = str(val).strip()
-                        if txt:
-                            exif_rows.append((name, txt))
-                            seen.add(name)
-        except Exception:
-            pass
+        if not is_cloud_only_file(filepath):
+            try:
+                from PIL import ExifTags, Image
+
+                seen = {k for k, _ in exif_rows}
+                with Image.open(filepath) as img:
+                    exif = img.getexif()
+                    if exif:
+                        for tag_id, val in exif.items():
+                            name = str(ExifTags.TAGS.get(tag_id, tag_id))
+                            if name in seen or isinstance(val, bytes):
+                                continue
+                            txt = str(val).strip()
+                            if txt:
+                                exif_rows.append((name, txt))
+                                seen.add(name)
+            except Exception:
+                pass
 
     if exif_rows:
         grouped["EXIF"] = exif_rows
@@ -191,13 +194,22 @@ class _MetadataLoadWorker(QThread):
             except Exception:
                 data = {}
         finally:
-            self.loaded.emit(data, used_exiftool)
+            try:
+                self.loaded.emit(data, used_exiftool)
+            except RuntimeError:
+                pass
 
 
 class PropertiesDialog(QDialog):
     """Two-tab Properties dialog with General summary and searchable All Metadata."""
 
     open_addons_requested = Signal()
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        from src.ui.win32_frame import apply_windows_dark_titlebar
+
+        apply_windows_dark_titlebar(self, bool(self._theme_tokens.is_dark))
 
     def __init__(
         self,

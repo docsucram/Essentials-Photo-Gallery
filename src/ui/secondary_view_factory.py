@@ -968,10 +968,23 @@ def open_import_workspace(mw: Any, initial_source: Any = None) -> Any:
 
 
 def _jump_to_imported_photos(mw: Any, folder: Any, album_id: Any) -> None:
-    """Closes Import Workspace and shows the exact newly imported photos (with folder/album fallback)."""
+    """Closes Import Workspace and routes to the built-in Last Import Smart Album (with fallback)."""
     close_import_workspace(mw)
     if hasattr(mw, "refresh_navigation_and_autocomplete"):
         mw.refresh_navigation_and_autocomplete()
+
+    repo = getattr(mw, "catalog_repo", None)
+    if repo is not None and hasattr(repo, "get_latest_import_batch_media_ids"):
+        try:
+            li_ids = repo.get_latest_import_batch_media_ids()
+        except Exception:
+            li_ids = []
+        if li_ids:
+            if hasattr(mw, "_on_albums_view_builtin_smart_album_selected"):
+                mw._on_albums_view_builtin_smart_album_selected("last_import")
+            if hasattr(mw, "show_status_message"):
+                mw.show_status_message(f"Showing {len(li_ids):,} imported photo(s) in Last Import", 4000)
+            return
 
     iw = getattr(mw, "_import_workspace", None)
     imported_ids = [
@@ -1384,6 +1397,9 @@ def _apply_nav_state(self, state: dict[str, Any]) -> None:
             self._active_subject_ids = None
             self._active_subject_label = ""
             filt = state.get("filter", state)
+            self._active_last_import = bool(
+                state.get("last_import_only") or (isinstance(filt, dict) and filt.get("last_import_only"))
+            )
             self.left_nav_dock.restore_filter_state(filt)
             if self.central_stack.currentWidget() != self.grid_view:
                 self.central_stack.setCurrentWidget(self.grid_view)

@@ -124,10 +124,16 @@ class _DuplicateScanWorker(QThread):
 
     def run(self) -> None:
         def on_progress(cur: int, tot: int, msg: str) -> None:
-            self.progress.emit(cur, tot, msg)
+            try:
+                self.progress.emit(cur, tot, msg)
+            except RuntimeError:
+                pass
 
         def on_group_found(group: DuplicateGroup) -> None:
-            self.group_found.emit(group)
+            try:
+                self.group_found.emit(group)
+            except RuntimeError:
+                pass
 
         try:
             if self.seed_media_id is not None:
@@ -151,7 +157,10 @@ class _DuplicateScanWorker(QThread):
                     progress_cb=on_progress,
                     group_found_cb=on_group_found,
                 )
-            self.finished_scan.emit(groups)
+            try:
+                self.finished_scan.emit(groups)
+            except RuntimeError:
+                pass
         finally:
             try:
                 repo = getattr(self.engine, "catalog_repo", None)
@@ -1370,10 +1379,20 @@ class DuplicateFinderView(QWidget):
         )
         self.scan_state_changed.emit(True)
 
-        self._scan_worker.progress.connect(lambda c, t, m, sid=scan_id: self._on_scan_progress(c, t, m, sid))
-        self._scan_worker.group_found.connect(lambda g, sid=scan_id: self._on_group_found(g, sid))
-        self._scan_worker.finished_scan.connect(lambda grps, sid=scan_id: self._on_scan_finished(grps, sid))
+        self._active_scan_id = scan_id
+        self._scan_worker.progress.connect(self._on_scan_progress_cur, Qt.ConnectionType.QueuedConnection)
+        self._scan_worker.group_found.connect(self._on_group_found_cur, Qt.ConnectionType.QueuedConnection)
+        self._scan_worker.finished_scan.connect(self._on_scan_finished_cur, Qt.ConnectionType.QueuedConnection)
         self._scan_worker.start()
+
+    def _on_scan_progress_cur(self, c: int, t: int, m: str) -> None:
+        self._on_scan_progress(c, t, m, self._active_scan_id)
+
+    def _on_group_found_cur(self, g: Any) -> None:
+        self._on_group_found(g, self._active_scan_id)
+
+    def _on_scan_finished_cur(self, grps: Any) -> None:
+        self._on_scan_finished(grps, self._active_scan_id)
 
     def stop_scan(self, *, refresh: bool = False) -> None:
         """Safely and gracefully cancels the scan worker thread without crashing."""
@@ -2986,6 +3005,12 @@ class DuplicateFinderDialog(QDialog):
 
     def apply_theme_mode(self, theme_name: str) -> None:
         self.view.apply_theme_mode(theme_name)
+
+    def showEvent(self, event: Any) -> None:
+        super().showEvent(event)
+        from src.ui.win32_frame import apply_windows_dark_titlebar
+
+        apply_windows_dark_titlebar(self, bool(self.view.is_dark))
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.view, name)
