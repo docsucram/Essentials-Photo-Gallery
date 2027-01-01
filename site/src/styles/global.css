@@ -741,40 +741,268 @@ img[data-lightbox="true"] {
   margin-bottom: 0;
 }
 
-/* Features Page Cards & Tables */
-.feature-group {
-  padding: 2.25rem 0;
-  border-top: 1px solid var(--border-light);
+/* Features Page Hero, Alternating Bands, Closer Look & Format Cards */
+.features-hero-section {
+  padding-top: 3rem;
+  padding-bottom: 2.25rem;
+  background-color: var(--bg);
 }
 
-.feature-group:first-of-type {
-  padding-top: 0;
+.features-hero {
+  text-align: center;
+  max-width: 780px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.features-eyebrow {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 0.65rem;
+}
+
+.features-hero h1 {
+  margin-bottom: 0.7rem;
+}
+
+.features-hero p {
+  color: var(--ink-secondary);
+  font-size: 1.0625rem;
+  max-width: 64ch;
+  margin: 0 auto;
+}
+
+.jump-nav {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+  margin-top: 1.65rem;
+}
+
+.jump-nav a {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.32rem 0.8rem;
+  text-decoration: none;
+}
+
+.jump-nav a:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background-color: var(--bg);
+  text-decoration: none;
+}
+
+.features-bands-section {
+  padding-top: 2.5rem;
+  padding-bottom: 4rem;
+}
+
+.feature-bands {
+  display: flex;
+  flex-direction: column;
+}
+
+.feature-band {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.35fr);
+  gap: 48px;
+  align-items: center;
+  padding: 3.5rem 0;
+  border-top: 1px solid var(--border-light);
+  scroll-margin-top: 1.5rem;
+}
+
+.feature-band:first-child {
+  padding-top: 1rem;
   border-top: 0;
 }
 
-.feature-grid {
+.feature-band:last-child {
+  padding-bottom: 1rem;
+}
+
+.feature-band.is-reversed {
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+}
+
+.feature-band.is-reversed .feature-copy {
+  order: 2;
+}
+
+.feature-band.is-reversed .feature-media {
+  order: 1;
+}
+
+.feature-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-secondary);
+  margin-bottom: 0.65rem;
+}
+
+.feature-eyebrow::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background-color: var(--band-accent, var(--accent));
+  flex-shrink: 0;
+}
+
+.feature-band h2 {
+  font-size: clamp(1.45rem, 2.3vw, 1.85rem);
+  line-height: 1.22;
+  margin-bottom: 1rem;
+}
+
+.feature-bullets {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.feature-bullets li {
+  position: relative;
+  padding-left: 1.1rem;
+  font-size: 0.95rem;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+.feature-bullets li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.58em;
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background-color: var(--band-accent, var(--accent));
+}
+
+.feature-bullets li strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.feature-guide-link {
+  display: inline-block;
+  margin-top: 1.05rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.feature-figure {
+  margin: 0;
+}
+
+.feature-caption {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  margin-top: 0.65rem;
+}
+
+.closer-look-block {
+  margin-top: 3.5rem;
+  padding-top: 3rem;
+  border-top: 1px solid var(--border);
+}
+
+.closer-look-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 22px;
+  margin-top: 1.25rem;
+}
+
+.closer-look-card {
+  margin: 0;
+}
+
+.closer-look-card .screenshot-frame img {
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  object-position: top left;
+}
+
+.closer-look-card figcaption {
+  font-size: 0.875rem;
+  line-height: 1.48;
+  color: var(--ink-secondary);
+  margin-top: 0.65rem;
+}
+
+.closer-look-card figcaption strong {
+  color: var(--ink);
+}
+
+.format-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-  margin-top: 1.1rem;
+  gap: 20px;
+  margin-top: 1.25rem;
 }
 
-.feature-card {
-  background-color: var(--bg-subtle);
+.format-card {
+  background-color: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 18px 20px;
+  padding: 1.25rem 1.35rem;
 }
 
-.feature-card h3 {
+.format-card h3 {
   font-size: 1rem;
-  margin-bottom: 0.4rem;
+  margin-bottom: 0;
 }
 
-.feature-card p {
-  font-size: 0.9375rem;
+.format-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.75rem 0 0.7rem;
+}
+
+.format-chip {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  line-height: 1.35;
+  padding: 0.18rem 0.5rem;
+  background-color: var(--code-bg);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+}
+
+.format-note {
+  font-size: 0.875rem;
+  line-height: 1.5;
   color: var(--ink-secondary);
-  margin-bottom: 0;
+  margin: 0;
 }
 
 .table-wrap {
@@ -1215,6 +1443,22 @@ dialog.lightbox-dialog::backdrop {
     order: initial;
   }
 
+  .feature-band,
+  .feature-band.is-reversed {
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+    padding: 2.5rem 0;
+  }
+
+  .feature-band.is-reversed .feature-copy,
+  .feature-band.is-reversed .feature-media {
+    order: initial;
+  }
+
+  .closer-look-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .showcase-grid {
     grid-template-columns: 1fr;
   }
@@ -1280,7 +1524,7 @@ dialog.lightbox-dialog::backdrop {
   }
 
   .card-grid-2,
-  .feature-grid,
+  .format-grid,
   .safety-grid,
   .summary-card-grid {
     grid-template-columns: 1fr;
@@ -1297,7 +1541,8 @@ dialog.lightbox-dialog::backdrop {
 }
 
 @media (max-width: 640px) {
-  .blog-grid-visual {
+  .blog-grid-visual,
+  .closer-look-grid {
     grid-template-columns: 1fr;
   }
 }

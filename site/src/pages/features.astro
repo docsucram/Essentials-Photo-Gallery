@@ -3,6 +3,47 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import { withBase } from '../utils/paths';
 
 const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest';
+
+const jumpLinks = [
+  { label: 'Organise', href: '#organise-browse' },
+  { label: 'Timeline & Map', href: '#timeline-places' },
+  { label: 'Search & AI', href: '#search-discover' },
+  { label: 'People', href: '#people-faces' },
+  { label: 'Edit & Retouch', href: '#edit-create' },
+  { label: 'Create Studio', href: '#create-studio' },
+  { label: 'Cull & Clean Up', href: '#cull-import' },
+  { label: 'Import & Metadata', href: '#import-metadata' },
+  { label: 'Supported Formats', href: '#supported-formats' },
+];
+
+const formatCategories = [
+  {
+    title: 'Photos & Motion',
+    formats: ['JPG / JPEG / JFIF', 'PNG', 'BMP', 'TIFF', 'WebP', 'GIF', 'ICO'],
+    note: 'Includes static and animated WebP, Apple Live Photos, and Android Motion Photos.',
+  },
+  {
+    title: 'Next-Gen & Wide-Gamut',
+    formats: ['HEIC', 'HEIF', 'HIF', 'AVIF', 'JPEG XL (.jxl)', 'JPEG XR (.jxr, .wdp, .hdp)'],
+    note: 'Colour profile management for wide-gamut stills, plus read-only JPEG XR viewing via Windows WIC (including Windows 11 HDR screenshots).',
+  },
+  {
+    title: 'Camera RAW',
+    formats: [
+      'CR2', 'CR3', 'CRW', 'NEF', 'NRW', 'ARW', 'SR2', 'SRF', 'RAF', 'DNG',
+      'ORF', 'ORI', 'RW2', 'RWL', 'GPR', 'PEF', 'SRW', 'MRW', 'X3F', '3FR',
+    ],
+    note: 'Fast embedded preview browsing with automatic full-detail decode when you zoom in.',
+  },
+  {
+    title: 'Videos',
+    formats: [
+      'MP4', 'MOV', 'M4V', 'MKV', 'AVI', 'WMV', 'FLV', 'WebM',
+      '3GP', '3G2', 'TS', 'MTS', 'M2TS', 'MPG', 'MPEG', 'ASF', 'MOD',
+    ],
+    note: 'Built-in video playback with scrubbing and one-click still frame capture.',
+  },
+];
 ---
 
 <BaseLayout
@@ -10,197 +51,322 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
   description="Full feature overview, supported photo/RAW/video formats, and open-source acknowledgements for Essentials Photo Gallery."
   currentPath="/features/"
 >
-  <section class="page-header">
+  <section class="page-header features-hero-section">
     <div class="container">
-      <h1>Features &amp; Supported Formats</h1>
-      <p>
-        Essentials Photo Gallery combines a familiar folder-first desktop interface with modern
-        search, non-destructive editing, culling tools, and broad format support, all running
-        locally on Windows 10 &amp; 11.
-      </p>
+      <div class="features-hero">
+        <span class="features-eyebrow">Features &amp; Supported Formats</span>
+        <h1>From folder tree to finished frame.</h1>
+        <p>
+          Folder-first photo organisation, plain-English local search, re-editable adjustments,
+          fast culling, and broad format support — all running offline on Windows 10 &amp; 11.
+        </p>
+        <nav class="jump-nav" aria-label="Feature sections">
+          {jumpLinks.map((link) => (
+            <a href={link.href}>{link.label}</a>
+          ))}
+        </nav>
+      </div>
     </div>
   </section>
 
-  <section class="section">
+  <section class="section features-bands-section">
     <div class="container">
-      <div class="feature-group" id="organise-browse">
-        <h2>Organise &amp; Browse</h2>
-        <div class="feature-grid">
-          <div class="feature-card">
-            <h3>Folders, Albums &amp; Smart Albums</h3>
-            <p>
-              Browse your folder tree with subfolder support, drag-and-drop move/copy, static
-              <strong>Albums</strong>, and live rule-based <strong>Smart Albums</strong> across 23+
-              criteria (including built-in <strong>Recently Added</strong>, people, places, dates,
-              tags, camera/lens/EXIF, file type, colour, and optional AI subjects).
-            </p>
+      <div class="feature-bands">
+        <article class="feature-band" id="organise-browse" style="--band-accent: #0078d6;">
+          <div class="feature-copy">
+            <span class="feature-eyebrow">Organise &amp; Browse</span>
+            <h2>Your folders, organised your way.</h2>
+            <ul class="feature-bullets">
+              <li>Browse your folder tree with subfolder support, drag-and-drop move/copy, static <strong>Albums</strong>, and live rule-based <strong>Smart Albums</strong> across 23+ criteria (including built-in <strong>Recently Added</strong>).</li>
+              <li>Sort with nested tags, star ratings, Pick/Reject flags, favourites, automatic burst and RAW+JPEG stacks, and one-click <strong>Best Shots (Highlights)</strong>.</li>
+              <li>Customise your workspace with <strong>4 themes</strong> (<em>Light Aero</em>, <em>Light Modern</em>, <em>Dark Studio</em>, <em>Dark Modern</em>), <strong>3 icon packs</strong>, and <strong>4 layouts</strong> (<em>Grid</em>, <em>Tiles</em>, <em>Mosaic</em>, <em>Masonry</em>) with independent detail overlays.</li>
+              <li>Control per-folder scanning (<em>Scan Always</em>, <em>Scan Once</em>, <em>Exclude</em>) and AI indexing in <strong>Folder Manager</strong>, and lock sensitive folders behind a PIN or Windows Hello.</li>
+            </ul>
           </div>
-          <div class="feature-card">
-            <h3>Visual Timeline &amp; Trips</h3>
-            <p>
-              Click <strong>Date taken</strong> to browse your archive visually by decade, year, and
-              month with clickable 365-day activity heatmaps, or group your library automatically
-              into <strong>Trips &amp; Events</strong> and save any trip as an album in one click.
-            </p>
+          <div class="feature-media">
+            <figure class="feature-figure">
+              <div class="screenshot-frame">
+                <img
+                  src={withBase('images/release-0.17.0/tiles-gallery-view.jpg')}
+                  alt="Tiles gallery layout in Dark Modern theme with folder tree, Smart Albums, and Quick Adjustments on the Ribbon"
+                  data-caption="Tiles layout — Dark Modern theme"
+                  data-lightbox="true"
+                />
+              </div>
+              <figcaption class="feature-caption">
+                Tiles layout · Dark Modern · Folder tree, Smart Albums &amp; Quick Adjustments
+              </figcaption>
+            </figure>
           </div>
-          <div class="feature-card">
-            <h3>Tags, Ratings, Stacks &amp; Best Shots</h3>
-            <p>
-              Organise with nested hierarchical tags, stars, Pick/Reject flags, favourites,
-              automatic burst and RAW+JPEG stacks, or one-click <strong>Best Shots (Highlights)</strong>
-              to surface your sharpest, highest-rated keepers in any folder or search.
-            </p>
+        </article>
+
+        <article class="feature-band is-reversed" id="timeline-places" style="--band-accent: #0d9488;">
+          <div class="feature-copy">
+            <span class="feature-eyebrow">Timeline &amp; Places</span>
+            <h2>Browse decades visually or explore the map.</h2>
+            <ul class="feature-bullets">
+              <li>Click <strong>Date taken</strong> to step through decades, years, and months with clickable 365-day activity heatmaps, or browse automatic <strong>Trips &amp; Events</strong> and save any trip as an album.</li>
+              <li>Filter dates from the <strong>Find → Date taken</strong> density popover with quick presets (<em>Today</em>, <em>Last 30 days</em>, <em>On This Day</em>), <code>Shift+Click</code> custom ranges, and <em>Any year</em> month filters.</li>
+              <li>Explore geotagged shots on an interactive <strong>World Map</strong> with offline tile caching and a built-in offline gazetteer (275,000+ places, 48,000+ landmarks, <em>Country → State → City</em>).</li>
+              <li>Batch auto-geotag camera photos using matching timestamps from your phone shots or GPX track logs.</li>
+            </ul>
           </div>
-          <div class="feature-card">
-            <h3>Folder Manager &amp; Private Folders</h3>
-            <p>
-              Control per-folder scanning (<em>Scan Always</em>, <em>Scan Once</em>, <em>Exclude</em>)
-              and per-folder AI indexing (<em>Faces</em>, <em>OCR</em>, <em>AI</em>), and hide
-              sensitive folders behind a PIN or Windows Hello lock.
-            </p>
+          <div class="feature-media">
+            <figure class="feature-figure">
+              <div class="screenshot-frame">
+                <img
+                  src={withBase('images/033_timeline.jpg')}
+                  alt="Visual Timeline view grouped by decade and year in Dark Modern theme"
+                  data-caption="Visual Timeline — decades, years, and activity heatmaps"
+                  loading="lazy"
+                  data-lightbox="true"
+                />
+              </div>
+              <figcaption class="feature-caption">
+                Visual Timeline · Decades, years, and clickable 365-day activity heatmaps
+              </figcaption>
+            </figure>
           </div>
-        </div>
+        </article>
+
+        <article class="feature-band" id="search-discover" style="--band-accent: #d97706;">
+          <div class="feature-copy">
+            <span class="feature-eyebrow">Search &amp; Offline AI</span>
+            <h2>Find any shot in plain English.</h2>
+            <ul class="feature-bullets">
+              <li>Type natural queries like <code>monkey or butterfly in thailand &lt;2010</code>, <code>best shots 2025</code>, <code>Fujifilm X-S20</code>, or <code>Alex NOT Ava</code>, and save any search as a live Smart Album.</li>
+              <li>Matches captions, filenames, nested tags, people, cameras, lenses, film profiles, dates, locations, and text inside photos (OCR).</li>
+              <li>Optional on-device visual semantic AI adds <strong>100 built-in AI Subjects</strong> and natural-language scene search, all running offline.</li>
+            </ul>
+            <a class="feature-guide-link" href={withBase('/blog/smart-search-guide/')}>
+              Read the Smart Search guide →
+            </a>
+          </div>
+          <div class="feature-media">
+            <figure class="feature-figure">
+              <div class="screenshot-frame">
+                <img
+                  src={withBase('images/smart_search_cropped.jpg')}
+                  alt="Smart Search query for monkey or butterfly in Thailand showing parsed filter chips and matching photos"
+                  data-caption="Smart Search — parsed filter chips & Save as Smart Album"
+                  loading="lazy"
+                  data-lightbox="true"
+                />
+              </div>
+              <figcaption class="feature-caption">
+                Smart Search · Parsed filter chips · Save any query as a live Smart Album
+              </figcaption>
+            </figure>
+          </div>
+        </article>
+
+        <article class="feature-band is-reversed" id="people-faces" style="--band-accent: #4f46e5;">
+          <div class="feature-copy">
+            <span class="feature-eyebrow">People &amp; Faces</span>
+            <h2>Private face grouping, right on your PC.</h2>
+            <ul class="feature-bullets">
+              <li>Detect and group faces offline in a smooth <strong>People Directory</strong> with <em>Named People</em>, <em>People to Name</em>, and the Ribbon's <strong>Quick find</strong> strip.</li>
+              <li>Review new matches fast in <strong>Batch People Tag</strong> (<em>Confirm Selected</em> / <em>Not This Person</em>) and clean up double-tagged outliers.</li>
+              <li>Reads existing Windows Live Photo Gallery, Google Picasa, Lightroom, and digiKam face regions out of the box.</li>
+            </ul>
+            <a class="feature-guide-link" href={withBase('/blog/optional-local-ai-addons/')}>
+              Explore optional local AI add-ons →
+            </a>
+          </div>
+          <div class="feature-media">
+            <figure class="feature-figure">
+              <div class="screenshot-frame">
+                <img
+                  src={withBase('images/people_directory.jpg')}
+                  alt="People Directory showing Named People, People to Name, Review Suggestions button, and Ribbon Quick find strip"
+                  data-caption="People Directory — offline face grouping and Quick find"
+                  loading="lazy"
+                  data-lightbox="true"
+                />
+              </div>
+              <figcaption class="feature-caption">
+                People Directory · Named People, People to Name &amp; Ribbon Quick Find
+              </figcaption>
+            </figure>
+          </div>
+        </article>
+
+        <article class="feature-band" id="edit-create" style="--band-accent: #e11d48;">
+          <div class="feature-copy">
+            <span class="feature-eyebrow">Edit &amp; Retouch</span>
+            <h2>Re-editable adjustments without JPEG decay.</h2>
+            <ul class="feature-bullets">
+              <li><strong>Fine Tune</strong> covers exposure, colour, tone curves, HSL, <code>.cube</code> 3D LUTs, <strong>Guided Upright</strong> perspective correction, automatic <em>Subject</em>/<em>Background</em>/<em>Sky</em> masks, Hold-to-Compare (<code>B</code>), and Split View (<code>Y</code>).</li>
+              <li>Preview <strong>Gallery Quick Adjustments</strong> and <strong>15 Film Looks</strong> on hover, save reusable <strong>Custom Edit Presets</strong>, and copy/paste edits across sessions.</li>
+              <li>Edited photos back up their untouched original centrally, so reopening reloads your saved sliders without repeated JPEG recompression.</li>
+              <li>Retouch with <strong>Spot Fix</strong> (blemish heal, <code>Shift+Drag</code> line heal, Red Eye, optional AI Object Eraser) and <strong>Depth &amp; Light</strong> (bokeh, 3D relighting, subject cutout).</li>
+            </ul>
+            <a class="feature-guide-link" href={withBase('/blog/wlpg-metadata-safe-mode-and-backups/')}>
+              Safe Mode &amp; original backups →
+            </a>
+          </div>
+          <div class="feature-media">
+            <figure class="feature-figure">
+              <div class="screenshot-frame">
+                <img
+                  src={withBase('images/fine_tune_split_view.jpg')}
+                  alt="Fine Tune workspace with Split View comparing Original and Edited halves, Film Looks strip, and live RGB histogram"
+                  data-caption="Fine Tune — Split View (Y), Film Looks & live histogram"
+                  loading="lazy"
+                  data-lightbox="true"
+                />
+              </div>
+              <figcaption class="feature-caption">
+                Fine Tune · Split View (Y) · Film Looks strip, presets &amp; live histogram
+              </figcaption>
+            </figure>
+          </div>
+        </article>
+
+        <article class="feature-band is-reversed" id="create-studio" style="--band-accent: #7c3aed;">
+          <div class="feature-copy">
+            <span class="feature-eyebrow">Create &amp; Markup</span>
+            <h2>Turn keepers into collages, panoramas, and stories.</h2>
+            <ul class="feature-bullets">
+              <li>Build <strong>Photo Collages</strong> with social, print, and widescreen presets, stitch <strong>Panoramas</strong>, and swap expressions in group shots with <strong>Photo Fuse</strong>.</li>
+              <li>Create <strong>Colour Pop</strong> still edits, <strong>3D Cinematic</strong> motion clips, printable contact sheets, and automatic 12-slide <strong>Year in Review</strong> stories.</li>
+              <li>Annotate with vector <strong>Markup Studio</strong>: 16 stickers, 12 shapes, text, numbered step badges, EXIF/watermark stamps, and privacy blur.</li>
+            </ul>
+          </div>
+          <div class="feature-media">
+            <figure class="feature-figure">
+              <div class="screenshot-frame">
+                <img
+                  src={withBase('images/release-0.15.0/create-studio-collage.jpg')}
+                  alt="Create Studio Photo Collage builder showing aspect presets, layout styles, and drag-to-frame tiles"
+                  data-caption="Create Studio — Photo Collage builder"
+                  loading="lazy"
+                  data-lightbox="true"
+                />
+              </div>
+              <figcaption class="feature-caption">
+                Create Studio · Photo Collage with aspect presets, per-tile framing &amp; shuffle
+              </figcaption>
+            </figure>
+          </div>
+        </article>
+
+        <article class="feature-band" id="cull-import" style="--band-accent: #059669;">
+          <div class="feature-copy">
+            <span class="feature-eyebrow">Cull &amp; Clean Up</span>
+            <h2>Get through a big shoot fast.</h2>
+            <ul class="feature-bullets">
+              <li>Review fast with borderless <strong>Spacebar Quick Preview</strong>, <code>Z</code>/<code>X</code>/<code>F</code> Pick/Reject/Favourite keys, a resizable filmstrip, zoom minimap, and camera autofocus-point overlay (<code>A</code>).</li>
+              <li>Compare 2 to 4 shots side by side in <strong>Compare Mode</strong> with a pinned reference pane, synchronised pan/zoom, focus peaking, and wipe slider.</li>
+              <li>Clear clutter with the <strong>Duplicate &amp; Burst Finder</strong> (<em>Side-by-Side</em> &amp; <em>Grid</em> views, <em>Ignore JPEG metadata</em>), <strong>Find Similar Photos</strong>, and <strong>Docs &amp; Screenshots</strong> filtering.</li>
+            </ul>
+            <a class="feature-guide-link" href={withBase('/blog/quick-preview-to-rate/')}>
+              Read the Quick Preview culling guide →
+            </a>
+          </div>
+          <div class="feature-media">
+            <figure class="feature-figure">
+              <div class="screenshot-frame">
+                <img
+                  src={withBase('images/release-0.12.0/compare-mode.jpg')}
+                  alt="Compare Mode side-by-side light table with pinned reference shot, Sharpest badge, and synchronised zoom controls"
+                  data-caption="Compare Mode — 2-to-4-pane light table"
+                  loading="lazy"
+                  data-lightbox="true"
+                />
+              </div>
+              <figcaption class="feature-caption">
+                Compare Mode · 2-to-4-pane light table · Sharpest badge · Synchronised zoom
+              </figcaption>
+            </figure>
+          </div>
+        </article>
+
+        <article class="feature-band is-reversed" id="import-metadata" style="--band-accent: #0284c7;">
+          <div class="feature-copy">
+            <span class="feature-eyebrow">Import &amp; Metadata</span>
+            <h2>Off the card safely, portable across apps.</h2>
+            <ul class="feature-bullets">
+              <li>Import from cameras, SD cards, local folders, and OneDrive/Dropbox/Google Drive with RAW+JPEG pairing, already-imported dimming, Spacebar pre-import preview, and live folder templates.</li>
+              <li>Open external files with Windows <strong>"Open with"</strong> without cluttering your catalog; OneDrive Files On-Demand placeholders are never downloaded automatically.</li>
+              <li>Reads and (when write-back is enabled) writes standard EXIF, XMP, and MWG face regions for WLPG, Lightroom Classic / Bridge, digiKam, XnView MP, ACDSee, and Windows Explorer, preserving third-party develop settings and both <code>photo.xmp</code> / <code>photo.ext.xmp</code> sidecars.</li>
+              <li>Refresh external edits via <strong>Scan ▸ Reload metadata from file</strong> and bring over <code>.picasa.ini</code> albums, stars, captions, and faces with <strong>Import from Google Picasa…</strong>.</li>
+            </ul>
+            <a class="feature-guide-link" href={withBase('/blog/moving-from-wlpg-and-picasa/')}>
+              Read the WLPG &amp; Picasa migration guide →
+            </a>
+          </div>
+          <div class="feature-media">
+            <figure class="feature-figure">
+              <div class="screenshot-frame">
+                <img
+                  src={withBase('images/import_workspace.jpg')}
+                  alt="Import Workspace in Dark Modern theme showing cameras, removable drives, cloud drives, and destination folder preview"
+                  data-caption="Import Workspace — cameras, SD cards & cloud drives"
+                  loading="lazy"
+                  data-lightbox="true"
+                />
+              </div>
+              <figcaption class="feature-caption">
+                Import Workspace · Cameras, SD cards &amp; cloud drives with live folder templates
+              </figcaption>
+            </figure>
+          </div>
+        </article>
       </div>
 
-      <div class="feature-group" id="search-discover">
-        <h2>Search &amp; Discover</h2>
-        <div class="feature-grid">
-          <div class="feature-card">
-            <h3>Search Everything</h3>
-            <p>
-              Type plain-English queries like <code>monkey or butterfly in thailand &lt;2010</code>,
-              <code>best shots 2025</code>, <code>Fujifilm X-S20</code>, or <code>Alex NOT Ava</code>.
-              Searches across captions, filenames, nested tags, people, cameras, lenses, film
-              profiles, dates, locations, text inside photos (OCR), and optional visual AI (with
-              <strong>100 built-in AI Subjects</strong>). Save any search as a Smart Album. See the
-              <a href={withBase('/blog/smart-search-guide/')}>Smart Search guide</a>.
-            </p>
-          </div>
-          <div class="feature-card">
-            <h3>Calendar Density Heatmap</h3>
-            <p>
-              Filter by date from a single <strong>Find → Date taken</strong> popover featuring
-              quick presets (<em>Today</em>, <em>Last 30 days</em>, <em>On This Day</em>), a shaded
-              <strong>Days</strong> calendar (<code>Shift+Click</code> for custom ranges),
-              <em>Any year</em> month filters (such as all Julys), and year grids.
-            </p>
-          </div>
-          <div class="feature-card">
-            <h3>Facial Recognition &amp; People</h3>
-            <p>
-              Detect and group faces offline, browse a smooth <strong>People Directory</strong>,
-              review matches quickly in <strong>Batch People Tag</strong>, and clean up
-              double-tagged outliers. See
-              <a href={withBase('/blog/optional-local-ai-addons/')}>optional local AI add-ons</a>.
-            </p>
-          </div>
-          <div class="feature-card">
-            <h3>Interactive World Map &amp; Places</h3>
-            <p>
-              Explore geotagged photos on a clustered map with offline tile caching, browse by
-              <strong>Country → State → City</strong> via a built-in offline gazetteer (275,000+
-              places and 48,000+ landmarks), or auto-geotag camera photos from phone shots or GPX
-              tracks.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <div class="feature-group" id="edit-create">
-        <h2>Edit &amp; Create</h2>
-        <div class="feature-grid">
-          <div class="feature-card">
-            <h3>Re-Editable Non-Destructive Adjustments</h3>
-            <p>
-              Quick Auto Adjust, <strong>Gallery Quick Adjustments &amp; 15 Film Looks</strong>
-              (live thumbnail hover previews, in-place apply/revert, and reusable <strong>Custom Edit Presets</strong>),
-              <strong>Fine Tune</strong> (exposure, colour, tone curve, HSL, <code>.cube</code> 3D
-              LUTs, and automatic Subject/Background/Sky masks), <strong>Crop, Straighten &amp;
-              Guided Upright</strong> perspective correction, <strong>Hold-to-Compare (<code>B</code>)</strong>
-              &amp; <strong>Split View (<code>Y</code>)</strong>, and cross-session <strong>Copy /
-              Paste Edits</strong>. Parametric edits reload from your untouched original when you
-              return to edit, avoiding repeat JPEG recompression. See
-              <a href={withBase('/blog/wlpg-metadata-safe-mode-and-backups/')}>Safe Mode &amp; original backups</a>.
-            </p>
-          </div>
-          <div class="feature-card">
-            <h3>Retouching, Depth &amp; Markup</h3>
-            <p>
-              <strong>Spot Fix</strong> (blemish heal, <code>Shift+Drag</code> line healing, Red
-              Eye, optional AI Object Eraser), <strong>Depth &amp; Light</strong> (portrait bokeh,
-              interactive 3D relighting, one-click subject cutout / background removal), and vector
-              <strong>Markup</strong> (16 stickers, 12 shapes, text, numbered step badges,
-              EXIF/watermark stamps, and privacy blur).
-            </p>
-          </div>
-          <div class="feature-card">
-            <h3>Create Studio</h3>
-            <p>
-              Build <strong>Photo Collages</strong>, stitch <strong>Panoramas</strong>, swap
-              expressions in group shots with <strong>Photo Fuse</strong>, create <strong>Colour Pop</strong>
-              still edits and <strong>3D Cinematic</strong> motion clips, print contact sheets, or turn any year
-              into a 12-slide <strong>Year in Review</strong> visual story.
-            </p>
-          </div>
-          <div class="feature-card">
-            <h3>Customisable Desktop Interface</h3>
-            <p>
-              Classic Ribbon, Navigation, and Info panes updated with <strong>4 themes</strong>
-              (<em>Light Aero</em>, <em>Light Modern</em>, <em>Dark Studio</em>, <em>Dark Modern</em>),
-              <strong>3 icon packs</strong>, and <strong>4 gallery layouts</strong> (<em>Grid</em>,
-              <em>Tiles</em>, <em>Mosaic</em>, <em>Masonry</em>) with independent per-layout detail
-              overlays.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      <div class="feature-group" id="cull-import">
-        <h2>Cull, Clean Up &amp; Import</h2>
-        <div class="feature-grid">
-          <div class="feature-card">
-            <h3>Fast Culling &amp; Multi-Photo Compare</h3>
-            <p>
-              Flick through photos with borderless <strong>Spacebar Quick Preview</strong>,
-              <code>Z</code>/<code>X</code>/<code>F</code> Pick/Reject/Favourite shortcuts, a
-              resizable viewer filmstrip, zoom minimap, camera autofocus-point overlay (<code>A</code>),
-              and 2-to-4-pane <strong>Compare Mode</strong> with synchronised pan/zoom and wipe
-              slider. See the
-              <a href={withBase('/blog/quick-preview-to-rate/')}>Quick Preview culling guide</a>.
-            </p>
-          </div>
-          <div class="feature-card">
-            <h3>Duplicate Finder &amp; Clutter Filtering</h3>
-            <p>
-              Reclaim disk space with the <strong>Duplicate &amp; Burst Finder</strong>
-              (featuring <em>Side-by-Side</em> and <em>Grid</em> views, plus
-              <em>Ignore JPEG metadata</em> matching), locate matching shots with <strong>Find
-              Similar Photos</strong>, and filter or hide <strong>Docs &amp; Screenshots</strong>.
-            </p>
-          </div>
-          <div class="feature-card">
-            <h3>Import Workspace &amp; Cloud Drives</h3>
-            <p>
-              Import from cameras, SD cards, local folders, and OneDrive/Dropbox/Google Drive with
-              RAW+JPEG pairing, dimmed already-imported indicators, Spacebar pre-import Quick
-              Preview, and live folder templates, or open external files via Windows
-              <strong>"Open with"</strong> without cluttering your catalog.
-            </p>
-          </div>
-          <div class="feature-card">
-            <h3>Cross-App XMP &amp; Picasa Compatibility</h3>
-            <p>
-              Reads and (when write-back is enabled) writes standard EXIF, XMP, and MWG face-region
-              metadata compatible with Windows Live Photo Gallery, Lightroom Classic / Bridge,
-              digiKam, XnView MP, ACDSee, and Windows File Explorer. Preserves third-party develop
-              settings and distinct titles, reading both <code>photo.xmp</code> and
-              <code>photo.ext.xmp</code> sidecars, pulling external edits back in via
-              <strong>Scan ▸ Reload metadata from file</strong>, and importing Google Picasa
-              <code>.picasa.ini</code> albums, stars, captions, and faces through the unified
-              <strong>Import from Google Picasa…</strong> dialog. See the
-              <a href={withBase('/blog/moving-from-wlpg-and-picasa/')}>migration guide</a>.
-            </p>
-          </div>
+      <div class="closer-look-block">
+        <h2>A Closer Look</h2>
+        <p class="section-subtitle">
+          Three more dedicated workspaces built into Essentials Photo Gallery. Click any screenshot
+          to inspect full size.
+        </p>
+        <div class="closer-look-grid">
+          <figure class="closer-look-card">
+            <div class="screenshot-frame">
+              <img
+                src={withBase('images/duplicate_finder.jpg')}
+                alt="Find Duplicates and Bursts in Light Aero theme with Side-by-Side comparison and filter tabs"
+                data-caption="Duplicate & Burst Finder — Side-by-Side view"
+                loading="lazy"
+                data-lightbox="true"
+              />
+            </div>
+            <figcaption>
+              <strong>Duplicate &amp; Burst Finder:</strong> Side-by-Side and Grid review with
+              <em>Ignore JPEG metadata</em> matching.
+            </figcaption>
+          </figure>
+          <figure class="closer-look-card">
+            <div class="screenshot-frame">
+              <img
+                src={withBase('images/release-0.10.0/world-map-clusters.jpg')}
+                alt="Interactive World Map showing clustered photo pins over Italy"
+                data-caption="Interactive World Map — clustered pins"
+                loading="lazy"
+                data-lightbox="true"
+              />
+            </div>
+            <figcaption>
+              <strong>Interactive World Map:</strong> Clustered pins, offline tiles, and
+              <em>Country → State → City</em> gazetteer.
+            </figcaption>
+          </figure>
+          <figure class="closer-look-card">
+            <div class="screenshot-frame">
+              <img
+                src={withBase('images/release-0.15.0/depth-3d-relight.jpg')}
+                alt="Depth and Light 3D Relight studio with draggable light gizmos and lighting presets"
+                data-caption="Depth & Light — interactive 3D relighting"
+                loading="lazy"
+                data-lightbox="true"
+              />
+            </div>
+            <figcaption>
+              <strong>Depth &amp; Light:</strong> Interactive 3D relighting, portrait bokeh, and
+              one-click subject cutout.
+            </figcaption>
+          </figure>
         </div>
       </div>
     </div>
@@ -210,55 +376,21 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
     <div class="container">
       <h2>Supported Formats</h2>
       <p class="section-subtitle">
-        Handles everyday photos, modern HEIC/AVIF/JXL, major Camera RAW formats (with fast embedded
-        preview browsing and automatic full-detail zoom), Live &amp; Motion Photos, and video
-        playback with frame capture.
+        Handles everyday photos, modern HEIC/AVIF/JXL, major Camera RAW formats, Live &amp; Motion
+        Photos, and video playback with frame capture.
       </p>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Category</th>
-              <th>Formats</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong>Photos &amp; Motion</strong></td>
-              <td>
-                <code>JPG</code>/<code>JPEG</code>/<code>JFIF</code>, <code>PNG</code>, <code>BMP</code>, <code>TIFF</code>,
-                <code>WebP</code> (static &amp; animated), <code>GIF</code>, <code>ICO</code>,
-                <strong>Apple Live Photos</strong>, <strong>Android Motion Photos</strong>
-              </td>
-            </tr>
-            <tr>
-              <td><strong>Next-Gen &amp; Wide-Gamut</strong></td>
-              <td>
-                <code>HEIC</code>, <code>HEIF</code>, <code>HIF</code>, <code>AVIF</code>,
-                <code>JPEG XL (.jxl)</code> with colour profile management,
-                <code>JPEG XR (.jxr, .wdp, .hdp)</code> (read-only viewing via Windows WIC, including Windows 11 HDR screenshots)
-              </td>
-            </tr>
-            <tr>
-              <td><strong>Camera RAW</strong></td>
-              <td>
-                <code>CR2</code>, <code>CR3</code>, <code>CRW</code>, <code>NEF</code>, <code>NRW</code>,
-                <code>ARW</code>, <code>SR2</code>, <code>SRF</code>, <code>RAF</code>, <code>DNG</code>,
-                <code>ORF</code>, <code>ORI</code>, <code>RW2</code>, <code>RWL</code>, <code>GPR</code>,
-                <code>PEF</code>, <code>SRW</code>, <code>MRW</code>, <code>X3F</code>, <code>3FR</code>
-              </td>
-            </tr>
-            <tr>
-              <td><strong>Videos</strong></td>
-              <td>
-                <code>MP4</code>, <code>MOV</code>, <code>M4V</code>, <code>MKV</code>, <code>AVI</code>,
-                <code>WMV</code>, <code>FLV</code>, <code>WebM</code>, <code>3GP</code>, <code>3G2</code>,
-                <code>TS</code>, <code>MTS</code>, <code>M2TS</code>, <code>MPG</code>, <code>MPEG</code>,
-                <code>ASF</code>, <code>MOD</code>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="format-grid">
+        {formatCategories.map((category) => (
+          <div class="format-card">
+            <h3>{category.title}</h3>
+            <div class="format-chips">
+              {category.formats.map((fmt) => (
+                <span class="format-chip">{fmt}</span>
+              ))}
+            </div>
+            <p class="format-note">{category.note}</p>
+          </div>
+        ))}
       </div>
     </div>
   </section>
