@@ -378,6 +378,10 @@ hr {
   overflow: hidden;
 }
 
+.screenshot-frame img {
+  width: 100%;
+}
+
 .screenshot-frame img,
 img[data-lightbox="true"] {
   cursor: zoom-in;

@@ -1,6 +1,6 @@
 ---
-title: "Why I Built Essentials Photo Gallery"
-description: "Why I built a free, open-source, 64-bit local photo manager for Windows, bridging the gap left by Windows Live Photo Gallery and Google Picasa."
+title: "Why Build Essentials Photo Gallery?"
+description: "Why build a free, open-source, 64-bit local photo manager for Windows, bridging the gap left by Windows Live Photo Gallery and Google Picasa."
 category: "Story"
 order: 0
 published: true
@@ -12,9 +12,9 @@ coverAlt: "Essentials Photo Gallery main window in Light Aero theme"
 coverPosition: "top left"
 ---
 
-**Essentials Photo Gallery** is a free, open-source, 64-bit local photo manager for Windows. I built it to bridge the gap left by classics like **Windows Live Photo Gallery (WLPG)** and **Google Picasa**, bringing that straightforward, folder-first workflow up to date for modern libraries and modern hardware.
+**Essentials Photo Gallery** is a free, open-source, 64-bit local photo manager for Windows, built to bridge the gap left by classics like **Windows Live Photo Gallery (WLPG)** and **Google Picasa** and bring that straightforward, folder-first workflow up to date for modern libraries and modern hardware.
 
-Like a lot of people who have accumulated photos over twenty or thirty years, I missed having a fast, full-featured photo manager that simply ran on my own PC. No monthly subscription, no mandatory cloud upload, and no app trying to hide my files inside a proprietary database.
+Anyone who has accumulated photos over twenty or thirty years knows how rare it has become to find a fast, full-featured photo manager that simply runs on a local PC: no monthly subscription, no mandatory cloud upload, and no app hiding files inside a proprietary database.
 
 Both WLPG and Picasa have been discontinued for a long time, and keeping them limping along gets harder every year. WLPG is still a 32-bit application; once a catalog grows large, it regularly hits memory limits and crashes. Picasa has been frozen for a decade and struggles with modern camera RAWs, phone formats like HEIC and AVIF, and high-DPI displays.
 
@@ -27,15 +27,15 @@ Plenty of people still want their photo archive kept locally, under their own co
 - **The built-in Microsoft Photos app** is what eventually replaced WLPG, and for opening a single picture it does the job. As a photo manager, however, it has always felt like a major step backwards. Even though Windows File Explorer still exposes star ratings and tags, the Photos app itself lacks proper hierarchical tagging, ratings, local face recognition, serious metadata control, and fast library-wide search. It leans heavily toward OneDrive and basic browsing rather than helping you organise a massive local folder tree.
 - **Self-hosted servers** like **[Immich](https://immich.app/)** are fantastic if you want a Google Photos–style experience across your phone and browser and do not mind running a server. Even so, a web app talking to a server still feels different from a native desktop program reading straight off your local drives.
 - **Lightweight viewers** such as [FastStone Image Viewer](https://www.faststone.org/FSViewerDetail.htm), [IrfanView](https://www.irfanview.com/), and [ImageGlass](https://imageglass.org/) are brilliant for opening a folder fast, but they are viewers first, not full managers built around library-wide search, face recognition, people views, map browsing, and multi-decade organisation.
-- **Full desktop managers** mostly come down to **[digiKam](https://www.digikam.org/)** on the free side or subscription suites like **[Adobe Lightroom](https://www.adobe.com/products/photoshop-lightroom.html)**. digiKam is enormously capable and I have a lot of respect for it, but I never quite got on with its day-to-day UX.
+- **Full desktop managers** mostly come down to **[digiKam](https://www.digikam.org/)** on the free side or subscription suites like **[Adobe Lightroom](https://www.adobe.com/products/photoshop-lightroom.html)**. digiKam is enormously capable, though its dense interface and day-to-day workflow can feel heavy for people coming from WLPG or Picasa.
 
 What still felt missing on Windows was an approachable, native 64-bit photo manager that respected your folders, scaled to a serious lifelong archive, and felt easy to use from day one.
 
 ## Built for Real, Messy, Multi-Decade Archives
 
-When I started building Essentials Photo Gallery, I was not designing around a neat demo folder of 500 holiday shots. Real home photo libraries are messy: decades of family photos, scanned prints, old point-and-shoot JPEGs, WhatsApp saves with stripped dates, modern mirrorless RAWs, and phone videos, often spread across hundreds of folders.
+Essentials Photo Gallery was not designed around a neat demo folder of 500 holiday shots. Real home photo libraries are messy: decades of family photos, scanned prints, old point-and-shoot JPEGs, WhatsApp saves with stripped dates, modern mirrorless RAWs, and phone videos, often spread across hundreds of folders.
 
-A few things mattered to me right from the start:
+A few principles guided the design from the start:
 
 - **100% local and folder-first:** Your photos stay exactly where they already live on disk. Nothing is copied into a hidden library, there is no account or telemetry, and cloud-only OneDrive Files On-Demand placeholders are skipped so browsing your `Pictures` folder will not trigger surprise multi-gigabyte downloads.
 - **Fast at 500,000+ photos, not just 10,000:** Plenty of apps feel snappy on ten thousand photos and grind to a halt past a hundred thousand. Essentials Photo Gallery uses a 64-bit SQLite catalog and virtualised views built to stay responsive even across half a million or a million+ photos and videos.
@@ -66,7 +66,7 @@ Instead of forcing you to memorise cryptic query syntax, Smart Search lets you t
 
 ## 15 Years of Progress, Running Completely Offline
 
-Keeping the spirit of WLPG and Picasa does not mean staying stuck in 2012. What surprised me while building this is how much open-source desktop AI and imaging technology has matured in the last fifteen years. Features that used to require uploading your entire life to a cloud provider now run locally on an ordinary Windows PC.
+Keeping the spirit of WLPG and Picasa does not mean staying stuck in 2012. Open-source desktop AI and imaging libraries have matured dramatically over the last fifteen years, to the point where features that once required uploading an entire archive to a cloud provider now run locally on an ordinary Windows PC.
 
 Just as importantly, none of these smart tools are forced on you. The core app installs lean, and every AI model or metadata add-on is a strictly optional one-time download in **File → Options → Add-ons** that runs 100% offline.
 
@@ -86,10 +86,10 @@ If you are deciding whether Essentials Photo Gallery fits your setup, it helps t
 
 - **Windows 10 & 11 (64-bit) only:** It is built specifically as a native Windows desktop app. If you need macOS or Linux support, [digiKam](https://www.digikam.org/) or [XnView MP](https://www.xnview.com/en/xnviewmp/) are better choices right now.
 - **No cloud sync or mobile companion app:** That is deliberate. If browsing your archive from your phone over the internet is your top priority, a self-hosted server like [Immich](https://immich.app/) is built for that job.
-- **Everyday editing, not a full Photoshop replacement:** Essentials Photo Gallery includes fast, re-editable adjustments, film looks, cropping, perspective fixes, spot healing, depth relighting, and markup for 95% of everyday photos, while staying cleanly out of the way when you want to send a RAW file out to a dedicated editor.
+- **Everyday editing alongside dedicated RAW developers:** Essentials Photo Gallery handles fast, re-editable adjustments, film looks, cropping, perspective fixes, spot healing, depth relighting, and markup for 95% of everyday photos. It does not try to replace specialist RAW developers like [Lightroom](https://www.adobe.com/products/photoshop-lightroom.html), [darktable](https://www.darktable.org/), [DxO PhotoLab](https://www.dxo.com/), or [Greycard](https://github.com/jessolmstead/greycard). Instead, standard XMP ratings, tags, and captions round-trip cleanly without overwriting third-party develop settings, and external sidecars (`.xmp`, `.gcd`, `.dop`, `.pp3`, `.arp`) stay paired with your RAW files when you import, rename, move, or clean up folders.
 - **Independent and open source (GPLv3):** There is no company behind it and no monetisation angle, just an active project built out in the open on GitHub. *(Because it does not yet carry a paid code-signing certificate, Windows SmartScreen may show an "Unknown publisher" prompt on first install.)*
 
-If you have been hanging onto an aging WLPG or Picasa install, or bouncing between basic viewers and cloud subscriptions wishing there were a clean, fast local home for your photos, I hope Essentials Photo Gallery feels like the tool you were looking for.
+If you have been hanging onto an aging WLPG or Picasa install, or bouncing between basic viewers and cloud subscriptions wishing there were a clean, fast local home for your photos, Essentials Photo Gallery is built to be that tool.
 
 ## Where to Go Next
 
