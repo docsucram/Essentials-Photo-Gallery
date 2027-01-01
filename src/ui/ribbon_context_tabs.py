@@ -768,7 +768,7 @@ def build_map_tab(rb: Any) -> QWidget:
     rb.btn_map_style_satellite.clicked.connect(lambda: rb.action_triggered.emit("map_style_satellite"))
 
     rb.btn_map_style_dark = rb._make_btn("Dark", "map_dark", rb.grp_map_style, large=True, checkable=True)
-    rb.btn_map_style_dark.setToolTip("Dark map style (Carto DarkMatter)")
+    rb.btn_map_style_dark.setToolTip("Dark map style (Esri Dark Gray Canvas)")
     rb.btn_map_style_dark.clicked.connect(lambda: rb.action_triggered.emit("map_style_dark"))
 
     for btn in (

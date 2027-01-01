@@ -537,3 +537,37 @@ Tests step sequentially through a folder of JPEGs comparing pre-v0.31.0 synchron
 > - **Populated `defer=False` startup dropped by `975.2 ms` (`-27.3%`)** and RSS dropped by **`~65 MB`** (`477 → 412 MB`).
 > - **Background `LibraryMaintenanceCountsWorker` restored warm `hydration_nav_done` to `156.8–162.2 ms`** (down from `446–457 ms` in v0.44.0).
 > - **Zero eager dialog or heavy-module leaks** at cold boot (`[]` loaded on both `wlpg_aero` and `dark_modern`).
+
+---
+
+## 13. v0.50.0: `RibbonToolbar` & `TagAndCaptionDock` Cold-Boot Micro-Benchmark (`wlpg_aero`)
+
+*Measured: 2026-12-31 (`defer_stylesheet=True`, matching `MainWindow.__init__()`, Windows `QApplication`)*
+
+### A. Before vs. After Component Startup (`wlpg_aero`)
+
+| Component / Sub-step | Before (ms) | After (ms) | Delta | Widgets (Before → After) | `setStyleSheet()` Calls (Before → After) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`RibbonToolbar.__init__()`** | `769.6` | **`402.7`** | **`-366.9 ms` (`-47.7%`)** | `435 → 409` (`-26`) | `156 → 112` (`-44`) |
+| ↳ `_build_edit_tab()` | `33.2` | **`18.5`** | **`-14.7 ms` (`-44.3%`)** | `135 → 109` (`-26`) | `80 → 36` (`-44`) |
+| ↳ `_ExposureMenuWidget.__init__()` | `2.5` | **`0.0`** | **Lazy on open** | `14 → 1` | `22 → 0` |
+| ↳ `_ColorMenuWidget.__init__()` | `3.2` | **`0.0`** | **Lazy on open** | `14 → 1` | `22 → 0` |
+| ↳ `_index_custom_qat_sources()` | `32.0` | **`1.8`** | **`-30.2 ms` (`-94.4%`)** | — | — |
+| **`RibbonToolbar.apply_theme_mode("wlpg_aero")`** | `21.2` | **`20.1`** | `-1.1 ms` | — | `116 → 92` (`-24`) |
+| **`TagAndCaptionDock.__init__()`** | `96.6` | **`32.1`** | **`-64.5 ms` (`-66.8%`)** | `562 → 146` (`-416`, `-74.0%`) | `243 → 59` (`-184`, `-75.7%`) |
+| **`TagAndCaptionDock.apply_theme_mode("wlpg_aero")`** | `82.2` | **`40.0`** | **`-42.2 ms` (`-51.3%`)** | — | `101 → 65` (`-36`, `-35.6%`) |
+| **Combined Total (`init` + `apply_theme_mode`)** | **`969.6`** | **`494.9`** | **`-474.7 ms` (`-49.0%`)** | **`997 → 555` (`-44.3%`)** | **`616 → 328` (`-46.8%`)** |
+
+> **Key Notes:**
+> - **Lazy `page_fine_tune` and `page_depth_light`:** Skips **416 widgets** and **184 init `setStyleSheet()` calls** on `TagAndCaptionDock` at cold boot, and cuts the dock-root QSS cascade in `apply_theme_mode("wlpg_aero")` by **51.3%** (`82.2 → 40.0 ms`).
+> - **Lazy `_ExposureMenuWidget` / `_ColorMenuWidget`:** Defers constructing both 3×3 preview tile grids (26 widgets, 44 `setStyleSheet()` calls) until first `aboutToShow` / `showEvent`.
+> - **O(1) QAT lookup map:** Replaces 29,004 `getattr()` calls in `_get_qat_key_for_widget()` with a single `id(widget) → key` dict (`32.0 → 1.8 ms`).
+> - **Cold DirectWrite font floor eliminated for `U+25BE` (`▾`):** Replacing literal `▾` glyphs in Ribbon dropdown buttons with painted vector triangles dropped fresh-process `RibbonToolbar.__init__()` from **`737.1 ms` → `162.7 ms` (`-574.4 ms`, `-77.9%`)** with **0** `U+25BE` hits in `QFontMetrics` / `QPainter.drawText()`.
+
+### B. Fresh-Process `U+25BE` Vector Dropdown Check (`wlpg_aero`, `defer_stylesheet=True`)
+
+| Metric | Before (ms) | After (ms) | Delta / Notes |
+| :--- | :---: | :---: | :--- |
+| **Fresh-process `RibbonToolbar.__init__()`** | `737.1` | **`162.7`** | **`-574.4 ms` (`-77.9%`)**, 0 `U+25BE` calls |
+| **Fresh-process `SearchScopeBar.__init__()`** | — | **`10.8`** | 0 fallback glyph hits (`hits: []`) |
+| **Fresh-process `MainWindow(defer_initial_load=True).__init__()`** | `1,415.6` | **`1,396.4`** | Fallback scan not shifted to `SearchScopeBar` |

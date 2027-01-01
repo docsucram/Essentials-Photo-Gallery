@@ -9,6 +9,20 @@ from PySide6.QtCore import QBuffer, QIODevice, QObject, QRunnable, Qt, QThreadPo
 from PySide6.QtGui import QImage, QImageReader
 
 
+_FACE_CROP_POOL: QThreadPool | None = None
+_ACTIVE_FACE_CROP_GEN: dict[int, int] = {}
+
+
+def get_face_crop_pool() -> QThreadPool:
+    """Returns a dedicated bounded QThreadPool (maxThreadCount=2) for async face crops."""
+    global _FACE_CROP_POOL
+    if _FACE_CROP_POOL is None:
+        pool = QThreadPool()
+        pool.setMaxThreadCount(2)
+        _FACE_CROP_POOL = pool
+    return _FACE_CROP_POOL
+
+
 class _FaceCropSignals(QObject):
     ready = Signal(int, int, QImage)  # (gen, face_id, cropped_qimage)
 
@@ -25,6 +39,7 @@ class _FaceCropRunnable(QRunnable):
         size: int,
         engine: Any,
         signals: _FaceCropSignals,
+        is_stale_cb: Callable[[int], bool] | None = None,
     ) -> None:
         super().__init__()
         self.setAutoDelete(False)
@@ -35,17 +50,24 @@ class _FaceCropRunnable(QRunnable):
         self._size = int(size)
         self._engine = engine
         self._signals = signals
+        self._is_stale_cb = is_stale_cb
 
     def run(self) -> None:
         from src.workers.thumb_scheduler import compute_centered_face_crop_rect
 
         out_img = QImage()
+        if self._is_stale_cb is not None and self._is_stale_cb(self._gen):
+            try:
+                self._signals.ready.emit(self._gen, self._face_id, out_img)
+            except RuntimeError:
+                pass
+            return
         try:
             if self._full_path and os.path.isfile(self._full_path):
                 reader = QImageReader(self._full_path)
                 reader.setAutoTransform(True)
                 src_img = reader.read()
-                if not src_img.isNull():
+                if not src_img.isNull() and (self._is_stale_cb is None or not self._is_stale_cb(self._gen)):
                     rx, ry, rw, rh = self._rect
                     ix, iy, side, side_h = compute_centered_face_crop_rect(
                         src_img.width(), src_img.height(), rx, ry, rw, rh
@@ -138,7 +160,7 @@ def start_save_face_thumb_task(
             pass
 
     sig.done.connect(_on_done)
-    QThreadPool.globalInstance().start(task)
+    get_face_crop_pool().start(task)
 
 
 def start_async_face_crop_task(
@@ -152,8 +174,23 @@ def start_async_face_crop_task(
     engine: Any,
     on_ready: Callable[[int, int, QImage], None],
 ) -> None:
+    owner_key = id(parent_obj)
+    gen_int = int(gen)
+    prev_gen = _ACTIVE_FACE_CROP_GEN.get(owner_key, -1)
+    if gen_int > prev_gen:
+        _ACTIVE_FACE_CROP_GEN[owner_key] = gen_int
+
     sig = _FaceCropSignals(parent_obj)
-    task = _FaceCropRunnable(gen, face_id, full_path, rect, size, engine, sig)
+    task = _FaceCropRunnable(
+        gen_int,
+        face_id,
+        full_path,
+        rect,
+        size,
+        engine,
+        sig,
+        is_stale_cb=lambda g, k=owner_key: g < _ACTIVE_FACE_CROP_GEN.get(k, -1),
+    )
     inflight_set.add(task)
 
     def _on_done(g: int, fid: int, img: QImage, t: QRunnable = task, s: QObject = sig) -> None:
@@ -164,5 +201,5 @@ def start_async_face_crop_task(
             pass
         on_ready(g, fid, img)
 
-    sig.ready.connect(_on_done)
-    QThreadPool.globalInstance().start(task)
+    sig.ready.connect(_on_done, Qt.ConnectionType.QueuedConnection)
+    get_face_crop_pool().start(task)

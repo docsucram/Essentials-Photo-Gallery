@@ -1457,28 +1457,29 @@ def build_corner_button_qss(is_dark: bool) -> tuple[str, str]:
 
 
 def build_update_badge_qss(theme_name: str = "wlpg_aero") -> str:
-    """High-contrast solid accent capsule style for the ribbon corner update pill."""
+    """Calm tinted emerald notice style for the ribbon corner update button."""
     from src.ui.theme_tokens import get_theme_tokens
 
     tok = get_theme_tokens(theme_name)
     if tok.is_dark:
-        bg = "#2563EB"
-        hover_bg = "#3B82F6"
-        pressed_bg = "#1D4ED8"
-        bd = "#3B82F6"
-        hover_bd = "#60A5FA"
-        pressed_bd = "#1D4ED8"
+        bg = "rgba(16, 185, 129, 0.14)"
+        hover_bg = "rgba(16, 185, 129, 0.24)"
+        pressed_bg = "rgba(16, 185, 129, 0.30)"
+        bd = "rgba(52, 211, 153, 0.45)"
+        hover_bd = "rgba(52, 211, 153, 0.70)"
+        pressed_bd = "rgba(52, 211, 153, 0.80)"
+        fg = "#A7F3D0"
     else:
-        bg = "#0067C0"
-        hover_bg = "#0078D4"
-        pressed_bg = "#005A9E"
-        bd = "#005A9E"
-        hover_bd = "#0067C0"
-        pressed_bd = "#004B87"
-    fg = "#FFFFFF"
+        bg = "rgba(16, 185, 129, 0.11)"
+        hover_bg = "rgba(16, 185, 129, 0.19)"
+        pressed_bg = "rgba(16, 185, 129, 0.25)"
+        bd = "rgba(5, 150, 105, 0.38)"
+        hover_bd = "rgba(5, 150, 105, 0.60)"
+        pressed_bd = "rgba(5, 150, 105, 0.70)"
+        fg = "#065F46"
     return (
         f"QPushButton#RibbonUpdateBadge {{ background: {bg}; color: {fg}; border: 1px solid {bd}; "
-        f"border-radius: 10px; padding: 0px 9px; margin: 0px; font-family: 'Segoe UI'; "
+        f"border-radius: 5px; padding: 0px 8px; margin: 0px; font-family: 'Segoe UI'; "
         f"font-size: 8pt; font-weight: 600; }} "
         f"QPushButton#RibbonUpdateBadge:hover {{ background: {hover_bg}; color: {fg}; border: 1px solid {hover_bd}; }} "
         f"QPushButton#RibbonUpdateBadge:pressed {{ background: {pressed_bg}; color: {fg}; border: 1px solid {pressed_bd}; }}"

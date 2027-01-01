@@ -485,6 +485,66 @@ def _render_fluent_hdr_badge_icon(minimal: bool = False) -> QIcon:
     return icon
 
 
+def _render_fluent_best_shots_icon(minimal: bool = False) -> QIcon:
+    """Renders a framed landscape photo card with a gold 4-point sparkle badge."""
+    import math as _math
+
+    icon = QIcon()
+    border_col = QColor("#334155" if minimal else "#0078D4")
+    sky_col = QColor("#E2E8F0" if minimal else "#DBEAFE")
+    mtn_back = QColor("#64748B" if minimal else "#0078D4")
+    mtn_front = QColor("#475569" if minimal else "#0F766E")
+    sun_col = QColor("#FDE68A" if not minimal else "#CBD5E1")
+    for sz in (16, 20, 24, 32, 48):
+        pm = QPixmap(sz, sz)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        s = float(sz)
+        card = QRectF(s * 0.09, s * 0.20, s * 0.72, s * 0.68)
+        p.setPen(QPen(border_col, max(1.0, s * 0.058)))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(card, max(1.2, s * 0.08), max(1.2, s * 0.08))
+        inner = QRectF(s * 0.16, s * 0.27, s * 0.58, s * 0.46)
+        p.save()
+        p.setClipRect(inner)
+        p.setPen(Qt.NoPen)
+        p.setBrush(sky_col)
+        p.drawRect(inner)
+        p.setBrush(sun_col)
+        p.drawEllipse(QPointF(s * 0.30, s * 0.39), s * 0.055, s * 0.055)
+        p.setBrush(mtn_back)
+        p.drawPolygon(QPolygonF([
+            QPointF(s * 0.16, s * 0.73),
+            QPointF(s * 0.37, s * 0.46),
+            QPointF(s * 0.56, s * 0.73),
+        ]))
+        p.setBrush(mtn_front)
+        p.drawPolygon(QPolygonF([
+            QPointF(s * 0.35, s * 0.73),
+            QPointF(s * 0.55, s * 0.50),
+            QPointF(s * 0.74, s * 0.73),
+        ]))
+        p.restore()
+        scx, scy, r_out, r_in = s * 0.77, s * 0.23, s * 0.22, s * 0.065
+        sparkle = QPolygonF([
+            QPointF(
+                scx + (r_out if k % 2 == 0 else r_in) * _math.cos(-_math.pi / 2 + k * _math.pi / 4),
+                scy + (r_out if k % 2 == 0 else r_in) * _math.sin(-_math.pi / 2 + k * _math.pi / 4),
+            )
+            for k in range(8)
+        ])
+        p.setPen(QPen(QColor("#B45309"), max(0.9, s * 0.045), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(QColor("#F59E0B"))
+        p.drawPolygon(sparkle)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#FEF08A"))
+        p.drawEllipse(QPointF(scx, scy), s * 0.04, s * 0.04)
+        p.end()
+        icon.addPixmap(pm)
+    return icon
+
+
 def get_icon(kind: str, size: int = 20, color_override: str | None = None) -> QIcon:
     """
     Returns a cached high-DPI QIcon for the given action/kind, tailored to the active icon theme.
@@ -520,6 +580,8 @@ def get_icon(kind: str, size: int = 20, color_override: str | None = None) -> QI
         icon = _render_fluent_motion_photo_icon(minimal=(_CURRENT_ICON_THEME == "minimal"))
     if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal") and kind == "hdr_badge":
         icon = _render_fluent_hdr_badge_icon(minimal=(_CURRENT_ICON_THEME == "minimal"))
+    if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal") and kind == "best_shots":
+        icon = _render_fluent_best_shots_icon(minimal=(_CURRENT_ICON_THEME == "minimal"))
 
     # Fluent Theme via QtAwesome
     if icon is None and _CURRENT_ICON_THEME in ("fluent", "minimal"):

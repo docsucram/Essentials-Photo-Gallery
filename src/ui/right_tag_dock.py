@@ -362,8 +362,9 @@ class TagAndCaptionDock(QDockWidget):
         self.mode_stack = QStackedWidget(self.container)
 
         self.page_info = self._build_info_page()
-        self.page_fine_tune = self._build_fine_tune_page()
-        self.page_depth_light = self._build_depth_light_page()
+        self._fine_tune_built = self._depth_light_built = self._pending_split_compare = False
+        self._pending_ft_recipe = self._pending_dl_recipe = None
+        self.page_fine_tune, self.page_depth_light = QWidget(self.mode_stack), QWidget(self.mode_stack)
         self.page_custom_inspector = self._build_custom_inspector_page()
         self.page_video_unavailable = self._build_video_unavailable_page()
 
@@ -514,6 +515,25 @@ class TagAndCaptionDock(QDockWidget):
         self._is_video_mode = bool(is_video)
         self._sync_mode_stack_page()
 
+    def _ensure_lazy_page(self, kind: str) -> QWidget:
+        is_ft = kind == "fine_tune"
+        built_attr, page_attr = f"_{kind}_built", f"page_{kind}"
+        if getattr(self, built_attr, False): return getattr(self, page_attr)
+        old = getattr(self, page_attr)
+        pend_split = getattr(self, "_pending_split_compare", False)
+        pend_presets = list(getattr(self, "_user_presets", None) or [])
+        new_page = self._build_fine_tune_page() if is_ft else self._build_depth_light_page()
+        setattr(self, page_attr, new_page); setattr(self, built_attr, True)
+        self.mode_stack.removeWidget(old); old.deleteLater()
+        self.mode_stack.insertWidget(1 if is_ft else 2, new_page)
+        if is_ft and pend_presets: self.set_user_presets(pend_presets)
+        if pend_split: self.set_split_compare_checked(True)
+        pend_attr = "_pending_ft_recipe" if is_ft else "_pending_dl_recipe"
+        if getattr(self, pend_attr, None) is not None:
+            rec = getattr(self, pend_attr); setattr(self, pend_attr, None); self.sync_recipe(rec)
+        if getattr(self, "_applied_theme_key", None) is not None: self._applied_theme_key = None; self.set_dark_mode(getattr(self, "_is_dark", False))
+        return new_page
+
     def _sync_mode_stack_page(self) -> None:
         mode = getattr(self, "_current_mode", "info")
         if getattr(self, "_is_video_mode", False) and mode in ("fine_tune", "depth_light"):
@@ -532,10 +552,12 @@ class TagAndCaptionDock(QDockWidget):
             self.setMinimumWidth(295)
             self.mode_stack.setCurrentIndex(3)
         elif mode == "depth_light":
+            self._ensure_lazy_page("depth_light")
             self.refresh_depth_addon_hint()
             self.setMinimumWidth(285)
             self.mode_stack.setCurrentIndex(2)
         elif mode == "fine_tune":
+            self._ensure_lazy_page("fine_tune")
             self.setMinimumWidth(285)
             self.mode_stack.setCurrentIndex(1)
         else:
@@ -2217,6 +2239,7 @@ class TagAndCaptionDock(QDockWidget):
 
     def set_split_compare_checked(self, active: bool) -> None:
         """Keep Fine Tune and Depth & Light Split View buttons synced with SingleMediaViewer."""
+        self._pending_split_compare = bool(active)
         for attr in ("btn_split_compare", "btn_dl_split_compare"):
             btn = getattr(self, attr, None)
             if btn is not None and btn.isChecked() != bool(active):
@@ -4469,10 +4492,14 @@ class TagAndCaptionDock(QDockWidget):
 
     def set_denoise_analyzed_value(self, val: float) -> None:
         """Sets the noise reduction slider to the calculated noise analysis value."""
+        self._ensure_lazy_page("fine_tune")
         self.ft_slider_denoise.setValue(int(round(val)))
 
     def sync_recipe(self, recipe: Any) -> None:
         """Synchronizes fine-tune and depth & light sliders with current PhotoAdjustmentRecipe without emitting signals."""
+        if not getattr(self, "_fine_tune_built", False): self._pending_ft_recipe = recipe
+        if not getattr(self, "_depth_light_built", False): self._pending_dl_recipe = recipe
+        if not getattr(self, "_fine_tune_built", False) and not getattr(self, "_depth_light_built", False): return
         self._updating_ui = True
         try:
             if recipe is None:

@@ -1192,15 +1192,59 @@ class ImportWorkspaceView(QWidget):
         self._lan_received_bytes = 0
         self.grid_view.set_groups([], clear_cache=True)
 
-        try:
-            self._lan_dedup_index = (
-                dict(self.catalog_repo.load_import_dedup_index())
-                if self.catalog_repo is not None
-                else {}
-            )
-        except Exception as exc:
-            logger.debug("Could not load dedup index for LAN transfer: %s", exc)
-            self._lan_dedup_index = {}
+        self._lan_dedup_index = {}
+        self._lan_session_gen = int(getattr(self, "_lan_session_gen", 0)) + 1
+        req_gen = self._lan_session_gen
+        if self.catalog_repo is not None:
+            repo = self.catalog_repo
+            engine = getattr(repo, "engine", None) or getattr(repo, "_engine", None)
+
+            class _LanDedupSignals(QObject):
+                ready = Signal(int, object)
+
+            class _LanDedupRunnable(QRunnable):
+                def __init__(self, gen: int, sig: _LanDedupSignals) -> None:
+                    super().__init__()
+                    self.setAutoDelete(False)
+                    self._gen = gen
+                    self._sig = sig
+
+                def run(self) -> None:
+                    loaded: dict[Any, Any] = {}
+                    try:
+                        loaded = dict(repo.load_import_dedup_index())
+                    except Exception as exc:
+                        logger.debug("Could not load dedup index for LAN transfer: %s", exc)
+                    finally:
+                        if engine is not None and threading.current_thread() is not threading.main_thread():
+                            try:
+                                engine.close_thread_connections()
+                            except Exception:
+                                pass
+                    try:
+                        self._sig.ready.emit(self._gen, loaded)
+                    except RuntimeError:
+                        pass
+
+            tasks = getattr(self, "_lan_dedup_tasks", None)
+            if tasks is None:
+                tasks = set()
+                self._lan_dedup_tasks = tasks
+            sig = _LanDedupSignals(self)
+            task = _LanDedupRunnable(req_gen, sig)
+            tasks.add(task)
+
+            def _on_dedup_ready(g: int, loaded_idx: object, t: QRunnable = task, s: QObject = sig) -> None:
+                tasks.discard(t)
+                try:
+                    s.deleteLater()
+                except RuntimeError:
+                    pass
+                if g == getattr(self, "_lan_session_gen", 0) and isinstance(loaded_idx, dict):
+                    self._lan_dedup_index = loaded_idx
+
+            sig.ready.connect(_on_dedup_ready, Qt.ConnectionType.QueuedConnection)
+            QThreadPool.globalInstance().start(task)
 
         server = LanPhoneTransferServer(on_file_received=self._emit_lan_file)
         server.start()

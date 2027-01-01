@@ -19,7 +19,12 @@ from collections.abc import Sequence
 from typing import Any
 
 from src.core.duplicate_finder import DOMINANT_COLOR_SWATCHES
-from src.core.highlights_scorer import score_media_rows, select_diverse_keepers
+from src.core.highlights_scorer import (
+    compute_clip_aesthetic_scores,
+    refine_shortlist_stage2,
+    score_media_rows,
+    select_diverse_keepers,
+)
 from src.core.screenshot_detector import screenshot_doc_sql_clause
 from src.core.trip_clustering import (
     AWAY_FROM_HOME_KM,
@@ -441,26 +446,47 @@ def _fetch_sharpness_and_colors(
     media_ids: list[int],
 ) -> tuple[dict[int, float], dict[int, int]]:
     """Fetch (sharpness_by_id, color_mask_by_id) from thumbnails.db media_signatures."""
+    sharpness, colors, _dh, _fs = _fetch_signatures_extended(repo, media_ids)
+    return sharpness, colors
+
+
+def _fetch_signatures_extended(
+    repo: Any,
+    media_ids: list[int],
+    mtimes_by_id: dict[int, int] | None = None,
+) -> tuple[dict[int, float], dict[int, int], dict[int, int], dict[int, float]]:
+    """Fetch (sharpness, color_mask, dhash64, face_sharpness) from media_signatures."""
     sharpness: dict[int, float] = {}
     colors: dict[int, int] = {}
+    dhashes: dict[int, int] = {}
+    face_sharpness: dict[int, float] = {}
     if not media_ids:
-        return sharpness, colors
+        return sharpness, colors, dhashes, face_sharpness
     try:
         tconn = repo.engine.thumbnails_conn()
+        cols = {r[1] for r in tconn.execute("PRAGMA table_info(media_signatures);").fetchall()}
+        has_fs = "face_sharpness" in cols
+        fs_expr = "face_sharpness" if has_fs else "NULL"
         for chunk in _iter_chunks(media_ids, 900):
             ph = ",".join("?" for _ in chunk)
             rows = tconn.execute(
-                f"SELECT media_id, COALESCE(sharpness, 0.0), COALESCE(color_mask, 0) "
+                f"SELECT media_id, COALESCE(sharpness, 0.0), COALESCE(color_mask, 0), dhash64, mtime, {fs_expr} "
                 f"FROM media_signatures WHERE media_id IN ({ph});",
                 chunk,
             ).fetchall()
-            for mid, sh, cm in rows:
+            for mid, sh, cm, dh, mt_v, fs_v in rows:
                 mid_i = int(mid)
                 sharpness[mid_i] = float(sh or 0.0)
                 colors[mid_i] = int(cm or 0)
+                if dh is not None:
+                    dhashes[mid_i] = int(dh) & 0xFFFFFFFFFFFFFFFF
+                if fs_v is not None:
+                    exp_mt = mtimes_by_id.get(mid_i) if mtimes_by_id is not None else None
+                    if exp_mt is None or int(mt_v or 0) == int(exp_mt):
+                        face_sharpness[mid_i] = float(fs_v)
     except Exception:
         pass
-    return sharpness, colors
+    return sharpness, colors, dhashes, face_sharpness
 
 
 def _row_to_highlight(
@@ -495,10 +521,16 @@ def pick_diverse_highlights(
     *,
     max_items: int = 9,
     highlight_seed: int = 0,
+    dhash_by_id: dict[int, int] | None = None,
+    face_area_by_id: dict[int, float] | None = None,
+    face_sharpness_by_id: dict[int, float] | None = None,
+    aesthetic_boost_by_id: dict[int, float] | None = None,
+    repo: Any = None,
+    thumb_repo: Any = None,
 ) -> list[HighlightPhoto]:
     """
     Select up to ``max_items`` standout still photos spread across distinct
-    months/days via the shared offline highlights scorer.
+    months/days via the shared offline Best Shots v2 scorer.
     """
     if not photo_rows or max_items <= 0:
         return []
@@ -508,8 +540,20 @@ def pick_diverse_highlights(
         photo_rows,
         sharpness_by_id,
         people_media_ids,
+        dhash_by_id,
         normalize_sharpness=False,
+        face_area_by_id=face_area_by_id,
+        face_sharpness_by_id=face_sharpness_by_id,
+        aesthetic_boost_by_id=aesthetic_boost_by_id,
     )
+    if repo is not None or thumb_repo is not None:
+        candidates = refine_shortlist_stage2(
+            candidates,
+            repo=repo,
+            thumb_repo=thumb_repo,
+            target_count=max_items,
+            shortlist_cap=min(max(max_items * 2, 36), 96),
+        )
     selected = select_diverse_keepers(
         candidates,
         max_items=max_items,
@@ -1175,6 +1219,11 @@ def build_year_in_review(
             COALESCE(m.orientation, 1) AS orientation,
             COALESCE(m.is_favourite, 0) AS is_favourite,
             COALESCE(m.rating, 0) AS rating,
+            COALESCE(m.flag, 0) AS flag,
+            m.edited_at,
+            m.iso,
+            m.f_number,
+            m.exposure_time,
             m.lat,
             m.lon,
             COALESCE(m.location_name, '') AS location_name,
@@ -1219,6 +1268,7 @@ def build_year_in_review(
         scoped_rows.append(
             {
                 "id": mid,
+                "mtime": int(r["mtime"] or 0),
                 "file_path": fpath,
                 "folder_name": str(r["folder_name"] or "").strip(),
                 "size": int(r["size"] or 0),
@@ -1231,6 +1281,11 @@ def build_year_in_review(
                 "orientation": int(r["orientation"] or 1),
                 "is_favourite": int(r["is_favourite"] or 0),
                 "rating": int(r["rating"] or 0),
+                "flag": int(r["flag"] or 0),
+                "edited_at": r["edited_at"],
+                "iso": r["iso"],
+                "f_number": r["f_number"],
+                "exposure_time": r["exposure_time"],
                 "lat": lat,
                 "lon": lon,
                 "location_name": str(r["location_name"] or "").strip(),
@@ -1250,7 +1305,35 @@ def build_year_in_review(
         return report
 
     scoped_ids = [r["id"] for r in scoped_rows]
-    sharpness_by_id, colors_by_id = _fetch_sharpness_and_colors(repo, scoped_ids)
+    sharpness_by_id, colors_by_id, dhash_by_id, face_sharpness_by_id = _fetch_signatures_extended(
+        repo, scoped_ids, mtimes_by_id=report.mtimes_by_id
+    )
+    aesthetic_boost_by_id: dict[int, float] = {}
+    _sem_repo_yir = getattr(repo, "semantic_repo", None)
+    _opened_sem_yir = False
+    try:
+        if _sem_repo_yir is None:
+            _eng_yir = getattr(repo, "engine", None)
+            _cat_path_yir = getattr(_eng_yir, "catalog_path", None) if _eng_yir is not None else None
+            if _cat_path_yir and str(_cat_path_yir) != ":memory:":
+                _sem_db_yir = Path(_cat_path_yir).parent / "semantic_vectors.db"
+                if _sem_db_yir.is_file():
+                    from src.core.semantic_engine import SemanticVectorRepository
+                    _sem_repo_yir = SemanticVectorRepository(_sem_db_yir)
+                    _opened_sem_yir = True
+        if _sem_repo_yir is not None:
+            aesthetic_boost_by_id = compute_clip_aesthetic_scores(
+                _sem_repo_yir, scoped_ids, allow_text_encode=False
+            )
+    except Exception:
+        aesthetic_boost_by_id = {}
+    finally:
+        if _opened_sem_yir and _sem_repo_yir is not None:
+            try:
+                _sem_repo_yir.close_thread_connection()
+                _sem_repo_yir.close()
+            except Exception:
+                pass
 
     day_items: dict[str, list[dict[str, Any]]] = defaultdict(list)
     monthly = [0] * 12
@@ -1445,7 +1528,11 @@ def build_year_in_review(
         photo_rows,
         sharpness_by_id,
         people_media_ids,
+        dhash_by_id,
         normalize_sharpness=False,
+        face_area_by_id=media_max_face_area,
+        face_sharpness_by_id=face_sharpness_by_id,
+        aesthetic_boost_by_id=aesthetic_boost_by_id,
     )
     score_by_id = {c.media_id: c.score for c in all_scored_stills}
 
@@ -1808,6 +1895,11 @@ def build_year_in_review(
         people_media_ids,
         max_items=36,
         highlight_seed=highlight_seed,
+        dhash_by_id=dhash_by_id,
+        face_area_by_id=media_max_face_area,
+        face_sharpness_by_id=face_sharpness_by_id,
+        aesthetic_boost_by_id=aesthetic_boost_by_id,
+        repo=repo,
     )
     hl_pool = [int(h.media_id) for h in full_highlights]
     report.slide_candidate_pools["cover"] = list(hl_pool)

@@ -606,10 +606,10 @@ def _open_settings_dialog(self, initial_tab: str | None = None) -> None:
         self.perform_fresh_start_reset()
         QTimer.singleShot(120, lambda: self.open_first_run_setup_wizard(force=True))
     elif getattr(dlg, "rerun_setup_requested", False):
-        QTimer.singleShot(80, lambda: self.open_first_run_setup_wizard(force=True))
+        QTimer.singleShot(80, lambda: self.open_first_run_setup_wizard(force=True, is_rerun=True))
 
 
-def open_first_run_setup_wizard(self, force: bool = True) -> bool:
+def open_first_run_setup_wizard(self, force: bool = True, *, is_rerun: bool = False) -> bool:
     """Opens the 3-step First-Run Setup Wizard and applies the chosen defaults."""
     from src.ui.dialogs import FirstRunSetupWizard
 
@@ -625,6 +625,7 @@ def open_first_run_setup_wizard(self, force: bool = True) -> bool:
         find_people_enabled=bool(getattr(self, "find_people_enabled", True)),
         face_models_installed=self._are_face_models_installed(),
         parent=self,
+        is_rerun=is_rerun,
     )
     dlg.theme_preview_changed.connect(self.apply_theme)
     accepted = dlg.exec() == QDialog.DialogCode.Accepted
@@ -649,7 +650,7 @@ def open_first_run_setup_wizard(self, force: bool = True) -> bool:
     # 2. Metadata write-to-files
     self.toggle_pause_write_back(not dlg.write_to_files_enabled())
 
-    # 3. Face recognition & optional AI add-on downloads
+    # 3. Face recognition & optional offline add-on enabled states / downloads
     self.find_people_enabled = dlg.find_people_enabled()
     settings.setValue("find_people_enabled", self.find_people_enabled)
     if not self.find_people_enabled:
@@ -659,12 +660,58 @@ def open_first_run_setup_wizard(self, force: bool = True) -> bool:
     elif self._are_face_models_installed():
         self.start_face_detection()
 
-    if dlg.download_semantic_models_requested() and hasattr(self, "start_background_semantic_download"):
+    from src.core.exiftool_service import set_exiftool_enabled
+    from src.core.semantic_engine import set_semantic_enabled
+    from src.imaging.relight_presets import set_depth_model_enabled
+
+    if bool(getattr(dlg, "_semantic_models_installed", False)):
+        sem_on = dlg.semantic_enabled()
+        set_semantic_enabled(sem_on)
+        if not sem_on:
+            try:
+                from src.ui.main_window_workers_controller import stop_semantic_worker
+
+                stop_semantic_worker(self)
+            except Exception:
+                pass
+        else:
+            if hasattr(self, "_refresh_subjects_nav_counts"):
+                try:
+                    self._refresh_subjects_nav_counts()
+                except Exception:
+                    pass
+            if hasattr(self, "_start_semantic_worker"):
+                try:
+                    self._start_semantic_worker(force=False)
+                except Exception:
+                    pass
+    elif dlg.download_semantic_models_requested() and hasattr(self, "start_background_semantic_download"):
+        set_semantic_enabled(True)
         self.start_background_semantic_download(upgrading=False)
-    if dlg.download_lama_model_requested() and hasattr(self, "start_background_addon_download"):
+
+    if bool(getattr(dlg, "_lama_model_installed", False)):
+        settings.setValue("ai/lama_enabled", dlg.lama_enabled())
+    elif dlg.download_lama_model_requested() and hasattr(self, "start_background_addon_download"):
+        settings.setValue("ai/lama_enabled", True)
         self.start_background_addon_download("lama")
-    if dlg.download_exiftool_requested() and hasattr(self, "start_background_addon_download"):
+
+    if bool(getattr(dlg, "_depth_model_installed", False)):
+        set_depth_model_enabled(dlg.depth_enabled())
+    elif dlg.download_depth_model_requested() and hasattr(self, "start_background_addon_download"):
+        set_depth_model_enabled(True)
+        self.start_background_addon_download("depth")
+
+    if bool(getattr(dlg, "_exiftool_installed", False)):
+        set_exiftool_enabled(dlg.exiftool_enabled())
+    elif dlg.download_exiftool_requested() and hasattr(self, "start_background_addon_download"):
+        set_exiftool_enabled(True)
         self.start_background_addon_download("exiftool")
+
+    if hasattr(self, "_update_worker_monitor"):
+        try:
+            self._update_worker_monitor()
+        except Exception:
+            pass
 
     # 4. Initial watched folders
     existing_lower = {p.lower() for p in existing_folders}

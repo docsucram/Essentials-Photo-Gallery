@@ -24,6 +24,11 @@ def handle_escape_key(self) -> bool:
     if (now - getattr(self, "_last_esc_consumed_time", 0.0)) < 0.35:
         return True
 
+    if getattr(self, "_is_comparing", False):
+        self.set_compare_mode(False)
+        self._last_esc_consumed_time = now
+        return True
+
     if getattr(self, "is_face_tag_mode", False):
         self.stop_face_tagging_mode()
         self._last_esc_consumed_time = now

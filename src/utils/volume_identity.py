@@ -174,6 +174,50 @@ def get_volume_info_for_path(path: str | Path) -> VolumeInfo | None:
     return _win32_query_volume(parts[0])
 
 
+def list_windows_drive_letters(*, start_index: int = 0) -> list[str]:
+    """Returns mounted Windows drive letters starting from start_index (0='A', 3='D')."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import ctypes
+
+        mask = int(ctypes.windll.kernel32.GetLogicalDrives())
+    except Exception:
+        return []
+    letters: list[str] = []
+    for idx in range(max(0, start_index), 26):
+        if mask & (1 << idx):
+            letters.append(chr(ord("A") + idx))
+    return letters
+
+
+def list_windows_removable_drives() -> list[tuple[Path, bool]]:
+    """Returns [(drive_root, has_dcim), ...] for Windows removable drives (GetDriveTypeW == 2)."""
+    if sys.platform != "win32":
+        return []
+    drives: list[tuple[Path, bool]] = []
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        mask = int(kernel32.GetLogicalDrives())
+        for idx in range(26):
+            if not (mask & (1 << idx)):
+                continue
+            root = Path(f"{chr(ord('A') + idx)}:\\")
+            if int(kernel32.GetDriveTypeW(str(root))) != DRIVE_REMOVABLE:
+                continue
+            try:
+                has_dcim = (root / "DCIM").is_dir()
+            except OSError:
+                has_dcim = False
+            drives.append((root, has_dcim))
+    except Exception:
+        return []
+    drives.sort(key=lambda pair: (not pair[1], str(pair[0]).upper()))
+    return drives
+
+
 def list_mounted_volumes() -> list[VolumeInfo]:
     """Enumerates mounted local and removable Windows volumes, skipping optical/network/unready drives."""
     if sys.platform != "win32":

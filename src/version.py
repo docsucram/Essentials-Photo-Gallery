@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-APP_VERSION = "0.49.1"
+APP_VERSION = "0.50.0"
 APP_NAME = "Essentials Photo Gallery"
 APP_MUTEX_NAME = "EssentialsPhotoGallery_Mutex"
 GITHUB_OWNER = "docsucram"

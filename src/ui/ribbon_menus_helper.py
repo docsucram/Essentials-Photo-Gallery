@@ -652,3 +652,160 @@ def populate_exif_facet_submenu(
         act.setChecked(bool(act_low and name.strip().lower() == act_low))
         act.triggered.connect(lambda _c=False, v=name: on_select(v))
         sub_menu.addAction(act)
+
+
+def build_exif_filter_menu(ribbon: Any, btn: QToolButton) -> None:
+    """Build the Find → Camera & EXIF dropdown menu on `btn`."""
+    menu = QMenu(btn)
+    menu.setFont(QFont("Segoe UI", 9))
+    ribbon._exif_iso_actions = {}
+    ribbon._exif_aperture_actions = {}
+    ribbon._exif_focal_actions = {}
+    ribbon._exif_camera_menu = menu.addMenu("Camera")
+    ribbon._exif_lens_menu = menu.addMenu("Lens")
+    ribbon._exif_film_menu = menu.addMenu("Film / Profile")
+    ribbon._active_find_camera = ribbon._active_find_lens = ribbon._active_find_film = ""
+
+    def _populate_cameras() -> None:
+        ribbon._exif_camera_menu.clear()
+        provider = getattr(ribbon, "_find_camera_models_provider", None)
+        cams: list[str] = []
+        if callable(provider):
+            try:
+                cams = list(provider() or [])
+            except Exception:
+                cams = []
+        if not cams:
+            empty_act = QAction("No cameras recorded yet", ribbon._exif_camera_menu)
+            empty_act.setEnabled(False)
+            ribbon._exif_camera_menu.addAction(empty_act)
+            return
+        for cam_name in cams[:40]:
+            act = QAction(cam_name, ribbon._exif_camera_menu)
+            act.setCheckable(True)
+            act.setChecked(cam_name == getattr(ribbon, "_active_find_camera", ""))
+            act.triggered.connect(
+                lambda _c=False, cm=cam_name: ribbon.find_exif_filter_changed.emit("camera", cm)
+            )
+            ribbon._exif_camera_menu.addAction(act)
+
+    ribbon._exif_camera_menu.aboutToShow.connect(_populate_cameras)
+
+    def _populate_facets() -> None:
+        populate_exif_facet_submenu(
+            ribbon._exif_lens_menu,
+            getattr(ribbon, "_find_lens_counts_provider", None),
+            getattr(ribbon, "_active_find_lens", ""),
+            lambda v: ribbon.find_exif_filter_changed.emit("lens", v),
+        )
+        populate_exif_facet_submenu(
+            ribbon._exif_film_menu,
+            getattr(ribbon, "_find_film_counts_provider", None),
+            getattr(ribbon, "_active_find_film", ""),
+            lambda v: ribbon.find_exif_filter_changed.emit("film_mode", v),
+        )
+
+    menu.aboutToShow.connect(_populate_facets)
+
+    iso_sub = menu.addMenu("ISO")
+    for key, label in (
+        ("low", "Low (≤400)"),
+        ("medium", "Medium (400–1600)"),
+        ("high", "High (>1600)"),
+    ):
+        act = QAction(label, iso_sub)
+        act.setCheckable(True)
+        act.triggered.connect(lambda _c=False, k=key: ribbon.find_exif_filter_changed.emit("iso", k))
+        iso_sub.addAction(act)
+        ribbon._exif_iso_actions[key] = act
+
+    ap_sub = menu.addMenu("Aperture")
+    for key, label in (
+        ("wide", "Wide (≤f/2.8)"),
+        ("mid", "Mid (f/2.8–f/8)"),
+        ("narrow", "Narrow (>f/8)"),
+    ):
+        act = QAction(label, ap_sub)
+        act.setCheckable(True)
+        act.triggered.connect(lambda _c=False, k=key: ribbon.find_exif_filter_changed.emit("aperture", k))
+        ap_sub.addAction(act)
+        ribbon._exif_aperture_actions[key] = act
+
+    focal_sub = menu.addMenu("Focal length")
+    for key, label in (
+        ("ultrawide", "Ultra-wide (<24mm)"),
+        ("wide", "Wide (24–35mm)"),
+        ("standard", "Standard (35–70mm)"),
+        ("telephoto", "Telephoto (>70mm)"),
+    ):
+        act = QAction(label, focal_sub)
+        act.setCheckable(True)
+        act.triggered.connect(lambda _c=False, k=key: ribbon.find_exif_filter_changed.emit("focal", k))
+        focal_sub.addAction(act)
+        ribbon._exif_focal_actions[key] = act
+
+    menu.addSeparator()
+    act_clear = QAction("Clear Camera & EXIF filters", menu)
+    act_clear.triggered.connect(lambda: ribbon.find_exif_filter_changed.emit("clear", None))
+    menu.addAction(act_clear)
+    btn.setMenu(menu)
+
+
+def build_colour_filter_menu(ribbon: Any, btn: QToolButton) -> None:
+    """Build the Find → Colour dominant swatch filter menu on `btn`."""
+    from src.utils.runtime_helpers import DOMINANT_COLOR_SWATCHES
+
+    menu = QMenu(btn)
+    menu.setFont(QFont("Segoe UI", 9))
+    ribbon._find_color_actions = {}
+    for cid, clabel, chex, _cbit in DOMINANT_COLOR_SWATCHES:
+        pm = QPixmap(14, 14)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(QPen(QColor(15, 23, 42, 90), 1.0))
+        p.setBrush(QColor(chex))
+        p.drawEllipse(1, 1, 12, 12)
+        p.end()
+        act = QAction(QIcon(pm), clabel, menu)
+        act.setCheckable(True)
+        act.triggered.connect(lambda _c=False, c=cid: ribbon.find_color_filter_toggled.emit(c))
+        menu.addAction(act)
+        ribbon._find_color_actions[cid] = act
+    menu.addSeparator()
+    act_clear = QAction("Clear colour filter", menu)
+    act_clear.triggered.connect(lambda: ribbon.find_color_filter_toggled.emit("__clear__"))
+    menu.addAction(act_clear)
+    btn.setMenu(menu)
+
+
+def build_orientation_menu(ribbon: Any, btn: QToolButton) -> None:
+    """Build the Find → Orientation filter menu on `btn`."""
+    menu = QMenu(btn)
+    menu.setFont(QFont("Segoe UI", 9))
+    grp = QActionGroup(menu)
+    grp.setExclusive(True)
+
+    act_all = menu.addAction("All orientations")
+    act_all.setCheckable(True)
+    act_all.setChecked(True)
+    grp.addAction(act_all)
+
+    act_landscape = menu.addAction("Landscape")
+    act_landscape.setCheckable(True)
+    grp.addAction(act_landscape)
+
+    act_portrait = menu.addAction("Portrait")
+    act_portrait.setCheckable(True)
+    grp.addAction(act_portrait)
+
+    ribbon._orientation_menu_actions = {
+        "all": act_all,
+        "landscape": act_landscape,
+        "portrait": act_portrait,
+    }
+
+    act_all.triggered.connect(lambda: ribbon._on_orientation_filter_selected("all", "All orientations"))
+    act_landscape.triggered.connect(lambda: ribbon._on_orientation_filter_selected("landscape", "Landscape"))
+    act_portrait.triggered.connect(lambda: ribbon._on_orientation_filter_selected("portrait", "Portrait"))
+    btn.setMenu(menu)

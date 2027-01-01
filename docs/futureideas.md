@@ -2,19 +2,15 @@
 
 This document tracks **genuinely unbuilt future enhancements** for **Essentials Photo Gallery**, maintaining the classic Windows Live Photo Gallery (WLPG) ease-of-use, clean UI, and speed while expanding optional local AI, heritage migration, and enthusiast editing capabilities.
 
-> **Graduated Features:** Completed features and recent releases (including **v0.38.0–v0.49.0**) are no longer recapped inline here. See [`RELEASES.md`](../RELEASES.md) for user-facing release notes and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) (plus [`docs/editing_engine.md`](editing_engine.md)) for the current architecture.
+> **Graduated Features:** Completed features and recent releases (including **v0.38.0–v0.50.0**) are no longer recapped inline here. See [`RELEASES.md`](../RELEASES.md) for user-facing release notes and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md) (plus [`docs/editing_engine.md`](editing_engine.md)) for the current architecture.
 
 ---
 
 ## Longer-Term / Unscheduled Ideas
 
-* **Best Shots v2 (Photography-Aware Scoring):** Evolve `highlights_scorer.py` beyond user flags and whole-frame thumbnail Laplacian sharpness (which can be fooled by high-ISO noise and busy backgrounds) by adding:
-  * **Face-Region Sharpness (Lazy Two-Stage):** Measure sharpness inside existing InsightFace face bounding boxes using lazy two-stage evaluation on larger images so sharp-eye bokeh portraits outrank sharp-background/blurry-face frames without slowing normal scans.
-  * **Exposure, Noise & Motion Penalties:** Penalize extreme ISO, clipped highlights/crushed shadows, MakerNote `BlurWarning`/`FocusWarning` (when ExifTool-enriched), and slow shutter speeds (`< 1/60s`) when faces are present.
-  * **Burst Winner Picking:** Compare rapid bursts (`dhash` + timestamps) head-to-head on face sharpness, eye openness, and exposure to auto-badge the best frame.
-* **Local Aesthetic & Blink Scoring *(Reusing `MobileCLIP2-S2` + Tiny Eye-Landmark ONNX)*:**
-  * *Realistic expectations ("how good is it?"):* Strong at separating well-composed, well-lit keepers from accidental, cluttered, or flat snapshots across unrated folders (a major step up from Laplacian variance), while still below human or frontier-VLM judgment on subtle emotion, storytelling, or unusual visual defects (such as a twisted lens hood or filter ghosting). Best used as a weighted ranking boost inside **Best Shots** and **Rate & Cull** — never for auto-deletion, and always subordinate to explicit user stars/favourites/picks.
-  * *Lightweight architecture:* Reuse already-cached 512-d `MobileCLIP2-S2` embeddings (zero new heavy vision backbone) via either **CLIP-IQA-style positive/negative prompt ensembles** (`0 MB` extra download, `<1 ms`/photo) or a tiny **`<1 MB` AVA/LAION regression head** trained on `MobileCLIP2-S2` embeddings, paired with a small (`~5 MB`) ONNX eye-openness / blink check on detected face crops.
+### Culling, RAW & Diagnostics
+
+* **Best Shots Eye-Openness / Blink Scoring (`~5 MB` ONNX) & ExifTool `BlurWarning`/`FocusWarning` Penalties:** Extend the shipped **Best Shots v2** scorer and CLIP-IQA aesthetic boost with a lightweight (`~5 MB`) ONNX eye-openness / blink check on detected face crops and MakerNote `BlurWarning` / `FocusWarning` penalties when ExifTool-enriched (never for auto-deletion, always subordinate to explicit user stars/favourites/picks).
 * **Assisted Rate & Cull Mode:** Faster triage for freshly imported folders (`tosort`):
   * **Auto-Face Loupe Inset:** Live 100% zoom inset on detected face(s)/eyes while stepping through photos (`P` Pick / `X` Reject / `1–5` Stars) so focus and blinks are verifiable in under a second.
   * **Cull Blurry / Technical Misses *(Non-Destructive)*:** Soft-flag likely rejects (`FocusWarning = Out of focus`, `BlurWarning`, blurry face crops, closed eyes, severe clipping) for rapid batch review rather than silent deletion.
@@ -39,24 +35,32 @@ This document tracks **genuinely unbuilt future enhancements** for **Essentials 
 * **Optional Manual Stacking & Custom Auto-Stack Rules *(Opt-In)*:** Revisit manual stacking (`Stack Selected` / `Unstack` / `Set as Stack Cover`) and tunable auto-stacking time thresholds strictly as an opt-in advanced toggle in *Options → General* (right-click only, hidden by default) so it never clutters the core UI or competes with Albums.
 * **Color Labels (`xmp:Label`) *(Opt-In)*:** Standard Lightroom/digiKam-compatible color labels alongside stars and Pick/Reject flags, optionally enabled in *Options* (hidden by default; renders only an unobtrusive color dot on thumbnails when active).
 * **Quick Batch Crop:** Synchronized cropping workflow across a large group of images.
+
+### Discovery & Sharing
+
+* **"On This Day" Memories & Automatic Smart Album Examples *(Low Priority)*:** Optional showcase inside **Smart Albums** view without cluttering the main Thumbnail Grid.
+* **Multi-Session `Imports` History:** Optional session-grouped history view inside **Smart Albums** browsing earlier import batches from `import_history.batch_id` beyond **Last Import**.
+* **`Home` / Discover Memories View:** Optional visual hub in the Left Navigation Pane featuring *On This Day* (with a `±3` day strip), curated memory rows (*Last week*, *Revisiting Month*, trips, mood/subject moments), a reshufflable *Moments that found you* Best Shots collage, and quick links to People/Timeline/Albums/Year in Review (keeping normal folder/gallery launch as default).
+* **Printable Multi-Page PDF Album / Contact Sheet Export:** Export any Trip or Album into a printable multi-page PDF booklet or contact sheet.
+* **Native Windows Share Sheet (`Share…` menu):** Invoke the native Windows Share dialog to send selected photos directly to mobile devices, messaging apps, or email (note: drag-and-drop to Quick Share already shipped in `v0.48.0`).
+* **Animated AVIF & APNG Playback:** Multi-frame playback in Single Image View via Pillow / `pillow-heif` frame iteration (low priority).
+
+### Portability & Packaging
+
 * **Portable Edition (`.zip`):** `portable.flag` / `--portable` mode storing `settings.ini`, `db/`, `addons/`, and `logs/` next to the `.exe`, published alongside the Inno Setup installer on GitHub Releases.
 * **Free Open-Source Code Signing (`SignPath.io`):** Removes the Windows SmartScreen "Unknown publisher" warning and can shave seconds off Windows Defender cold-boot scanning on the installed `.exe`.
 * **Winget & Scoop Package Manifests:** Submit `EssentialsPhotoGallery` to `winget` (installer) and `scoop` (once the portable `.zip` exists) for one-command installs and updates.
 * **Relocatable Add-ons Folder (Options → Add-ons):** Let users choose a custom storage directory (such as a secondary SSD) for the 6 optional add-ons (InsightFace, MobileCLIP2-S2, LaMa, Depth Anything V2, RapidOCR, ExifTool), mirroring the existing relocatable database directory flow so large optional ONNX models can move off a small `C:` drive.
+
+### Platform & Long-Term
+
 * **AI Upscaler (Optional ONNX Add-on):** Local upscaling tool similar in spirit to Upscayl, delivered as an optional downloadable add-on.
 * **GPU Acceleration (DirectML for AI Add-ons / Optional OpenCL):** Optional DirectML execution provider for ONNX add-ons and an optional OpenCL GPU path for image editing.
-* **Animated AVIF & APNG Playback:** Multi-frame playback in Single Image View via Pillow / `pillow-heif` frame iteration (low priority).
-* **Printable Multi-Page PDF Album / Contact Sheet Export:** Export any Trip or Album into a printable multi-page PDF booklet or contact sheet.
-* **"On This Day" Memories & Automatic Smart Album Examples *(Low Priority)*:** Optional showcase inside **Smart Albums** view without cluttering the main Thumbnail Grid.
 * **UI Localization (i18n):** `QTranslator` support for menus, ribbons, and dialogs (keeping UI strings decoupled from English `query_parser.py` phrases initially, with localized Smart Search dictionaries later).
-* **Linux Support & Cross-Platform CI:** Guard Windows-only modules (`win32_frame.py`, `win32_dir_watcher.py`, `wpd_mtp.py`, Known Folders, Registry `Open with`) and stand up `ubuntu-latest` GitHub Actions pytest CI + WSLg visual testing.
+* **Linux Support, Mac Support & Cross-Platform CI:** Guard Windows-only modules (`win32_frame.py`, `win32_dir_watcher.py`, `wpd_mtp.py`, Known Folders, Registry `Open with`) and stand up `ubuntu-latest` GitHub Actions pytest CI + WSLg visual testing.
 * **Multi-Language OCR & Interactive Text Selection:** Optional CJK / Latin / Cyrillic RapidOCR packs and click-to-drag text selection overlay directly on photos in Single Image View.
-* **Multi-Session `Imports` History:** Optional session-grouped history view inside **Smart Albums** browsing earlier import batches from `import_history.batch_id` beyond **Last Import**.
-* **`Home` / Discover Memories View:** Optional visual hub in the Left Navigation Pane featuring *On This Day* (with a `±3` day strip), curated memory rows (*Last week*, *Revisiting Month*, trips, mood/subject moments), a reshufflable *Moments that found you* Best Shots collage, and quick links to People/Timeline/Albums/Year in Review (keeping normal folder/gallery launch as default).
 * **In-App Frosted Glass Modals & Neutral Studio Grey Theme:** Lightweight in-window blurred-backdrop glass styling for centered modal dialogs (Smart Album, Quick Preview, Export, Shortcuts) plus a strictly achromatic **Neutral Studio Grey** (`R=G=B`) DAM / light-table colour scheme preset in `ThemeTokens`.
 * **Fast-Launch Lite Image Viewer:** True lightweight pre-`MainWindow` standalone viewer for Explorer `"Open with"` launches (`←/→`, zoom, rotate, delete, info, and *Open in Full Gallery*) targeting sub-half-second cold open.
-
-* **quick share/ send to :** to send quickly to mobile/ whats app / email etc.
 
 ---
 

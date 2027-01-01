@@ -1321,3 +1321,125 @@ class ThumbnailDecodeWorker(QRunnable):
             return create_filmstrip_for_qimage(frame_qimg, target_size=THUMB_MAX_DIM)
         finally:
             cap.release()
+
+
+def decode_local_still_thumbnail_and_cache(
+    engine: DualDatabaseEngine,
+    thumb_repo: ThumbnailRepository,
+    media_id: int,
+    file_path: str | Path,
+    mtime: int,
+    *,
+    orientation: int = 1,
+    persist_signature: bool = True,
+    upsert_signature: bool = True,
+) -> tuple[bytes, tuple[int, int, int, int, float, bytes, int, float] | None] | None:
+    """
+    Decode a local non-cloud-only still image using the shared 384px thumbnail path,
+    persist its WebP thumbnail in `thumbnails.db`, and optionally compute/persist its
+    visual signature tuple. Strictly returns `None` for cloud-only, missing, or
+    non-regular files without opening them.
+    """
+    import stat
+
+    from src.utils.scan_logger import clear_active_decode, record_active_decode
+
+    p = Path(file_path)
+    try:
+        st = os.stat(p, follow_symlinks=False)
+    except OSError:
+        return None
+    if is_cloud_only_stat(st):
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+
+    decoded_from_disk = False
+    try:
+        helper = ThumbnailDecodeWorker(
+            engine,
+            int(media_id),
+            p,
+            int(mtime or 0),
+            is_video=False,
+            orientation=int(orientation or 1),
+            skip_cache_lookup=True,
+        )
+        record_active_decode("IdleLocalCatchUp", p)
+        decoded_from_disk = True
+        qimg = helper._decode_image_thumbnail()
+    except Exception:
+        return None
+    finally:
+        if decoded_from_disk:
+            clear_active_decode()
+
+    if qimg is None or qimg.isNull():
+        return None
+
+    byte_array = QByteArray()
+    buffer = QBuffer(byte_array)
+    buffer.open(QIODevice.WriteOnly)
+    qimg.save(buffer, "WEBP", THUMB_WEBP_QUALITY)
+    buffer.close()
+    webp_bytes = bytes(byte_array.data())
+    if not webp_bytes:
+        return None
+
+    thumb_repo.put_webp_blob(
+        int(media_id),
+        webp_bytes,
+        int(mtime or 0),
+        width=qimg.width(),
+        height=qimg.height(),
+    )
+
+    sig_tuple: tuple[int, int, int, int, float, bytes, int, float] | None = None
+    if persist_signature:
+        try:
+            from src.core.duplicate_finder import (
+                compute_color_mask_from_qimage,
+                compute_signatures_from_qimage,
+            )
+            from src.core.screenshot_detector import compute_doc_screen_score
+
+            sig = compute_signatures_from_qimage(qimg)
+            if sig is not None:
+                phash64, dhash64, sharpness, lab_haar = sig
+                color_mask = compute_color_mask_from_qimage(qimg)
+                doc_score = -1.0
+                try:
+                    rgb_q = (
+                        qimg
+                        if qimg.format() == QImage.Format.Format_RGB888
+                        else qimg.convertToFormat(QImage.Format.Format_RGB888)
+                    )
+                    qw, qh, qbpl = rgb_q.width(), rgb_q.height(), rgb_q.bytesPerLine()
+                    raw_q = bytes(rgb_q.constBits())
+                    if len(raw_q) >= qh * qbpl and qw >= 16 and qh >= 16:
+                        import numpy as np
+
+                        arr_rgb = (
+                            np.frombuffer(raw_q, dtype=np.uint8)[: qh * qbpl]
+                            .reshape((qh, qbpl))[:, : qw * 3]
+                            .reshape((qh, qw, 3))
+                        )
+                        doc_score = compute_doc_screen_score(arr_rgb)
+                except Exception:
+                    doc_score = -1.0
+                sig_tuple = (
+                    int(media_id),
+                    int(mtime or 0),
+                    phash64,
+                    dhash64,
+                    sharpness,
+                    lab_haar,
+                    color_mask,
+                    doc_score,
+                )
+                if upsert_signature:
+                    thumb_repo.upsert_signatures_batch([sig_tuple])
+        except Exception:
+            sig_tuple = None
+
+    return (webp_bytes, sig_tuple)

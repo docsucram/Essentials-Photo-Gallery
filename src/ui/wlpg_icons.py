@@ -3694,20 +3694,55 @@ def _render_aero_raw(kind: str, size: int = 20) -> QIcon:
 
     elif kind == "best_shots":
         import math as _math
-        cx, cy, r_out, r_in = s * 0.50, s * 0.50, s * 0.38, s * 0.17
-        star = QPolygonF([
-            QPointF(
-                cx + (r_out if k % 2 == 0 else r_in) * _math.cos(-_math.pi / 2 + k * _math.pi / 5),
-                cy + (r_out if k % 2 == 0 else r_in) * _math.sin(-_math.pi / 2 + k * _math.pi / 5),
-            )
-            for k in range(10)
-        ])
-        p.setPen(QPen(QColor("#B45309"), max(1.0, s * 0.055), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.setBrush(QColor("#FBBF24"))
-        p.drawPolygon(star)
+        # Crisp framed photo card
+        card = QRectF(s * 0.09, s * 0.20, s * 0.72, s * 0.68)
+        card_r = max(1.2, s * 0.07)
+        p.setPen(QPen(QColor("#4A6F9A"), max(1.0, s * 0.055)))
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawRoundedRect(card, card_r, card_r)
+        # Inner landscape sky + sun + mountain silhouettes
+        inner = QRectF(s * 0.16, s * 0.27, s * 0.58, s * 0.46)
+        p.save()
+        p.setClipRect(inner)
+        sky = QLinearGradient(0, inner.top(), 0, inner.bottom())
+        sky.setColorAt(0.0, QColor("#3B82F6"))
+        sky.setColorAt(1.0, QColor("#93C5FD"))
         p.setPen(Qt.NoPen)
+        p.setBrush(sky)
+        p.drawRect(inner)
         p.setBrush(QColor("#FEF08A"))
-        p.drawEllipse(QPointF(s * 0.78, s * 0.22), s * 0.09, s * 0.09)
+        p.drawEllipse(QPointF(s * 0.30, s * 0.39), s * 0.055, s * 0.055)
+        p.setBrush(QColor("#2563EB"))
+        p.drawPolygon(QPolygonF([
+            QPointF(s * 0.16, s * 0.73),
+            QPointF(s * 0.37, s * 0.46),
+            QPointF(s * 0.56, s * 0.73),
+        ]))
+        p.setBrush(QColor("#15803D"))
+        p.drawPolygon(QPolygonF([
+            QPointF(s * 0.35, s * 0.73),
+            QPointF(s * 0.55, s * 0.50),
+            QPointF(s * 0.74, s * 0.73),
+        ]))
+        p.restore()
+        # Bright gold/amber 4-point sparkle badge in top-right corner
+        scx, scy, r_out, r_in = s * 0.77, s * 0.23, s * 0.22, s * 0.065
+        sparkle = QPolygonF([
+            QPointF(
+                scx + (r_out if k % 2 == 0 else r_in) * _math.cos(-_math.pi / 2 + k * _math.pi / 4),
+                scy + (r_out if k % 2 == 0 else r_in) * _math.sin(-_math.pi / 2 + k * _math.pi / 4),
+            )
+            for k in range(8)
+        ])
+        sg = QLinearGradient(scx, scy - r_out, scx, scy + r_out)
+        sg.setColorAt(0.0, QColor("#FEF08A"))
+        sg.setColorAt(1.0, QColor("#F59E0B"))
+        p.setPen(QPen(QColor("#B45309"), max(0.9, s * 0.045), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(sg)
+        p.drawPolygon(sparkle)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QPointF(scx, scy), s * 0.03, s * 0.03)
 
     else:
         p.setPen(QPen(QColor("#3E6B99"), 1.1))
@@ -3950,6 +3985,37 @@ def _make_feature_icon(kind: str, enabled: bool, size: int = 16) -> QIcon:
     p.end()
     icon = QIcon(pm)
     _FEATURE_ICON_CACHE[key] = icon
+    return icon
+
+
+_UPDATE_BADGE_ICON_CACHE: dict[tuple[str, int], QIcon] = {}
+
+
+def make_update_badge_icon(color: str, size: int = 12) -> QIcon:
+    """Paint a crisp HiDPI (2x DPR) circular ring with an upward arrow for update notices."""
+    col_key = str(color or "#059669").strip()
+    sz = max(8, int(size))
+    key = (col_key, sz)
+    cached = _UPDATE_BADGE_ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
+    pm = QPixmap(sz * 2, sz * 2)
+    pm.setDevicePixelRatio(2.0)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.scale(sz / 12.0, sz / 12.0)
+    qcol = QColor(col_key)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(qcol, 1.25))
+    p.drawEllipse(QPointF(6.0, 6.0), 4.8, 4.8)
+    p.setPen(QPen(qcol, 1.35, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.drawLine(QPointF(6.0, 8.6), QPointF(6.0, 3.6))
+    p.drawLine(QPointF(3.8, 5.7), QPointF(6.0, 3.5))
+    p.drawLine(QPointF(6.0, 3.5), QPointF(8.2, 5.7))
+    p.end()
+    icon = QIcon(pm)
+    _UPDATE_BADGE_ICON_CACHE[key] = icon
     return icon
 
 

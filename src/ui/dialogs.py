@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from PySide6.QtCore import QDate, QObject, QRect, QSettings, QSize, QThread, QTime, QTimer, Qt, QUrl, Signal, Slot, qVersion
+from PySide6.QtCore import QDate, QObject, QRect, QRunnable, QSettings, QSize, QThread, QThreadPool, QTime, QTimer, Qt, QUrl, Signal, Slot, qVersion
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -357,6 +357,9 @@ class AppSettingsDialog(QDialog):
         self.rescan_ocr_requested: bool = False
         self.rescan_unscanned_requested: bool = False
         self._dl_signal_conns: list[tuple[Any, Any]] = []
+        self._probes_stopped: bool = False
+        self._ai_probe_gen: int = 0
+        self._ai_probe_workers: list[tuple[Any, Any]] = []
         from src.core.originals_vault import get_originals_vault_dir, resolve_db_dir_from_repo
 
         self.originals_dir: str = originals_dir or str(
@@ -722,6 +725,11 @@ class AppSettingsDialog(QDialog):
             raw_tpl = saved_folder_tpl[len("saved_custom:"):]
             self.cmb_folder_naming.addItem(f"Custom: {raw_tpl}", saved_folder_tpl)
             f_idx = self.cmb_folder_naming.count() - 1
+        elif f_idx < 0 and saved_folder_tpl == "custom":
+            raw_tpl = str(app_settings.value("import/custom_folder_template_text", "") or "").strip()
+            lbl_tpl = f"Custom: {raw_tpl}" if raw_tpl else "Custom…"
+            self.cmb_folder_naming.addItem(lbl_tpl, saved_folder_tpl)
+            f_idx = self.cmb_folder_naming.count() - 1
         self.cmb_folder_naming.setCurrentIndex(f_idx if f_idx >= 0 else 0)
         self.cmb_folder_naming.setToolTip(
             "Default subfolder structure used by the Import Workspace when organizing new imports."
@@ -747,6 +755,11 @@ class AppSettingsDialog(QDialog):
         if r_idx < 0 and saved_file_tpl.startswith("saved_custom:"):
             raw_tpl = saved_file_tpl[len("saved_custom:"):]
             self.cmb_file_naming.addItem(f"Custom: {raw_tpl}", saved_file_tpl)
+            r_idx = self.cmb_file_naming.count() - 1
+        elif r_idx < 0 and saved_file_tpl == "custom":
+            raw_tpl = str(app_settings.value("import/custom_filename_template_text", "") or "").strip()
+            lbl_tpl = f"Custom: {raw_tpl}" if raw_tpl else "Custom…"
+            self.cmb_file_naming.addItem(lbl_tpl, saved_file_tpl)
             r_idx = self.cmb_file_naming.count() - 1
         self.cmb_file_naming.setCurrentIndex(r_idx if r_idx >= 0 else 0)
         self.cmb_file_naming.setToolTip(
@@ -1317,11 +1330,8 @@ class AppSettingsDialog(QDialog):
                 "QPushButton:hover { background: #FEE2E2; border-color: #EF4444; }"
             )
         if hasattr(self, "btn_opt_semantic_download"):
-            import os as _os
-            if "PYTEST_CURRENT_TEST" in _os.environ:
-                self._refresh_ai_downloads_tab()
-            elif not getattr(self, "_ai_probe_started", False):
-                self._start_ai_downloads_probe_async()
+            if not getattr(self, "_ai_probe_started", False):
+                self._start_ai_downloads_probe_async(show_checking=True)
         if hasattr(self, "face_tab") and hasattr(self.face_tab, "apply_theme"):
             self.face_tab.apply_theme(self._is_dark)
         if hasattr(self, "scheduled_backup_group"):
@@ -1338,6 +1348,8 @@ class AppSettingsDialog(QDialog):
         super().done(result)
 
     def _stop_background_probes(self) -> None:
+        self._probes_stopped = True
+        self._ai_probe_gen = int(getattr(self, "_ai_probe_gen", 0)) + 1
         conns = getattr(self, "_dl_signal_conns", None)
         if conns:
             for sig, slot in list(conns):
@@ -1349,7 +1361,7 @@ class AppSettingsDialog(QDialog):
         w = getattr(self, "_ai_probe_worker", None)
         if w is not None:
             try:
-                if w.isRunning():
+                if hasattr(w, "isRunning") and w.isRunning():
                     w.quit()
                     w.wait(1500)
             except RuntimeError:
@@ -1398,37 +1410,77 @@ class AppSettingsDialog(QDialog):
         probe_exiftool_addon_status(res)
         return res
 
-    def _start_ai_downloads_probe_async(self) -> None:
-        """Probe optional AI add-on statuses off the GUI thread so Options never stalls on first open."""
+    def _start_ai_downloads_probe_async(self, *, show_checking: bool = True) -> None:
+        """Probe optional AI add-on statuses off the GUI thread via QRunnable so Options never stalls."""
+        if getattr(self, "_probes_stopped", False):
+            return
         self._ai_probe_started = True
-        for attr in (
-            "lbl_opt_face_status",
-            "lbl_opt_lama_status",
-            "lbl_opt_depth_status",
-            "lbl_opt_ocr_status",
-            "lbl_opt_semantic_status",
-            "lbl_opt_exiftool_status",
-        ):
-            lbl = getattr(self, attr, None)
-            if lbl is not None:
-                lbl.setText("Checking...")
+        if show_checking:
+            for attr in (
+                "lbl_opt_face_status",
+                "lbl_opt_lama_status",
+                "lbl_opt_depth_status",
+                "lbl_opt_ocr_status",
+                "lbl_opt_semantic_status",
+                "lbl_opt_exiftool_status",
+            ):
+                lbl = getattr(self, attr, None)
+                if lbl is not None:
+                    lbl.setText("Checking...")
 
+        self._ai_probe_gen = int(getattr(self, "_ai_probe_gen", 0)) + 1
+        gen = self._ai_probe_gen
         collect_fn = self._collect_ai_downloads_status
 
-        class _AiProbeWorker(QThread):
-            done = Signal(dict)
+        class _AiProbeSignals(QObject):
+            done = Signal(int, dict)
+
+        class _AiProbeRunnable(QRunnable):
+            def __init__(self, run_gen: int, fn: Any, sig: _AiProbeSignals) -> None:
+                super().__init__()
+                self.setAutoDelete(False)
+                self._gen = int(run_gen)
+                self._fn = fn
+                self.signals = sig
 
             def run(self) -> None:
                 try:
-                    self.done.emit(collect_fn())
+                    res = self._fn()
+                except Exception:
+                    res = {}
+                try:
+                    self.signals.done.emit(self._gen, res)
                 except RuntimeError:
                     pass
 
-        worker = _AiProbeWorker(self)
-        self._ai_probe_worker = worker
-        worker.done.connect(self._apply_ai_downloads_probe_result)
-        worker.finished.connect(worker.deleteLater)
-        worker.start()
+        sig = _AiProbeSignals(self)
+        worker = _AiProbeRunnable(gen, collect_fn, sig)
+        workers = getattr(self, "_ai_probe_workers", None)
+        if workers is None:
+            workers = []
+            self._ai_probe_workers = workers
+        entry = (worker, sig)
+        workers.append(entry)
+
+        def _on_done(done_gen: int, payload: dict[str, Any], ent: tuple[Any, Any] = entry) -> None:
+            try:
+                if ent in workers:
+                    workers.remove(ent)
+            except Exception:
+                pass
+            try:
+                ent[1].deleteLater()
+            except RuntimeError:
+                pass
+            if getattr(self, "_probes_stopped", False) or done_gen != getattr(self, "_ai_probe_gen", 0):
+                return
+            try:
+                self._apply_ai_downloads_probe_result(payload)
+            except RuntimeError:
+                pass
+
+        sig.done.connect(_on_done, Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(worker)
 
     def _apply_ai_downloads_probe_result(self, res: dict[str, Any]) -> None:
         from src.ui.options_dialog import (
@@ -1455,9 +1507,11 @@ class AppSettingsDialog(QDialog):
             size_mb = float(st.get("size_mb", 208) or 208)
             if st.get("installed"):
                 state_txt = "Enabled" if enabled else "Disabled (using built-in filler)"
-                self.lbl_opt_lama_status.setText(f"Installed · {size_mb:.0f} MB")
+                self.lbl_opt_lama_status.setText(
+                    f"Installed · {size_mb:.0f} MB" if enabled else f"Installed · {size_mb:.0f} MB (Disabled)"
+                )
                 self.lbl_opt_lama_status.setToolTip(f"Model file: {st.get('filename')}\nState: {state_txt}")
-                self.lbl_opt_lama_status.setStyleSheet(green_style)
+                self.lbl_opt_lama_status.setStyleSheet(green_style if enabled else muted_style)
                 self.btn_opt_lama_download.setText("Reinstall / Repair")
                 self.btn_opt_lama_uninstall.setVisible(True)
                 self.btn_opt_lama_uninstall.setEnabled(True)
@@ -1526,19 +1580,30 @@ class AppSettingsDialog(QDialog):
             self.lbl_opt_semantic_status.setStyleSheet(muted_style)
         elif "sem_st" in res:
             sem_st = res["sem_st"]
+            sem_enabled = bool(sem_st.get("enabled", True))
+            if hasattr(self, "chk_opt_semantic_enabled"):
+                self.chk_opt_semantic_enabled.blockSignals(True)
+                self.chk_opt_semantic_enabled.setChecked(sem_enabled)
+                self.chk_opt_semantic_enabled.blockSignals(False)
             s2_ok = bool(sem_st.get("s2_installed", sem_st.get("installed")))
             up_avail = bool(sem_st.get("upgrade_available", False))
             sem_mb = sem_st.get("size_mb", 162)
             up_mb = sem_st.get("upgrade_size_mb", 162)
             if s2_ok:
-                self.lbl_opt_semantic_status.setText(f"Installed · {sem_mb} MB")
-                self.lbl_opt_semantic_status.setToolTip("Model: MobileCLIP2-S2")
-                self.lbl_opt_semantic_status.setStyleSheet(green_style)
+                self.lbl_opt_semantic_status.setText(
+                    f"Installed · {sem_mb} MB" if sem_enabled else f"Installed · {sem_mb} MB (Disabled)"
+                )
+                self.lbl_opt_semantic_status.setToolTip(
+                    f"Model: MobileCLIP2-S2\nState: {'Enabled' if sem_enabled else 'Disabled'}"
+                )
+                self.lbl_opt_semantic_status.setStyleSheet(green_style if sem_enabled else muted_style)
                 self.btn_opt_semantic_download.setText("Reinstall / Repair")
             elif up_avail:
-                self.lbl_opt_semantic_status.setText(f"Upgrade available · ~{up_mb} MB")
+                self.lbl_opt_semantic_status.setText(
+                    f"Upgrade available · ~{up_mb} MB" if sem_enabled else f"Installed · {sem_mb} MB (Disabled)"
+                )
                 self.lbl_opt_semantic_status.setToolTip("Installed: MobileCLIP-S1 (Legacy)\nUpgrade available: MobileCLIP2-S2")
-                self.lbl_opt_semantic_status.setStyleSheet(green_style)
+                self.lbl_opt_semantic_status.setStyleSheet(green_style if sem_enabled else muted_style)
                 self.btn_opt_semantic_download.setText(f"Upgrade (~{up_mb} MB)")
             else:
                 self.lbl_opt_semantic_status.setText(f"Not installed · ~{up_mb} MB")
@@ -1563,7 +1628,7 @@ class AppSettingsDialog(QDialog):
         apply_exiftool_addon_status(self, res)
 
     def _refresh_ai_downloads_tab(self) -> None:
-        self._apply_ai_downloads_probe_result(self._collect_ai_downloads_status())
+        self._start_ai_downloads_probe_async(show_checking=False)
 
     def _on_opt_lama_enabled_toggled(self, checked: bool) -> None:
         from src.imaging.creative_effects import set_lama_enabled
@@ -1982,6 +2047,10 @@ class AppSettingsDialog(QDialog):
             folder_ex = folder_examples[folder_key]
         elif folder_key.startswith("saved_custom:"):
             folder_ex = folder_key[len("saved_custom:"):]
+        elif folder_key == "custom":
+            from src.ui.app_state_helper import get_app_settings
+
+            folder_ex = str(get_app_settings().value("import/custom_folder_template_text", "") or "").strip() or "2026_06"
         else:
             folder_ex = "2026_06"
         file_examples = {
@@ -2584,23 +2653,49 @@ class UpdateAvailableDialog(QDialog):
             self._dl_thread = None
             prog.close()
             if path_obj:
-                launched = False
-                try:
-                    if hasattr(os, "startfile"):
-                        os.startfile(str(path_obj))
-                        launched = True
-                except Exception:
-                    launched = False
-                if not launched:
-                    QDesktopServices.openUrl(QUrl.fromLocalFile(str(path_obj)))
+                installer_path = str(path_obj)
                 self.accept()
-                top_win = self.window() or self.parentWidget()
-                for w in list(QApplication.topLevelWidgets()):
-                    if w is not self and w.isVisible():
-                        QTimer.singleShot(120, w.close)
-                app = QApplication.instance()
-                if app is not None:
-                    QTimer.singleShot(350, app.quit)
+
+                class _InstallerLaunchThread(QThread):
+                    finished_launch = Signal(bool)
+
+                    def run(self) -> None:
+                        launched = False
+                        try:
+                            if hasattr(os, "startfile"):
+                                os.startfile(installer_path)
+                                launched = True
+                        except Exception:
+                            launched = False
+                        if not launched:
+                            try:
+                                from PySide6.QtCore import QProcess
+
+                                ok, _pid = QProcess.startDetached(installer_path, [])
+                                launched = bool(ok)
+                            except Exception:
+                                launched = False
+                        try:
+                            self.finished_launch.emit(launched)
+                        except RuntimeError:
+                            pass
+
+                launch_t = _InstallerLaunchThread(None)
+
+                def _after_launch(launched_ok: bool) -> None:
+                    if not launched_ok:
+                        QDesktopServices.openUrl(QUrl.fromLocalFile(installer_path))
+                    for w in list(QApplication.topLevelWidgets()):
+                        if w is not self and w.isVisible():
+                            QTimer.singleShot(120, w.close)
+                    app = QApplication.instance()
+                    if app is not None:
+                        QTimer.singleShot(350, app.quit)
+
+                launch_t.finished_launch.connect(_after_launch, Qt.ConnectionType.QueuedConnection)
+                launch_t.finished.connect(launch_t.deleteLater)
+                self._launch_thread = launch_t
+                launch_t.start()
             elif not cancelled["v"]:
                 QMessageBox.warning(
                     self,
@@ -2945,7 +3040,7 @@ class UnsavedChangesDialog(QDialog):
 
 
 class FirstRunSetupWizard(QDialog):
-    """3-step onboarding wizard for Theme, Library & File Safety, and Optional AI Add-ons."""
+    """3-step onboarding wizard for Theme, Library & File Safety, and Optional Offline Add-ons."""
 
     theme_preview_changed = Signal(str)
 
@@ -2959,15 +3054,20 @@ class FirstRunSetupWizard(QDialog):
         semantic_models_installed: bool | None = None,
         lama_model_installed: bool | None = None,
         parent: QWidget | None = None,
+        *,
+        depth_model_installed: bool | None = None,
+        is_rerun: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("FirstRunSetupWizard")
         self.setWindowTitle("Welcome to Essentials Photo Gallery")
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-        self.setMinimumSize(580, 440)
-        self.resize(610, 465)
+        self.setMinimumSize(600, 460)
+        self.resize(640, 500)
 
         self._theme: str = get_theme_tokens(current_theme).name
+        self._initial_theme: str = self._theme
+        self._is_rerun: bool = bool(is_rerun)
         self._face_models_installed: bool = bool(face_models_installed)
         if semantic_models_installed is None:
             try:
@@ -2981,8 +3081,15 @@ class FirstRunSetupWizard(QDialog):
                 lama_model_installed = bool(get_lama_model_status().get("installed", False))
             except Exception:
                 lama_model_installed = False
+        if depth_model_installed is None:
+            try:
+                from src.imaging.relight_presets import find_depth_model_file
+                depth_model_installed = find_depth_model_file() is not None
+            except Exception:
+                depth_model_installed = False
         self._semantic_models_installed: bool = bool(semantic_models_installed)
         self._lama_model_installed: bool = bool(lama_model_installed)
+        self._depth_model_installed: bool = bool(depth_model_installed)
         self._step_index: int = 0
 
         from PySide6.QtWidgets import QFileDialog, QListWidget, QListWidgetItem, QRadioButton, QStackedWidget
@@ -3025,10 +3132,12 @@ class FirstRunSetupWizard(QDialog):
         step_row = QHBoxLayout()
         step_row.setSpacing(8)
         self._step_pills: list[QPushButton] = []
-        for idx, label_txt in enumerate(("1. Appearance", "2. Library & Files", "3. Add-ons")):
+        for idx, label_txt in enumerate(("1. Appearance", "2. Library && Files", "3. Add-ons")):
             pill = QPushButton(label_txt, self)
             pill.setCursor(Qt.PointingHandCursor)
             pill.setFocusPolicy(Qt.NoFocus)
+            pill.setAutoDefault(False)
+            pill.setDefault(False)
             pill.setFixedHeight(28)
             pill.clicked.connect(lambda _checked=False, step=idx: self._go_to_step(step))
             step_row.addWidget(pill, 1)
@@ -3049,12 +3158,18 @@ class FirstRunSetupWizard(QDialog):
         lbl_p1.setObjectName("WizardSectionLabel")
         p1.addWidget(lbl_p1)
 
+        from src.ui.options_dialog import build_wizard_addons_page, make_theme_preview_icon
+
         theme_cards = QGridLayout()
         theme_cards.setSpacing(10)
 
         self.btn_theme_light = QPushButton("Light Aero\nClassic bright Windows look", page1)
         self.btn_theme_light.setObjectName("ThemeCardBtn")
         self.btn_theme_light.setCheckable(True)
+        self.btn_theme_light.setAutoDefault(False)
+        self.btn_theme_light.setDefault(False)
+        self.btn_theme_light.setIcon(make_theme_preview_icon("wlpg_aero"))
+        self.btn_theme_light.setIconSize(QSize(44, 30))
         self.btn_theme_light.setMinimumHeight(74)
         self.btn_theme_light.setCursor(Qt.PointingHandCursor)
         self.btn_theme_light.clicked.connect(lambda: self._select_theme("wlpg_aero"))
@@ -3063,6 +3178,10 @@ class FirstRunSetupWizard(QDialog):
         self.btn_theme_modern = QPushButton("Light Modern\nClean Windows 11 look", page1)
         self.btn_theme_modern.setObjectName("ThemeCardBtn")
         self.btn_theme_modern.setCheckable(True)
+        self.btn_theme_modern.setAutoDefault(False)
+        self.btn_theme_modern.setDefault(False)
+        self.btn_theme_modern.setIcon(make_theme_preview_icon("modern"))
+        self.btn_theme_modern.setIconSize(QSize(44, 30))
         self.btn_theme_modern.setMinimumHeight(74)
         self.btn_theme_modern.setCursor(Qt.PointingHandCursor)
         self.btn_theme_modern.clicked.connect(lambda: self._select_theme("modern"))
@@ -3071,6 +3190,10 @@ class FirstRunSetupWizard(QDialog):
         self.btn_theme_dark = QPushButton("Dark Studio\nLow-glare dark editing look", page1)
         self.btn_theme_dark.setObjectName("ThemeCardBtn")
         self.btn_theme_dark.setCheckable(True)
+        self.btn_theme_dark.setAutoDefault(False)
+        self.btn_theme_dark.setDefault(False)
+        self.btn_theme_dark.setIcon(make_theme_preview_icon("dark"))
+        self.btn_theme_dark.setIconSize(QSize(44, 30))
         self.btn_theme_dark.setMinimumHeight(74)
         self.btn_theme_dark.setCursor(Qt.PointingHandCursor)
         self.btn_theme_dark.clicked.connect(lambda: self._select_theme("dark"))
@@ -3079,6 +3202,10 @@ class FirstRunSetupWizard(QDialog):
         self.btn_theme_dark_modern = QPushButton("Dark Modern\nSleek dark Windows 11 look", page1)
         self.btn_theme_dark_modern.setObjectName("ThemeCardBtn")
         self.btn_theme_dark_modern.setCheckable(True)
+        self.btn_theme_dark_modern.setAutoDefault(False)
+        self.btn_theme_dark_modern.setDefault(False)
+        self.btn_theme_dark_modern.setIcon(make_theme_preview_icon("dark_modern"))
+        self.btn_theme_dark_modern.setIconSize(QSize(44, 30))
         self.btn_theme_dark_modern.setMinimumHeight(74)
         self.btn_theme_dark_modern.setCursor(Qt.PointingHandCursor)
         self.btn_theme_dark_modern.clicked.connect(lambda: self._select_theme("dark_modern"))
@@ -3151,9 +3278,7 @@ class FirstRunSetupWizard(QDialog):
         p2.addStretch(1)
         self.stack.addWidget(page2)
 
-        # --- Page 3: Optional Offline AI Add-ons ---
-        from src.ui.options_dialog import build_wizard_addons_page
-
+        # --- Page 3: Optional Offline Add-ons ---
         page3 = build_wizard_addons_page(
             self,
             self.stack,
@@ -3161,6 +3286,7 @@ class FirstRunSetupWizard(QDialog):
             face_installed=self._face_models_installed,
             semantic_installed=self._semantic_models_installed,
             lama_installed=self._lama_model_installed,
+            depth_installed=self._depth_model_installed,
         )
         self.stack.addWidget(page3)
 
@@ -3173,12 +3299,14 @@ class FirstRunSetupWizard(QDialog):
 
         nav = QHBoxLayout()
         nav.setSpacing(8)
-        self.btn_skip = QPushButton("Skip", self)
+        self.btn_skip = QPushButton("Cancel" if self._is_rerun else "Skip", self)
+        self.btn_skip.setAutoDefault(False)
         self.btn_skip.clicked.connect(self.reject)
         nav.addWidget(self.btn_skip)
         nav.addStretch(1)
 
         self.btn_back = QPushButton("Back", self)
+        self.btn_back.setAutoDefault(False)
         self.btn_back.clicked.connect(self._go_back)
         nav.addWidget(self.btn_back)
 
@@ -3217,7 +3345,7 @@ class FirstRunSetupWizard(QDialog):
             QPushButton {{ font-family: 'Segoe UI'; font-size: 9pt; border-radius: {tok.radius_sm}px; padding: 6px 14px; background-color: {tok.bg_card}; border: 1px solid {tok.border_subtle}; color: {tok.text_primary}; }}
             QPushButton:hover {{ border-color: {tok.accent}; }}
             QPushButton:disabled {{ color: {tok.text_secondary}; border-color: {tok.border_subtle}; }}
-            QPushButton#ThemeCardBtn {{ text-align: center; font-weight: 600; border-radius: {tok.radius_md}px; padding: 14px; }}
+            QPushButton#ThemeCardBtn {{ text-align: left; font-weight: 600; border-radius: {tok.radius_md}px; padding: 10px 14px; }}
             QPushButton#ThemeCardBtn:checked {{ border: 2px solid {tok.accent}; background-color: {tok.selection_bg}; color: {tok.selection_text}; }}
             QPushButton#WizardPrimaryBtn {{ background-color: {tok.accent}; border: 1px solid {tok.accent_hover}; color: {tok.text_on_accent}; font-weight: 600; min-width: 84px; }}
             QPushButton#WizardPrimaryBtn:hover {{ background-color: {tok.accent_hover}; }}
@@ -3315,12 +3443,27 @@ class FirstRunSetupWizard(QDialog):
     def find_people_enabled(self) -> bool:
         return bool(self.chk_find_people.isChecked())
 
+    def semantic_enabled(self) -> bool:
+        chk = getattr(self, "chk_download_semantic_models", None)
+        return bool(chk is not None and chk.isChecked())
+
+    def lama_enabled(self) -> bool:
+        chk = getattr(self, "chk_download_lama_model", None)
+        return bool(chk is not None and chk.isChecked())
+
+    def depth_enabled(self) -> bool:
+        chk = getattr(self, "chk_download_depth_model", None)
+        return bool(chk is not None and chk.isChecked())
+
+    def exiftool_enabled(self) -> bool:
+        chk = getattr(self, "chk_download_exiftool", None)
+        return bool(chk is not None and chk.isChecked())
+
     def download_face_models_requested(self) -> bool:
         return (
             bool(self.chk_find_people.isChecked())
             and (not self._face_models_installed)
-            and bool(self.chk_download_face_models.isEnabled())
-            and bool(self.chk_download_face_models.isChecked())
+            and bool(self.chk_find_people.isEnabled())
         )
 
     def download_semantic_models_requested(self) -> bool:
@@ -3331,9 +3474,19 @@ class FirstRunSetupWizard(QDialog):
         chk = getattr(self, "chk_download_lama_model", None)
         return (not self._lama_model_installed) and bool(chk is not None and chk.isChecked())
 
+    def download_depth_model_requested(self) -> bool:
+        chk = getattr(self, "chk_download_depth_model", None)
+        return (not bool(getattr(self, "_depth_model_installed", False))) and bool(chk is not None and chk.isChecked())
+
     def download_exiftool_requested(self) -> bool:
         chk = getattr(self, "chk_download_exiftool", None)
         return (not bool(getattr(self, "_exiftool_installed", False))) and bool(chk is not None and chk.isChecked())
+
+    def reject(self) -> None:
+        if self._theme != self._initial_theme:
+            self._theme = self._initial_theme
+            self.theme_preview_changed.emit(self._initial_theme)
+        super().reject()
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)

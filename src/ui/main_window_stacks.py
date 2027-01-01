@@ -58,6 +58,8 @@ def show_quick_preview(mw: Any, media_id: int | None = None) -> None:
         dlg.favourite_requested.connect(mw._on_quick_preview_favourite)
         dlg.navigate_requested.connect(mw._on_quick_preview_navigate)
         dlg.delete_requested.connect(mw._on_quick_preview_delete)
+        if hasattr(dlg, "closed"):
+            dlg.closed.connect(lambda: _on_quick_preview_closed(mw))
         mw._quick_preview_dialog = dlg
 
     dlg.show_media(
@@ -76,6 +78,41 @@ def show_quick_preview(mw: Any, media_id: int | None = None) -> None:
     dlg.raise_()
     dlg.activateWindow()
     dlg.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+    if hasattr(dlg, "prefetch_neighbors"):
+        _schedule_quick_preview_prefetch(mw, dlg, int(media_id))
+
+
+def _schedule_quick_preview_prefetch(mw: Any, dlg: Any, media_id: int) -> None:
+    model = getattr(mw, "catalog_model", None)
+    records = getattr(model, "_records", None) or []
+    idx = model.record_index_for_id(int(media_id)) if hasattr(model, "record_index_for_id") else None
+    if idx is None or not (0 <= idx < len(records)):
+        return
+    neighbors: list[tuple[int, Path, bool]] = []
+    for offset in (1, -1):
+        ni = idx + offset
+        if 0 <= ni < len(records):
+            rec = records[ni]
+            nid = int(rec.id)
+            try:
+                ndetail = mw.catalog_repo.get_media_detail(nid)
+            except Exception:
+                ndetail = None
+            if ndetail:
+                nf = Path(str(ndetail.get("folder_path") or "")) / str(ndetail.get("filename") or "")
+                neighbors.append((nid, nf, bool(ndetail.get("is_video") or 0)))
+    if neighbors:
+        dlg.prefetch_neighbors(neighbors)
+
+
+def _on_quick_preview_closed(mw: Any) -> None:
+    if not getattr(mw, "_quick_preview_selection_dirty", False):
+        return
+    mw._quick_preview_selection_dirty = False
+    sel_ids = mw.grid_view.selected_media_ids() if hasattr(mw, "grid_view") else list(getattr(mw, "_selected_ids", []))
+    lead_id = int(sel_ids[-1]) if sel_ids else 0
+    if hasattr(mw, "on_grid_selection_changed"):
+        mw.on_grid_selection_changed(list(sel_ids), lead_id)
 
 
 def _on_quick_preview_open_full(mw: Any, media_id: int) -> None:
@@ -121,10 +158,18 @@ def _on_quick_preview_favourite(mw: Any, media_id: int) -> None:
 
 
 def _on_quick_preview_navigate(mw: Any, delta: int) -> None:
-    if hasattr(mw.grid_view, "advance_selection") and mw.grid_view.advance_selection(delta):
-        sel_ids = mw.grid_view.selected_media_ids()
-        if sel_ids:
-            mw.show_quick_preview(int(sel_ids[-1]))
+    if not hasattr(mw.grid_view, "advance_selection"):
+        return
+    mw._quick_preview_navigating = True
+    try:
+        advanced = bool(mw.grid_view.advance_selection(delta))
+        if advanced:
+            mw._quick_preview_selection_dirty = True
+            sel_ids = mw.grid_view.selected_media_ids()
+            if sel_ids:
+                mw.show_quick_preview(int(sel_ids[-1]))
+    finally:
+        mw._quick_preview_navigating = False
 
 
 def _on_quick_preview_delete(mw: Any, media_id: int) -> None:

@@ -870,6 +870,7 @@ def navigate_single_viewer_fast(mw: Any, delta: int, *, is_repeat: bool = False)
             ok
             and mw.right_tag_dock.isVisible()
             and mw.right_tag_dock.current_mode() == "fine_tune"
+            and hasattr(mw.right_tag_dock, "histogram_widget")
         ):
             mw.right_tag_dock.histogram_widget.set_histogram_data(
                 mw.media_viewer.current_pil_image

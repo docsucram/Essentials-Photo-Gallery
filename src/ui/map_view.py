@@ -590,6 +590,7 @@ def generate_leaflet_html(
   let isInternalMove = false;
   let currentBaseLayer = null;
   let currentUnderlayLayer = null;
+  let currentOverlayLayer = null;
   let clusterWorker = null;
   let overviewPoints = null;
   let overviewVersion = 0;
@@ -618,10 +619,10 @@ def generate_leaflet_html(
       attribution: 'Tiles &copy; Esri'
     }},
     'dark': {{
-      url: 'https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png',
-      subdomains: 'abcd',
-      maxNativeZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{{z}}/{{y}}/{{x}}',
+      overlayUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{{z}}/{{y}}/{{x}}',
+      maxNativeZoom: 16,
+      attribution: 'Tiles &copy; Esri &mdash; Esri, HERE, Garmin, &copy; OpenStreetMap contributors, and the GIS user community'
     }},
     'terrain': {{
       url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{{z}}/{{y}}/{{x}}',
@@ -632,6 +633,7 @@ def generate_leaflet_html(
 
   const tileLayers = {{}};
   const underlayLayers = {{}};
+  const overlayLayers = {{}};
   Object.keys(tileSpecs).forEach(function(key) {{
     const spec = tileSpecs[key];
     const baseOpts = {{
@@ -657,11 +659,25 @@ def generate_leaflet_html(
     }}
     tileLayers[key] = L.tileLayer(spec.url, baseOpts);
     underlayLayers[key] = L.tileLayer(spec.url, underlayOpts);
+    if (spec.overlayUrl) {{
+      const overlayOpts = {{
+        maxZoom: 19,
+        maxNativeZoom: spec.maxNativeZoom,
+        keepBuffer: 5,
+        updateWhenZooming: false,
+        updateWhenIdle: false,
+        zIndex: 2
+      }};
+      if (spec.subdomains) {{
+        overlayOpts.subdomains = spec.subdomains;
+      }}
+      overlayLayers[key] = L.tileLayer(spec.overlayUrl, overlayOpts);
+    }}
   }});
 
   const styleBackgrounds = {{
     'satellite': '#0B1D33',
-    'dark': '#161A20',
+    'dark': '#222327',
     'clean': '#D8E8F4',
     'street': '#D8E8F4',
     'terrain': '#D8E8F4'
@@ -678,16 +694,24 @@ def generate_leaflet_html(
     const key = tileLayers[name] ? name : 'clean';
     const target = tileLayers[key];
     const targetUnderlay = underlayLayers[key];
+    const targetOverlay = overlayLayers[key] || null;
     if (currentBaseLayer && map.hasLayer(currentBaseLayer)) {{
       map.removeLayer(currentBaseLayer);
     }}
     if (currentUnderlayLayer && map.hasLayer(currentUnderlayLayer)) {{
       map.removeLayer(currentUnderlayLayer);
     }}
+    if (currentOverlayLayer && map.hasLayer(currentOverlayLayer)) {{
+      map.removeLayer(currentOverlayLayer);
+    }}
     currentUnderlayLayer = targetUnderlay;
     currentBaseLayer = target;
+    currentOverlayLayer = targetOverlay;
     currentUnderlayLayer.addTo(map);
     currentBaseLayer.addTo(map);
+    if (currentOverlayLayer) {{
+      currentOverlayLayer.addTo(map);
+    }}
     const bg = styleBackgrounds[key] || '#D8E8F4';
     document.documentElement.style.backgroundColor = bg;
     if (document.body) document.body.style.backgroundColor = bg;
@@ -2300,7 +2324,7 @@ class WorldMapView(QWidget):
         self._current_style = style_name
         bg_hex = {
             "satellite": "#0B1D33",
-            "dark": "#161A20",
+            "dark": "#222327",
         }.get(str(style_name or "").lower(), "#D8E8F4")
         if self.web_view is not None:
             try:
@@ -2710,7 +2734,7 @@ def _generate_adjust_pin_leaflet_html(
     bridge_script = qwebchannel_js if qwebchannel_js is not None else get_qwebchannel_js()
     style_bgs = {
         "satellite": "#0B1D33",
-        "dark": "#161A20",
+        "dark": "#222327",
         "clean": "#D8E8F4",
         "street": "#D8E8F4",
         "terrain": "#D8E8F4",
@@ -2763,6 +2787,7 @@ def _generate_adjust_pin_leaflet_html(
   let pinMarker = null;
   let currentBaseLayer = null;
   let currentUnderlayLayer = null;
+  let currentOverlayLayer = null;
 
   const tileSpecs = {{
     'clean': {{
@@ -2781,10 +2806,10 @@ def _generate_adjust_pin_leaflet_html(
       attribution: 'Tiles &copy; Esri'
     }},
     'dark': {{
-      url: 'https://{{s}}.basemaps.cartocdn.com/dark_all/{{z}}/{{x}}/{{y}}{{r}}.png',
-      subdomains: 'abcd',
-      maxNativeZoom: 19,
-      attribution: '&copy; OpenStreetMap &copy; CARTO'
+      url: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{{z}}/{{y}}/{{x}}',
+      overlayUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{{z}}/{{y}}/{{x}}',
+      maxNativeZoom: 16,
+      attribution: 'Tiles &copy; Esri'
     }},
     'terrain': {{
       url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{{z}}/{{y}}/{{x}}',
@@ -2795,6 +2820,7 @@ def _generate_adjust_pin_leaflet_html(
 
   const tileLayers = {{}};
   const underlayLayers = {{}};
+  const overlayLayers = {{}};
   Object.keys(tileSpecs).forEach(function(key) {{
     const spec = tileSpecs[key];
     const baseOpts = {{
@@ -2820,11 +2846,25 @@ def _generate_adjust_pin_leaflet_html(
     }}
     tileLayers[key] = L.tileLayer(spec.url, baseOpts);
     underlayLayers[key] = L.tileLayer(spec.url, underlayOpts);
+    if (spec.overlayUrl) {{
+      const overlayOpts = {{
+        maxZoom: 19,
+        maxNativeZoom: spec.maxNativeZoom,
+        keepBuffer: 5,
+        updateWhenZooming: false,
+        updateWhenIdle: false,
+        zIndex: 2
+      }};
+      if (spec.subdomains) {{
+        overlayOpts.subdomains = spec.subdomains;
+      }}
+      overlayLayers[key] = L.tileLayer(spec.overlayUrl, overlayOpts);
+    }}
   }});
 
   const styleBackgrounds = {{
     'satellite': '#0B1D33',
-    'dark': '#161A20',
+    'dark': '#222327',
     'clean': '#D8E8F4',
     'street': '#D8E8F4',
     'terrain': '#D8E8F4'
@@ -2850,16 +2890,24 @@ def _generate_adjust_pin_leaflet_html(
     const key = tileLayers[name] ? name : 'clean';
     const target = tileLayers[key];
     const targetUnderlay = underlayLayers[key];
+    const targetOverlay = overlayLayers[key] || null;
     if (currentBaseLayer && map.hasLayer(currentBaseLayer)) {{
       map.removeLayer(currentBaseLayer);
     }}
     if (currentUnderlayLayer && map.hasLayer(currentUnderlayLayer)) {{
       map.removeLayer(currentUnderlayLayer);
     }}
+    if (currentOverlayLayer && map.hasLayer(currentOverlayLayer)) {{
+      map.removeLayer(currentOverlayLayer);
+    }}
     currentUnderlayLayer = targetUnderlay;
     currentBaseLayer = target;
+    currentOverlayLayer = targetOverlay;
     currentUnderlayLayer.addTo(map);
     currentBaseLayer.addTo(map);
+    if (currentOverlayLayer) {{
+      currentOverlayLayer.addTo(map);
+    }}
     const bg = styleBackgrounds[key] || '#D8E8F4';
     document.documentElement.style.backgroundColor = bg;
     if (document.body) document.body.style.backgroundColor = bg;
@@ -3054,7 +3102,7 @@ class AdjustLocationDialog(QDialog):
     _refine_online_ready = Signal(int, object, str)
     _STYLE_BACKGROUNDS: dict[str, str] = {
         "satellite": "#0B1D33",
-        "dark": "#161A20",
+        "dark": "#222327",
         "clean": "#D8E8F4",
         "street": "#D8E8F4",
         "terrain": "#D8E8F4",

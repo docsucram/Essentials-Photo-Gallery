@@ -1392,7 +1392,8 @@ class DualDatabaseEngine:
                     sharpness REAL NOT NULL DEFAULT 0.0,
                     lab_haar BLOB,
                     color_mask INTEGER NOT NULL DEFAULT 0,
-                    doc_screen_score REAL NOT NULL DEFAULT -1.0
+                    doc_screen_score REAL NOT NULL DEFAULT -1.0,
+                    face_sharpness REAL
                 );
                 """
             )
@@ -1401,6 +1402,8 @@ class DualDatabaseEngine:
                 conn.execute("ALTER TABLE media_signatures ADD COLUMN color_mask INTEGER NOT NULL DEFAULT 0;")
             if sig_cols and "doc_screen_score" not in sig_cols:
                 conn.execute("ALTER TABLE media_signatures ADD COLUMN doc_screen_score REAL NOT NULL DEFAULT -1.0;")
+            if sig_cols and "face_sharpness" not in sig_cols:
+                conn.execute("ALTER TABLE media_signatures ADD COLUMN face_sharpness REAL;")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_media_signatures_color ON media_signatures(color_mask);"
             )

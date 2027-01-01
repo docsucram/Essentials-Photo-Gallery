@@ -168,6 +168,11 @@ def apply_volumes_reconnected(mw: Any, events: Sequence[dict[str, Any]]) -> None
             mw.refresh_navigation_and_autocomplete()
         except Exception:
             pass
+    if hasattr(mw, "rebuild_and_run_query"):
+        try:
+            mw.rebuild_and_run_query()
+        except Exception:
+            pass
 
     xmp_daemon = getattr(mw, "xmp_daemon", None)
     if xmp_daemon is not None and hasattr(xmp_daemon, "notify_dirty"):
@@ -464,4 +469,3 @@ def _on_win32_volume_event(self, event_kind: str, drives: list[str]) -> None:
         pdc.handle_volumes_removed(self, drives)
     elif event_kind == "arrived":
         pdc.handle_volumes_arrived(self, drives)
-        self.rebuild_and_run_query()

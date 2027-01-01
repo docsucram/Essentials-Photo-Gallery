@@ -15,7 +15,6 @@ Provides:
 from __future__ import annotations
 
 import calendar
-import ctypes
 import json
 import logging
 import os
@@ -349,28 +348,9 @@ def _atomic_copy_file(
 
 def _iter_windows_removable_drives() -> list[tuple[Path, bool]]:
     """Returns [(drive_root, has_dcim), ...] for Windows removable drives (GetDriveTypeW == 2)."""
-    if sys.platform != "win32":
-        return []
-    drives: list[tuple[Path, bool]] = []
-    try:
-        kernel32 = ctypes.windll.kernel32
-        bitmask = kernel32.GetLogicalDrives()
-        for idx in range(26):
-            if not (bitmask & (1 << idx)):
-                continue
-            letter = string.ascii_uppercase[idx]
-            root = Path(f"{letter}:\\")
-            if kernel32.GetDriveTypeW(str(root)) != 2:  # DRIVE_REMOVABLE
-                continue
-            try:
-                has_dcim = (root / "DCIM").is_dir()
-            except OSError:
-                has_dcim = False
-            drives.append((root, has_dcim))
-    except Exception as exc:
-        logger.debug("Removable drive enumeration failed: %s", exc)
-    drives.sort(key=lambda pair: (not pair[1], str(pair[0]).upper()))
-    return drives
+    from src.utils.volume_identity import list_windows_removable_drives
+
+    return list_windows_removable_drives()
 
 
 def _dir_has_media_or_subfolders(folder: Path) -> bool:
@@ -534,20 +514,15 @@ def _iter_dropbox_roots(home: Path) -> list[tuple[str, Path]]:
 def _iter_gdrive_roots(home: Path) -> list[tuple[str, Path]]:
     roots: list[tuple[str, Path]] = []
     if sys.platform == "win32":
-        try:
-            bitmask = ctypes.windll.kernel32.GetLogicalDrives()
-            for idx in range(3, 26):  # D: through Z:
-                if not (bitmask & (1 << idx)):
-                    continue
-                letter = string.ascii_uppercase[idx]
-                my_drive = Path(f"{letter}:\\My Drive")
-                try:
-                    if my_drive.is_dir():
-                        roots.append((f"drive_{letter}", my_drive))
-                except OSError:
-                    continue
-        except Exception:
-            pass
+        from src.utils.volume_identity import list_windows_drive_letters
+
+        for letter in list_windows_drive_letters(start_index=3):  # D: through Z:
+            my_drive = Path(f"{letter}:\\My Drive")
+            try:
+                if my_drive.is_dir():
+                    roots.append((f"drive_{letter}", my_drive))
+            except OSError:
+                continue
     gd_home_md = home / "Google Drive" / "My Drive"
     gd_home = home / "Google Drive"
     md_home = home / "My Drive"
@@ -1264,7 +1239,7 @@ def plan_import_destinations(
     items: Sequence[ImportCandidate],
     dest_root: Path | str,
     *,
-    folder_template: str = "year_ymd_event",
+    folder_template: str = "ym",
     filename_template: str = "original",
     group_events: Mapping[str, str] | None = None,
     raw_jpeg_mode: RawJpegMode = "both",

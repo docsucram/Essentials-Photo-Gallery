@@ -79,6 +79,37 @@ def get_addon_exiftool_exe() -> Path:
     return get_addon_exiftool_dir() / "exiftool.exe"
 
 
+EXIFTOOL_ENABLED_KEY = "exiftool/enabled"
+
+
+def is_exiftool_enabled() -> bool:
+    """Return True if the user has enabled ExifTool integration (default True)."""
+    try:
+        from PySide6.QtCore import QSettings
+
+        s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
+        return bool(s.value(EXIFTOOL_ENABLED_KEY, True, type=bool))
+    except Exception:
+        return True
+
+
+def set_exiftool_enabled(enabled: bool) -> None:
+    """Enable or disable ExifTool without removing the executable."""
+    try:
+        from PySide6.QtCore import QSettings
+
+        s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
+        s.setValue(EXIFTOOL_ENABLED_KEY, bool(enabled))
+        s.sync()
+    except Exception:
+        pass
+    if not enabled:
+        try:
+            get_exiftool_service().shutdown()
+        except Exception:
+            pass
+
+
 def get_custom_exiftool_path() -> str:
     """Read the user-configured custom ExifTool executable path from QSettings."""
     try:
@@ -95,9 +126,12 @@ _CACHED_EXIFTOOL_PATH: Any = _UNSET
 
 
 def invalidate_exiftool_path_cache() -> None:
-    """Clears the cached resolved ExifTool path."""
+    """Clears the cached resolved ExifTool path and version string."""
     global _CACHED_EXIFTOOL_PATH
     _CACHED_EXIFTOOL_PATH = _UNSET
+    svc = _SERVICE_INSTANCE
+    if svc is not None:
+        svc._version_cache = None
 
 
 def set_custom_exiftool_path(path: Path | str | None) -> None:
@@ -324,6 +358,8 @@ class ExifToolService:
 
     @staticmethod
     def is_available() -> bool:
+        if not is_exiftool_enabled():
+            return False
         return resolve_exiftool_path() is not None
 
     def _cancel_idle_timer_locked(self) -> None:

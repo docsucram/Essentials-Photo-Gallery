@@ -384,6 +384,90 @@ class _HoverableToolButton(QToolButton):
         self.unhovered.emit()
 
 
+def draw_dropdown_triangle(painter: QPainter, cx: float, cy: float, color: QColor) -> None:
+    """Paint a crisp 7x4 vector down-triangle centered at (cx, cy) without font fallback glyphs."""
+    path = QPainterPath()
+    path.addPolygon(
+        QPolygonF([QPointF(cx - 3.0, cy - 1.5), QPointF(cx + 3.0, cy - 1.5), QPointF(cx, cy + 2.0)])
+    )
+    path.closeSubpath()
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(color)
+    painter.drawPath(path)
+    painter.restore()
+
+
+class _RibbonDropdownBottomButton(QToolButton):
+    """Split-button bottom label that strips literal '▾' from font metrics/drawText and paints a vector triangle."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._is_dark: bool = False
+        self._theme_mode: str = "wlpg_aero"
+
+    def _triangle_color(self) -> QColor:
+        theme = getattr(self, "_theme_mode", "wlpg_aero")
+        p = self.parentWidget()
+        while p is not None:
+            if hasattr(p, "_current_theme_mode"):
+                theme = getattr(p, "_current_theme_mode") or theme
+                break
+            p = p.parentWidget()
+        tok = get_theme_tokens(theme)
+        if not self.isEnabled():
+            return QColor("#64748B" if tok.is_dark else "#8E99A4")
+        return QColor(tok.text_primary if tok.is_dark else "#1E395B")
+
+    def sizeHint(self) -> QSize:
+        fm = QFontMetrics(self.font())
+        max_w = 0
+        lines = (self.text() or "").split("\n")
+        for line in lines:
+            has_arrow = "▾" in line
+            clean = line.replace("▾", "").strip()
+            lw = fm.horizontalAdvance(clean) if clean else 0
+            if has_arrow:
+                lw += 9 if clean else 7
+            max_w = max(max_w, lw)
+        return QSize(max(24, max_w + 10), max(24, len(lines) * fm.lineSpacing() + 6))
+
+    def paintEvent(self, event: Any) -> None:
+        painter = QStylePainter(self)
+        opt = QStyleOptionToolButton()
+        self.initStyleOption(opt)
+        opt.text = ""
+        opt.features &= ~QStyleOptionToolButton.ToolButtonFeature.HasMenu
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ToolButton, opt)
+
+        r = self.rect()
+        color = self._triangle_color()
+        painter.setPen(color)
+        painter.setFont(self.font())
+        fm = painter.fontMetrics()
+        lines = (self.text() or "").split("\n")
+        line_h = fm.lineSpacing()
+        total_h = max(line_h, len(lines) * line_h)
+        y = max(1, (r.height() - total_h) // 2)
+
+        for line in lines:
+            has_arrow = "▾" in line
+            clean = line.replace("▾", "").strip()
+            if has_arrow and clean:
+                lw = fm.horizontalAdvance(clean)
+                gap = 3
+                arrow_w = 6
+                sx = max(1, (r.width() - (lw + gap + arrow_w)) // 2)
+                painter.drawText(QRect(sx, y, lw + 2, line_h + 1), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, clean)
+                draw_dropdown_triangle(painter, sx + lw + gap + 3.0, y + line_h * 0.5 + 0.5, color)
+            elif has_arrow:
+                draw_dropdown_triangle(painter, r.width() * 0.5, y + line_h * 0.5 + 0.5, color)
+            else:
+                painter.drawText(QRect(1, y, r.width() - 2, line_h + 1), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter, clean)
+            y += line_h
+
+
 class _RibbonLargeToolButton(QToolButton):
     """
     Large Ribbon Tool Button.
@@ -460,7 +544,7 @@ class _RibbonLargeToolButton(QToolButton):
         )
 
         fm = painter.fontMetrics()
-        lines = self.text().split("\n")
+        lines = [ln.replace("▾", "").strip() for ln in self.text().split("\n")]
 
         if has_menu and len(lines) == 1:
             # WLPG menu button: icon at y=4, text at y=36, dropdown arrow at y=59
@@ -468,14 +552,14 @@ class _RibbonLargeToolButton(QToolButton):
             ty = 36
             line_h = fm.height()
             text_rect = QRect(1, ty, r.width() - 2, line_h + 2)
-            painter.drawText(text_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, self.text())
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, lines[0])
             arrow_y = max(56, ty + line_h + 3)
             arrow_y = min(arrow_y, r.height() - 9)
         elif len(lines) == 1:
             line_h = fm.height()
             ty = iy + sz.height() + 3
             text_rect = QRect(1, ty, r.width() - 2, line_h + 2)
-            painter.drawText(text_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, self.text())
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, lines[0])
             arrow_y = ty + line_h + 1
         else:
             ty = iy + sz.height() + 1
@@ -490,7 +574,7 @@ class _RibbonLargeToolButton(QToolButton):
                 l2_text = lines[1]
                 l2_w = fm.horizontalAdvance(l2_text)
                 gap = 3
-                arrow_w = 5
+                arrow_w = 7
                 total_w = l2_w + gap + arrow_w
                 start_x = max(1, (r.width() - total_w) // 2)
                 l2_y = ty + line_h
@@ -504,18 +588,15 @@ class _RibbonLargeToolButton(QToolButton):
             else:
                 total_th = line_h * len(lines)
                 text_rect = QRect(1, ty, r.width() - 2, total_th + 4)
-                painter.drawText(text_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, self.text())
-                arrow_x = (r.width() - 5) // 2
+                painter.drawText(text_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap, "\n".join(lines))
+                arrow_x = (r.width() - 7) // 2
                 arrow_y = ty + total_th + 1
 
-        # 3. Draw single menu drop-down arrow
+        # 3. Draw single crisp vector menu drop-down arrow
         if has_menu:
             if len(lines) == 1:
-                arrow_x = (r.width() - 5) // 2
-            painter.setPen(pen_color)
-            painter.drawLine(arrow_x, arrow_y, arrow_x + 4, arrow_y)
-            painter.drawLine(arrow_x + 1, arrow_y + 1, arrow_x + 3, arrow_y + 1)
-            painter.drawPoint(arrow_x + 2, arrow_y + 2)
+                arrow_x = (r.width() - 7) // 2
+            draw_dropdown_triangle(painter, arrow_x + 3.0, arrow_y + 1.5, pen_color)
 
 
 class _RibbonSplitToolButton(QToolButton):
@@ -855,6 +936,18 @@ class _ExposureMenuWidget(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("ExposureMenuWidget")
+        self._built = False
+        self._thumbnails_initialized = False
+        self._pending_theme = "wlpg_aero"
+        self._pending_base_img: np.ndarray | None = None
+        self.tiles: list[tuple[float, float, _VariationTile]] = []
+        if isinstance(parent, QMenu):
+            parent.aboutToShow.connect(self.ensure_built)
+
+    def ensure_built(self) -> None:
+        if self._built:
+            return
+        self._built = True
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
@@ -881,7 +974,7 @@ class _ExposureMenuWidget(QWidget):
         grid.setSpacing(4)
         grid.setContentsMargins(0, 0, 0, 0)
 
-        self.tiles: list[tuple[float, float, _VariationTile]] = []
+        self.tiles = []
         # WLPG 2D grid: Top = Brighter -> Bottom = Darker; Left = Lower contrast -> Right = Higher contrast
         brightnesses = [25.0, 0.0, -25.0]
         contrasts = [-20.0, 0.0, 20.0]
@@ -910,11 +1003,15 @@ class _ExposureMenuWidget(QWidget):
                 self.tiles.append((b_val, c_val, tile))
 
         layout.addLayout(grid)
-        self._thumbnails_initialized = False
-        self.apply_theme("wlpg_aero")
+        self.apply_theme(self._pending_theme)
+        if self._pending_base_img is not None:
+            self.refresh_thumbnails(self._pending_base_img)
 
     def apply_theme(self, theme_mode: str) -> None:
         tok = get_theme_tokens(theme_mode)
+        self._pending_theme = tok.name
+        if not self._built:
+            return
         self.setStyleSheet(
             f"QWidget#ExposureMenuWidget {{ background-color: {tok.bg_elevated}; border: 1px solid {tok.border_strong or tok.border_subtle}; }}"
             f"QLabel {{ font-family: 'Segoe UI'; font-size: 9pt; font-weight: 600; color: {tok.text_primary}; background: transparent; }}"
@@ -928,11 +1025,15 @@ class _ExposureMenuWidget(QWidget):
         self.apply_theme(theme_mode or ("dark" if is_dark else "wlpg_aero"))
 
     def showEvent(self, event: Any) -> None:
+        self.ensure_built()
         super().showEvent(event)
         if not getattr(self, "_thumbnails_initialized", False):
-            self.refresh_thumbnails()
+            self.refresh_thumbnails(self._pending_base_img)
 
     def refresh_thumbnails(self, base_img: np.ndarray | None = None) -> None:
+        self._pending_base_img = base_img
+        if not self._built:
+            return
         import cv2
         from src.imaging.opencv_engine import PhotoAdjustmentRecipe, render_adjusted_image
 
@@ -960,6 +1061,18 @@ class _ColorMenuWidget(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("ColorMenuWidget")
+        self._built = False
+        self._thumbnails_initialized = False
+        self._pending_theme = "wlpg_aero"
+        self._pending_base_img: np.ndarray | None = None
+        self.tiles: list[tuple[float, float, _VariationTile]] = []
+        if isinstance(parent, QMenu):
+            parent.aboutToShow.connect(self.ensure_built)
+
+    def ensure_built(self) -> None:
+        if self._built:
+            return
+        self._built = True
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(6)
@@ -986,7 +1099,7 @@ class _ColorMenuWidget(QWidget):
         grid.setSpacing(4)
         grid.setContentsMargins(0, 0, 0, 0)
 
-        self.tiles: list[tuple[float, float, _VariationTile]] = []
+        self.tiles = []
         # WLPG 2D grid: Top = High tint (magenta) -> Bottom = Low tint (green);
         # Left = Low temperature (cooler) -> Right = High temperature (warmer)
         tints = [25.0, 0.0, -25.0]
@@ -1016,11 +1129,15 @@ class _ColorMenuWidget(QWidget):
                 self.tiles.append((temp_val, tint_val, tile))
 
         layout.addLayout(grid)
-        self._thumbnails_initialized = False
-        self.apply_theme("wlpg_aero")
+        self.apply_theme(self._pending_theme)
+        if self._pending_base_img is not None:
+            self.refresh_thumbnails(self._pending_base_img)
 
     def apply_theme(self, theme_mode: str) -> None:
         tok = get_theme_tokens(theme_mode)
+        self._pending_theme = tok.name
+        if not self._built:
+            return
         self.setStyleSheet(
             f"QWidget#ColorMenuWidget {{ background-color: {tok.bg_elevated}; border: 1px solid {tok.border_strong or tok.border_subtle}; }}"
             f"QLabel {{ font-family: 'Segoe UI'; font-size: 9pt; font-weight: 600; color: {tok.text_primary}; background: transparent; }}"
@@ -1034,11 +1151,15 @@ class _ColorMenuWidget(QWidget):
         self.apply_theme(theme_mode or ("dark" if is_dark else "wlpg_aero"))
 
     def showEvent(self, event: Any) -> None:
+        self.ensure_built()
         super().showEvent(event)
         if not getattr(self, "_thumbnails_initialized", False):
-            self.refresh_thumbnails()
+            self.refresh_thumbnails(self._pending_base_img)
 
     def refresh_thumbnails(self, base_img: np.ndarray | None = None) -> None:
+        self._pending_base_img = base_img
+        if not self._built:
+            return
         import cv2
         from src.imaging.opencv_engine import PhotoAdjustmentRecipe, render_adjusted_image
 
@@ -1809,11 +1930,18 @@ class _RibbonGroupBox(QFrame):
             "color: #55687C; font-size: 8pt; font-family: 'Segoe UI'; border: none; background: transparent; padding-bottom: 1px;"
         )
         vbox.addWidget(self.lbl_title)
+        self._cached_size_hint: QSize | None = None
 
     def setTitle(self, title: str) -> None:
         self.lbl_title.setText(title)
+        self._cached_size_hint = None
+
+    def showEvent(self, event: Any) -> None:
+        self._cached_size_hint = None
+        super().showEvent(event)
 
     def adjust_to_content(self) -> None:
+        self._cached_size_hint = None
         self.content_layout.invalidate()
         self.content_layout.activate()
         cw = self.content_layout.sizeHint().width()
@@ -1824,10 +1952,12 @@ class _RibbonGroupBox(QFrame):
         self.updateGeometry()
 
     def sizeHint(self) -> QSize:
+        if self._cached_size_hint is not None:
+            return self._cached_size_hint
         cw = self.content_layout.sizeHint().width()
         tw = self.lbl_title.sizeHint().width()
-        w = max(cw, tw) + 2
-        return QSize(w, 90)
+        self._cached_size_hint = QSize(max(cw, tw) + 2, 90)
+        return self._cached_size_hint
 
     def minimumSizeHint(self) -> QSize:
         cw = self.content_layout.minimumSize().width()

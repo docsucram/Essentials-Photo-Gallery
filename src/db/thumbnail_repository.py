@@ -171,6 +171,67 @@ class ThumbnailRepository:
         except Exception:
             return set()
 
+    def get_face_sharpness_batch(
+        self,
+        media_ids: Sequence[int],
+    ) -> dict[int, tuple[int, float]]:
+        """
+        Returns cached face-region sharpness {media_id: (mtime, face_sharpness)}
+        for rows with non-null face_sharpness in thumbnails.db (chunked <= 500).
+        """
+        if not media_ids:
+            return {}
+        conn = self.engine.thumbnails_conn()
+        cur = conn.cursor()
+        cur.row_factory = None
+        result: dict[int, tuple[int, float]] = {}
+        try:
+            for chunk in _iter_id_chunks(media_ids, 500):
+                ph = ",".join("?" for _ in chunk)
+                rows = cur.execute(
+                    f"SELECT media_id, mtime, face_sharpness "
+                    f"FROM media_signatures "
+                    f"WHERE media_id IN ({ph}) AND face_sharpness IS NOT NULL;",
+                    list(chunk),
+                ).fetchall()
+                for mid_v, mt_v, fs_v in rows:
+                    result[int(mid_v)] = (int(mt_v or 0), float(fs_v))
+        except Exception:
+            pass
+        return result
+
+    def put_face_sharpness_batch(
+        self,
+        rows: Sequence[tuple[int, int, float]],
+    ) -> None:
+        """
+        Persists [(media_id, mtime, face_sharpness)] into media_signatures under
+        thumb_write_lock without clobbering existing hash/sharpness/color/doc columns.
+        """
+        if not rows:
+            return
+        converted = [
+            (int(mid), int(mt), float(fs))
+            for mid, mt, fs in rows
+        ]
+        try:
+            with self._write_lock:
+                conn = self.engine.thumbnails_conn()
+                for chunk in _iter_id_chunks(converted, 500):
+                    conn.executemany(
+                        """
+                        INSERT INTO media_signatures(media_id, mtime, phash64, dhash64, sharpness, face_sharpness)
+                        VALUES (?, ?, 0, 0, 0.0, ?)
+                        ON CONFLICT(media_id) DO UPDATE SET
+                            mtime = excluded.mtime,
+                            face_sharpness = excluded.face_sharpness;
+                        """,
+                        chunk,
+                    )
+                conn.commit()
+        except Exception:
+            pass
+
     def get_first_cached_media_id(self, media_ids: Sequence[int]) -> int | None:
         """Returns the first media_id from media_ids that already has a cached thumbnail."""
         if not media_ids:

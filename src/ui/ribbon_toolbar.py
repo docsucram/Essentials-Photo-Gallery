@@ -103,6 +103,10 @@ from src.ui.ribbon_qat_helpers import (
     build_qat_action_map,
     create_qat_albums_action,
     create_qat_albums_button,
+    find_custom_qat_for_widget,
+    get_qat_key_for_widget,
+    index_custom_qat_sources,
+    resolve_ribbon_context_target,
 )
 
 from src.ui.ribbon_widgets import (
@@ -113,6 +117,7 @@ from src.ui.ribbon_widgets import (
     _ExposureMenuWidget,
     _FaceCarouselWidget,
     _HoverableToolButton,
+    _RibbonDropdownBottomButton,
     _RibbonEffectsGallery,
     _RibbonGroupBox,
     _RibbonLargeToolButton,
@@ -755,11 +760,13 @@ class RibbonToolbar(QWidget):
         self._pending_markup_selection: tuple[bool, bool] | None = None
         self._pending_markup_stamp_text: str | None = None
 
+        self.tab_widget.setUpdatesEnabled(False)
         self.tab_widget.addTab(self.tab_home, "Home")
         self.tab_widget.addTab(self.tab_edit, "Edit")
         self.tab_widget.addTab(self.tab_find, "Find")
         self.tab_widget.addTab(self.tab_create, "Create")
         self.tab_widget.addTab(self.tab_view, "View")
+        self.tab_widget.setUpdatesEnabled(True)
 
         self.tab_widget.tabBarDoubleClicked.connect(self._on_tab_bar_double_clicked)
         self.tab_widget.tabBarClicked.connect(self._on_tab_bar_clicked)
@@ -781,6 +788,7 @@ class RibbonToolbar(QWidget):
         self.btn_ribbon_update_badge = QPushButton(right_corner)
         self.btn_ribbon_update_badge.setObjectName("RibbonUpdateBadge")
         self.btn_ribbon_update_badge.setFixedHeight(20)
+        self.btn_ribbon_update_badge.setIconSize(QSize(12, 12))
         self.btn_ribbon_update_badge.setCursor(Qt.PointingHandCursor)
         self.btn_ribbon_update_badge.setVisible(False)
         self.btn_ribbon_update_badge.clicked.connect(lambda: self.action_triggered.emit("open_available_update"))
@@ -1093,7 +1101,7 @@ class RibbonToolbar(QWidget):
         vbox.addWidget(btn_top)
 
         # 2. Bottom button (text: Slide\\nshow ▾)
-        btn_bot = QToolButton(container)
+        btn_bot = _RibbonDropdownBottomButton(container)
         btn_bot.setObjectName("SlideshowBottomBtn")
         btn_bot.setFixedSize(54, 35)
         btn_bot.setCursor(Qt.PointingHandCursor)
@@ -1148,7 +1156,7 @@ class RibbonToolbar(QWidget):
         vbox.addWidget(btn_top)
 
         # 2. Bottom button (text: Save as\\ncopy ▾)
-        btn_bot = QToolButton(container)
+        btn_bot = _RibbonDropdownBottomButton(container)
         btn_bot.setObjectName("SaveCopyBottomBtn")
         btn_bot.setFixedSize(62, 35)
         btn_bot.setCursor(Qt.PointingHandCursor)
@@ -1215,7 +1223,7 @@ class RibbonToolbar(QWidget):
         btn_top.clicked.connect(lambda _c=False, cid=cat_id: self._on_ribbon_mk_category_clicked(cid))
         vbox.addWidget(btn_top)
 
-        btn_bot = QToolButton(container)
+        btn_bot = _RibbonDropdownBottomButton(container)
         btn_bot.setObjectName("MarkupSplitBottomBtn")
         btn_bot.setFixedSize(fix_w, 35)
         btn_bot.setCursor(Qt.PointingHandCursor)
@@ -1266,7 +1274,7 @@ class RibbonToolbar(QWidget):
         vbox.addWidget(btn_top)
 
         # 2. Bottom button (text: Descriptive\ntag ▾)
-        btn_bot = QToolButton(container)
+        btn_bot = _RibbonDropdownBottomButton(container)
         btn_bot.setObjectName("TagDescBottomBtn")
         btn_bot.setFixedSize(60, 35)
         btn_bot.setCursor(Qt.PointingHandCursor)
@@ -1325,7 +1333,7 @@ class RibbonToolbar(QWidget):
         btn_top.clicked.connect(lambda: self.action_triggered.emit("photo_grouping_primary"))
         vbox.addWidget(btn_top)
 
-        btn_bot = QToolButton(container)
+        btn_bot = _RibbonDropdownBottomButton(container)
         btn_bot.setObjectName("PhotoGroupingBottomBtn")
         btn_bot.setFixedSize(58, 35)
         btn_bot.setCursor(Qt.PointingHandCursor)
@@ -1451,7 +1459,7 @@ class RibbonToolbar(QWidget):
         btn_top.clicked.connect(lambda: self.action_triggered.emit("auto_adjust"))
         vbox.addWidget(btn_top)
 
-        btn_bot = QToolButton(container)
+        btn_bot = _RibbonDropdownBottomButton(container)
         btn_bot.setObjectName("BadgesBottomBtn")
         btn_bot.setFixedSize(56, 35)
         btn_bot.setCursor(Qt.PointingHandCursor)
@@ -1565,7 +1573,7 @@ class RibbonToolbar(QWidget):
         btn_top.clicked.connect(lambda: self.action_triggered.emit("toggle_all_badges"))
         vbox.addWidget(btn_top)
 
-        btn_bot = QToolButton(container)
+        btn_bot = _RibbonDropdownBottomButton(container)
         btn_bot.setObjectName("BadgesBottomBtn")
         btn_bot.setFixedSize(64, 35)
         btn_bot.setCursor(Qt.PointingHandCursor)
@@ -1676,7 +1684,7 @@ class RibbonToolbar(QWidget):
         btn_top.clicked.connect(lambda: self.action_triggered.emit("toggle_people_directory"))
         vbox.addWidget(btn_top)
 
-        btn_bot = QToolButton(container)
+        btn_bot = _RibbonDropdownBottomButton(container)
         btn_bot.setObjectName("TagDescBottomBtn")
         btn_bot.setFixedSize(48, 35)
         btn_bot.setCursor(Qt.PointingHandCursor)
@@ -1756,7 +1764,7 @@ class RibbonToolbar(QWidget):
         btn_top.clicked.connect(self._cycle_mosaic_layout)
         vbox.addWidget(btn_top)
 
-        btn_bot = QToolButton(container)
+        btn_bot = _RibbonDropdownBottomButton(container)
         btn_bot.setObjectName("MosaicLayoutBottomBtn")
         btn_bot.setFixedSize(64, 35)
         btn_bot.setCheckable(False)
@@ -1994,6 +2002,14 @@ class RibbonToolbar(QWidget):
                 self.btn_qat_delete.setIcon(make_wlpg_icon("delete", 18))
             if hasattr(self, "btn_qat_slideshow"):
                 self.btn_qat_slideshow.setIcon(make_wlpg_icon("slideshow", 18))
+            for c_key, qat_btn in list(getattr(self, "_custom_qat_buttons", {}).items()):
+                src = getattr(self, "_custom_qat_sources", {}).get(c_key)
+                if src is None or not self._is_widget_alive(qat_btn) or not self._is_widget_alive(src):
+                    continue
+                ico = src.icon()
+                if ico.isNull():
+                    ico = make_wlpg_icon("options", 18)
+                qat_btn.setIcon(ico)
             if hasattr(self, "lbl_app_icon"):
                 self.lbl_app_icon.setPixmap(make_wlpg_icon("app_logo", 20).pixmap(20, 20))
             for act, icon_kind in getattr(self, "_file_menu_themed_actions", []):
@@ -2173,11 +2189,9 @@ class RibbonToolbar(QWidget):
         for btn in getattr(self, "edit_grid_properties", []):
             self._set_button_compact(btn, width < 880)
 
-        # --- 4. Find Tab Priority Collapse (reclaimed ~110px from consolidated Date taken) ---
+        # --- 4. Find Tab Priority Collapse (capped at 8 faces + compact Smart column) ---
         if hasattr(self, "find_face_carousel"):
-            if width >= 1340:
-                self.find_face_carousel.set_visible_faces(9)
-            elif width >= 1260:
+            if width >= 1260:
                 self.find_face_carousel.set_visible_faces(8)
             elif width >= 1180:
                 self.find_face_carousel.set_visible_faces(7)
@@ -2355,11 +2369,18 @@ class RibbonToolbar(QWidget):
                         break
             elif page is getattr(self, "tab_find", None) and width > 200 and needed > width:
                 fc = getattr(self, "find_face_carousel", None)
-                if fc is not None:
-                    fc.set_visible_faces(1)
-                for b in getattr(self, "find_file_edited_media", []):
-                    self._set_button_compact(b, True)
-                _sync_page_group_widths(page)
+                find_steps = [
+                    lambda _n=n: fc.set_visible_faces(_n) if fc is not None else None
+                    for n in (7, 6, 5, 4, 3, 2)
+                ] + [
+                    lambda: [self._set_button_compact(b, True) for b in getattr(self, "find_file_edited_media", [])],
+                    lambda: fc.set_visible_faces(1) if fc is not None else None,
+                ]
+                for step_fn in find_steps:
+                    step_fn()
+                    needed = _sync_page_group_widths(page)
+                    if needed <= width:
+                        break
 
     # -------------------------------------------------------------------------
     # Tab Builders & Minimization
@@ -2555,62 +2576,10 @@ class RibbonToolbar(QWidget):
 
     def _index_custom_qat_sources(self) -> None:
         """Indexes all clickable ribbon buttons so any ribbon icon can be added directly to the QAT."""
-        self._custom_qat_sources.clear()
-        self._source_to_custom_key.clear()
-        excluded_attrs = {
-            "btn_file", "btn_qat_menu", "btn_ribbon_toggle", "btn_help",
-            "btn_print", "btn_back", "btn_forward", "btn_undo", "btn_redo",
-            "btn_close_scope",
-        }
-        for attr_name, obj in self.__dict__.items():
-            if not attr_name.startswith("btn_") or attr_name in excluded_attrs or attr_name.startswith("btn_qat_") or attr_name.startswith("btn_win_"):
-                continue
-            if isinstance(obj, QAbstractButton) and self.tab_widget.isAncestorOf(obj):
-                if self._get_qat_key_for_widget(obj) is None:
-                    key = f"attr:{attr_name}"
-                    self._custom_qat_sources[key] = obj
-                    self._source_to_custom_key[obj] = key
-
-        for btn in self.tab_widget.findChildren(QAbstractButton):
-            if btn in self._source_to_custom_key:
-                continue
-            if self._get_qat_key_for_widget(btn) is not None:
-                continue
-            if btn.icon().isNull() and not btn.text().strip():
-                continue
-            # Skip internal QTabBar scroll buttons or spinbox/lineedit buttons
-            p = btn.parentWidget()
-            skip = False
-            while p and p != self.tab_widget:
-                if isinstance(p, (QTabBar, QLineEdit)):
-                    skip = True
-                    break
-                p = p.parentWidget()
-            if skip:
-                continue
-            label = (btn.toolTip() or btn.text() or btn.objectName() or "action").replace("\n", " ").strip()
-            safe = "".join(ch if ch.isalnum() else "_" for ch in label.lower()).strip("_") or "action"
-            key = f"btn:{safe}"
-            idx = 2
-            while key in self._custom_qat_sources:
-                key = f"btn:{safe}_{idx}"
-                idx += 1
-            self._custom_qat_sources[key] = btn
-            self._source_to_custom_key[btn] = key
+        index_custom_qat_sources(self)
 
     def _find_custom_qat_for_widget(self, w: QWidget | None) -> tuple[str, QAbstractButton] | None:
-        target = w
-        while target and target != self:
-            for c_key, qat_btn in self._custom_qat_buttons.items():
-                if target is qat_btn:
-                    src = self._custom_qat_sources.get(c_key)
-                    if src is not None:
-                        return (c_key, src)
-            if isinstance(target, QAbstractButton) and target in self._source_to_custom_key:
-                c_key = self._source_to_custom_key[target]
-                return (c_key, target)
-            target = target.parentWidget()
-        return None
+        return find_custom_qat_for_widget(self, w)
 
     def _add_custom_qat_button(self, key: str, source_btn: QAbstractButton) -> None:
         if key in self._custom_qat_buttons:
@@ -2630,7 +2599,16 @@ class RibbonToolbar(QWidget):
         def _on_clicked(_checked: bool = False, src: QAbstractButton = source_btn) -> None:
             if not src.isEnabled():
                 return
-            if isinstance(src, QToolButton) and src.menu() is not None and src.popupMode() == QToolButton.InstantPopup:
+            if hasattr(src, "btn_bottom"):
+                src.click()
+                return
+            menu_attr = getattr(src, "menu", None)
+            src_menu = menu_attr() if callable(menu_attr) else None
+            if (
+                isinstance(src, QToolButton)
+                and src_menu is not None
+                and src.popupMode() == QToolButton.InstantPopup
+            ):
                 src.showMenu()
             else:
                 src.click()
@@ -2650,42 +2628,16 @@ class RibbonToolbar(QWidget):
             qat_btn.deleteLater()
 
     def _get_qat_key_for_widget(self, w: QWidget | None) -> str | None:
-        target = w
-        while target and target != self:
-            if target in (getattr(self, "btn_rot_ccw", None), getattr(self, "btn_edit_rot_l", None), getattr(self, "btn_qat_rot_left", None)):
-                return "rotate_left"
-            if target in (getattr(self, "btn_rot_cw", None), getattr(self, "btn_edit_rot_r", None), getattr(self, "btn_qat_rot_right", None)):
-                return "rotate_right"
-            if target in (getattr(self, "btn_delete", None), getattr(self, "btn_edit_del", None), getattr(self, "btn_qat_delete", None)):
-                return "delete"
-            if target in (getattr(self, "btn_slide", None), getattr(self, "btn_qat_slideshow", None)):
-                return "slideshow"
-            if target in (getattr(self, "btn_print", None),):
-                return "print"
-            if target in (getattr(self, "btn_back", None),):
-                return "back"
-            if target in (getattr(self, "btn_forward", None),):
-                return "forward"
-            if target in (getattr(self, "btn_undo", None),):
-                return "undo"
-            if target in (getattr(self, "btn_redo", None),):
-                return "redo"
-            if target in (getattr(self, "btn_qat_thumbnails", None),):
-                return "thumbnails"
-            if target in (getattr(self, "btn_qat_map", None), getattr(self, "btn_map", None)):
-                return "map"
-            if target in (getattr(self, "btn_qat_albums", None), getattr(self, "btn_view_albums", None)):
-                return "albums"
-            if target in (getattr(self, "btn_qat_people", None), getattr(self, "btn_people_tag", None), getattr(self, "btn_view_people", None)):
-                return "people"
-            target = target.parentWidget()
-        return None
+        return get_qat_key_for_widget(self, w)
 
     def _show_ribbon_context_menu(self, global_pos: QPoint, clicked_widget: QWidget | None = None) -> None:
         menu = QMenu(self)
         menu.setFont(QFont("Segoe UI", 9))
 
-        target = clicked_widget or QApplication.widgetAt(global_pos)
+        if isinstance(clicked_widget, QAbstractButton):
+            target = clicked_widget
+        else:
+            target = resolve_ribbon_context_target(self, global_pos, clicked_widget)
         qat_key = self._get_qat_key_for_widget(target)
 
         action_map = build_qat_action_map(self)
@@ -2730,6 +2682,7 @@ class RibbonToolbar(QWidget):
         act_min.setChecked(is_min)
         act_min.triggered.connect(self._toggle_ribbon_collapse)
 
+        self._apply_menu_polish(menu)
         menu.exec(global_pos)
 
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
@@ -2750,7 +2703,11 @@ class RibbonToolbar(QWidget):
         if event.type() == QEvent.ContextMenu:
             if not isinstance(obj, (QLineEdit, QMenu)):
                 if obj != getattr(self, "btn_file", None):
-                    self._show_ribbon_context_menu(event.globalPos(), obj if isinstance(obj, QWidget) else None)
+                    gpos = event.globalPos()
+                    hit = resolve_ribbon_context_target(
+                        self, gpos, obj if isinstance(obj, QWidget) else None
+                    )
+                    self._show_ribbon_context_menu(gpos, hit)
                     return True
         return super().eventFilter(obj, event)
 
@@ -3894,7 +3851,7 @@ class RibbonToolbar(QWidget):
         btn_top.clicked.connect(lambda: self.action_triggered.emit("depth_light_pane"))
         vbox.addWidget(btn_top)
 
-        btn_bot = QToolButton(container)
+        btn_bot = _RibbonDropdownBottomButton(container)
         btn_bot.setObjectName("BadgesBottomBtn")
         btn_bot.setFixedSize(56, 35)
         btn_bot.setCursor(Qt.PointingHandCursor)
@@ -4128,15 +4085,47 @@ class RibbonToolbar(QWidget):
         self.btn_find_subjects.setToolTip("Filter photos by visual AI Subject (and customize topics)")
         f_hbox.addWidget(self.btn_find_subjects)
 
-        self.btn_find_similar = self._make_btn("Find\nsimilar", "compare", grp_file, large=True)
+        # Compact 3-row Smart column (Best shots, Find similar, Favourites)
+        f_col_smart = QVBoxLayout()
+        f_col_smart.setContentsMargins(2, 0, 0, 0)
+        f_col_smart.setSpacing(2)
+        f_col_smart.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+
+        self.btn_find_best_shots = self._make_btn("Best shots", "best_shots", grp_file, large=False, checkable=True)
+        self.btn_find_best_shots.setToolTip(
+            "Show the best photos in the current folder or view (Strict / Balanced / Broad)"
+        )
+        self.btn_find_best_shots.setFixedHeight(22)
+        self.btn_find_best_shots.setMinimumWidth(
+            28 + self.btn_find_best_shots.fontMetrics().horizontalAdvance("Best shots")
+        )
+        self.btn_find_best_shots.clicked.connect(lambda: self.action_triggered.emit("toggle_best_shots"))
+        f_col_smart.addWidget(self.btn_find_best_shots)
+
+        self.btn_find_similar = self._make_btn("Find similar", "compare", grp_file, large=False)
         self.btn_find_similar.setToolTip("Find visually similar photos to the selected photo")
+        self.btn_find_similar.setFixedHeight(22)
+        self.btn_find_similar.setMinimumWidth(
+            28 + self.btn_find_similar.fontMetrics().horizontalAdvance("Find similar")
+        )
         self.btn_find_similar.clicked.connect(lambda: self.action_triggered.emit("find_similar"))
-        f_hbox.addWidget(self.btn_find_similar)
+        f_col_smart.addWidget(self.btn_find_similar)
+
+        self.btn_find_favourites = self._make_btn("Favourites", "favourite", grp_file, large=False, checkable=True)
+        self.btn_find_favourites.setToolTip("Show only favourite photos (♥)")
+        self.btn_find_favourites.setFixedHeight(22)
+        self.btn_find_favourites.setMinimumWidth(
+            28 + self.btn_find_favourites.fontMetrics().horizontalAdvance("Favourites")
+        )
+        self.btn_find_favourites.toggled.connect(self.find_favourites_toggled.emit)
+        f_col_smart.addWidget(self.btn_find_favourites)
+
+        f_hbox.addLayout(f_col_smart)
 
         f_col = QVBoxLayout()
-        f_col.setContentsMargins(0, 0, 0, 0)
+        f_col.setContentsMargins(2, 0, 0, 0)
         f_col.setSpacing(2)
-        f_col.setAlignment(Qt.AlignLeft)
+        f_col.setAlignment(Qt.AlignTop | Qt.AlignLeft)
 
         self.btn_find_orientation = self._make_tool_btn("Orientation", "orientation", grp_file, large=False)
         self.btn_find_orientation.setToolTip("Filter by landscape or portrait orientation")
@@ -4161,11 +4150,11 @@ class RibbonToolbar(QWidget):
 
         f_hbox.addLayout(f_col)
 
-        # Second compact column inside File details (top two rows, leaving room for a 3rd filter later)
+        # Compact EXIF & colour column inside File details
         f_col2 = QVBoxLayout()
         f_col2.setContentsMargins(2, 0, 0, 0)
         f_col2.setSpacing(2)
-        f_col2.setAlignment(Qt.AlignLeft)
+        f_col2.setAlignment(Qt.AlignTop | Qt.AlignLeft)
 
         self.btn_find_exif = self._make_tool_btn("Camera && EXIF", "camera", grp_file, large=False)
         self.btn_find_exif.setToolTip("Filter by Camera, ISO, Aperture, or Focal length")
@@ -4179,18 +4168,14 @@ class RibbonToolbar(QWidget):
         self._build_colour_filter_menu(self.btn_find_colour)
         f_col2.addWidget(self.btn_find_colour)
 
-        self.btn_find_favourites = self._make_btn("Favourites", "favourite", grp_file, large=False, checkable=True)
-        self.btn_find_favourites.setToolTip("Show only favourite photos (♥)")
-        self.btn_find_favourites.setFixedHeight(22)
-        self.btn_find_favourites.toggled.connect(self.find_favourites_toggled.emit)
-        f_col2.addWidget(self.btn_find_favourites)
-
         f_hbox.addLayout(f_col2)
 
         grp_file.content_layout.addLayout(f_hbox)
         hbox.addWidget(grp_file)
 
         self.find_file_edited_media = [
+            self.btn_find_best_shots,
+            self.btn_find_similar,
             self.btn_find_orientation,
             self.btn_find_edited,
             self.btn_find_media_type,
@@ -4266,116 +4251,18 @@ class RibbonToolbar(QWidget):
         self._find_lens_counts_provider, self._find_film_counts_provider = lens_cb, film_cb
 
     def _build_exif_filter_menu(self, btn: QToolButton) -> None:
-        menu = QMenu(btn)
-        menu.setFont(QFont("Segoe UI", 9))
-        self._exif_iso_actions: dict[str, QAction] = {}
-        self._exif_aperture_actions: dict[str, QAction] = {}
-        self._exif_focal_actions: dict[str, QAction] = {}
-        self._exif_camera_menu = menu.addMenu("Camera")
-        self._exif_lens_menu = menu.addMenu("Lens")
-        self._exif_film_menu = menu.addMenu("Film / Profile")
-        self._active_find_camera = self._active_find_lens = self._active_find_film = ""
-
-        def _populate_cameras() -> None:
-            self._exif_camera_menu.clear()
-            provider = getattr(self, "_find_camera_models_provider", None)
-            cams: list[str] = []
-            if callable(provider):
-                try:
-                    cams = list(provider() or [])
-                except Exception:
-                    cams = []
-            if not cams:
-                empty_act = QAction("No cameras recorded yet", self._exif_camera_menu)
-                empty_act.setEnabled(False)
-                self._exif_camera_menu.addAction(empty_act)
-                return
-            for cam_name in cams[:40]:
-                act = QAction(cam_name, self._exif_camera_menu)
-                act.setCheckable(True)
-                act.setChecked(cam_name == getattr(self, "_active_find_camera", ""))
-                act.triggered.connect(
-                    lambda _c=False, cm=cam_name: self.find_exif_filter_changed.emit("camera", cm)
-                )
-                self._exif_camera_menu.addAction(act)
-
-        self._exif_camera_menu.aboutToShow.connect(_populate_cameras)
-
-        def _populate_facets() -> None:
-            from src.ui.ribbon_menus_helper import populate_exif_facet_submenu
-            populate_exif_facet_submenu(self._exif_lens_menu, getattr(self, "_find_lens_counts_provider", None), getattr(self, "_active_find_lens", ""), lambda v: self.find_exif_filter_changed.emit("lens", v))
-            populate_exif_facet_submenu(self._exif_film_menu, getattr(self, "_find_film_counts_provider", None), getattr(self, "_active_find_film", ""), lambda v: self.find_exif_filter_changed.emit("film_mode", v))
-
-        menu.aboutToShow.connect(_populate_facets)
-
-        iso_sub = menu.addMenu("ISO")
-        for key, label in (
-            ("low", "Low (≤400)"),
-            ("medium", "Medium (400–1600)"),
-            ("high", "High (>1600)"),
-        ):
-            act = QAction(label, iso_sub)
-            act.setCheckable(True)
-            act.triggered.connect(lambda _c=False, k=key: self.find_exif_filter_changed.emit("iso", k))
-            iso_sub.addAction(act)
-            self._exif_iso_actions[key] = act
-
-        ap_sub = menu.addMenu("Aperture")
-        for key, label in (
-            ("wide", "Wide (≤f/2.8)"),
-            ("mid", "Mid (f/2.8–f/8)"),
-            ("narrow", "Narrow (>f/8)"),
-        ):
-            act = QAction(label, ap_sub)
-            act.setCheckable(True)
-            act.triggered.connect(lambda _c=False, k=key: self.find_exif_filter_changed.emit("aperture", k))
-            ap_sub.addAction(act)
-            self._exif_aperture_actions[key] = act
-
-        focal_sub = menu.addMenu("Focal length")
-        for key, label in (
-            ("ultrawide", "Ultra-wide (<24mm)"),
-            ("wide", "Wide (24–35mm)"),
-            ("standard", "Standard (35–70mm)"),
-            ("telephoto", "Telephoto (>70mm)"),
-        ):
-            act = QAction(label, focal_sub)
-            act.setCheckable(True)
-            act.triggered.connect(lambda _c=False, k=key: self.find_exif_filter_changed.emit("focal", k))
-            focal_sub.addAction(act)
-            self._exif_focal_actions[key] = act
-
-        menu.addSeparator()
-        act_clear = QAction("Clear Camera & EXIF filters", menu)
-        act_clear.triggered.connect(lambda: self.find_exif_filter_changed.emit("clear", None))
-        menu.addAction(act_clear)
-        btn.setMenu(menu)
+        from src.ui.ribbon_menus_helper import build_exif_filter_menu
+        build_exif_filter_menu(self, btn)
 
     def _build_colour_filter_menu(self, btn: QToolButton) -> None:
-        from src.utils.runtime_helpers import DOMINANT_COLOR_SWATCHES
+        from src.ui.ribbon_menus_helper import build_colour_filter_menu
+        build_colour_filter_menu(self, btn)
 
-        menu = QMenu(btn)
-        menu.setFont(QFont("Segoe UI", 9))
-        self._find_color_actions: dict[str, QAction] = {}
-        for cid, clabel, chex, _cbit in DOMINANT_COLOR_SWATCHES:
-            pm = QPixmap(14, 14)
-            pm.fill(Qt.transparent)
-            p = QPainter(pm)
-            p.setRenderHint(QPainter.Antialiasing, True)
-            p.setPen(QPen(QColor(15, 23, 42, 90), 1.0))
-            p.setBrush(QColor(chex))
-            p.drawEllipse(1, 1, 12, 12)
-            p.end()
-            act = QAction(QIcon(pm), clabel, menu)
-            act.setCheckable(True)
-            act.triggered.connect(lambda _c=False, c=cid: self.find_color_filter_toggled.emit(c))
-            menu.addAction(act)
-            self._find_color_actions[cid] = act
-        menu.addSeparator()
-        act_clear = QAction("Clear colour filter", menu)
-        act_clear.triggered.connect(lambda: self.find_color_filter_toggled.emit("__clear__"))
-        menu.addAction(act_clear)
-        btn.setMenu(menu)
+    def set_best_shots_checked(self, active: bool) -> None:
+        if hasattr(self, "btn_find_best_shots"):
+            self.btn_find_best_shots.blockSignals(True)
+            self.btn_find_best_shots.setChecked(bool(active))
+            self.btn_find_best_shots.blockSignals(False)
 
     def set_find_favourites_checked(self, checked: bool) -> None:
         if hasattr(self, "btn_find_favourites"):
@@ -4411,34 +4298,8 @@ class RibbonToolbar(QWidget):
             act.setChecked(cid in active_colors)
 
     def _build_orientation_menu(self, btn: QToolButton) -> None:
-        menu = QMenu(btn)
-        menu.setFont(QFont("Segoe UI", 9))
-        grp = QActionGroup(menu)
-        grp.setExclusive(True)
-
-        act_all = menu.addAction("All orientations")
-        act_all.setCheckable(True)
-        act_all.setChecked(True)
-        grp.addAction(act_all)
-
-        act_landscape = menu.addAction("Landscape")
-        act_landscape.setCheckable(True)
-        grp.addAction(act_landscape)
-
-        act_portrait = menu.addAction("Portrait")
-        act_portrait.setCheckable(True)
-        grp.addAction(act_portrait)
-
-        self._orientation_menu_actions = {
-            "all": act_all,
-            "landscape": act_landscape,
-            "portrait": act_portrait,
-        }
-
-        act_all.triggered.connect(lambda: self._on_orientation_filter_selected("all", "All orientations"))
-        act_landscape.triggered.connect(lambda: self._on_orientation_filter_selected("landscape", "Landscape"))
-        act_portrait.triggered.connect(lambda: self._on_orientation_filter_selected("portrait", "Portrait"))
-        btn.setMenu(menu)
+        from src.ui.ribbon_menus_helper import build_orientation_menu
+        build_orientation_menu(self, btn)
 
     def _on_orientation_filter_selected(self, mode: str, label: str) -> None:
         self._current_orientation_filter = mode
@@ -6160,6 +6021,9 @@ class RibbonToolbar(QWidget):
 
     def set_active_mode(self, mode: Literal["grid", "viewer", "map", "batch_people", "people", "albums", "compare", "duplicates", "create_studio", "markup", "crop", "import"]) -> None:
         """Switches Ribbon context when entering/exiting Single Media Viewer, World Map, People, Compare, Duplicates, Batch People Tagging, Create Studio, Markup, or Crop."""
+        if mode == "viewer" and getattr(self, "_active_mode", None) == "viewer" and getattr(self, "_edit_tab_mode", None) == "viewer":
+            return
+        self._active_mode = mode
         self._set_gallery_layout_enabled(mode == "grid")
         tab_map = getattr(self, "tab_map", None)
         tab_batch = getattr(self, "tab_batch_people", None)
@@ -6578,11 +6442,12 @@ class RibbonToolbar(QWidget):
             pm_h.setDevicePixelRatio(2.0)
             self.btn_ribbon_help.setIcon(QIcon(pm_h))
         theme_mode = getattr(self, "_current_theme_mode", "dark" if is_dark else "wlpg_aero")
+        from src.ui.theme_tokens import get_theme_tokens
+
+        tok = get_theme_tokens(theme_mode)
         if hasattr(self, "btn_ribbon_theme_toggle"):
-            from src.ui.theme_tokens import get_theme_tokens
             from src.ui.wlpg_icons import make_contrast_circle_icon
 
-            tok = get_theme_tokens(theme_mode)
             self.btn_ribbon_theme_toggle.setStyleSheet(corner_qss)
             self.btn_ribbon_theme_toggle.setIcon(
                 make_contrast_circle_icon(
@@ -6591,6 +6456,10 @@ class RibbonToolbar(QWidget):
             )
             self._update_theme_toggle_tooltip(tok.name)
         if hasattr(self, "btn_ribbon_update_badge"):
+            from src.ui.wlpg_icons import make_update_badge_icon
+
+            self.btn_ribbon_update_badge.setIcon(make_update_badge_icon(tok.success, 12))
+            self.btn_ribbon_update_badge.setIconSize(QSize(12, 12))
             self.btn_ribbon_update_badge.setStyleSheet(build_update_badge_qss(theme_mode))
 
     def _update_theme_toggle_tooltip(self, theme_name: str | None = None) -> None:
@@ -6616,11 +6485,18 @@ class RibbonToolbar(QWidget):
         if btn is None:
             return
         if clean:
-            btn.setText(f"↑ v{clean}")
+            from src.ui.theme_tokens import get_theme_tokens
+            from src.ui.wlpg_icons import make_update_badge_icon
+
+            theme_mode = getattr(self, "_current_theme_mode", "wlpg_aero")
+            tok = get_theme_tokens(theme_mode)
+            btn.setText(f"Update available (v{clean})")
+            btn.setIcon(make_update_badge_icon(tok.success, 12))
+            btn.setIconSize(QSize(12, 12))
             btn.setToolTip(
                 f"Essentials Photo Gallery v{clean} is available — click to view details and update"
             )
-            btn.setStyleSheet(build_update_badge_qss(getattr(self, "_current_theme_mode", "wlpg_aero")))
+            btn.setStyleSheet(build_update_badge_qss(theme_mode))
             btn.setVisible(True)
         else:
             btn.setVisible(False)

@@ -2027,6 +2027,14 @@ class BatchPeopleView(QWidget):
         self._idle_coalesce_timer.setSingleShot(True)
         self._idle_coalesce_timer.timeout.connect(self._on_idle_coalesce_timeout)
 
+        # Incremental section renderer: mounts first 3 new sections synchronously, rest in batches of 2
+        self._section_render_gen: int = 0
+        self._pending_section_queue: list[tuple[int, tuple[Any, int | None, str, int, list[FaceCardRecord]]]] = []
+        self._section_render_timer = QTimer(self)
+        self._section_render_timer.setSingleShot(True)
+        self._section_render_timer.setInterval(10)
+        self._section_render_timer.timeout.connect(self._flush_next_section_batch)
+
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -2523,6 +2531,7 @@ class BatchPeopleView(QWidget):
         if getattr(self, "_current_view_mode", "suggestions") == mode:
             return
         self._current_view_mode = mode
+        self._cancel_pending_section_renders()
         if hasattr(self, "lbl_banner_text") and self.lbl_banner_text is not None:
             if mode == "outliers":
                 self.lbl_banner_text.setText(
@@ -3435,10 +3444,12 @@ class BatchPeopleView(QWidget):
 
         target_keys = [spec[0] for spec in section_specs]
         target_keys_set = set(target_keys)
+        # Reconcile existing sections in-place; mount first 3 new sections synchronously and enqueue the rest.
+        self._cancel_pending_section_renders()
+        cur_gen = self._section_render_gen
         v_scroll = self.scroll_area.verticalScrollBar().value() if hasattr(self, "scroll_area") else 0
         self.scroll_content.setUpdatesEnabled(False)
         try:
-            # Reconcile existing sections in-place: only remove sections whose suggestion list is now empty.
             for old_key in list(self._sections.keys()):
                 if old_key not in target_keys_set:
                     sec = self._sections.pop(old_key)
@@ -3446,48 +3457,26 @@ class BatchPeopleView(QWidget):
                     sec.cleanup()
 
             reconciled: dict[Any, _PersonGroupSectionWidget] = {}
-            for target_idx, (sec_key, pid, p_name, conf_cnt, records) in enumerate(section_specs):
+            new_mounted = 0
+            pending_new: list[tuple[int, tuple[Any, int | None, str, int, list[FaceCardRecord]]]] = []
+            for target_idx, spec in enumerate(section_specs):
+                sec_key, pid, p_name, conf_cnt, records = spec
                 sec = self._sections.get(sec_key)
                 if sec is not None:
                     sec.update_records(records, confirmed_count=conf_cnt, person_name=p_name)
                     if self.scroll_layout.indexOf(sec) != target_idx:
                         self.scroll_layout.removeWidget(sec)
                         self.scroll_layout.insertWidget(target_idx, sec)
+                    reconciled[sec_key] = sec
+                elif new_mounted < 3:
+                    reconciled[sec_key] = self._mount_new_section(target_idx, spec)
+                    new_mounted += 1
                 else:
-                    sec = _PersonGroupSectionWidget(
-                        person_id=pid,
-                        person_name=p_name,
-                        confirmed_count=conf_cnt,
-                        records=records,
-                        thumb_repo=self.thumb_repo,
-                        pixmap_cache=self.pixmap_cache,
-                        parent=self.scroll_content,
-                        owner_view=self,
-                    )
-                    if pid is None:
-                        sec.name_cluster_requested.connect(self._on_section_name_cluster)
-                    else:
-                        sec.rename_merge_requested.connect(self._on_rename_merge_person)
-                        sec.view_person_photos_requested.connect(self.view_person_photos_requested.emit)
-                    sec.confirm_all_requested.connect(self._on_section_confirm_all)
-                    sec.confirm_faces_requested.connect(self._on_section_confirm_faces)
-                    sec.reject_faces_requested.connect(self._on_section_reject_faces)
-                    sec.not_a_face_requested.connect(self._on_section_not_a_face)
-                    sec.ignore_faces_requested.connect(self._on_section_ignore_faces)
-                    sec.tag_as_requested.connect(self._on_section_tag_as)
-                    sec.open_media_requested.connect(self._on_section_open_media_sender)
-                    sec.preview_requested.connect(self._open_quick_preview_sender)
-                    sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
-                    sec.list_view.selectionModel().selectionChanged.connect(self._on_section_selection_changed)
-                    sec._theme_name = getattr(self, "_theme_name", None)
-                    sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
-                    sec.set_card_size(*self._card_metrics())
-                    self.scroll_layout.insertWidget(target_idx, sec)
-                    sec.show()
-                reconciled[sec_key] = sec
+                    pending_new.append((target_idx, spec))
 
             self._sections = reconciled
             self._sections_filtered_at_build = self._filter_person_id
+            self._pending_section_queue = pending_new
 
             self._update_empty_state_label()
             self._update_filter_banner(
@@ -3495,8 +3484,82 @@ class BatchPeopleView(QWidget):
             )
         finally:
             self.scroll_content.setUpdatesEnabled(True)
+        if pending_new and self._section_render_gen == cur_gen:
+            self._section_render_timer.start()
         if v_scroll > 0 and hasattr(self, "scroll_area"):
             self.scroll_area.verticalScrollBar().setValue(v_scroll)
+
+    def _cancel_pending_section_renders(self) -> None:
+        self._section_render_gen = getattr(self, "_section_render_gen", 0) + 1
+        timer = getattr(self, "_section_render_timer", None)
+        if timer is not None:
+            timer.stop()
+        self._pending_section_queue = []
+
+    def _mount_new_section(
+        self, target_idx: int, spec: tuple[Any, int | None, str, int, list[FaceCardRecord]]
+    ) -> _PersonGroupSectionWidget:
+        _sec_key, pid, p_name, conf_cnt, records = spec
+        sec = _PersonGroupSectionWidget(
+            person_id=pid,
+            person_name=p_name,
+            confirmed_count=conf_cnt,
+            records=records,
+            thumb_repo=self.thumb_repo,
+            pixmap_cache=self.pixmap_cache,
+            parent=self.scroll_content,
+            owner_view=self,
+        )
+        if pid is None:
+            sec.name_cluster_requested.connect(self._on_section_name_cluster)
+        else:
+            sec.rename_merge_requested.connect(self._on_rename_merge_person)
+            sec.view_person_photos_requested.connect(self.view_person_photos_requested.emit)
+        sec.confirm_all_requested.connect(self._on_section_confirm_all)
+        sec.confirm_faces_requested.connect(self._on_section_confirm_faces)
+        sec.reject_faces_requested.connect(self._on_section_reject_faces)
+        sec.not_a_face_requested.connect(self._on_section_not_a_face)
+        sec.ignore_faces_requested.connect(self._on_section_ignore_faces)
+        sec.tag_as_requested.connect(self._on_section_tag_as)
+        sec.open_media_requested.connect(self._on_section_open_media_sender)
+        sec.preview_requested.connect(self._open_quick_preview_sender)
+        sec.delegate.missing_thumb_requested.connect(self._queue_missing_thumb_backfill)
+        sec.list_view.selectionModel().selectionChanged.connect(self._on_section_selection_changed)
+        sec._theme_name = getattr(self, "_theme_name", None)
+        sec.set_dark_mode(bool(getattr(self, "_is_dark", False)))
+        sec.set_card_size(*self._card_metrics())
+        insert_pos = min(target_idx, self.scroll_layout.count())
+        self.scroll_layout.insertWidget(insert_pos, sec)
+        sec.show()
+        return sec
+
+    def _flush_next_section_batch(self, gen: int | None = None) -> None:
+        if gen is not None and gen != self._section_render_gen:
+            return
+        if not self._pending_section_queue:
+            return
+        batch = self._pending_section_queue[:2]
+        self._pending_section_queue = self._pending_section_queue[2:]
+        self.scroll_content.setUpdatesEnabled(False)
+        try:
+            for target_idx, spec in batch:
+                sec_key = spec[0]
+                if sec_key in self._sections:
+                    continue
+                self._sections[sec_key] = self._mount_new_section(target_idx, spec)
+            self._update_empty_state_label()
+        finally:
+            self.scroll_content.setUpdatesEnabled(True)
+        if self._pending_section_queue:
+            self._section_render_timer.start()
+
+    def hideEvent(self, event: Any) -> None:
+        self._cancel_pending_section_renders()
+        super().hideEvent(event)
+
+    def closeEvent(self, event: Any) -> None:
+        self._cancel_pending_section_renders()
+        super().closeEvent(event)
 
     def _queue_missing_thumb_backfill(self, rec: FaceCardRecord) -> None:
         """Queues a visible FaceCardRecord missing its cached face_thumbnails WebP for async crop generation."""

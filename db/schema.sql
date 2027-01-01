@@ -496,5 +496,6 @@ CREATE TABLE IF NOT EXISTS media_signatures (
     sharpness       REAL    NOT NULL DEFAULT 0.0,
     lab_haar        BLOB,                                               -- 24-byte 4x2x3 spatial CIE LAB signature
     color_mask      INTEGER NOT NULL DEFAULT 0,
-    doc_screen_score REAL   NOT NULL DEFAULT -1.0
+    doc_screen_score REAL   NOT NULL DEFAULT -1.0,
+    face_sharpness  REAL
 );

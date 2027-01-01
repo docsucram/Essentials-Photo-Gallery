@@ -618,7 +618,8 @@ class ImportDestinationPanel(QFrame):
         self.txt_folder_custom = QLineEdit(self.folder_custom_row)
         self.txt_folder_custom.setPlaceholderText("{YY}_{MM} or {YYYY}/{YYYY}-{MM}-{DD}{_event}")
         self.txt_folder_custom.setToolTip("Tokens: {YYYY} {YY} {MM} {DD} {MMM} {MMMM} {event} {_event} {location} {event_or_location} {camera}")
-        self.txt_folder_custom.textChanged.connect(lambda _t: self.options_changed.emit())
+        self.txt_folder_custom.setText(self._load_str_setting("import/custom_folder_template_text", ""))
+        self.txt_folder_custom.textChanged.connect(self._on_folder_custom_changed)
         fcr_lay.addWidget(self.txt_folder_custom, 1)
         self.btn_save_folder_tpl = QPushButton("Save", self.folder_custom_row)
         self.btn_save_folder_tpl.setToolTip("Save custom folder template as a preset")
@@ -650,7 +651,8 @@ class ImportDestinationPanel(QFrame):
         self.txt_file_custom = QLineEdit(self.file_custom_row)
         self.txt_file_custom.setPlaceholderText("{YYYY}-{MM}-{DD}_{seq}")
         self.txt_file_custom.setToolTip("Tokens: {YYYY} {YY} {MM} {DD} {MMM} {MMMM} {HH} {mm} {ss} {event} {orig} {seq}")
-        self.txt_file_custom.textChanged.connect(lambda _t: self.options_changed.emit())
+        self.txt_file_custom.setText(self._load_str_setting("import/custom_filename_template_text", ""))
+        self.txt_file_custom.textChanged.connect(self._on_file_custom_changed)
         flr_lay.addWidget(self.txt_file_custom, 1)
         self.btn_save_file_tpl = QPushButton("Save", self.file_custom_row)
         self.btn_save_file_tpl.setToolTip("Save custom filename template as a preset")
@@ -930,6 +932,12 @@ class ImportDestinationPanel(QFrame):
         self._refresh_path_labels()
         self._custom_folder_templates = self._load_custom_templates("import/custom_folder_templates")
         self._custom_filename_templates = self._load_custom_templates("import/custom_filename_templates")
+        self.txt_folder_custom.blockSignals(True)
+        self.txt_folder_custom.setText(self._load_str_setting("import/custom_folder_template_text", ""))
+        self.txt_folder_custom.blockSignals(False)
+        self.txt_file_custom.blockSignals(True)
+        self.txt_file_custom.setText(self._load_str_setting("import/custom_filename_template_text", ""))
+        self.txt_file_custom.blockSignals(False)
         self._rebuild_folder_template_combo(select_key=self._load_str_setting("import/folder_template", "ym"))
         self._rebuild_filename_template_combo(select_key=self._load_str_setting("import/filename_template", "original"))
         default_move = self._load_bool_setting("import/delete_after_import", False)
@@ -1348,16 +1356,22 @@ class ImportDestinationPanel(QFrame):
     def _on_folder_tpl_changed(self) -> None:
         data = str(self.cmb_folder_tpl.currentData() or "ym")
         self._sync_folder_tpl_controls()
-        if data != "custom":
-            self._save_str_setting("import/folder_template", data)
+        self._save_str_setting("import/folder_template", data)
+        self.options_changed.emit()
+
+    def _on_folder_custom_changed(self, text: str) -> None:
+        self._save_str_setting("import/custom_folder_template_text", text.strip())
         self.options_changed.emit()
 
     def _on_file_tpl_changed(self) -> None:
         data = str(self.cmb_file_tpl.currentData() or "original")
         self._sync_file_tpl_controls()
-        if data != "custom":
-            self._save_str_setting("import/filename_template", data)
+        self._save_str_setting("import/filename_template", data)
         self._refresh_drawer_headers()
+        self.options_changed.emit()
+
+    def _on_file_custom_changed(self, text: str) -> None:
+        self._save_str_setting("import/custom_filename_template_text", text.strip())
         self.options_changed.emit()
 
     def _on_transfer_mode_changed(self) -> None:

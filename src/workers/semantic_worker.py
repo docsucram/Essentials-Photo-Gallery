@@ -1,11 +1,15 @@
 """
 Background Semantic Embedding Index Worker for MobileCLIP2-S2 ONNX Add-on.
 
-Strictly reads cached WebP thumbnails from `thumbnails.db` (never reads original
-full-res files on disk or triggers cloud OneDrive placeholder downloads).
+Prioritizes already-cached WebP thumbnails from `thumbnails.db` (zero disk I/O),
+then falls back to local non-cloud-only un-thumbnailed still photos via the shared
+384px thumbnail decode path (persisting both WebP thumbnail and visual signature).
+Strictly guarded by `is_cloud_only_stat()`, `volume_offline = 0`, `scan_semantic = 1`,
+and `monitor_mode != 'excluded'`.
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 from typing import Any, Sequence
@@ -42,6 +46,7 @@ class SemanticIndexWorker(QRunnable):
         is_paused_cb: Any | None = None,
         batch_size: int = 32,
         model_ver: str | None = None,
+        item_sleep_sec: float = 0.015,
     ) -> None:
         super().__init__()
         self.setAutoDelete(False)
@@ -55,10 +60,19 @@ class SemanticIndexWorker(QRunnable):
         self.is_paused_cb = is_paused_cb
         self.batch_size = max(4, int(batch_size))
         self.model_ver = str(model_ver) if model_ver else ""
+        self.item_sleep_sec = max(0.0, float(item_sleep_sec))
         self.signals = SemanticIndexWorkerSignals()
 
     @Slot()
     def run(self) -> None:
+        cur_thread = QThread.currentThread()
+        prev_priority = None
+        if cur_thread is not None:
+            try:
+                prev_priority = cur_thread.priority()
+                cur_thread.setPriority(QThread.Priority.LowPriority)
+            except Exception:
+                prev_priority = None
         active_id = (
             self.semantic_engine.active_model_id()
             if hasattr(self.semantic_engine, "active_model_id")
@@ -94,50 +108,130 @@ class SemanticIndexWorker(QRunnable):
                 )
             if self.cancel_flag.is_set:
                 return
+            cconn = self.db_engine.catalog_conn()
             if self.candidates is None:
-                rows = self.db_engine.catalog_conn().execute(
+                rows = cconn.execute(
                     """
-                    SELECT m.id, m.mtime
+                    SELECT m.id, m.mtime, f.path, m.filename, COALESCE(m.orientation, 1)
                     FROM media m
                     JOIN folders f ON f.id = m.folder_id
                     WHERE m.is_video = 0
                       AND m.is_missing = 0
+                      AND COALESCE(f.volume_offline, 0) = 0
                       AND COALESCE(f.scan_semantic, 1) = 1
                       AND COALESCE(f.monitor_mode, 'always') != 'excluded'
                     ORDER BY m.date_taken DESC, m.id DESC;
                     """
                 ).fetchall()
-                candidates = [(int(r[0]), int(r[1])) for r in rows]
+                candidate_items: list[tuple[int, int, str, int]] = [
+                    (
+                        int(r[0]),
+                        int(r[1]),
+                        os.path.join(str(r[2]), str(r[3])) if r[2] and r[3] else "",
+                        int(r[4] or 1),
+                    )
+                    for r in rows
+                ]
             else:
-                candidates = self.candidates
+                meta_by_id: dict[int, tuple[str, int]] = {}
+                cand_ids = [m for m, _ in self.candidates]
+                for i in range(0, len(cand_ids), 900):
+                    chunk_ids = cand_ids[i : i + 900]
+                    ph = ",".join("?" for _ in chunk_ids)
+                    meta_rows = cconn.execute(
+                        f"""
+                        SELECT m.id, f.path, m.filename, COALESCE(m.orientation, 1)
+                        FROM media m
+                        JOIN folders f ON f.id = m.folder_id
+                        WHERE m.id IN ({ph})
+                          AND COALESCE(f.volume_offline, 0) = 0
+                          AND COALESCE(f.scan_semantic, 1) = 1
+                          AND COALESCE(f.monitor_mode, 'always') != 'excluded';
+                        """,
+                        chunk_ids,
+                    ).fetchall()
+                    for mid_r, fpath_r, fname_r, orient_r in meta_rows:
+                        if fpath_r and fname_r:
+                            meta_by_id[int(mid_r)] = (
+                                os.path.join(str(fpath_r), str(fname_r)),
+                                int(orient_r or 1),
+                            )
+                candidate_items = [
+                    (m, mt, meta_by_id[m][0], meta_by_id[m][1])
+                    for m, mt in self.candidates
+                    if m in meta_by_id
+                ]
 
             existing = self.semantic_repo.get_indexed_mtimes(
-                [m for m, _ in candidates], model_ver=eff_ver
+                [item[0] for item in candidate_items], model_ver=eff_ver
             )
-            todo = [(m, mt) for m, mt in candidates if existing.get(m) != mt]
-            total = len(todo)
-            indexed_now = 0
+            todo = [item for item in candidate_items if existing.get(item[0]) != item[1]]
 
+            # Prioritize already-cached thumbnails first (zero disk I/O), then local un-thumbnailed files
+            cached_ids: set[int] = set()
+            if todo:
+                tconn = self.db_engine.thumbnails_conn()
+                todo_ids = [item[0] for item in todo]
+                for i in range(0, len(todo_ids), 900):
+                    chunk_ids = todo_ids[i : i + 900]
+                    ph = ",".join("?" for _ in chunk_ids)
+                    c_rows = tconn.execute(
+                        f"SELECT media_id FROM thumbnails WHERE media_id IN ({ph}) AND webp_blob IS NOT NULL;",
+                        chunk_ids,
+                    ).fetchall()
+                    for (mid_r,) in c_rows:
+                        cached_ids.add(int(mid_r))
+            ordered_todo = (
+                [item for item in todo if item[0] in cached_ids]
+                + [item for item in todo if item[0] not in cached_ids]
+            )
+            total = len(ordered_todo)
+            indexed_now = 0
+            if total > 0:
+                self.signals.progress.emit(0, total, f"Indexing semantic subjects (0/{total})...")
+
+            decode_fn: Any = None
             for start in range(0, total, self.batch_size):
                 if self.cancel_flag.is_set:
                     break
                 if self.is_paused_cb is not None and self.is_paused_cb():
                     break
 
-                chunk = todo[start : start + self.batch_size]
-                blobs = thumb_repo.get_webp_blobs_batch([m for m, _ in chunk])
+                chunk = ordered_todo[start : start + self.batch_size]
+                blobs = thumb_repo.get_webp_blobs_batch([item[0] for item in chunk])
                 to_upsert: list[tuple[int, int, str, Any]] = []
-                for mid, mtime in chunk:
+                for mid, mtime, full_path, orient in chunk:
                     if self.cancel_flag.is_set:
                         break
+                    if self.is_paused_cb is not None and self.is_paused_cb():
+                        break
                     blob = blobs.get(mid)
+                    if not blob and full_path:
+                        if decode_fn is None:
+                            from src.workers.scanner_thumb_worker import (
+                                decode_local_still_thumbnail_and_cache,
+                            )
+                            decode_fn = decode_local_still_thumbnail_and_cache
+                        dec_res = decode_fn(
+                            self.db_engine,
+                            thumb_repo,
+                            mid,
+                            full_path,
+                            mtime,
+                            orientation=orient,
+                            persist_signature=True,
+                            upsert_signature=True,
+                        )
+                        if dec_res is not None:
+                            blob = dec_res[0]
                     if not blob:
                         continue
                     vec = self.semantic_engine.encode_image_bytes(blob)
                     if vec is not None:
                         to_upsert.append((mid, mtime, eff_ver, vec))
                         indexed_now += 1
-                    time.sleep(0.012)
+                    if self.item_sleep_sec > 0.0 and not self.cancel_flag.is_set:
+                        time.sleep(self.item_sleep_sec)
                 if to_upsert:
                     self.semantic_repo.upsert_vectors_batch(to_upsert)
                 done = min(total, start + len(chunk))
@@ -151,6 +245,16 @@ class SemanticIndexWorker(QRunnable):
             except RuntimeError:
                 pass
         finally:
+            if prev_priority is not None and cur_thread is not None:
+                try:
+                    restore_prio = (
+                        QThread.Priority.NormalPriority
+                        if prev_priority == QThread.Priority.InheritPriority
+                        else prev_priority
+                    )
+                    cur_thread.setPriority(restore_prio)
+                except Exception:
+                    pass
             if threading.current_thread() is not threading.main_thread():
                 self.db_engine.close_thread_connections()
 

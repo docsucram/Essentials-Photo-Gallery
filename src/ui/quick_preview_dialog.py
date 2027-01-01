@@ -6,6 +6,7 @@ P flag toggle, Enter to open full Single View, and Space/Esc or backdrop click t
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import math
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from PySide6.QtCore import (
     QPropertyAnimation,
     QRect,
     QRectF,
+    QRunnable,
     Qt,
     QTimer,
     Signal,
@@ -26,6 +28,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QImage,
     QImageReader,
     QKeyEvent,
     QPainter,
@@ -244,6 +247,9 @@ class QuickPreviewDialog(QDialog):
     favourite_requested = Signal(int)      # media_id
     navigate_requested = Signal(int)       # -1 or +1
     delete_requested = Signal(int)         # media_id
+    closed = Signal()
+
+    _PREVIEW_LRU_CAPACITY = 5
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -270,6 +276,10 @@ class QuickPreviewDialog(QDialog):
         self._image_rect: QRect = QRect()
         self._play_badge_rect: QRect = QRect()
         self._app_filter_installed: bool = False
+        self._decode_gen: int = 0
+        self._preview_lru: OrderedDict[int, QPixmap] = OrderedDict()
+        self._inflight_decodes: set[QRunnable] = set()
+        self._prefetch_inflight_ids: set[int] = set()
 
         # Borderless image canvas
         self.lbl_image = QLabel(self)
@@ -469,7 +479,22 @@ class QuickPreviewDialog(QDialog):
         self._is_offline_preview = is_offline
         if hasattr(self, "lbl_offline_badge"):
             self.lbl_offline_badge.setVisible(is_offline)
-        pix = self._load_preview_pixmap(path_obj, fallback_pixmap, is_video=self._is_video)
+
+        self._decode_gen += 1
+        req_gen = self._decode_gen
+        req_mid = int(media_id)
+
+        cached = self._preview_lru.get(req_mid)
+        if cached is not None and not cached.isNull():
+            self._preview_lru.move_to_end(req_mid)
+            pix = cached
+        elif fallback_pixmap is not None and not fallback_pixmap.isNull():
+            pix = fallback_pixmap
+        elif self._is_video:
+            pix = self._make_video_placeholder_pixmap()
+        else:
+            pix = QPixmap()
+
         self._current_pixmap = pix
         self._position_floating_overlays()
         self._update_scaled_pixmap()
@@ -478,6 +503,89 @@ class QuickPreviewDialog(QDialog):
         self.raise_()
         self.activateWindow()
         self.setFocus()
+
+        if (cached is None or cached.isNull()) and not is_offline and not is_cloud_only_file(path_obj):
+            self._schedule_async_decode(req_gen, req_mid, path_obj, is_video=self._is_video)
+
+    def _store_lru_pixmap(self, media_id: int, pm: QPixmap) -> None:
+        if pm.isNull():
+            return
+        mid = int(media_id)
+        self._preview_lru[mid] = pm
+        self._preview_lru.move_to_end(mid)
+        while len(self._preview_lru) > self._PREVIEW_LRU_CAPACITY:
+            self._preview_lru.popitem(last=False)
+
+    def _schedule_async_decode(
+        self, gen: int, media_id: int, path_obj: Path, *, is_video: bool
+    ) -> None:
+        from src.ui.quick_preview_async_helper import start_quick_preview_decode
+
+        max_dim = max(2048, self.width(), self.height())
+        start_quick_preview_decode(
+            self,
+            self._inflight_decodes,
+            gen,
+            media_id,
+            path_obj,
+            is_video=is_video,
+            max_dim=max_dim,
+            is_stale_cb=lambda g: g != self._decode_gen,
+            on_ready=self._on_preview_decoded,
+            priority=1,
+        )
+
+    def _on_preview_decoded(self, gen: int, media_id: int, qimg: QImage, dur_sec: float) -> None:
+        if qimg.isNull():
+            return
+        if gen != self._decode_gen:
+            return
+        pm = QPixmap.fromImage(qimg)
+        if pm.isNull():
+            return
+        self._store_lru_pixmap(media_id, pm)
+        if self._current_media_id != int(media_id):
+            return
+        if dur_sec > 0 and self._duration_sec is None:
+            self._duration_sec = float(dur_sec)
+        self._current_pixmap = pm
+        self._update_scaled_pixmap()
+
+    def prefetch_neighbors(self, items: list[tuple[int, Path, bool]]) -> None:
+        """Prefetches adjacent preview images off-thread into the tiny session LRU cache."""
+        if not items or not self.isVisible():
+            return
+        from src.ui.quick_preview_async_helper import start_quick_preview_decode
+
+        max_dim = max(2048, self.width(), self.height())
+        for raw_mid, path_obj, is_vid in items:
+            mid = int(raw_mid)
+            if mid in self._preview_lru or mid in self._prefetch_inflight_ids:
+                continue
+            if not path_obj.is_file() or is_cloud_only_file(path_obj):
+                continue
+            self._prefetch_inflight_ids.add(mid)
+            start_quick_preview_decode(
+                self,
+                self._inflight_decodes,
+                -1,
+                mid,
+                path_obj,
+                is_video=bool(is_vid),
+                max_dim=max_dim,
+                is_stale_cb=lambda _g: not self.isVisible(),
+                on_ready=self._on_neighbor_prefetched,
+                priority=-1,
+            )
+
+    def _on_neighbor_prefetched(self, _gen: int, media_id: int, qimg: QImage, _dur_sec: float) -> None:
+        mid = int(media_id)
+        self._prefetch_inflight_ids.discard(mid)
+        if not self.isVisible() or qimg.isNull():
+            return
+        pm = QPixmap.fromImage(qimg)
+        if not pm.isNull():
+            self._store_lru_pixmap(mid, pm)
 
     def _extract_video_preview_pixmap(self, path: Path) -> QPixmap:
         """Extract a representative preview frame from a local video file."""
@@ -727,11 +835,15 @@ class QuickPreviewDialog(QDialog):
         self.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
 
     def hideEvent(self, event) -> None:
+        self._decode_gen += 1
+        self._preview_lru.clear()
+        self._prefetch_inflight_ids.clear()
         app = QApplication.instance()
         if app is not None and self._app_filter_installed:
             app.removeEventFilter(self)
             self._app_filter_installed = False
         super().hideEvent(event)
+        self.closed.emit()
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:
         if self.isVisible() and event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):

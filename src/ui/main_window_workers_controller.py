@@ -549,12 +549,54 @@ def _on_semantic_addon_updated(self) -> None:
     self._refresh_subjects_nav_counts()
 
 
+def stop_semantic_worker(self) -> None:
+    """Cancel any active or deferred Visual Search indexing worker cleanly."""
+    self._deferred_semantic_start = False
+    self._pending_semantic_after_face = False
+    flag = getattr(self, "_semantic_cancel", None)
+    if flag is not None:
+        try:
+            flag.set()
+        except Exception:
+            pass
+    self._active_semantic_worker = None
+    self._semantic_status_text = "Semantic AI: Idle"
+    if hasattr(self, "_update_worker_monitor"):
+        try:
+            self._update_worker_monitor()
+        except Exception:
+            pass
+    if hasattr(self, "_refresh_subjects_nav_counts"):
+        try:
+            self._refresh_subjects_nav_counts()
+        except Exception:
+            pass
+
+
 def _start_semantic_worker(self, *, force: bool = False) -> None:
     """Launch background MobileCLIP-S1 semantic indexing from cached thumbnails.db BLOBs."""
     if getattr(self, "_is_shutting_down", False):
         return
     if getattr(self, "_workers_paused", False) and not force:
         return
+    try:
+        from src.core.semantic_engine import is_semantic_enabled
+
+        if not is_semantic_enabled():
+            self._deferred_semantic_start = False
+            if force:
+                self.show_status_message(
+                    "Visual Search & Subjects is disabled — enable it in Options → Add-ons.",
+                    5000,
+                )
+            return
+    except Exception:
+        pass
+    if not force and getattr(self, "_face_worker", None) is not None:
+        self._deferred_semantic_start = True
+        return
+    if force:
+        self._deferred_semantic_start = False
     if (
         getattr(self, "semantic_repo", None) is None
         or getattr(self, "semantic_engine", None) is None
@@ -616,12 +658,27 @@ def _start_semantic_worker(self, *, force: bool = False) -> None:
                 f"✓ Semantic AI indexed {indexed_now:,} photo(s) ({total_indexed:,} total).",
                 4000,
             )
+        if (
+            getattr(self, "_deferred_face_start", False)
+            and not getattr(self, "_workers_paused", False)
+            and hasattr(self, "start_face_detection")
+        ):
+            self._deferred_face_start = False
+            QTimer.singleShot(250, self.start_face_detection)
 
     def _on_sem_error(_err: str) -> None:
         if getattr(self, "_active_semantic_worker", None) is worker:
             self._active_semantic_worker = None
             self._semantic_status_text = "Semantic AI: Idle"
             self._update_worker_monitor()
+        if (
+            getattr(self, "_deferred_face_start", False)
+            and not getattr(self, "_is_shutting_down", False)
+            and not getattr(self, "_workers_paused", False)
+            and hasattr(self, "start_face_detection")
+        ):
+            self._deferred_face_start = False
+            QTimer.singleShot(250, self.start_face_detection)
 
     worker.signals.progress.connect(_on_sem_prog, Qt.ConnectionType.QueuedConnection)
     worker.signals.finished_stats.connect(_on_sem_finished, Qt.ConnectionType.QueuedConnection)
@@ -636,6 +693,7 @@ def _start_semantic_worker(self, *, force: bool = False) -> None:
         lambda *_args, w=worker: self._release_pool_worker(w),
         Qt.ConnectionType.QueuedConnection,
     )
+    self._update_worker_monitor()
     QThreadPool.globalInstance().start(worker)
 
 
@@ -662,6 +720,7 @@ def _start_signature_backfill_worker(self) -> None:
 
     flag = threading.Event()
     self._sig_backfill_cancel = flag
+    self._sig_backfill_status_text = "Visual Signatures: Starting..."
     worker = SignatureBackfillWorker(
         engine=self.engine,
         cancel_flag=flag,
@@ -703,6 +762,7 @@ def _start_signature_backfill_worker(self) -> None:
         lambda *_args, w=worker: self._release_pool_worker(w),
         Qt.ConnectionType.QueuedConnection,
     )
+    self._update_worker_monitor()
     QThreadPool.globalInstance().start(worker)
 
 
@@ -1261,6 +1321,9 @@ def _update_worker_monitor(self, *, refresh_dirty: bool = False) -> None:
     elif (getattr(self, "_active_focal35_backfill_worker", None) is not None) and ("Idle" not in f35_summary):
         summary_text = f"Focal 35mm: {f35_summary}"
         state_kind = "active"
+    elif (getattr(self, "_active_sig_backfill_worker", None) is not None) and ("Idle" not in sig_summary):
+        summary_text = f"Visual Signatures: {sig_summary}"
+        state_kind = "active"
     else:
         summary_text = "No background tasks"
         state_kind = "idle"
@@ -1314,18 +1377,105 @@ def _build_worker_details_menu(self) -> tuple[QMenu, dict[str, QAction]]:
     act_ocr = menu.addAction(f"📝 OCR Indexing: {ocr_state_label} (Options...)")
     act_ocr.triggered.connect(lambda: self._open_settings_dialog(initial_tab="addons"))
 
+    # Visual Search (AI) row — zero heavy imports / zero slow DB scans on menu open
+    sem_active = getattr(self, "_active_semantic_worker", None) is not None
+    sem_waiting = bool(
+        getattr(self, "_deferred_semantic_start", False)
+        or getattr(self, "_pending_semantic_after_face", False)
+    ) and not sem_active
+    sem_raw = getattr(self, "_semantic_status_text", "Semantic AI: Idle").removeprefix("Semantic AI: ")
+    if sem_active:
+        sem_state_label = f"Running ({sem_raw})" if sem_raw and sem_raw != "Idle" else "Running"
+    else:
+        sem_installed = bool(getattr(self, "_semantic_installed_cached", False))
+        if not sem_installed:
+            try:
+                from pathlib import Path
+                from src.utils.paths import get_app_data_dir
+
+                models_dir = Path(get_app_data_dir()) / "models"
+                sem_installed = any(models_dir.glob("*/*.onnx")) if models_dir.is_dir() else False
+            except Exception:
+                sem_installed = False
+        try:
+            from src.core.semantic_engine import is_semantic_enabled
+
+            sem_enabled = is_semantic_enabled()
+        except Exception:
+            sem_enabled = True
+        if sem_installed and not sem_enabled:
+            sem_state_label = "Disabled"
+        elif sem_waiting:
+            sem_state_label = "Waiting (after Face Detection)"
+        elif getattr(self, "_workers_paused", False):
+            sem_state_label = "Paused"
+        elif sem_raw and sem_raw != "Idle":
+            sem_state_label = sem_raw
+        else:
+            sem_state_label = "Idle" if sem_installed else "Not installed"
+    act_semantic = menu.addAction(f"🧠 Visual Search (AI): {sem_state_label} (Options...)")
+    if sem_state_label == "Idle":
+        act_semantic.setToolTip("Indexes photos for semantic search automatically when idle")
+    elif sem_state_label == "Disabled":
+        act_semantic.setToolTip("Visual Search & Subjects is installed but disabled in Options → Add-ons")
+    elif sem_state_label == "Waiting (after Face Detection)":
+        act_semantic.setToolTip("Waits until Face Detection finishes to keep your laptop responsive")
+    act_semantic.triggered.connect(lambda: self._open_settings_dialog(initial_tab="addons"))
+
+    # Visual Signatures backfill row
+    sig_active = getattr(self, "_active_sig_backfill_worker", None) is not None
+    sig_raw = getattr(self, "_sig_backfill_status_text", "Visual Signatures: Idle").removeprefix(
+        "Visual Signatures: "
+    )
+    if sig_active:
+        sig_state_label = f"Running ({sig_raw})" if sig_raw and sig_raw != "Idle" else "Running"
+    elif getattr(self, "_workers_paused", False):
+        sig_state_label = "Paused"
+    else:
+        sig_state_label = "Idle"
+    act_sig = menu.addAction(f"🔎 Visual Signatures: {sig_state_label}")
+    act_sig.setToolTip("Indexes visual signatures for local photos automatically when idle")
+    act_sig.setEnabled(False)
+
+    # Dynamic active ExifTool / Add-on Download rows (hidden when idle)
+    act_exiftool = None
+    if getattr(self, "_exiftool_backfill_worker", None) is not None:
+        et_raw = str(getattr(self, "_exiftool_status_text", "") or "Running").removeprefix("ExifTool: ")
+        act_exiftool = menu.addAction(f"🏷 ExifTool Backfill: {et_raw}")
+        act_exiftool.setEnabled(False)
+
+    act_addon_dl = None
+    has_sem_dl = getattr(self, "_semantic_dl_thread", None) is not None
+    has_addon_dl = any(
+        t is not None for t in (getattr(self, "_addon_dl_threads", None) or {}).values()
+    )
+    if has_sem_dl or has_addon_dl:
+        dl_txt = str(getattr(self, "_addon_dl_status_text", "") or "").strip()
+        if not dl_txt and has_sem_dl:
+            dl_txt = sem_raw if sem_raw != "Idle" else "Downloading Visual Search (AI)..."
+        act_addon_dl = menu.addAction(f"⬇ Add-on Download: {dl_txt or 'Downloading...'}")
+        act_addon_dl.setEnabled(False)
+
     try:
         dirty_count = self.catalog_repo.count_dirty_media()
     except Exception:
         dirty_count = 0
     is_write_paused = self.xmp_daemon.is_paused()
     if is_write_paused:
-        sync_info = f"Off (Catalog-only mode - {dirty_count:,} pending)" if dirty_count > 0 else "Off (Catalog-only mode)"
+        sync_info = "Off (Catalog-only mode)"
+        sync_tooltip = (
+            f"{dirty_count:,} catalog edit(s) would sync if Write to files is enabled"
+            if dirty_count > 0
+            else "Edits are saved to the catalog database only"
+        )
     elif dirty_count > 0:
         sync_info = f"Writing changes ({dirty_count:,} pending)"
+        sync_tooltip = f"{dirty_count:,} pending metadata edit(s) queued to write to files"
     else:
         sync_info = "Up to date"
+        sync_tooltip = "All metadata edits are synced to files"
     act_sync = menu.addAction(f"💾 Write to files: {sync_info} (Options...)")
+    act_sync.setToolTip(sync_tooltip)
     act_sync.triggered.connect(lambda: self._open_settings_dialog(initial_tab="general"))
 
     menu.addSeparator()
@@ -1346,10 +1496,16 @@ def _build_worker_details_menu(self) -> tuple[QMenu, dict[str, QAction]]:
         "scan": act_scan,
         "face": act_face,
         "ocr": act_ocr,
+        "semantic": act_semantic,
+        "signatures": act_sig,
         "write": act_sync,
         "toggle_write": act_toggle_wb,
         "toggle_all": act_toggle,
     }
+    if act_exiftool is not None:
+        actions["exiftool"] = act_exiftool
+    if act_addon_dl is not None:
+        actions["addon_download"] = act_addon_dl
     self._last_worker_menu = menu
     self._last_worker_menu_actions = actions
     return menu, actions
@@ -1504,6 +1660,77 @@ def _schedule_startup_integrity_check(self) -> None:
             )
             if ans == QMessageBox.Yes:
                 self.rebuild_thumbnail_cache()
+
+    sig.done.connect(_on_done, Qt.ConnectionType.QueuedConnection)
+    QThreadPool.globalInstance().start(worker)
+
+
+def run_deduplicate_media_people_async(mw: Any) -> None:
+    """Offload phantom/duplicate person-tag cleanup onto a background QRunnable."""
+    if getattr(mw, "_is_shutting_down", False):
+        return
+    if getattr(mw, "_dedup_media_people_running", False):
+        return
+    repo = getattr(mw, "catalog_repo", None)
+    if repo is None:
+        return
+    engine = getattr(mw, "engine", None) or getattr(repo, "engine", None)
+
+    class _DedupPeopleSignals(QObject):
+        done = Signal()
+
+    class _DedupPeopleWorker(QRunnable):
+        def __init__(self, target_repo: Any, target_engine: Any, win: Any, sig: _DedupPeopleSignals) -> None:
+            super().__init__()
+            self.setAutoDelete(False)
+            self._repo = target_repo
+            self._engine = target_engine
+            self._win = win
+            self.signals = sig
+
+        def run(self) -> None:
+            try:
+                if getattr(self._win, "_is_shutting_down", False):
+                    return
+                self._repo.deduplicate_media_people()
+            except Exception:
+                pass
+            finally:
+                eng = self._engine
+                if eng is not None and hasattr(eng, "close_thread_connections"):
+                    try:
+                        eng.close_thread_connections()
+                    except Exception:
+                        pass
+                try:
+                    self.signals.done.emit()
+                except RuntimeError:
+                    pass
+
+    sig = _DedupPeopleSignals(mw if isinstance(mw, QObject) else None)
+    worker = _DedupPeopleWorker(repo, engine, mw, sig)
+    mw._dedup_media_people_running = True
+    if hasattr(mw, "_retain_pool_worker"):
+        mw._retain_pool_worker(worker, sig)
+    else:
+        bag = getattr(mw, "_inflight_workers", None)
+        if bag is None:
+            bag = set()
+            mw._inflight_workers = bag
+        bag.add(worker)
+
+    def _on_done(w: Any = worker, s: Any = sig) -> None:
+        mw._dedup_media_people_running = False
+        if hasattr(mw, "_release_pool_worker"):
+            mw._release_pool_worker(w, s)
+        else:
+            bag = getattr(mw, "_inflight_workers", None)
+            if bag is not None:
+                bag.discard(w)
+            try:
+                s.deleteLater()
+            except RuntimeError:
+                pass
 
     sig.done.connect(_on_done, Qt.ConnectionType.QueuedConnection)
     QThreadPool.globalInstance().start(worker)

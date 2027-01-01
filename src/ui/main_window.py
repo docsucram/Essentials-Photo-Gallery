@@ -2320,6 +2320,9 @@ class PhotoGalleryMainWindow(QMainWindow):
     ) -> None:
         self._selected_ids = list(selected_ids)
         self._lead_selected_id = lead_id if lead_id > 0 else (selected_ids[0] if selected_ids else None)
+        if getattr(self, "_quick_preview_navigating", False):
+            self._quick_preview_selection_dirty = True
+            return
         self._update_status_counts()
         self._update_revert_button_state()
 
@@ -3341,6 +3344,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             if (
                 self.right_tag_dock.isVisible()
                 and self.right_tag_dock.current_mode() == "fine_tune"
+                and hasattr(self.right_tag_dock, "histogram_widget")
             ):
                 self.right_tag_dock.sync_recipe(self.media_viewer.current_recipe)
                 self.right_tag_dock.histogram_widget.set_histogram_data(
@@ -4054,7 +4058,7 @@ class PhotoGalleryMainWindow(QMainWindow):
             except Exception:
                 pass
             if not getattr(self.right_tag_dock, "_is_video_mode", False):
-                if mode == "fine_tune":
+                if mode == "fine_tune" and hasattr(self.right_tag_dock, "histogram_widget"):
                     self.right_tag_dock.histogram_widget.set_histogram_data(
                         self.media_viewer.current_pil_image
                     )
@@ -4883,9 +4887,9 @@ class PhotoGalleryMainWindow(QMainWindow):
             return
         self.open_first_run_setup_wizard(force=False)
 
-    def open_first_run_setup_wizard(self, force: bool = True) -> bool:
+    def open_first_run_setup_wizard(self, force: bool = True, *, is_rerun: bool = False) -> bool:
         from src.ui.main_window_settings_controller import open_first_run_setup_wizard
-        return open_first_run_setup_wizard(self, force)
+        return open_first_run_setup_wizard(self, force, is_rerun=is_rerun)
 
     def _download_face_models_in_background(self) -> None:
         """Downloads InsightFace buffalo_l models asynchronously and starts face scanning when ready."""
@@ -5913,11 +5917,9 @@ class PhotoGalleryMainWindow(QMainWindow):
         return _save_app_state(self, force)
 
     def _safe_deduplicate_media_people_async(self) -> None:
-        """Runs phantom/duplicate person-tag cleanup after startup without blocking launch."""
-        try:
-            self.catalog_repo.deduplicate_media_people()
-        except Exception:
-            pass
+        """Runs phantom/duplicate person-tag cleanup off the GUI thread after startup."""
+        from src.ui.main_window_workers_controller import run_deduplicate_media_people_async
+        run_deduplicate_media_people_async(self)
 
     def _restore_app_state(self, force: bool = False) -> None:
         from src.ui.app_state_helper import _restore_app_state
@@ -6189,6 +6191,10 @@ class PhotoGalleryMainWindow(QMainWindow):
                     tv = getattr(self, "_timeline_view", None)
                     if tv is not None and self.central_stack.currentWidget() == tv and event.key() == Qt.Key_Escape and no_ctrl_alt_shift:
                         tv.handle_escape_key(); event.accept(); return True
+                    map_v = getattr(self, "_map_view", None)
+                    if map_v is not None and self.central_stack.currentWidget() == map_v and event.key() == Qt.Key_Escape and no_ctrl_alt_shift and not (is_text_input or (is_combo and focus_w.isEditable())):
+                        from src.ui.main_window_nav_helpers import handle_hierarchical_escape
+                        if handle_hierarchical_escape(self): event.accept(); return True
                     mv = getattr(self, "_media_viewer", None)
                     if mv is not None and self.central_stack.currentWidget() == mv:
                         if event.key() == Qt.Key_Escape and no_ctrl_alt_shift:

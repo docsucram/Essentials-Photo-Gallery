@@ -631,7 +631,7 @@ def _resolve_dialog_tokens(widget: Any) -> Any:
     """Resolve ThemeTokens for a dialog or group box across all 4 themes."""
     from src.ui.theme_tokens import get_theme_tokens
 
-    theme_name = getattr(widget, "_theme_name", None)
+    theme_name = getattr(widget, "_theme_name", None) or getattr(widget, "_theme", None)
     if not theme_name:
         theme_name = "dark" if bool(getattr(widget, "_is_dark", False)) else "wlpg_aero"
     return get_theme_tokens(theme_name)
@@ -1041,6 +1041,7 @@ def _create_addon_card(
     hdr_row = QHBoxLayout()
     hdr_row.setSpacing(8)
     lbl_title = QLabel(title, card)
+    lbl_title.setObjectName("addonCardTitle")
     lbl_title.setStyleSheet(
         f"font-weight: 700; font-size: 9.5pt; color: {tok.text_primary}; background: transparent; border: none;"
     )
@@ -1067,10 +1068,34 @@ def _create_addon_card(
     return card, v_card, lbl_status, lbl_desc, btn_row
 
 
+def _update_face_addon_status_label(dialog: QWidget) -> None:
+    """Refresh the Face Recognition status label to reflect installed + enabled state."""
+    if not hasattr(dialog, "lbl_opt_face_status") or not bool(getattr(dialog, "_face_addon_installed", False)):
+        return
+    tok = _resolve_dialog_tokens(dialog)
+    enabled = True
+    if hasattr(dialog, "chk_opt_face_enabled"):
+        enabled = bool(dialog.chk_opt_face_enabled.isChecked())
+    elif hasattr(dialog, "chk_find_people"):
+        enabled = bool(dialog.chk_find_people.isChecked())
+    if enabled:
+        dialog.lbl_opt_face_status.setText("Installed · 281 MB")
+        dialog.lbl_opt_face_status.setStyleSheet(
+            f"color: {tok.success}; font-size: 8.5pt; font-weight: 600; background: transparent; border: none;"
+        )
+    else:
+        dialog.lbl_opt_face_status.setText("Installed · 281 MB (Disabled)")
+        dialog.lbl_opt_face_status.setStyleSheet(
+            f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent; border: none;"
+        )
+
+
 def build_face_addon_card(dialog: QWidget, parent: QWidget) -> QWidget:
     """Create the unified Face Recognition card inside Add-ons."""
+    from PySide6.QtWidgets import QCheckBox
+
     tok = _resolve_dialog_tokens(dialog)
-    card, _v_face, lbl_status, lbl_desc, face_btn_row = _create_addon_card(
+    card, v_face, lbl_status, lbl_desc, face_btn_row = _create_addon_card(
         parent,
         tok,
         "Face Recognition",
@@ -1079,6 +1104,39 @@ def build_face_addon_card(dialog: QWidget, parent: QWidget) -> QWidget:
     )
     dialog.lbl_face_addon_desc = lbl_desc
     dialog.lbl_opt_face_status = lbl_status
+
+    init_face_enabled = (
+        bool(dialog.chk_find_people.isChecked()) if hasattr(dialog, "chk_find_people") else True
+    )
+    dialog.chk_opt_face_enabled = QCheckBox(
+        "Find and group people in photos when installed", card
+    )
+    dialog.chk_opt_face_enabled.setChecked(init_face_enabled)
+    dialog.chk_opt_face_enabled.setToolTip(
+        "Detects faces and groups people in the background; synced with Options → General → Find people in your photos."
+    )
+
+    def _on_addon_face_toggled(checked: bool) -> None:
+        gen_chk = getattr(dialog, "chk_find_people", None)
+        if gen_chk is not None and gen_chk.isChecked() != bool(checked):
+            gen_chk.blockSignals(True)
+            gen_chk.setChecked(bool(checked))
+            gen_chk.blockSignals(False)
+        _update_face_addon_status_label(dialog)
+
+    dialog.chk_opt_face_enabled.toggled.connect(_on_addon_face_toggled)
+    gen_chk = getattr(dialog, "chk_find_people", None)
+    if gen_chk is not None:
+        def _on_general_face_toggled(checked: bool) -> None:
+            addon_chk = getattr(dialog, "chk_opt_face_enabled", None)
+            if addon_chk is not None and addon_chk.isChecked() != bool(checked):
+                addon_chk.blockSignals(True)
+                addon_chk.setChecked(bool(checked))
+                addon_chk.blockSignals(False)
+            _update_face_addon_status_label(dialog)
+
+        gen_chk.toggled.connect(_on_general_face_toggled)
+    v_face.insertWidget(2, dialog.chk_opt_face_enabled)
 
     dialog.btn_opt_face_download = QPushButton("Download (~281 MB)", card)
     dialog.btn_opt_face_download.setToolTip(
@@ -1134,11 +1192,14 @@ def apply_face_addon_status(dialog: QWidget, res: dict[str, Any]) -> None:
     if installed:
         m_name = str(face_st.get("model_name") or "buffalo_l")
         p_name = str(face_st.get("active_provider") or "CPUExecutionProvider")
-        dialog.lbl_opt_face_status.setText("Installed · 281 MB")
-        dialog.lbl_opt_face_status.setToolTip(f"Model: {m_name}\nProvider: {p_name}")
-        dialog.lbl_opt_face_status.setStyleSheet(
-            f"color: {tok.success}; font-size: 8.5pt; font-weight: 600; background: transparent; border: none;"
-        )
+        enabled = True
+        if hasattr(dialog, "chk_opt_face_enabled"):
+            enabled = bool(dialog.chk_opt_face_enabled.isChecked())
+        elif hasattr(dialog, "chk_find_people"):
+            enabled = bool(dialog.chk_find_people.isChecked())
+        state_txt = "Enabled" if enabled else "Disabled"
+        dialog.lbl_opt_face_status.setToolTip(f"Model: {m_name}\nProvider: {p_name}\nState: {state_txt}")
+        _update_face_addon_status_label(dialog)
         dialog.btn_opt_face_download.setText("Reinstall / Repair")
         dialog.btn_opt_face_uninstall.setVisible(True)
         dialog.btn_opt_face_uninstall.setEnabled(True)
@@ -1219,8 +1280,24 @@ def on_opt_face_uninstall(dialog: QWidget) -> None:
         dialog.face_tab._refresh_engine_status()
 
 
+def on_opt_exiftool_enabled_toggled(dialog: QWidget, checked: bool) -> None:
+    """Persist ExifTool enable/disable state and update Scan button availability."""
+    from src.core.exiftool_service import set_exiftool_enabled
+
+    set_exiftool_enabled(bool(checked))
+    if hasattr(dialog, "btn_opt_exiftool_scan"):
+        dialog.btn_opt_exiftool_scan.setEnabled(
+            bool(checked) and bool(getattr(dialog, "_exiftool_available", False))
+        )
+    if hasattr(dialog, "_refresh_ai_downloads_tab"):
+        dialog._refresh_ai_downloads_tab()
+
+
 def build_exiftool_addon_card(dialog: QWidget, parent: QWidget) -> QWidget:
     """Create the unified ExifTool card inside Add-ons."""
+    from PySide6.QtWidgets import QCheckBox
+    from src.core.exiftool_service import is_exiftool_enabled
+
     tok = _resolve_dialog_tokens(dialog)
     card, v_et, lbl_status, lbl_desc, et_btn_row = _create_addon_card(
         parent,
@@ -1231,6 +1308,16 @@ def build_exiftool_addon_card(dialog: QWidget, parent: QWidget) -> QWidget:
     )
     dialog.lbl_exiftool_addon_desc = lbl_desc
     dialog.lbl_opt_exiftool_status = lbl_status
+
+    dialog.chk_opt_exiftool_enabled = QCheckBox("Use ExifTool when installed", card)
+    dialog.chk_opt_exiftool_enabled.setChecked(is_exiftool_enabled())
+    dialog.chk_opt_exiftool_enabled.setToolTip(
+        "Uses ExifTool when installed or available on PATH; uncheck to use built-in metadata reading and writing without uninstalling."
+    )
+    dialog.chk_opt_exiftool_enabled.toggled.connect(
+        lambda checked: on_opt_exiftool_enabled_toggled(dialog, checked)
+    )
+    v_et.insertWidget(2, dialog.chk_opt_exiftool_enabled)
 
     dialog.btn_opt_exiftool_download = QPushButton("Download (~8 MB)", card)
     dialog.btn_opt_exiftool_download.setToolTip(
@@ -1277,6 +1364,7 @@ def probe_exiftool_addon_status(res: dict[str, Any]) -> None:
         from src.core.exiftool_service import (
             get_exiftool_service,
             get_exiftool_source,
+            is_exiftool_enabled,
             resolve_exiftool_path,
         )
 
@@ -1285,6 +1373,7 @@ def probe_exiftool_addon_status(res: dict[str, Any]) -> None:
         version = get_exiftool_service().get_version() if path is not None else None
         res["exiftool_st"] = {
             "available": path is not None,
+            "enabled": is_exiftool_enabled(),
             "source": source,
             "path": str(path) if path is not None else "",
             "version": version or "",
@@ -1315,38 +1404,45 @@ def apply_exiftool_addon_status(dialog: QWidget, res: dict[str, Any]) -> None:
         return
 
     avail = bool(st.get("available"))
+    enabled = bool(st.get("enabled", True))
     source = st.get("source")
     ver = str(st.get("version") or "").strip()
     ver_tag = f"v{ver}" if ver else "v13.x"
     et_path = str(st.get("path") or "")
     dialog._exiftool_source = source
+    dialog._exiftool_available = avail
+    if hasattr(dialog, "chk_opt_exiftool_enabled"):
+        dialog.chk_opt_exiftool_enabled.blockSignals(True)
+        dialog.chk_opt_exiftool_enabled.setChecked(enabled)
+        dialog.chk_opt_exiftool_enabled.blockSignals(False)
+
+    installed_txt = f"Installed ({ver_tag})" if enabled else f"Installed ({ver_tag} · Disabled)"
+    installed_style = (
+        f"color: {tok.success}; font-size: 8.5pt; font-weight: 600; background: transparent; border: none;"
+        if enabled
+        else f"color: {tok.text_secondary}; font-size: 8.5pt; background: transparent; border: none;"
+    )
 
     if avail and source == "addon":
-        dialog.lbl_opt_exiftool_status.setText(f"Installed ({ver_tag})")
+        dialog.lbl_opt_exiftool_status.setText(installed_txt)
         dialog.lbl_opt_exiftool_status.setToolTip(f"Managed app add-on\nPath: {et_path}")
-        dialog.lbl_opt_exiftool_status.setStyleSheet(
-            f"color: {tok.success}; font-size: 8.5pt; font-weight: 600; background: transparent; border: none;"
-        )
+        dialog.lbl_opt_exiftool_status.setStyleSheet(installed_style)
         dialog.btn_opt_exiftool_download.setText("Reinstall / Repair")
         dialog.btn_opt_exiftool_remove.setText("Uninstall")
         dialog.btn_opt_exiftool_remove.setVisible(True)
         dialog.btn_opt_exiftool_remove.setEnabled(True)
     elif avail and source == "custom":
-        dialog.lbl_opt_exiftool_status.setText(f"Installed ({ver_tag})")
+        dialog.lbl_opt_exiftool_status.setText(installed_txt)
         dialog.lbl_opt_exiftool_status.setToolTip(f"Custom exiftool.exe path:\n{et_path}")
-        dialog.lbl_opt_exiftool_status.setStyleSheet(
-            f"color: {tok.success}; font-size: 8.5pt; font-weight: 600; background: transparent; border: none;"
-        )
+        dialog.lbl_opt_exiftool_status.setStyleSheet(installed_style)
         dialog.btn_opt_exiftool_download.setText("Download (~8 MB)")
         dialog.btn_opt_exiftool_remove.setText("Uninstall")
         dialog.btn_opt_exiftool_remove.setVisible(True)
         dialog.btn_opt_exiftool_remove.setEnabled(True)
     elif avail and source == "path":
-        dialog.lbl_opt_exiftool_status.setText(f"Installed ({ver_tag})")
+        dialog.lbl_opt_exiftool_status.setText(installed_txt)
         dialog.lbl_opt_exiftool_status.setToolTip(f"Detected on system PATH:\n{et_path}")
-        dialog.lbl_opt_exiftool_status.setStyleSheet(
-            f"color: {tok.success}; font-size: 8.5pt; font-weight: 600; background: transparent; border: none;"
-        )
+        dialog.lbl_opt_exiftool_status.setStyleSheet(installed_style)
         dialog.btn_opt_exiftool_download.setText("Download (~8 MB)")
         dialog.btn_opt_exiftool_remove.setVisible(False)
         dialog.btn_opt_exiftool_remove.setEnabled(False)
@@ -1363,7 +1459,7 @@ def apply_exiftool_addon_status(dialog: QWidget, res: dict[str, Any]) -> None:
     owner = dialog.parent().window() if dialog.parent() is not None else None
     if hasattr(dialog, "btn_opt_exiftool_scan"):
         dialog.btn_opt_exiftool_scan.setVisible(avail)
-        dialog.btn_opt_exiftool_scan.setEnabled(avail)
+        dialog.btn_opt_exiftool_scan.setEnabled(avail and enabled)
         from src.ui.exiftool_enrichment_helper import (
             get_library_exiftool_backfill_status,
             is_library_exiftool_backfill_running,
@@ -2047,11 +2143,138 @@ def run_fresh_start_extra_cleanup(main_win: Any) -> None:
             pass
 
 
+def make_theme_preview_icon(theme_key: str) -> Any:
+    """Paint a crisp 2x-DPR 3-band mini window swatch icon using ThemeTokens."""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+    from src.ui.theme_tokens import get_theme_tokens
+
+    tok = get_theme_tokens(theme_key)
+    w, h = 44, 30
+    pm = QPixmap(w * 2, h * 2)
+    pm.setDevicePixelRatio(2.0)
+    pm.fill(Qt.transparent)
+
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    radius = float(max(3, min(6, tok.radius_md)))
+    outer = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+    clip = QPainterPath()
+    clip.addRoundedRect(outer, radius, radius)
+    p.setClipPath(clip)
+
+    # Canvas background
+    p.fillRect(QRectF(0, 0, w, h), QColor(tok.bg_surface))
+
+    # Top chrome strip
+    header_col = QColor(tok.bg_header or tok.bg_elevated)
+    p.fillRect(QRectF(0, 0, w, 9.0), header_col)
+    border_subtle = QColor(tok.border_subtle)
+    p.setPen(QPen(border_subtle, 1.0))
+    p.drawLine(0, 9, w, 9)
+
+    # 3 tiny chrome dots on the left of the header strip
+    dot_col = QColor(tok.border_strong or tok.border_subtle)
+    p.setPen(Qt.NoPen)
+    p.setBrush(dot_col)
+    for dx in (4.5, 8.5, 12.5):
+        p.drawEllipse(QRectF(dx, 3.8, 2.2, 2.2))
+
+    # Left mini sidebar in canvas band
+    p.fillRect(QRectF(0.5, 9.5, 11.5, h - 10.0), QColor(tok.bg_card))
+    p.setPen(QPen(border_subtle, 1.0))
+    p.drawLine(12, 9, 12, h)
+
+    # Two small card tiles in canvas
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(tok.selection_bg))
+    p.drawRoundedRect(QRectF(15.5, 12.0, 11.0, 6.5), 1.5, 1.5)
+    p.setBrush(QColor(tok.bg_elevated))
+    p.setPen(QPen(border_subtle, 0.7))
+    p.drawRoundedRect(QRectF(28.5, 12.0, 11.5, 6.5), 1.5, 1.5)
+
+    # Accent pill
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(tok.accent))
+    p.drawRoundedRect(QRectF(15.5, 20.5, 16.0, 5.0), 2.5, 2.5)
+
+    # Outer border
+    p.setClipping(False)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(tok.border_strong or tok.border_subtle), 1.0))
+    p.drawRoundedRect(outer, radius, radius)
+    p.end()
+    return QIcon(pm)
+
+
+def _style_wizard_pill(pill: QLabel, tok: Any) -> None:
+    """Style a Step 3 add-on pill badge according to its `pill_state` property and ThemeTokens."""
+    state = str(pill.property("pill_state") or "muted")
+    if state == "installed":
+        if getattr(tok, "is_dark", False):
+            bg, border, fg = "#142921", "#1E4635", "#4ADE80"
+        else:
+            bg, border, fg = "#DCFCE7", "#86EFAC", "#166534"
+    elif state == "download":
+        bg, border, fg = tok.accent, tok.accent_hover, tok.text_on_accent
+    else:
+        bg, border, fg = tok.bg_surface, tok.border_subtle, tok.text_secondary
+    pill.setStyleSheet(
+        f"background-color: {bg}; color: {fg}; "
+        f"border: 1px solid {border}; border-radius: 9px; "
+        f"padding: 2px 9px; font-family: 'Segoe UI'; font-size: 8pt; font-weight: 600;"
+    )
+
+
 def update_wizard_addons_theme(wizard: Any, tok: Any) -> None:
-    """Update Step 3 installed-status badge colors to match the active ThemeTokens."""
-    ok_col = "#4ADE80" if getattr(tok, "is_dark", False) else "#15803D"
-    for lbl in getattr(wizard, "_wizard_installed_labels", ()):
-        lbl.setStyleSheet(f"color: {ok_col}; font-size: 9pt;")
+    """Update Step 3 add-on rows, scroll area, and right-side status pills to match ThemeTokens."""
+    from PySide6.QtWidgets import QCheckBox
+    from src.ui.theme_tokens import scrollbar_qss
+
+    scroll = getattr(wizard, "_wizard_addon_scroll", None)
+    if scroll is not None:
+        scroll.setStyleSheet(
+            "QScrollArea#WizardAddonsScroll { background: transparent; border: none; }"
+            "QWidget#WizardAddonsContainer { background: transparent; }"
+            + scrollbar_qss(theme_name=tok.name)
+        )
+
+    row_qss = (
+        f"QFrame#WizardAddonRow {{ background-color: {tok.bg_card}; "
+        f"border: 1px solid {tok.border_subtle}; border-radius: {tok.radius_sm}px; }}"
+    )
+    for row in getattr(wizard, "_wizard_addon_rows", ()):
+        row.setStyleSheet(row_qss)
+
+    chk_title_qss = (
+        f"QCheckBox {{ font-family: 'Segoe UI'; font-size: 9pt; font-weight: 600; "
+        f"color: {tok.text_primary}; background: transparent; }}"
+        f"QCheckBox:disabled {{ color: {tok.text_secondary}; }}"
+    )
+    lbl_title_qss = (
+        f"font-family: 'Segoe UI'; font-size: 9pt; font-weight: 600; "
+        f"color: {tok.text_primary}; background: transparent; border: none;"
+    )
+    for tw in getattr(wizard, "_wizard_addon_titles", ()):
+        if isinstance(tw, QCheckBox):
+            tw.setStyleSheet(chk_title_qss)
+        else:
+            tw.setStyleSheet(lbl_title_qss)
+
+    desc_qss = (
+        f"font-family: 'Segoe UI'; font-size: 8.2pt; color: {tok.text_secondary}; "
+        f"background: transparent; border: none;"
+    )
+    for desc in getattr(wizard, "_wizard_addon_descs", ()):
+        desc.setStyleSheet(desc_qss)
+
+    pills = getattr(wizard, "_wizard_addon_pills", None)
+    if pills is not None:
+        for pill in pills:
+            _style_wizard_pill(pill, tok)
+    else:
+        for lbl in getattr(wizard, "_wizard_installed_labels", ()):
+            _style_wizard_pill(lbl, tok)
 
 
 def build_wizard_addons_page(
@@ -2062,12 +2285,21 @@ def build_wizard_addons_page(
     face_installed: bool,
     semantic_installed: bool,
     lama_installed: bool,
+    depth_installed: bool | None = None,
     exiftool_installed: bool | None = None,
     insightface_installed: bool | None = None,
 ) -> QWidget:
-    """Build Step 3 (`3. Add-ons`) of FirstRunSetupWizard covering Face, Semantic Search, LaMa, and ExifTool."""
-    from PySide6.QtWidgets import QCheckBox
+    """Build Step 3 (`3. Add-ons`) of FirstRunSetupWizard with 5 symmetric toggle cards."""
+    import importlib.util
+    from PySide6.QtWidgets import QCheckBox, QFrame, QScrollArea, QSizePolicy
 
+    if depth_installed is None:
+        try:
+            from src.imaging.relight_presets import find_depth_model_file
+
+            depth_installed = find_depth_model_file() is not None
+        except Exception:
+            depth_installed = False
     if exiftool_installed is None:
         try:
             from src.core.exiftool_service import resolve_exiftool_path
@@ -2080,113 +2312,216 @@ def build_wizard_addons_page(
             insightface_installed = True
         else:
             try:
-                from src.core.face_engine import FaceEngine
-
-                insightface_installed = bool(FaceEngine.probe_status().get("insightface_installed", False))
+                insightface_installed = importlib.util.find_spec("insightface") is not None
             except Exception:
                 insightface_installed = False
 
+    # Pure-disk / cv2-free persisted enabled states for installed add-ons
+    try:
+        from src.core.semantic_engine import is_semantic_enabled
+
+        sem_enabled_init = is_semantic_enabled()
+    except Exception:
+        sem_enabled_init = True
+    try:
+        lama_enabled_init = bool(
+            QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery").value(
+                "ai/lama_enabled", True, type=bool
+            )
+        )
+    except Exception:
+        lama_enabled_init = True
+    try:
+        from src.imaging.relight_presets import is_depth_model_enabled
+
+        depth_enabled_init = is_depth_model_enabled()
+    except Exception:
+        depth_enabled_init = True
+    try:
+        from src.core.exiftool_service import is_exiftool_enabled
+
+        exif_enabled_init = is_exiftool_enabled()
+    except Exception:
+        exif_enabled_init = True
+
+    wizard._depth_model_installed = bool(depth_installed)
     wizard._exiftool_installed = bool(exiftool_installed)
+
+    addon_rows: list[QFrame] = []
+    addon_titles: list[QWidget] = []
+    addon_descs: list[QLabel] = []
+    addon_pills: list[QLabel] = []
     installed_labels: list[QLabel] = []
+    wizard._wizard_addon_rows = addon_rows
+    wizard._wizard_addon_titles = addon_titles
+    wizard._wizard_addon_descs = addon_descs
+    wizard._wizard_addon_pills = addon_pills
     wizard._wizard_installed_labels = installed_labels
 
     page3 = QWidget(stack)
     p3 = QVBoxLayout(page3)
-    p3.setContentsMargins(4, 8, 4, 8)
+    p3.setContentsMargins(4, 8, 4, 4)
     p3.setSpacing(8)
 
-    lbl_p3 = QLabel("Optional Offline AI Add-ons (100% Local on This PC):", page3)
+    lbl_p3 = QLabel("Optional Offline Add-ons (100% Local on This PC):", page3)
     lbl_p3.setObjectName("WizardSectionLabel")
+    wizard.lbl_wizard_addons_heading = lbl_p3
     p3.addWidget(lbl_p3)
 
-    # 1. Face Recognition
-    wizard.chk_find_people = QCheckBox(
-        "Find and group people in my photos (Face Recognition)", page3
-    )
-    wizard.chk_find_people.setChecked(bool(find_people_enabled))
-    p3.addWidget(wizard.chk_find_people)
+    scroll = QScrollArea(page3)
+    scroll.setObjectName("WizardAddonsScroll")
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    scroll.viewport().setAutoFillBackground(False)
+    wizard._wizard_addon_scroll = scroll
 
-    wizard.chk_download_face_models = QCheckBox(
-        "Download Face Recognition models now (~281 MB) in the background", page3
-    )
-    wizard.chk_download_face_models.setStyleSheet("padding-left: 20px;")
-    can_dl_face = (not face_installed) and bool(insightface_installed)
-    wizard.chk_download_face_models.setChecked(bool(find_people_enabled) and can_dl_face)
-    wizard.chk_download_face_models.setVisible(not face_installed)
-    wizard.chk_download_face_models.setEnabled(wizard.chk_find_people.isChecked() and bool(insightface_installed))
-    if not face_installed and not insightface_installed:
-        wizard.chk_download_face_models.setToolTip(
-            "The insightface package is not installed in this environment, so face models cannot be downloaded."
-        )
-    wizard.chk_find_people.toggled.connect(
-        lambda checked: wizard.chk_download_face_models.setEnabled(
-            bool(checked) and bool(insightface_installed)
-        )
-    )
-    p3.addWidget(wizard.chk_download_face_models)
+    container = QWidget(scroll)
+    container.setObjectName("WizardAddonsContainer")
+    rows_lay = QVBoxLayout(container)
+    rows_lay.setContentsMargins(0, 0, 4, 0)
+    rows_lay.setSpacing(6)
 
-    if not face_installed and not insightface_installed:
-        lbl_face_missing = QLabel(
-            "Face recognition package (insightface) is not installed in this environment.",
-            page3,
-        )
-        lbl_face_missing.setObjectName("WizardSub")
-        lbl_face_missing.setStyleSheet("padding-left: 20px;")
-        lbl_face_missing.setWordWrap(True)
-        p3.addWidget(lbl_face_missing)
+    def _add_addon_row(
+        title: str,
+        desc_text: str,
+        size_mb: int,
+        installed: bool,
+        checked: bool,
+        *,
+        enabled: bool = True,
+        tooltip: str = "",
+    ) -> tuple[QCheckBox, QLabel]:
+        row = QFrame(container)
+        row.setObjectName("WizardAddonRow")
+        row_lay = QHBoxLayout(row)
+        row_lay.setContentsMargins(10, 7, 10, 7)
+        row_lay.setSpacing(10)
 
-    if face_installed:
-        lbl_face_ok = QLabel("✓ Face recognition models are already installed on this PC.", page3)
-        p3.addWidget(lbl_face_ok)
-        installed_labels.append(lbl_face_ok)
+        left_col = QVBoxLayout()
+        left_col.setContentsMargins(0, 0, 0, 0)
+        left_col.setSpacing(2)
 
-    # 2. Semantic Search & Subjects
-    wizard.chk_download_semantic_models = QCheckBox(
-        "Download Semantic Search & Subjects (~162 MB) for plain-English search", page3
-    )
-    wizard.chk_download_semantic_models.setChecked(False)
-    wizard.chk_download_semantic_models.setVisible(not semantic_installed)
-    p3.addWidget(wizard.chk_download_semantic_models)
-    if semantic_installed:
-        lbl_sem_ok = QLabel("✓ Semantic Search & Subjects models are already installed.", page3)
-        p3.addWidget(lbl_sem_ok)
-        installed_labels.append(lbl_sem_ok)
+        chk = QCheckBox(title, row)
+        chk.setChecked(bool(checked))
+        chk.setEnabled(bool(enabled))
+        if tooltip:
+            chk.setToolTip(tooltip)
+        left_col.addWidget(chk)
+        addon_titles.append(chk)
 
-    # 3. AI Object Eraser & Expand (LaMa)
-    wizard.chk_download_lama_model = QCheckBox(
-        "Download AI Object Eraser & Expand (~208 MB) for cleaner inpainting", page3
-    )
-    wizard.chk_download_lama_model.setChecked(False)
-    wizard.chk_download_lama_model.setVisible(not lama_installed)
-    p3.addWidget(wizard.chk_download_lama_model)
-    if lama_installed:
-        lbl_lama_ok = QLabel("✓ AI Object Eraser (LaMa) model is already installed.", page3)
-        p3.addWidget(lbl_lama_ok)
-        installed_labels.append(lbl_lama_ok)
+        lbl_desc = QLabel(desc_text, row)
+        lbl_desc.setWordWrap(True)
+        left_col.addWidget(lbl_desc)
+        addon_descs.append(lbl_desc)
 
-    # 4. ExifTool
-    wizard.chk_download_exiftool = QCheckBox(
-        "Download ExifTool (~8 MB) for enthusiast camera metadata and expanded write-back", page3
+        row_lay.addLayout(left_col, 1)
+
+        pill = QLabel(row)
+        pill.setObjectName("WizardAddonPill")
+        pill.setAlignment(Qt.AlignCenter)
+        pill.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        if installed:
+            pill.setText("Installed")
+            pill.setProperty("pill_state", "installed")
+            installed_labels.append(pill)
+        else:
+            def _sync_pill(is_checked: bool, p_lbl: QLabel = pill, mb: int = size_mb) -> None:
+                if is_checked:
+                    p_lbl.setText(f"Will download (~{mb} MB)")
+                    p_lbl.setProperty("pill_state", "download")
+                else:
+                    p_lbl.setText(f"~{mb} MB")
+                    p_lbl.setProperty("pill_state", "muted")
+                _style_wizard_pill(p_lbl, _resolve_dialog_tokens(wizard))
+
+            _sync_pill(bool(checked))
+            chk.toggled.connect(_sync_pill)
+
+        row_lay.addWidget(pill, 0, Qt.AlignRight | Qt.AlignVCenter)
+        addon_pills.append(pill)
+
+        rows_lay.addWidget(row)
+        addon_rows.append(row)
+        return chk, pill
+
+    # 1. Face Recognition (~281 MB)
+    can_use_face = bool(face_installed) or bool(insightface_installed)
+    face_checked = bool(find_people_enabled) and can_use_face
+    face_tip = (
+        ""
+        if can_use_face
+        else "The insightface package is not installed in this environment, so face models cannot be downloaded."
     )
-    wizard.chk_download_exiftool.setToolTip(
-        "Adds lens details, film profiles, shutter count, video GPS, and broader in-file metadata write-back."
+    face_desc = (
+        "Detect and group people in your photos"
+        if can_use_face
+        else "Detect and group people in your photos (requires insightface package)"
     )
-    wizard.chk_download_exiftool.setChecked(False)
-    wizard.chk_download_exiftool.setVisible(not exiftool_installed)
-    p3.addWidget(wizard.chk_download_exiftool)
-    if exiftool_installed:
-        lbl_exif_ok = QLabel("✓ ExifTool is already installed.", page3)
-        p3.addWidget(lbl_exif_ok)
-        installed_labels.append(lbl_exif_ok)
+    face_chk, _ = _add_addon_row(
+        "Face Recognition",
+        face_desc,
+        281,
+        bool(face_installed),
+        face_checked,
+        enabled=can_use_face,
+        tooltip=face_tip,
+    )
+    wizard.chk_find_people = face_chk
+    wizard.chk_download_face_models = face_chk
+
+    # 2. Visual Search & Subjects (~162 MB)
+    sem_chk, _ = _add_addon_row(
+        "Visual Search & Subjects",
+        "Search photos by description and browse visual subjects",
+        162,
+        bool(semantic_installed),
+        sem_enabled_init if semantic_installed else False,
+    )
+    wizard.chk_download_semantic_models = sem_chk
+
+    # 3. AI Inpainting (LaMa) (~208 MB)
+    lama_chk, _ = _add_addon_row(
+        "AI Inpainting (LaMa)",
+        "Neural object removal, straighten fill, and AI expand",
+        208,
+        bool(lama_installed),
+        lama_enabled_init if lama_installed else False,
+    )
+    wizard.chk_download_lama_model = lama_chk
+
+    # 4. Depth & Portrait Light (~99 MB)
+    depth_chk, _ = _add_addon_row(
+        "Depth & Portrait Light",
+        "Portrait blur (bokeh), 3D relighting, and subject cutout",
+        99,
+        bool(depth_installed),
+        depth_enabled_init if depth_installed else False,
+    )
+    wizard.chk_download_depth_model = depth_chk
+
+    # 5. ExifTool (~8 MB)
+    exif_chk, _ = _add_addon_row(
+        "ExifTool",
+        "Camera lenses, film profiles, video GPS, and extended metadata",
+        8,
+        bool(exiftool_installed),
+        exif_enabled_init if exiftool_installed else False,
+        tooltip="Adds lens details, film profiles, shutter count, video GPS, and broader in-file metadata write-back.",
+    )
+    wizard.chk_download_exiftool = exif_chk
+
+    rows_lay.addStretch(1)
+    scroll.setWidget(container)
+    p3.addWidget(scroll, 1)
 
     lbl_addons_note = QLabel(
-        "All add-ons run offline and stay optional. You can manage add-ons and OCR engines anytime in Options → Add-ons.",
+        "All add-ons run 100% offline and stay optional. You can also manage OCR engines or uninstall add-ons anytime in Options → Add-ons.",
         page3,
     )
     lbl_addons_note.setObjectName("WizardSub")
     lbl_addons_note.setWordWrap(True)
     p3.addWidget(lbl_addons_note)
-    p3.addStretch(1)
     update_wizard_addons_theme(wizard, _resolve_dialog_tokens(wizard))
     return page3
 
@@ -2206,7 +2541,7 @@ def build_lama_addon_card(dialog: Any, parent: QWidget) -> QWidget:
     dialog.lbl_lama_desc = lbl_desc
     dialog.lbl_opt_lama_status = lbl_status
 
-    dialog.chk_opt_lama_enabled = QCheckBox("Use LaMa AI inpainting when installed", card)
+    dialog.chk_opt_lama_enabled = QCheckBox("Use AI Inpainting (LaMa) when installed", card)
     dialog.chk_opt_lama_enabled.setToolTip(
         "Uses the high-quality LaMa model (lama_fp32.onnx) to fill erased areas; uncheck to switch back to the faster built-in filler without uninstalling."
     )
@@ -2238,14 +2573,14 @@ def build_depth_addon_card(dialog: Any, parent: QWidget) -> QWidget:
     card, v_depth, lbl_status, lbl_desc, depth_btn_row = _create_addon_card(
         parent,
         tok,
-        "AI Depth Map (Depth Anything V2)",
+        "Depth & Portrait Light",
         "Checking...",
         "Upgrades Depth & Light 2.0 with true 3D surface lighting, occlusion shadows, realistic depth bokeh, atmospheric haze, and cleaner sky masks.",
     )
     dialog.lbl_depth_desc = lbl_desc
     dialog.lbl_opt_depth_status = lbl_status
 
-    dialog.chk_opt_depth_enabled = QCheckBox("Use AI depth map when installed", card)
+    dialog.chk_opt_depth_enabled = QCheckBox("Use Depth & Portrait Light AI when installed", card)
     dialog.chk_opt_depth_enabled.setToolTip(
         "Uses the Depth Anything V2 Small model (depth_anything_v2_vits.onnx) for Depth & Light 2.0; uncheck to switch back to the fast built-in estimator without uninstalling."
     )
@@ -2271,9 +2606,9 @@ def build_depth_addon_card(dialog: Any, parent: QWidget) -> QWidget:
 
 
 def probe_depth_addon_status(res: dict[str, Any]) -> None:
-    """Populate `res['depth_st']` / `res['depth_err']` off the GUI thread (zero onnxruntime import)."""
+    """Populate `res['depth_st']` / `res['depth_err']` off the GUI thread (zero onnxruntime/cv2 import)."""
     try:
-        from src.imaging.creative_effects import get_depth_model_status, is_depth_model_enabled
+        from src.imaging.relight_presets import get_depth_model_status, is_depth_model_enabled
 
         res["depth_st"] = get_depth_model_status()
         res["depth_enabled"] = is_depth_model_enabled()
@@ -2304,9 +2639,11 @@ def apply_depth_addon_status(dialog: Any, res: dict[str, Any]) -> None:
     size_mb = float(st.get("size_mb", 99) or 99)
     if st.get("installed"):
         state_txt = "Enabled" if enabled else "Disabled (using built-in estimator)"
-        dialog.lbl_opt_depth_status.setText(f"Installed · {size_mb:.0f} MB")
+        dialog.lbl_opt_depth_status.setText(
+            f"Installed · {size_mb:.0f} MB" if enabled else f"Installed · {size_mb:.0f} MB (Disabled)"
+        )
         dialog.lbl_opt_depth_status.setToolTip(f"Model file: {st.get('filename')}\nState: {state_txt}")
-        dialog.lbl_opt_depth_status.setStyleSheet(green_style)
+        dialog.lbl_opt_depth_status.setStyleSheet(green_style if enabled else muted_style)
         dialog.btn_opt_depth_download.setText("Reinstall / Repair")
         dialog.btn_opt_depth_uninstall.setVisible(True)
         dialog.btn_opt_depth_uninstall.setEnabled(True)
@@ -2331,7 +2668,7 @@ def apply_depth_addon_status(dialog: Any, res: dict[str, Any]) -> None:
 
 
 def on_opt_depth_enabled_toggled(dialog: Any, checked: bool) -> None:
-    from src.imaging.creative_effects import set_depth_model_enabled
+    from src.imaging.relight_presets import set_depth_model_enabled
 
     set_depth_model_enabled(bool(checked))
     dialog._refresh_ai_downloads_tab()
@@ -2474,18 +2811,81 @@ def build_ocr_addon_card(dialog: Any, parent: QWidget) -> QWidget:
     return card
 
 
+def on_opt_semantic_enabled_toggled(dialog: Any, checked: bool) -> None:
+    """Persist Visual Search & Subjects enable/disable state and coordinate background indexing."""
+    from src.core.semantic_engine import set_semantic_enabled
+
+    set_semantic_enabled(bool(checked))
+    owner = dialog.parent().window() if dialog.parent() is not None else None
+    if owner is not None:
+        if not checked:
+            owner._deferred_semantic_start = False
+            owner._pending_semantic_after_face = False
+            flag = getattr(owner, "_semantic_cancel", None)
+            if flag is not None:
+                try:
+                    flag.set()
+                except Exception:
+                    pass
+            owner._active_semantic_worker = None
+            owner._semantic_status_text = "Semantic AI: Idle"
+            if hasattr(owner, "_update_worker_monitor"):
+                try:
+                    owner._update_worker_monitor()
+                except Exception:
+                    pass
+            if hasattr(owner, "_refresh_subjects_nav_counts"):
+                try:
+                    owner._refresh_subjects_nav_counts()
+                except Exception:
+                    pass
+        else:
+            if hasattr(owner, "_refresh_subjects_nav_counts"):
+                try:
+                    owner._refresh_subjects_nav_counts()
+                except Exception:
+                    pass
+            if hasattr(owner, "_update_worker_monitor"):
+                try:
+                    owner._update_worker_monitor()
+                except Exception:
+                    pass
+            if hasattr(owner, "_start_semantic_worker"):
+                try:
+                    owner._start_semantic_worker(force=False)
+                except Exception:
+                    pass
+    if hasattr(dialog, "_refresh_ai_downloads_tab"):
+        dialog._refresh_ai_downloads_tab()
+
+
 def build_semantic_addon_card(dialog: Any, parent: QWidget) -> QWidget:
-    """Create the uniform Semantic Search & Subjects card inside Add-ons."""
+    """Create the uniform Visual Search & Subjects card inside Add-ons."""
+    from PySide6.QtWidgets import QCheckBox
+    from src.core.semantic_engine import is_semantic_enabled
+
     tok = _resolve_dialog_tokens(dialog)
-    card, _v_sem, lbl_status, lbl_desc, sem_btn_row = _create_addon_card(
+    card, v_sem, lbl_status, lbl_desc, sem_btn_row = _create_addon_card(
         parent,
         tok,
-        "Semantic Search & Subjects",
+        "Visual Search & Subjects",
         "Checking...",
         "Lets you search photos in plain English (like 'dog on beach') and powers the Subjects section using cached thumbnails.",
     )
     dialog.lbl_sem_desc = lbl_desc
     dialog.lbl_opt_semantic_status = lbl_status
+
+    dialog.chk_opt_semantic_enabled = QCheckBox(
+        "Use Visual Search & Subjects when installed", card
+    )
+    dialog.chk_opt_semantic_enabled.setChecked(is_semantic_enabled())
+    dialog.chk_opt_semantic_enabled.setToolTip(
+        "Runs offline visual indexing and natural-language search when installed; uncheck to pause without deleting your index or models."
+    )
+    dialog.chk_opt_semantic_enabled.toggled.connect(
+        lambda checked: on_opt_semantic_enabled_toggled(dialog, checked)
+    )
+    v_sem.insertWidget(2, dialog.chk_opt_semantic_enabled)
 
     dialog.btn_opt_semantic_download = QPushButton("Download (~162 MB)", card)
     dialog.btn_opt_semantic_download.setToolTip(
@@ -2504,7 +2904,7 @@ def build_semantic_addon_card(dialog: Any, parent: QWidget) -> QWidget:
 
 
 def build_addons_tab(dialog: Any) -> QWidget:
-    """Build the unified scrollable Add-ons tab with consistent 3-row cards."""
+    """Build the unified scrollable Add-ons tab with consistent 3-row cards in canonical order."""
     from PySide6.QtWidgets import QFrame, QScrollArea
 
     tok = _resolve_dialog_tokens(dialog)
@@ -2528,12 +2928,17 @@ def build_addons_tab(dialog: Any) -> QWidget:
     dialog.lbl_ai_intro.setStyleSheet(f"color: {tok.text_secondary}; font-size: 8.5pt;")
     v_ai.addWidget(dialog.lbl_ai_intro)
 
-    v_ai.addWidget(build_face_addon_card(dialog, tab_ai))
-    v_ai.addWidget(build_lama_addon_card(dialog, tab_ai))
-    v_ai.addWidget(build_depth_addon_card(dialog, tab_ai))
-    v_ai.addWidget(build_ocr_addon_card(dialog, tab_ai))
-    v_ai.addWidget(build_semantic_addon_card(dialog, tab_ai))
-    v_ai.addWidget(build_exiftool_addon_card(dialog, tab_ai))
+    addon_cards = [
+        build_face_addon_card(dialog, tab_ai),
+        build_semantic_addon_card(dialog, tab_ai),
+        build_lama_addon_card(dialog, tab_ai),
+        build_depth_addon_card(dialog, tab_ai),
+        build_ocr_addon_card(dialog, tab_ai),
+        build_exiftool_addon_card(dialog, tab_ai),
+    ]
+    dialog._addon_cards = addon_cards
+    for card in addon_cards:
+        v_ai.addWidget(card)
     v_ai.addStretch(1)
 
     dialog._opt_lama_dl_thread = None

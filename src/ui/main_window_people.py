@@ -17,11 +17,19 @@ from src.utils.runtime_helpers import CancellationFlag
 
 
 def _are_face_models_installed(mw: Any) -> bool:
-    """Returns True when InsightFace and its ONNX model files are already cached locally."""
-    try:
-        from src.core.face_engine import FaceEngine
+    """Returns True when InsightFace and its ONNX model files exist locally without importing onnxruntime or cv2."""
+    import importlib.util
+    from pathlib import Path
 
-        return bool(FaceEngine.probe_status().get("available", False))
+    try:
+        if importlib.util.find_spec("insightface") is None:
+            return False
+        models_root = Path.home() / ".insightface" / "models"
+        for candidate in ("buffalo_l", "buffalo_s"):
+            model_dir = models_root / candidate
+            if model_dir.is_dir() and any(model_dir.glob("*.onnx")):
+                return True
+        return False
     except Exception:
         return False
 
@@ -45,6 +53,9 @@ def start_face_detection(
     if mw._is_shutting_down:
         return
     if mw._face_worker is not None:
+        return
+    if not force_rescan and not prompt_if_missing and getattr(mw, "_active_semantic_worker", None) is not None:
+        mw._deferred_face_start = True
         return
     allow_download = False
     if not mw._are_face_models_installed():
@@ -217,6 +228,14 @@ def on_face_worker_finished(mw: Any, total_faces: int) -> None:
         if total_faces > 0:
             mw.statusBar().showMessage(f"✓ Face scan complete: {total_faces:,} face(s) found", 4000)
         mw.refresh_people_navigation_and_autocomplete()
+    if (
+        getattr(mw, "_deferred_semantic_start", False)
+        and not getattr(mw, "_is_shutting_down", False)
+        and not getattr(mw, "_workers_paused", False)
+        and hasattr(mw, "_start_semantic_worker")
+    ):
+        mw._deferred_semantic_start = False
+        QTimer.singleShot(250, mw._start_semantic_worker)
 
 
 def _restore_docks_after_batch_people(mw: Any) -> None:

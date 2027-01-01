@@ -315,6 +315,14 @@ def handle_hierarchical_escape(win: Any) -> bool:
         win.close_batch_people_view()
         return True
 
+    iw = getattr(win, "_import_workspace", None)
+    if iw is not None and cur == iw:
+        if hasattr(iw, "close_requested"):
+            iw.close_requested.emit()
+        elif hasattr(win, "show_grid_view"):
+            win.show_grid_view()
+        return True
+
     for attr in ("_compare_view", "_duplicate_finder_view", "_albums_view", "_map_view"):
         sub = getattr(win, attr, None)
         if sub is not None and cur == sub:

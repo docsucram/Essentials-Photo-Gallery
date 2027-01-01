@@ -55,8 +55,6 @@ def ensure_media_viewer(mw: Any) -> Any:
     mv.markup_mode_changed.connect(mw._on_viewer_markup_mode_changed)
     mv.markup_saved.connect(mw.ribbon.flash_markup_saved)
     mv.undo_stack.canUndoChanged.connect(mw._on_viewer_can_undo_changed)
-    mw.central_stack.addWidget(mv)
-    mw._media_viewer = mv
 
     # Contextual Markup Ribbon <-> SingleMediaViewer 2-Way Connections
     mk_tb = mv.markup_toolbar
@@ -186,7 +184,11 @@ def ensure_media_viewer(mw: Any) -> Any:
     dock.region_brush_mode_changed.connect(mv.set_region_brush_mode)
     dock.region_brush_cleared.connect(mv.clear_region_mask_strokes)
     dock.region_mask_invert_requested.connect(mv.invert_region_mask)
-    mv.region_brush_size_shortcut_changed.connect(dock.slider_region_brush_size.setValue)
+    mv.region_brush_size_shortcut_changed.connect(
+        lambda v: dock.slider_region_brush_size.setValue(v)
+        if hasattr(dock, "slider_region_brush_size")
+        else None
+    )
     dock.dock_mode_changed.connect(
         lambda m: (
             mv.set_suppress_face_overlays(m in ("fine_tune", "depth_light")),
@@ -240,7 +242,11 @@ def ensure_media_viewer(mw: Any) -> Any:
     mv.pixel_edit_reverted.connect(mw._on_pixel_edit_reverted)
     mv.face_region_tagged.connect(mw._on_viewer_face_region_tagged)
     mv.image_changed.connect(lambda _img: mw._update_region_histogram_mask(from_image_changed=True))
-    mv.image_changed.connect(dock.histogram_widget.set_histogram_data)
+    mv.image_changed.connect(
+        lambda img: dock.histogram_widget.set_histogram_data(img)
+        if hasattr(dock, "histogram_widget")
+        else None
+    )
     mv.image_changed.connect(lambda _: mw._refresh_effects_gallery_thumbnails())
     mv.recipe_changed.connect(dock.sync_recipe)
     def _sync_ribbon_effects_from_recipe(rec: Any) -> None:
@@ -265,6 +271,8 @@ def ensure_media_viewer(mw: Any) -> Any:
     dock.mask_preview_toggled.connect(mv.set_mask_overlay_preview)
     if hasattr(mw, "bottom_dock") and mw.bottom_dock is not None:
         mw.bottom_dock.height_anim_tick.connect(mv._update_filmstrip_toggle)
+    mw.central_stack.addWidget(mv)
+    mw._media_viewer = mv
     _sync_view_theme(mw, mv)
     return mv
 

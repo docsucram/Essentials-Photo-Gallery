@@ -333,6 +333,32 @@ def get_active_installed_model_id() -> str | None:
     return None
 
 
+SEMANTIC_ENABLED_KEY = "ai/semantic_enabled"
+
+
+def is_semantic_enabled() -> bool:
+    """Return True if the user has enabled Visual Search & Subjects (default True)."""
+    try:
+        from PySide6.QtCore import QSettings
+
+        s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
+        return bool(s.value(SEMANTIC_ENABLED_KEY, True, type=bool))
+    except Exception:
+        return True
+
+
+def set_semantic_enabled(enabled: bool) -> None:
+    """Enable or disable Visual Search & Subjects without deleting models or index."""
+    try:
+        from PySide6.QtCore import QSettings
+
+        s = QSettings("EssentialsPhotoGallery", "EssentialsPhotoGallery")
+        s.setValue(SEMANTIC_ENABLED_KEY, bool(enabled))
+        s.sync()
+    except Exception:
+        pass
+
+
 def get_semantic_addon_status() -> dict[str, Any]:
     """Probe installation status of MobileCLIP2-S2 and legacy MobileCLIP-S1 add-on files."""
     s2 = _probe_model_files(DEFAULT_SEMANTIC_MODEL_ID)
@@ -350,6 +376,7 @@ def get_semantic_addon_status() -> dict[str, Any]:
     spec = active["spec"]
     return {
         "installed": bool(active["installed"]),
+        "enabled": is_semantic_enabled(),
         "active_model_id": active_id,
         "s2_installed": s2_installed,
         "legacy_s1_installed": legacy_s1_installed,
@@ -1043,6 +1070,8 @@ class SemanticEngine:
 
     @staticmethod
     def is_available() -> bool:
+        if not is_semantic_enabled():
+            return False
         return bool(get_semantic_addon_status().get("installed", False))
 
     @staticmethod

@@ -65,6 +65,13 @@ def dispatch_ribbon_action(mw: Any, action_id: str) -> None:
             mw.open_find_similar_for_media(int(target_id))
         else:
             QMessageBox.information(mw, "Find Similar Photos", "Please select a photo first to find similar photos.")
+    elif action_id == "toggle_best_shots":
+        ctrl = getattr(mw, "_best_shots_ctrl", None)
+        if ctrl is not None:
+            if ctrl.is_active(getattr(ctrl, "_last_spec", None)):
+                ctrl.deactivate()
+            else:
+                ctrl.activate()
     elif action_id == "toggle_private_folders":
         checked = bool(getattr(mw.ribbon, "act_show_private_folders", None) and mw.ribbon.act_show_private_folders.isChecked())
         mw.set_show_private_folders(checked)
