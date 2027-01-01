@@ -13,8 +13,8 @@
 
   <p>
     <strong><a href="https://github.com/docsucram/Essentials-Photo-Gallery/releases/latest">Download Windows Installer (.exe)</a></strong> ·
-    <a href="https://docsucram.github.io/Essentials-Photo-Gallery/">Website</a> ·
-    <a href="https://docsucram.github.io/Essentials-Photo-Gallery/blog/">Guides</a> ·
+    <a href="https://essentialsphotogallery.org/">Website</a> ·
+    <a href="https://essentialsphotogallery.org/blog/">Guides</a> ·
     <a href="RELEASES.md">Release Notes</a> ·
     <a href="https://github.com/docsucram/Essentials-Photo-Gallery/issues">Issues</a>
   </p>
@@ -130,7 +130,7 @@ Download the standalone 64-bit Windows installer (`EssentialsPhotoGallery_Setup_
 ## Privacy, Backups &amp; Data Ownership
 
 - **Local catalog, relocatable storage:** Your catalog (`catalog.db`) and cached thumbnails (`thumbnails.db`) live in `%LOCALAPPDATA%\EssentialsPhotoGallery\db\` and can be moved to another drive or backed up automatically on a schedule in **Options → Database**. There is no telemetry. The only optional network requests are a configurable GitHub Releases update check (can be disabled in **Options → General**), map tiles when browsing the World Map, and on-demand online place lookups.
-- **Catalog-only Safe Mode &amp; clean XMP write-back:** Metadata changes stay in the local catalog unless you turn on **Write metadata to files**. When enabled, ratings, captions, nested keywords, GPS, capture dates, Rejected flags, and confirmed MWG face regions embed in-file for JPEG, PNG, and WebP (and HEIC/AVIF/JXL, TIFF, DNG, and MP4/MOV when ExifTool is installed) while preserving third-party Lightroom/darktable fields, distinct `dc:title` values, and Ultra HDR gain-map offsets. Camera RAW `.xmp` sidecars remain opt-in (defaulting to `photo.xmp` and updating existing `photo.xmp` or `photo.ext.xmp` sidecars in place), and external developer sidecars (`.xmp`, `.dop`, `.pp3`, `.arp`, `.gcd`) stay paired when moving, renaming, or trashing RAW files. Static Albums, Smart Albums, Pick flags, Favourites, AI search indexes, and edit sliders always stay in the local catalog. See the full [Privacy &amp; Data Ownership guide](https://docsucram.github.io/Essentials-Photo-Gallery/privacy/).
+- **Catalog-only Safe Mode &amp; clean XMP write-back:** Metadata changes stay in the local catalog unless you turn on **Write metadata to files**. When enabled, ratings, captions, nested keywords, GPS, capture dates, Rejected flags, and confirmed MWG face regions embed in-file for JPEG, PNG, and WebP (and HEIC/AVIF/JXL, TIFF, DNG, and MP4/MOV when ExifTool is installed) while preserving third-party Lightroom/darktable fields, distinct `dc:title` values, and Ultra HDR gain-map offsets. Camera RAW `.xmp` sidecars remain opt-in (defaulting to `photo.xmp` and updating existing `photo.xmp` or `photo.ext.xmp` sidecars in place), and external developer sidecars (`.xmp`, `.dop`, `.pp3`, `.arp`, `.gcd`) stay paired when moving, renaming, or trashing RAW files. Static Albums, Smart Albums, Pick flags, Favourites, AI search indexes, and edit sliders always stay in the local catalog. See the full [Privacy &amp; Data Ownership guide](https://essentialsphotogallery.org/privacy/).
 - **Centralised original backups:** Before saving image edits, untouched originals are backed up automatically into a single **Original Images** folder alongside your database. This keeps your photo folders clean for OneDrive or NAS sync while letting you **Revert to original** anytime (an opt-in per-folder `.OriginalFiles` mode is also available in **Options → Save &amp; Originals**).
 - **OneDrive Files On-Demand safe:** Cloud-only placeholder files are never opened by background scanners, thumbnailers, OCR, face detection, or duplicate hashing.
 

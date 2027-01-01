@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://docsucram.github.io/Essentials-Photo-Gallery/sitemap-index.xml
+Sitemap: https://essentialsphotogallery.org/sitemap-index.xml

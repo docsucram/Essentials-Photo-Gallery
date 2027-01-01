@@ -8,6 +8,7 @@ interface Props {
   currentPath?: string;
   ogImage?: string;
   ogType?: 'website' | 'article';
+  googleSiteVerification?: string;
 }
 
 const {
@@ -16,14 +17,22 @@ const {
   currentPath = '/',
   ogImage = 'images/gallery_dark_masonry.jpg',
   ogType = 'website',
+  googleSiteVerification,
 } = Astro.props;
+
+const googleSiteVerificationToken = (
+  googleSiteVerification ??
+  import.meta.env.PUBLIC_GOOGLE_SITE_VERIFICATION ??
+  import.meta.env.GOOGLE_SITE_VERIFICATION ??
+  ''
+).trim();
 
 const REPO_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery';
 const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
 const LICENSE_URL = `${REPO_URL}/blob/main/LICENSE`;
 const ISSUES_URL = `${REPO_URL}/issues`;
 
-const siteBase = Astro.site ?? new URL('https://docsucram.github.io');
+const siteBase = Astro.site ?? new URL('https://essentialsphotogallery.org');
 const canonicalUrl = new URL(Astro.url.pathname, siteBase).href;
 const ogImageUrl = new URL(withBase(ogImage), siteBase).href;
 
@@ -50,6 +59,9 @@ function isCurrent(href: string): boolean {
     <title>{title}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonicalUrl} />
+    {googleSiteVerificationToken && (
+      <meta name="google-site-verification" content={googleSiteVerificationToken} />
+    )}
     <meta property="og:type" content={ogType} />
     <meta property="og:site_name" content="Essentials Photo Gallery" />
     <meta property="og:title" content={title} />
