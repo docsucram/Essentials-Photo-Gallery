@@ -2,7 +2,7 @@
 title: "Using Quick Preview to Rate and Cull Your Photos"
 description: "A fast, keyboard-driven workflow for sorting through a fresh folder of photos using star ratings, Pick/Reject flags, multi-select, and fullscreen Quick Preview."
 category: "Guide"
-order: 5
+order: 8
 published: true
 draft: false
 ogImage: "images/blog/quick-preview-fullscreen.jpg"

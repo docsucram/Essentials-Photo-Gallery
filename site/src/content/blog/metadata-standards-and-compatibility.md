@@ -2,7 +2,7 @@
 title: "Metadata Standards & Compatibility: XMP, MWG, EXIF & IPTC"
 description: "Reference for how Essentials Photo Gallery reads and writes EXIF, IPTC, XMP, and MWG metadata, what stays in the catalog versus files, and how write-back avoids file corruption."
 category: "Explainer"
-order: 6
+order: 9
 published: true
 draft: false
 ogImage: "images/release-0.16.0/export-resize-dialog.png"

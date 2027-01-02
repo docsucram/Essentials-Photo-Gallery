@@ -55,7 +55,7 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
           />
         </div>
         <figcaption class="screenshot-caption">
-          Main Gallery view in Dark Modern theme with Masonry layout, Navigation Pane, and Information Pane. Click any screenshot to inspect full size.
+          Main Gallery view
         </figcaption>
       </figure>
 
@@ -97,9 +97,9 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
               where they are, with familiar desktop panes and flexible ways to slice a large archive.
             </p>
             <ul class="highlight-points">
-              <li>Organise with static <strong>Albums</strong>, live rule-based <strong>Smart Albums</strong> across 23+ criteria (including built-in <strong>Recently Added</strong>), nested descriptive tags, stars, and Pick/Reject flags.</li>
-              <li>Built-in OneDrive Files On-Demand protection ensures cloud-only placeholders are never downloaded automatically, plus unified <strong>Import from Google Picasa…</strong> and <strong>Reload metadata from file</strong>.</li>
-              <li>Switch between 4 gallery layouts (<em>Grid</em>, <em>Tiles</em>, <em>Mosaic</em>, <em>Masonry</em>) with per-layout detail overlays, 4 themes, <strong>Trips &amp; Events</strong>, and the <strong>Visual Timeline</strong>.</li>
+              <li>Organise with static <strong>Albums</strong>, rule-based <strong>Smart Albums</strong>, nested tags, star ratings, Pick/Reject flags, stacks, and one-click <strong>Best Shots</strong>.</li>
+              <li>Switch between 4 gallery layouts (<em>Grid</em>, <em>Tiles</em>, <em>Mosaic</em>, <em>Masonry</em>), 4 themes, <strong>Trips &amp; Events</strong>, and the <strong>Visual Timeline</strong>.</li>
+              <li>OneDrive Files On-Demand protection skips cloud-only placeholders automatically so browsing never triggers surprise downloads.</li>
             </ul>
           </div>
           <div class="highlight-media">
@@ -124,16 +124,16 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
               one search bar.
             </p>
             <ul class="highlight-points">
-              <li>Supports queries like <code>monkey or butterfly in thailand &lt;2010</code>, <code>best shots 2025</code>, <code>Fujifilm X-S20</code>, or <code>Alex NOT Ava</code>.</li>
-              <li>Filter by date with the consolidated <strong>Find → Date taken</strong> calendar density heatmap and save any search as a live Smart Album.</li>
-              <li>Optional on-device add-ons add Visual Semantic Search (with <strong>100 built-in AI Subjects</strong>), Face Recognition, and Text-in-Photo OCR, all running offline.</li>
+              <li>Try natural queries like <code>flowers 2026</code>, <code>beach sunset in cornwall</code>, <code>Fujifilm X100VI</code>, or <code>iPhone NOT screenshot</code>.</li>
+              <li>Filter dates with the <strong>Find → Date taken</strong> calendar density heatmap and save any search as a live Smart Album.</li>
+              <li>Optional offline add-ons add Visual Semantic Search (100 built-in AI Subjects), Face Recognition, and Text-in-Photo OCR.</li>
             </ul>
           </div>
           <div class="highlight-media">
             <div class="screenshot-frame">
               <img
-                src={withBase('images/smart_search_cropped.jpg')}
-                alt="Smart Search query for monkey or butterfly in Thailand with parsed filter chips and Save as Smart Album"
+                src={withBase('images/semantic_search_cropped.jpg')}
+                alt="Smart Search query for flowers 2026 showing parsed chips and Broad-to-Strict semantic matching"
                 data-caption="Smart Search"
                 loading="lazy"
                 data-lightbox="true"
@@ -146,15 +146,13 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
           <div class="highlight-copy">
             <h2>Offline Face Recognition &amp; People Directory</h2>
             <p>
-              Organise family and friends privately on your own PC. Browse a smooth
-              <strong>People Directory</strong> with <em>Named People</em> and <em>People to Name</em>
-              sections, or click anyone in the Ribbon's <strong>Quick find</strong> strip to filter
-              straight to their photos.
+              Organise family and friends privately on your own PC with a smooth
+              <strong>People Directory</strong> and a Ribbon <strong>Quick find</strong> strip.
             </p>
             <ul class="highlight-points">
-              <li>Review new face matches quickly with <strong>Review Suggestions</strong> and <strong>Batch People Tag</strong> (<em>Confirm Selected</em> / <em>Not This Person</em>).</li>
-              <li>Reads existing Windows Live Photo Gallery, Google Picasa, Lightroom, and digiKam face regions out of the box with no cloud upload required.</li>
-              <li>Control face indexing per folder in <strong>Folder Manager</strong> while skipping cloud-only OneDrive placeholders automatically.</li>
+              <li>Review new matches fast in <strong>Batch People Tag</strong> (<em>Confirm Selected</em> / <em>Not This Person</em>).</li>
+              <li>Reads existing Windows Live Photo Gallery, Google Picasa, Lightroom, and digiKam face regions out of the box.</li>
+              <li>Control face indexing per folder in <strong>Folder Manager</strong> while skipping cloud-only OneDrive placeholders.</li>
             </ul>
           </div>
           <div class="highlight-media">
@@ -172,51 +170,23 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
 
         <div class="highlight-row is-reversed">
           <div class="highlight-copy">
-            <h2>World Map &amp; Fast Culling</h2>
-            <p>
-              Explore geotagged memories on a clustered map and cull large shoots quickly with
-              keyboard-driven review tools.
-            </p>
-            <ul class="highlight-points">
-              <li>Offline gazetteer with 275,000+ places and 48,000+ landmarks, plus GPX and phone-shot geotag matching.</li>
-              <li>Borderless Spacebar Quick Preview, <code>Z</code>/<code>X</code>/<code>F</code> Pick/Reject/Favourite shortcuts, and camera autofocus-point overlay (<code>A</code>).</li>
-              <li>Built-in <strong>Duplicate &amp; Burst Finder</strong> (<em>Side-by-Side</em> and <em>Grid</em> views, plus <em>Ignore JPEG metadata</em> matching), Find Similar Photos, and Docs &amp; Screenshots filtering.</li>
-              <li><strong>Import Workspace &amp; Cloud Drives:</strong> import from USB cameras, SD cards, phones, and OneDrive/Dropbox/Google Drive with RAW+JPEG pairing and pre-import Quick Preview.</li>
-            </ul>
-          </div>
-          <div class="highlight-media">
-            <div class="screenshot-frame">
-              <img
-                src={withBase('images/release-0.10.0/world-map-clusters.jpg')}
-                alt="Interactive World Map with clustered photo pins"
-                data-caption="World Map"
-                loading="lazy"
-                data-lightbox="true"
-              />
-            </div>
-          </div>
-        </div>
-
-        <div class="highlight-row">
-          <div class="highlight-copy">
-            <h2>Re-Editable Adjustments &amp; Create Studio</h2>
+            <h2>Re-Editable Adjustments &amp; Everyday Tools</h2>
             <p>
               Fine-tune photos with exposure, tone curves, HSL, <code>.cube</code> 3D LUTs,
-              automatic Subject/Background/Sky masks, Guided Upright perspective correction, Depth
-              &amp; Light, and vector Markup.
+              automatic Subject/Background/Sky masks, 15 Film Looks, and Split View (<code>Y</code>).
             </p>
             <ul class="highlight-points">
-              <li>Untouched originals are backed up automatically into a centralised <strong>Original Images</strong> folder so your photo folders stay clean and you can revert anytime. Also includes <strong>Gallery Quick Adjustments</strong>, <strong>15 Film Looks</strong> with live hover previews, and reusable <strong>Custom Edit Presets</strong>.</li>
-              <li>Reopening an edited photo reloads your saved sliders and crop frame from the untouched original, avoiding repeat JPEG recompression.</li>
-              <li>Create Photo Collages, Panoramas, Photo Fuse group composites, Colour Pop still edits, 3D Cinematic motion clips, and 12-slide Year in Review stories.</li>
+              <li>Untouched originals are backed up centrally into <strong>Original Images</strong> so reopening reloads saved sliders without repeat JPEG recompression.</li>
+              <li>Cull shoots quickly with borderless Spacebar Quick Preview, <code>Z</code>/<code>X</code>/<code>F</code> shortcuts, and 2-to-4-pane <strong>Compare Mode</strong>.</li>
+              <li>Includes <strong>Import Workspace</strong>, <strong>Duplicate &amp; Burst Finder</strong>, <strong>World Map</strong>, and <strong>Create Studio</strong> collages and panoramas.</li>
             </ul>
           </div>
           <div class="highlight-media">
             <div class="screenshot-frame">
               <img
-                src={withBase('images/016_filmstrip_and_zoom_map.jpg')}
-                alt="Single Image View with draggable filmstrip, zoom minimap, and adjustment tools"
-                data-caption="Single Image View & Filmstrip"
+                src={withBase('images/fine_tune_split_view.jpg')}
+                alt="Fine Tune workspace with Split View comparing Original and Edited halves, Film Looks strip, and live RGB histogram"
+                data-caption="Fine Tune — Split View (Y)"
                 loading="lazy"
                 data-lightbox="true"
               />
@@ -225,65 +195,18 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
         </div>
       </div>
 
-      <div class="showcase-block">
-        <h2>More Ways to Review Your Archive</h2>
-        <div class="showcase-grid">
-          <figure class="showcase-figure">
-            <div class="screenshot-frame">
-              <img
-                src={withBase('images/release-0.12.0/compare-mode.jpg')}
-                alt="Multi-Photo Compare Mode side-by-side light table"
-                data-caption="Multi-Photo Compare Light Table"
-                loading="lazy"
-                data-lightbox="true"
-              />
-            </div>
-            <figcaption>
-              <strong>Multi-Photo Compare Light Table:</strong> Compare 2 to 4 shots side by side with synchronised pan, zoom, and wipe slider.
-            </figcaption>
-          </figure>
-          <figure class="showcase-figure">
-            <div class="screenshot-frame">
-              <img
-                src={withBase('images/033_timeline.jpg')}
-                alt="Visual Timeline view organised by decade, year, and month"
-                data-caption="Visual Timeline"
-                loading="lazy"
-                data-lightbox="true"
-              />
-            </div>
-            <figcaption>
-              <strong>Visual Timeline View:</strong> Browse your archive by decade, year, and month with clickable 365-day activity heatmaps.
-            </figcaption>
-          </figure>
-          <figure class="showcase-figure">
-            <div class="screenshot-frame">
-              <img
-                src={withBase('images/duplicate_finder.jpg')}
-                alt="Find Duplicates & Bursts in Light Aero theme with Side-by-Side comparison, filter tabs, and Ribbon controls"
-                data-caption="Duplicate & Burst Finder — Side-by-Side view"
-                loading="lazy"
-                data-lightbox="true"
-              />
-            </div>
-            <figcaption>
-              <strong>Duplicate &amp; Burst Finder:</strong> Review exact copies, visual matches, and burst sequences in <em>Side-by-Side</em> or <em>Grid</em> view with <em>Ignore JPEG metadata</em> matching.
-            </figcaption>
-          </figure>
-          <figure class="showcase-figure">
-            <div class="screenshot-frame">
-              <img
-                src={withBase('images/import_workspace.jpg')}
-                alt="Import Workspace in Dark Modern theme showing cameras, removable drives, OneDrive, Dropbox, Google Drive, and live destination preview"
-                data-caption="Import Workspace"
-                loading="lazy"
-                data-lightbox="true"
-              />
-            </div>
-            <figcaption>
-              <strong>Import Workspace:</strong> Bring in photos from cameras, SD cards, and cloud drives with RAW+JPEG pairing, Quick Preview, and live destination folder preview.
-            </figcaption>
-          </figure>
+      <div class="home-explore-bar">
+        <p>
+          Explore the full workflow — Visual Timeline, World Map, Compare Mode, Duplicate Finder,
+          Import Workspace, and all supported formats.
+        </p>
+        <div class="home-explore-actions">
+          <a class="btn btn-secondary btn-sm" href={withBase('/blog/side-by-side-desktop-photo-managers/')}>
+            Compare side by side
+          </a>
+          <a class="btn btn-primary btn-sm" href={withBase('/features/')}>
+            Explore all features →
+          </a>
         </div>
       </div>
     </div>
@@ -296,8 +219,8 @@ const DOWNLOAD_URL = `${REPO_URL}/releases/latest`;
         <a href={withBase('/blog/')}>All {allPosts.length} articles →</a>
       </div>
       <p class="section-subtitle">
-        The story behind the project and practical guides on migrating from WLPG or Picasa, Safe Mode and XMP
-        metadata, Smart Search, Quick Preview culling, and optional local AI add-ons.
+        The story behind the project, factual comparisons, and practical guides on migration,
+        Safe Mode, Smart Search, importing, culling, and optional local AI add-ons.
       </p>
       <div class="card-grid-2">
         {posts.map((post) => (

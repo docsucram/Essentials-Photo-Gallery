@@ -10,13 +10,25 @@ export async function getStaticPaths() {
     await getCollection('blog', ({ data }) => data.published && !data.draft)
   ).sort((a, b) => a.data.order - b.data.order);
 
-  return posts.map((post) => ({
-    params: { slug: post.id },
-    props: {
-      post,
-      relatedPosts: posts.filter((other) => other.id !== post.id),
-    },
-  }));
+  return posts.map((post) => {
+    const relatedPosts = posts
+      .filter((other) => other.id !== post.id)
+      .sort((a, b) => {
+        const aSame = a.data.category === post.data.category ? 0 : 1;
+        const bSame = b.data.category === post.data.category ? 0 : 1;
+        if (aSame !== bSame) return aSame - bSame;
+        const aDist = Math.abs(a.data.order - post.data.order);
+        const bDist = Math.abs(b.data.order - post.data.order);
+        if (aDist !== bDist) return aDist - bDist;
+        return a.data.order - b.data.order;
+      })
+      .slice(0, 4);
+
+    return {
+      params: { slug: post.id },
+      props: { post, relatedPosts },
+    };
+  });
 }
 
 interface Props {
@@ -89,6 +101,7 @@ const DOWNLOAD_URL = 'https://github.com/docsucram/Essentials-Photo-Gallery/rele
               </li>
             ))}
           </ul>
+          <a class="sidebar-all-link" href={withBase('/blog/')}>All articles →</a>
         </div>
       )}
 

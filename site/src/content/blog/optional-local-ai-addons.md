@@ -2,7 +2,7 @@
 title: "Choosing Optional On-Device AI & ExifTool Add-ons"
 description: "What works out of the box without any add-ons, what each optional download in Options → Add-ons unlocks, and how to control indexing per folder in Folder Manager."
 category: "Guide"
-order: 4
+order: 7
 published: true
 draft: false
 ogImage: "images/blog/options-addons-tab.png"

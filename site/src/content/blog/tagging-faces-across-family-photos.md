@@ -2,7 +2,7 @@
 title: "Tagging Faces Across Years of Family Photos"
 description: "A practical workflow for enabling local face recognition, naming people quickly with Batch People Tagging, merging duplicates, and keeping confirmed face tags portable."
 category: "Guide"
-order: 8
+order: 11
 published: true
 draft: false
 ogImage: "images/blog/batch-people-tagging.png"

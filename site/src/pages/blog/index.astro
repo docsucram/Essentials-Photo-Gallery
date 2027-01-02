@@ -12,6 +12,11 @@ const featuredPost = posts.find((post) => post.data.featured) ?? posts[0];
 const gridPosts = featuredPost
   ? posts.filter((post) => post.id !== featuredPost.id)
   : [];
+
+const categoryOrder = ['Comparison', 'Migration', 'Guide', 'Explainer', 'Story'];
+const gridCategories = categoryOrder.filter((cat) =>
+  gridPosts.some((post) => post.data.category === cat),
+);
 ---
 
 <BaseLayout
@@ -60,10 +65,29 @@ const gridPosts = featuredPost
 
       {gridPosts.length > 0 && (
         <div>
-          <h2 class="blog-grid-heading">Guides &amp; Explainers</h2>
+          <div class="blog-grid-header">
+            <h2 class="blog-grid-heading">Guides &amp; Explainers</h2>
+            {gridCategories.length > 1 && (
+              <div class="blog-filter-bar" role="group" aria-label="Filter articles by category">
+                <button class="blog-filter-btn" type="button" data-filter="all" aria-pressed="true">
+                  All
+                </button>
+                {gridCategories.map((category) => (
+                  <button
+                    class="blog-filter-btn"
+                    type="button"
+                    data-filter={category}
+                    aria-pressed="false"
+                  >
+                    {category}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <div class="blog-grid-visual">
             {gridPosts.map((post) => (
-              <article class="blog-card-visual">
+              <article class="blog-card-visual" data-category={post.data.category}>
                 {post.data.coverImage && (
                   <div class="blog-card-thumb">
                     <img
@@ -93,4 +117,25 @@ const gridPosts = featuredPost
       )}
     </div>
   </section>
+
+  <script is:inline>
+    (function () {
+      const buttons = document.querySelectorAll('.blog-filter-btn');
+      const cards = document.querySelectorAll('.blog-card-visual[data-category]');
+      if (!buttons.length || !cards.length) return;
+
+      buttons.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const filter = btn.getAttribute('data-filter') || 'all';
+          buttons.forEach(function (other) {
+            other.setAttribute('aria-pressed', other === btn ? 'true' : 'false');
+          });
+          cards.forEach(function (card) {
+            const cat = card.getAttribute('data-category');
+            card.hidden = filter !== 'all' && cat !== filter;
+          });
+        });
+      });
+    })();
+  </script>
 </BaseLayout>

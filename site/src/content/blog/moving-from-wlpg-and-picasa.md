@@ -2,7 +2,7 @@
 title: "Moving from Windows Live Photo Gallery or Google Picasa"
 description: "How to open your existing photo folders without copying files, what carries over automatically from WLPG, Picasa, Lightroom, and digiKam, and how to stay safe with OneDrive."
 category: "Migration"
-order: 1
+order: 2
 published: true
 draft: false
 ogImage: "images/blog/migration-picasa-import.png"

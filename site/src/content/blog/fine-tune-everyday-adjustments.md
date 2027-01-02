@@ -2,7 +2,7 @@
 title: "Everyday Editing with Fine Tune & Film Looks"
 description: "A practical guide to everyday photo edits in Essentials Photo Gallery: Auto Adjust, Basic Fine Tune sliders, 15 built-in Film Looks, Copy/Paste adjustments, and reversible saves."
 category: "Guide"
-order: 9
+order: 12
 published: true
 draft: false
 ogImage: "images/release-0.14.0/fine-tune-regional-sky-mask.jpg"

@@ -60,7 +60,7 @@ Organising photos into folders works fine until someone asks, *"Do you have that
 
 Making search truly usable was one of the biggest goals of the project. You should be able to find a photo taken fifteen years ago whether you remember the **date**, a **person**, a **place**, a **tag**, the **camera or lens**, a word written on a **sign or receipt**, or simply **what was in the shot**.
 
-Instead of forcing you to memorise cryptic query syntax, Smart Search lets you type in plain English (like `monkey or butterfly in thailand <2010`, `Alex NOT Ava`, `Fujifilm X-S20`, or `best shots 2025`) and shows clickable filter chips underneath so you can see exactly how your search was interpreted and tweak any part with a click. Pair that with the calendar density heatmap under **Find → Date taken** and one-click **Smart Albums**, and a huge archive starts feeling small again.
+Instead of forcing you to memorise cryptic query syntax, Smart Search lets you type in plain English (like `beach sunset in cornwall`, `flowers 2026`, `Fujifilm X100VI`, or `iPhone NOT screenshot`) and shows clickable filter chips underneath so you can see exactly how your search was interpreted and tweak any part with a click. Pair that with the calendar density heatmap under **Find → Date taken** and one-click **Smart Albums**, and a huge archive starts feeling small again.
 
 ![Visual Semantic Search](../../../../docs/images/semantic_v2.jpg)
 

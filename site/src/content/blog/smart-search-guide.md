@@ -2,7 +2,7 @@
 title: "Finding Photos Fast with Smart Search & Visual AI"
 description: "How to combine people, places, dates, cameras, folders, OCR text, and optional offline Visual Semantic Search in one query, tweak parsed filter chips, and save searches as Smart Albums."
 category: "Guide"
-order: 3
+order: 6
 published: true
 draft: false
 ogImage: "images/semantic_v2.jpg"
@@ -31,9 +31,9 @@ Leave **Smart** toggled on next to the search box (on by default) to mix any com
 - **People:** `Alex`, `Alex Ava`, or `Alex NOT Ava` (photos of Alex without Ava).
 - **Places & dates:** `thailand 2019`, `Cornwall <2015`, `Japan 2023..2025`, `14-16 March 2025`, or `last 30 days`.
 - **Folders:** `folder:Screenshots`, `folder:"2026_03 Claremont Gardens"`, `NOT folder:Exports`, or `folder:A OR folder:B` (searching a screenshots folder automatically bypasses *Hide Docs & Screenshots*).
-- **Boolean `OR` and `NOT`:** `monkey or butterfly in thailand <2010`, `beach NOT screenshot`.
+- **Boolean `OR` and `NOT`:** `dog or cat in park`, `beach NOT screenshot`.
 - **Exact phrases & OCR text:** Wrap words in quotes like `"Golden Gate"` or `"invoice"` to match captions, filenames, tags, or recognised text inside signs, receipts, and documents.
-- **Cameras, lenses, film profiles & EXIF:** `Fujifilm X-S20`, `35mm`, `Classic Chrome`, `ISO > 3200`, `<= f/2.8`, `>20MP`, or `>50MB`.
+- **Cameras, lenses, film profiles & EXIF:** `Fujifilm X100VI`, `iPhone`, `35mm`, `Classic Chrome`, `ISO > 3200`, `<= f/2.8`, `>20MP`, or `>50MB`.
 - **Ratings & media types:** `>=4 stars`, `unrated`, `raw`, `videos`, `portrait`, or `landscape`.
 - **Best shots:** Add `best shots` or `highlights` (such as `best shots 2025` or `highlights Cornwall`) to surface your sharpest, highest-rated keepers spread across distinct days.
 
@@ -45,7 +45,8 @@ Click **Smart** to turn smart parsing off whenever you want strict literal keywo
 | :--- | :--- |
 | `monkey or butterfly in thailand <2010` | Geotagged or place-matched Thailand photos before 2010 containing monkeys or butterflies via Visual AI |
 | `Alex NOT Ava 2022..2025` | Confirmed photos of Alex without Ava taken between 2022 and 2025 |
-| `Fujifilm X-S20 Classic Chrome <= f/2.8` | Shots from a specific camera and film profile taken at wide apertures |
+| `Fujifilm X100VI Classic Chrome <= f/2.8` | Shots from a specific camera and film profile taken at wide apertures |
+| `iPhone >=4 stars 2025` | Highly rated phone photos from 2025 |
 | `best shots Cornwall 2024` | Top-scored keepers from Cornwall in 2024, deduplicated across bursts |
 | `"receipt" OR "invoice" 2025` | Photos or scans matching either word in captions, filenames, or OCR text from 2025 |
 | `folder:Screenshots NOT "draft"` | Items directly inside a `Screenshots` folder excluding anything matching `"draft"` |
@@ -69,7 +70,7 @@ As you type, a row of clickable chips appears beneath the search box showing how
 
 ## Save Useful Searches as Smart Albums
 
-If you run the same search regularly (such as `Alex >=4 stars`, `Fujifilm X-S20`, or a recurring trip), click **Save as Smart Album…** (or the **`★+`** icon) on the search bar.
+If you run the same search regularly (such as `Alex >=4 stars`, `Fujifilm X100VI`, or a recurring trip), click **Save as Smart Album…** (or the **`★+`** icon) on the search bar.
 
 Essentials Photo Gallery converts your current search into a live **Smart Album** in the left Navigation Pane alongside built-in views like **Recently Added**, **Favourites**, **Picked**, and **Rejected**. New matching photos added later appear automatically.
 

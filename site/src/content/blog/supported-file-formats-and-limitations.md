@@ -2,7 +2,7 @@
 title: "Supported File Formats, Motion Photos & Known Limitations"
 description: "Reference for photo, Camera RAW, next-gen, video, and Motion Photo formats supported in Essentials Photo Gallery, colour management behaviour, and current limitations."
 category: "Explainer"
-order: 7
+order: 10
 published: true
 draft: false
 ogImage: "images/release-0.17.0/tiles-gallery-view.jpg"

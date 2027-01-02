@@ -2,7 +2,7 @@
 title: "Safe Mode, XMP Metadata & Original Backups Explained"
 description: "When Essentials Photo Gallery touches your files on disk, how opt-in XMP write-back works across other photo managers, and how Original Images backups keep edits reversible."
 category: "Explainer"
-order: 2
+order: 3
 published: true
 draft: false
 ogImage: "images/blog/options-save-and-originals.png"

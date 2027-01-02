@@ -2,7 +2,7 @@
 title: "Going Deeper with Advanced Fine Tune & Depth & Light"
 description: "How to use RGB Tone Curves, the 8-band HSL Color Mixer, Whites and Blacks, Structure, Regional Masks, .cube 3D LUTs, and Depth & Light bokeh, haze, and 3D virtual lighting."
 category: "Guide"
-order: 10
+order: 13
 published: true
 draft: false
 ogImage: "images/release-0.14.0/fine-tune-advanced-curve.jpg"
